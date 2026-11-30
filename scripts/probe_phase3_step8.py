@@ -550,21 +550,53 @@ def _envelope(reply: Reply, body: Any, cut: Mapping[str, int], summary: Mapping[
     return env_
 
 
+#: **The repository is public** (checked 2026-11-29), so a fixture is a
+#: publication. Vendor data goes in as a sample, never as a series or a whole
+#: universe: ICE forbids reproducing ``BAMLH0A0HYM2`` (C15), and Alpaca's
+#: market data is licensed for use, not redistribution. A ``body_raw`` is
+#: therefore always the text of a deliberately small request.
+PUBLIC_SAMPLE: Final = 10
+
+#: The map keys under which Alpaca returns one entry per symbol or contract.
+_PER_SYMBOL_MAPS: Final = ("bars", "trades", "snapshots")
+
+
+def _cut(body: Any, keep: int) -> tuple[Any, dict[str, int]]:
+    """``probe_phase3.truncate``, plus a cut of the per-symbol maps it lets through.
+
+    ``truncate`` shortens lists, and dicts only when every value is a dict, so
+    ``{"bars": {symbol: [...]}}`` kept all 499 symbols. Cut those maps first.
+    """
+    cut: dict[str, int] = {}
+    if isinstance(body, dict):
+        body = dict(body)
+        for key in _PER_SYMBOL_MAPS:
+            value = body.get(key)
+            if isinstance(value, dict) and len(value) > keep:
+                cut[f".{key}"] = len(value)
+                body[key] = dict(list(value.items())[:keep])
+    trimmed, more = truncate(body, keep=keep)
+    return trimmed, {**cut, **more}
+
+
 def raw_envelope(reply: Reply, *, summary: Mapping[str, Any] | None = None,
                  keep: int = 5) -> dict[str, Any]:
-    """A fixture envelope that keeps the response text verbatim (``body_raw``)."""
-    body, cut = truncate(reply.body, keep=keep) if reply.body is not None else (None, {})
+    """A fixture envelope that keeps the response text verbatim (``body_raw``).
+
+    Call it only on a deliberately small request: ``body_raw`` is not cut.
+    """
+    body, cut = _cut(reply.body, keep) if reply.body is not None else (None, {})
     env_ = _envelope(reply, body, cut, summary or {})
     env_["body_raw"] = reply.text
     return env_
 
 
 def summary_envelope(reply: Reply | None, summary: Mapping[str, Any], *, keep: int = 5) -> dict[str, Any]:
-    """A fixture envelope for a large response: the summary and a truncated body only."""
+    """A fixture envelope for a large response: the summary and a cut body only."""
     if reply is None:
         return {"recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "summary": dict(summary)}
-    body, cut = truncate(reply.body, keep=keep) if reply.body is not None else (None, {})
+    body, cut = _cut(reply.body, keep) if reply.body is not None else (None, {})
     return _envelope(reply, body, cut, summary)
 
 
@@ -809,7 +841,7 @@ def analyse_chain(rows: Sequence[ChainRow], session: date) -> dict[str, Any]:
             "contracts": [
                 [r.symbol, None if r.daily_session is None else r.daily_session.isoformat(),
                  r.daily_volume]
-                for r in sorted(expiring, key=lambda r: (-(r.daily_volume or 0), r.symbol))
+                for r in sorted(expiring, key=lambda r: (-(r.daily_volume or 0), r.symbol))[:PUBLIC_SAMPLE]
             ],
         },
         "latest_trade_in_curb_window": len(traded_curb),
@@ -948,7 +980,23 @@ def classify_inclusion(daily_volume: int | None, split: Mapping[str, int], part:
         return "included"
     if daily_volume == total - split[part]:
         return "excluded"
-    return "neither (dailyBar.v matches no sum)"
+    # The smoke run of 2026-11-29 found dailyBar.v a few contracts *above*
+    # the minute sum (+1 to +90 against a curb of 557-832): some prints count
+    # in the daily bar and in no minute bar. So the verdict is the nearer sum,
+    # and the residual is reported, never hidden.
+    if abs(daily_volume - total) < abs(daily_volume - (total - split[part])):
+        return "included (dailyBar.v off the minute sum)"
+    return "excluded (dailyBar.v off the minute sum)"
+
+
+def first_last_minute(bars: Sequence[Mapping[str, Any]], session: date, part: str) -> list[str]:
+    """The ET clock times of the first and last minute bar in ``part`` of ``session``."""
+    stamps = sorted(
+        t for b in bars
+        if (t := parse_ts(b.get("t"))) is not None and et_date(t) == session
+        and window_of(t, session) == part
+    )
+    return [f"{stamps[0].astimezone(ET):%H:%M}", f"{stamps[-1].astimezone(ET):%H:%M}"] if stamps else []
 
 
 def verify_chain_volume(http: Http, run: Run, rows: Sequence[ChainRow], session: date) -> dict[str, Any]:
@@ -1044,12 +1092,39 @@ def verify_chain_volume(http: Http, run: Run, rows: Sequence[ChainRow], session:
     curb_verdicts: Counter[str] = Counter()
     early_verdicts: Counter[str] = Counter()
     examples: list[dict[str, Any]] = []
+    per_verdict: Counter[str] = Counter()
+    residuals: list[int] = []
     for symbol, row in sorted(minute_targets.items()):
-        split = minute_split(minute.get(symbol, []), session)
-        curb_verdicts[classify_inclusion(row.daily_volume, split, "curb")] += 1
-        early_verdicts[classify_inclusion(row.daily_volume, split, "before_open")] += 1
-        if len(examples) < 10 and (split["curb"] or split["before_open"]):
-            examples.append({"symbol": symbol, "dailyBar_v": row.daily_volume, **split})
+        bars = minute.get(symbol, [])
+        split = minute_split(bars, session)
+        if row.daily_volume is not None and row.daily_session != session:
+            # An older session's bar says nothing about this session's minutes.
+            # (The 2026-11-29 smoke run: pre-open-only contracts keep theirs.)
+            curb = early_verdict = "dailyBar not dated the session"
+        else:
+            curb = classify_inclusion(row.daily_volume, split, "curb")
+            early_verdict = classify_inclusion(row.daily_volume, split, "before_open")
+        curb_verdicts[curb] += 1
+        early_verdicts[early_verdict] += 1
+        if row.daily_volume is not None and row.daily_session == session:
+            residuals.append(row.daily_volume - sum(split.values()))
+        # Up to five of every verdict: the odd ones are the evidence item 1 turns on.
+        key = f"{curb} / before_open: {early_verdict}"
+        if per_verdict[key] < 5:
+            per_verdict[key] += 1
+            examples.append({"symbol": symbol, "curb": curb, "before_open_verdict": early_verdict,
+                             "dailyBar_v": row.daily_volume, "dailyBar_date": _iso(row.daily_session),
+                             "latest_trade_at": _iso(row.latest_trade_at),
+                             "before_open_minutes_et": first_last_minute(bars, session, "before_open"),
+                             "minute_bars": len(bars), "volume_by_part": split})
+    # Contracts whose only trades on the session were before the open: does
+    # the historical daily bar count them, though the snapshot's dailyBar does not?
+    early_only = [r for r in early if r.daily_session != session]
+    early_daily = daily_bars([r.symbol for r in early_only], "option 1Day bars, pre-open-only sample")
+    early_only_counted = [
+        [r.symbol, str(b.get("v")), sum(minute_split(minute.get(r.symbol, []), session).values())]
+        for r in early_only for b in early_daily.get(r.symbol, []) if bar_date(b) == session
+    ]
     return {
         "dated_sample": len(chosen),
         "dated_equal_to_historical_1Day": equal,
@@ -1062,6 +1137,17 @@ def verify_chain_volume(http: Http, run: Run, rows: Sequence[ChainRow], session:
         "minute_sample": len(minute_targets),
         "curb_inclusion": dict(curb_verdicts),
         "before_open_inclusion": dict(early_verdicts),
+        "dailyBar_minus_minute_sum": {
+            "contracts": len(residuals),
+            "zero": sum(1 for r in residuals if r == 0),
+            "positive": sum(1 for r in residuals if r > 0),
+            "negative": sum(1 for r in residuals if r < 0),
+            "max": max(residuals, default=None),
+            "min": min(residuals, default=None),
+        },
+        "pre_open_only_contracts": len(early_only),
+        "pre_open_only_with_a_historical_1Day_bar": len(early_only_counted),
+        "pre_open_only_examples": early_only_counted[:10],
         "minute_examples": examples,
     }
 
@@ -1114,11 +1200,11 @@ def probe_chain(http: Http, run: Run, session: date, kind: str) -> None:
     save_scratch(f"chain_{session.isoformat()}_{scratch_tag}.json", scratch)
     save_fixture("alpaca", run.fx(f"p8_option_chain_spy_{tag}"), summary_envelope(chain.first, summary),
                  overwrite=run.overwrite)
-    small = fetch_chain(http, run, expiration=session, limit=50, single_page=True)
+    small = fetch_chain(http, run, expiration=session, limit=PUBLIC_SAMPLE, single_page=True)
     if small.first is not None and small.first.status == 200:
         save_fixture("alpaca", run.fx(f"p8_option_chain_spy_{tag}_expiring_raw"),
                      raw_envelope(small.first, summary={"expiration_date": session.isoformat(),
-                                                         "limit": 50}),
+                                                         "limit": PUBLIC_SAMPLE}),
                      overwrite=run.overwrite)
     run.results["chain"] = summary
     report_chain(run, summary, session, kind)
@@ -1136,7 +1222,11 @@ def report_chain(run: Run, s: Mapping[str, Any], session: date, kind: str) -> No
             f"Historical 1Day bar equal on {vc['dated_equal_to_historical_1Day']} of "
             f"{vc['dated_sample']} dated, mismatched {vc['dated_mismatched']}; "
             f"{vc['undated_with_a_bar_on_session']} of {vc['undated_sample']} undated contracts "
-            f"traded on {session} anyway. 16:00-16:15 volume in dailyBar.v: {vc['curb_inclusion']}",
+            f"traded on {session} anyway. After-close (curb) volume in dailyBar.v: {vc['curb_inclusion']}; "
+            f"dailyBar.v minus the minute sum: {vc['dailyBar_minus_minute_sum']}. Pre-open volume: "
+            f"{vc['before_open_inclusion']}; {vc['pre_open_only_contracts']} sampled contracts traded "
+            f"only before the open, {vc['pre_open_only_with_a_historical_1Day_bar']} of them with a "
+            f"historical 1Day bar on {session}",
         )
         if kind == "chain-eth":
             run.result("4", f"on {session}, pre-open (GTH) volume in dailyBar.v: {vc['before_open_inclusion']}; "
@@ -1286,9 +1376,50 @@ def probe_close_vs_minute(http: Http, run: Run, session: date) -> dict[str, Any]
     regular = [b for b in minutes if (t := parse_ts(b.get("t"))) is not None and t < close]
     after = [b for b in minutes if (t := parse_ts(b.get("t"))) is not None and t >= close]
     out = close_vs_minute(day_bar, regular, after)
+    out["prints_at_daily_close"] = prints_at_price(http, run, close, decimal_of((day_bar or {}).get("c")))
     save_fixture("alpaca", run.fx("p8_stock_bars_spy_minute_at_close"),
                  raw_envelope(reply, summary=out), overwrite=run.overwrite)
     return out
+
+
+def prints_at_price(http: Http, run: Run, close: datetime, price: Decimal | None) -> dict[str, Any]:
+    """Where the daily close came from: every SPY print at that price, close to close + 60 min.
+
+    The 2026-11-29 smoke run found SPY's Nov 27 daily close (728.32) equal to
+    no minute's close. An official closing print (the auction, or a ``9``
+    corrected consolidated close, which per Alpaca's FAQ updates OHLC) means
+    the daily close is the right price to use; an ordinary extended-hours
+    trade means it is contaminated. The condition codes say which.
+    """
+    if price is None:
+        return {"price": None}
+    pages = get_pages(
+        http, run, ALPACA_DATA + "/v2/stocks/trades",
+        {"symbols": UNDERLYING, "start": rfc3339(close - timedelta(seconds=2)),
+         "end": rfc3339(historical_end(close + timedelta(minutes=60), run.now)),
+         "feed": env("ALPACA_STOCK_FEED_HISTORICAL"), "limit": BARS_PAGE_LIMIT, "sort": "asc"},
+        alpaca_headers(), "trades", "SPY trades after the close", list_values=True,
+    )
+    trades = pages.merged.get(UNDERLYING, [])
+    at_price = [t for t in trades if decimal_of(t.get("p")) == price]
+    conditions = Counter(",".join(sorted(t.get("c") or [])) for t in at_price)
+    return {
+        "price": str(price),
+        "trades_scanned": len(trades),
+        "pagination_finished": pages.finished,
+        "prints_at_price": len(at_price),
+        "conditions_at_price": dict(conditions),
+        "first_prints_at_price": [
+            {"t_et": _iso(parse_ts(t.get("t")).astimezone(ET)) if parse_ts(t.get("t")) else None,
+             "s": t.get("s"), "x": t.get("x"), "c": t.get("c")}
+            for t in at_price[:10]
+        ],
+        "trades_at_the_close_second": [
+            {"p": str(t.get("p")), "s": t.get("s"), "x": t.get("x"), "c": t.get("c")}
+            for t in trades
+            if (ts := parse_ts(t.get("t"))) is not None and close <= ts < close + timedelta(seconds=1)
+        ][:20],
+    }
 
 
 def close_vs_minute(day_bar: Mapping[str, Any] | None, regular: Sequence[Mapping[str, Any]],
@@ -1475,7 +1606,9 @@ def report_bars(run: Run, s: Mapping[str, Any], kind: str) -> None:
         cm = s["close_vs_minute"]
         run.result("5", f"SPY {s['session']} daily close {cm.get('daily_close')} vs last regular "
                         f"minute {cm.get('last_regular_minute')}: equal="
-                        f"{cm.get('daily_close_equals_last_regular_minute')}")
+                        f"{cm.get('daily_close_equals_last_regular_minute')}; prints at the daily close: "
+                        f"{(cm.get('prints_at_daily_close') or {}).get('conditions_at_price')} "
+                        f"first {(cm.get('prints_at_daily_close') or {}).get('first_prints_at_price', [])[:3]}")
         d = s["depth"]
         run.result("10", f"{d['names']} names over {d['window_sessions']} sessions: {d['full_window']} "
                          f"full, {d['fewer_than_window']} short, {d['fewer_than_253_bars']} under 253 bars "
@@ -1548,7 +1681,12 @@ def probe_fred(http: Http, run: Run, session: date) -> None:
             out.update(last_updated=meta.get("last_updated"),
                        last_updated_et=None if updated is None else updated.astimezone(ET).isoformat(timespec="minutes"),
                        observation_end=meta.get("observation_end"))
-            save_fixture("fred", f"p8_series_{series_id.lower()}", raw_envelope(info, summary=out),
+            # The metadata only: ``notes`` carries the rights holder's own text.
+            fields = {k: meta.get(k) for k in ("id", "title", "units", "frequency", "seasonal_adjustment",
+                                               "observation_start", "observation_end", "last_updated")}
+            save_fixture("fred", f"p8_series_{series_id.lower()}",
+                         {"recorded_at": run.now.isoformat(timespec="seconds"), "request": info.url,
+                          "status_code": info.status, "summary": out, "series_fields": fields},
                          overwrite=run.overwrite, keep_existing=True)
         else:
             run.vendor_error(f"FRED series {series_id}", info)
@@ -1559,9 +1697,15 @@ def probe_fred(http: Http, run: Run, session: date) -> None:
             out.update(latest_date=None if latest is None else latest.get("date"),
                        latest_value=None if latest is None else latest.get("value"),
                        returned=len(rows), count_field=body.get("count"))
-            save_fixture("fred", f"p8_observations_{series_id.lower()}",
-                         raw_envelope(obs, summary=out, keep=10),
-                         overwrite=run.overwrite, keep_existing=True)
+            # The fixture is a small request's verbatim text, not the 400 read above (PUBLIC_SAMPLE).
+            sample = http.get(FRED + "/series/observations",
+                              {**base, "sort_order": "desc", "limit": PUBLIC_SAMPLE})
+            if sample is not None and sample.status == 200:
+                save_fixture("fred", f"p8_observations_{series_id.lower()}",
+                             raw_envelope(sample, summary=out, keep=PUBLIC_SAMPLE),
+                             overwrite=run.overwrite, keep_existing=True)
+            else:
+                run.vendor_error(f"FRED observations sample {series_id}", sample)
         else:
             run.vendor_error(f"FRED observations {series_id}", obs)
         if deep is not None and deep.status == 200:

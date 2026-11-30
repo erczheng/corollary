@@ -330,7 +330,10 @@ def test_minute_volume_is_split_by_part_of_the_session(probe: ModuleType) -> Non
     assert split == {"before_open": 5, "regular": 60, "curb": 40, "after_curb": 1}
     assert probe.classify_inclusion(106, split, "curb") == "included"
     assert probe.classify_inclusion(66, split, "curb") == "excluded"
-    assert probe.classify_inclusion(70, split, "curb").startswith("neither")
+    # 70 is 4 off the without-curb sum (66) and 36 off the with-curb one: nearer excluded.
+    assert probe.classify_inclusion(70, split, "curb") == "excluded (dailyBar.v off the minute sum)"
+    # +1 over the full sum, as the 2026-11-29 smoke run saw: included, residual reported.
+    assert probe.classify_inclusion(107, split, "curb") == "included (dailyBar.v off the minute sum)"
     assert probe.classify_inclusion(106, {**split, "curb": 0}, "curb") == "no curb volume"
 
 
@@ -377,7 +380,7 @@ def test_chain_close_then_preopen_end_to_end(
     assert probe.main(["chain-close"]) == 0
     out = capsys.readouterr().out
     assert "RESULT item 1:" in out and "RESULT item 3 (close half):" in out and "RESULT item 2:" in out
-    assert "16:00-16:15 volume in dailyBar.v: {'included': 1}" in out
+    assert "After-close (curb) volume in dailyBar.v: {'included': 1}" in out
     assert "1 of 2 undated contracts traded on 2026-11-30 anyway" in out
     # Every request is a GET carrying the configured feed on the chain, never a literal.
     chain_calls = [p for u, p, _ in http.seen if "/options/snapshots/" in u]
@@ -556,6 +559,14 @@ def daily_close(symbol: str, i: int) -> str:
 
 def bars_route(probe: ModuleType, *, bump: int = 0) -> Callable[[str, Mapping[str, Any]], tuple[int, str]]:
     def route(url: str, params: Mapping[str, Any]) -> tuple[int, str]:
+        if url.endswith("/v2/stocks/trades"):
+            close = probe.nyse_session_close(date(2026, 11, 30))
+            spy_i = len(probe.nyse_sessions_between(date(2024, 1, 1), date(2026, 11, 30))) - 1
+            prints = [{"t": probe.rfc3339(close), "p": float(daily_close("SPY", spy_i)), "s": 900,
+                       "x": "P", "c": ["@", "6"]},
+                      {"t": probe.rfc3339(close + timedelta(minutes=3)), "p": 1.0, "s": 5, "x": "D",
+                       "c": ["@", "T"]}]
+            return 200, json.dumps({"trades": {"SPY": prints}, "next_page_token": None})
         if url.endswith("/v2/stocks/bars"):
             start = probe.parse_ts(params["start"])
             end = probe.parse_ts(params["end"])
@@ -598,6 +609,7 @@ def test_bars_close_then_morning_end_to_end(
     out = capsys.readouterr().out
     assert "RESULT item 7:" in out and "RESULT item 5:" in out and "RESULT item 10:" in out
     assert "equal=True" in out
+    assert "prints at the daily close: {'6,@': 1}" in out
     bars_calls = [p for u, p, _ in http.seen if u.endswith("/v2/stocks/bars")]
     assert all(p["feed"] == "sip" for p in bars_calls)
     assert {p["adjustment"] for p in bars_calls} == {"split", "all"}
@@ -727,3 +739,30 @@ def test_save_fixture_enforces_the_p8_prefix_and_scrubs(probe: ModuleType, tmp_p
     path = probe.save_fixture("fred", "p8_x", {"note": FAKE["FRED_API_KEY"]}, overwrite=False)
     assert FAKE["FRED_API_KEY"] not in path.read_text(encoding="utf-8")
     assert probe.save_fixture("fred", "p8_x", {"n": 2}, overwrite=False, keep_existing=True) is None
+
+
+# --------------------------------------------------------------------------
+# The repository is public: fixtures are samples (PUBLIC_SAMPLE)
+# --------------------------------------------------------------------------
+
+
+def test_per_symbol_maps_are_cut_to_a_sample(probe: ModuleType) -> None:
+    body = {"bars": {f"S{i:03d}": [{"t": "x", "c": 1}] for i in range(499)}, "next_page_token": None}
+    trimmed, cut = probe._cut(body, 5)
+    assert len(trimmed["bars"]) == 5 and cut[".bars"] == 499
+    assert len(body["bars"]) == 499  # the caller's body is not mutated
+
+
+def test_the_fred_fixture_is_a_small_request_and_carries_no_notes(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    http = install(probe, monkeypatch, et(2026, 11, 30, 10, 0),
+                   fred_route("2026-11-27", "2026-11-30 08:37:13-06"))
+    assert probe.main(["fred"]) == 0
+    obs = json.loads((tmp_path / "fixtures" / "fred" / "p8_observations_bamlh0a0hym2.json")
+                     .read_text(encoding="utf-8"))
+    assert f"limit={probe.PUBLIC_SAMPLE}" in obs["request"]
+    assert any(p.get("limit") == probe.FRED_LIMIT for _, p, _ in http.seen)  # the analysis still reads 400
+    series = json.loads((tmp_path / "fixtures" / "fred" / "p8_series_bamlh0a0hym2.json")
+                        .read_text(encoding="utf-8"))
+    assert "notes" not in json.dumps(series) and "body_raw" not in series
