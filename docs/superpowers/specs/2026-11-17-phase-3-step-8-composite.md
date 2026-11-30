@@ -391,50 +391,155 @@ Every proxy is labelled as one (C2).
 Each item is a check at implementation time, and most are U0's. Each one
 states what its answer changes.
 
+*Results (2026-11-29).* The first live runs were made on Sunday Nov 29, with
+`--ignore-clock`, against the **Nov 27 half-day** (close 13:00 ET). Each one
+is marked below. That reading answers every question that does not depend
+on the hour of the read. Items 1, 3, 6 and 8 still need the scheduled runs
+(U0, *Run schedule*). Fixtures: `tests/fixtures/{alpaca,fred}/p8_*_20261127*`,
+plus the FRED and sectors fixtures.
+
 1. **The SPY chain at the close.** The whole-chain snapshot's size and page
    count (the parent guessed ~9 pages), and whether at 17:00 ET every
    contract that traded that day carries a `dailyBar` dated that day,
    16:00–16:15 trades included. *Changes:* the put/call slot (C4) and the
    budget row.
-2. **What `prevDailyBar` is.** Is it the contract's previous *traded*
+   *Partly answered (2026-11-29, Nov 27 read two days late):*
+   - The chain is **12,288 contracts in 13 pages** of 1,000, not ~9, so the
+     budget row is ~13 a day. That is still far under `_MAX_PAGES = 50`.
+   - 5,296 contracts carry a `dailyBar` dated the session. Put/call is
+     0.944 filtered and 0.820 unfiltered, so the filter matters.
+   - **The session filter is sound.** All 200 of 200 sampled session-dated
+     `dailyBar`s equal the historical 1Day bar exactly. **0 of 200**
+     contracts whose `dailyBar` is dated earlier have a historical bar on
+     the session.
+   - **Trades after the close are included.** On the half-day, the
+     13:00–13:15 minute volume is inside `dailyBar.v` on all 50 sampled
+     contracts that traded after the close.
+   - `dailyBar.v` exceeds the minute-bar sum on 12 of those 50, by +1 to
+     +90 contracts (never below it). So some prints count in the daily bar
+     and in no minute bar.
+   - Whether all of this already holds at **17:00 ET**, rather than two days
+     later, is the Mon Nov 30 `chain-close`.
+2. ~~**What `prevDailyBar` is.** Is it the contract's previous *traded*
    session, or the previous calendar session? *Changes:* nothing in the
    design, which reads `dailyBar` only. It is recorded because the
-   alternative design in C4 depends on it.
+   alternative design in C4 depends on it.~~
+   **Answered (2026-11-29): the previous *traded* session.** Of the 5,296
+   contracts dated Nov 27, `prevDailyBar` is:
+   - Nov 25 (the previous NYSE session, since Nov 26 was a holiday) on
+     4,369;
+   - **older than that on 585**;
+   - missing on 342.
+
+   Nothing in the design changes.
 3. **Whether a contract that expired today is still in the chain snapshot
    after the close, and still there before the next open.** SPY lists daily
    expiries, so 0DTE contracts carry much of the day's volume. *Changes:* if
    they remain until the next open, a start-up catch-up before the open may
    record a missed session's put/call (C4). If they vanish at the close or
    overnight, a missed session is a gap.
+   *Partly answered (2026-11-29):* **no Nov 27 expiry was still listed on
+   Sunday**, so over a weekend they are gone. The overnight case decides C4.
+   That is the Mon Nov 30 `chain-close` against the Tue Dec 1
+   `chain-preopen`.
 4. **Whether extended-hours option trades (from Dec 4) count in
    `dailyBar.v`.** *Changes:* nothing in the code. If they do, the put/call
    row's description gains a dated note that the series includes GTH volume
    from that date. Re-probed in the first week after go-live.
    *Re-probe owner (2026-11-29):* **the owner**, `chain-eth` on **Mon
    2026-12-07** after 18:05 ET. The script refuses `chain-eth` before
-   2026-12-04. If go-live slips, the date moves with it.
-5. **That a daily bar's close excludes extended hours,** as the FAQ table
+   2026-12-04. If go-live slips, the date moves with it. *Scheduled* as
+   Task Scheduler `\Corollary\U0\4`, with `chain-preopen` at 07:15 and 07:50
+   ET on Dec 8 (tasks 5 and 6).
+   *Partly answered, and the premise is out of date (2026-11-29):*
+   - **SPY options already traded before the open on Nov 27**, from 07:30
+     to 09:24 ET, a week before the Dec 4 date this item assumes.
+   - **A contract that also trades in the regular session carries its
+     pre-open volume in `dailyBar.v`.** One call's 914 includes 102 contracts
+     traded between 07:31 and 09:18.
+   - **A contract that trades *only* before the open has no bar for the
+     session at all.** Its `dailyBar` stays on an older session, or is
+     absent, and the historical 1Day bar is absent too: **0 of 47 sampled**.
+     This mirrors the FAQ's equity rule that extended-hours trades update a
+     daily bar's volume but never open one.
+   - So the put/call series already includes most GTH volume. It excludes
+     only contracts whose sole trades were pre-open.
+   - **For the owner:** the dated note this item calls for should be dated
+     **no later than 2026-11-27**, not Dec 4. Dec 7's run re-checks this
+     after the official go-live.
+5. ~~**That a daily bar's close excludes extended hours,** as the FAQ table
    says. U0 compares SPY's daily close with its last regular-session minute
    bar on one day. *Changes:* if it does not hold, momentum, strength and
-   safe haven take the 15:59 minute bar's close instead, a bigger fetch.
+   safe haven take the 15:59 minute bar's close instead, a bigger fetch.~~
+   **Answered (2026-11-29): the daily close is the official closing auction
+   price.** It is not the last minute's close, and it is not an
+   extended-hours trade.
+   - SPY's Nov 27 daily close was **728.32**. The last regular minute
+     (12:59) closed at 728.72, and no minute closed at 728.32.
+   - The trades show where 728.32 came from. At **13:00:00.18 ET, NYSE
+     Arca printed 1,371,056 shares at 728.32 with condition `6`** (closing
+     print). The same price then prints as `M` (official close) and `9`
+     (corrected consolidated close).
+   - So the "does not hold" branch here must **not** be taken. Switching to
+     the 15:59 minute's close would replace the official close with a worse
+     figure. The daily bar stays. **For the owner:** the item's premise
+     ("close = last regular minute") was wrong, but its intent ("no
+     extended-hours price") holds.
 6. **How much a provisional 17:00 ET daily bar moves by the next day.** U0
    fetches the universe at 17:00 and again the next morning, and reports the
    largest change in close, in volume share, and in each raw value. *Changes:*
    `RECHECK_SESSIONS` (C1), if a value still moves after five sessions.
-7. **The real symbol cap on `/v2/stocks/bars`.** U0 tries 200 and 503.
-   *Changes:* only the batch size.
+7. ~~**The real symbol cap on `/v2/stocks/bars`.** U0 tries 200 and 503.
+   *Changes:* only the batch size.~~
+   **Answered (2026-11-29): no cap was reached at 499.**
+   - The seed holds 499 names, not 503.
+   - One 1Day request with all 499 (a 2,095-character `symbols` parameter)
+     answered 200 with all 499 back. So did 200.
+   - The batch size can stay at 200 (`ADV_MAX_SYMBOLS`). A larger batch
+     would only save a few of the ~27 history-load requests.
 8. **FRED's posting times**, beyond the one sample above. *Changes:* the
    11:15 ET slot, if junk often posts later. The close-hour refetch bounds the
    damage either way.
-9. **`BAMLH0A0HYM2`'s real depth on FRED.** U0 counts it. *Changes:*
-   nothing, unless it is under 252 sessions.
-10. **How many of the ~503 seed members lack two years of bars,** whether
+   *Partly answered (2026-11-29):* the probe reads FRED's own `last_updated`,
+   so each run records the series' real posting time.
+   - First sample, **Fri Nov 27 (a half-day):** `VIXCLS` was updated at
+     **09:38 ET** and `BAMLH0A0HYM2` at **12:46 ET**, after the 11:15 slot.
+     The close-hour refetch would have caught it.
+   - Two quirks:
+     - Both series carry a value for **Nov 26, Thanksgiving** (VIX 26.8).
+       That is C5's "a date that is not an NYSE session", seen live.
+     - Over a weekend FRED stays a session behind: Nov 27's value had not
+       posted by Sunday night.
+   - More samples come from the evening `fred` runs, Nov 30–Dec 4 (tasks 1
+     and 3).
+9. ~~**`BAMLH0A0HYM2`'s real depth on FRED.** U0 counts it. *Changes:*
+   nothing, unless it is under 252 sessions.~~
+   **Answered (2026-11-29): deep enough.**
+   - 786 non-missing observations since 2023-11-28.
+   - **252 of the last 252** NYSE sessions carry a value, and so do
+     `VIXCLS`'s.
+   - FRED's `count` is the series total (794), not the rows returned under
+     `limit=400`. C5's "fewer than 320 stored" test must count stored rows,
+     not read `count`.
+10. ~~**How many of the ~503 seed members lack two years of bars,** whether
     from recent listings, spin-offs, or renames `asof` does not map. The
     history load reports this. *Changes:* nothing. Those names drop out of
-    strength (C3) until they have 252 sessions.
-11. **Whether all eleven sector-fund snapshots come back on `iex`.** The
+    strength (C3) until they have 252 sessions.~~
+    **Answered (2026-11-29).** The seed is the 2026-06-30 snapshot, 499 names.
+    - 494 have all 504 sessions and 5 are short.
+    - **2 have fewer than 253 bars**, both 2026 spin-offs: `FDXF` (126 bars,
+      first 2026-06-01) and `HONA` (116, first 2026-06-15). They drop out of
+      strength as C3 says.
+    - No name had no bars, and no bar was malformed.
+    - The history load took **27 requests**, as *Feeds and budgets* says.
+    - All four bars components computed for every recheck session.
+11. ~~**Whether all eleven sector-fund snapshots come back on `iex`.** The
     parent's probe saw lists come back short. *Changes:* nothing. Pulse ranks
-    whatever returns and says how many (C11).
+    whatever returns and says how many (C11).~~
+    **Answered (2026-11-29): 11 of 11 answered on `iex`**, with no missing
+    field (latest trade, quote, daily and previous daily bar), in one
+    request. That read was taken on a Sunday night. A live in-session read
+    comes with Monday's `sectors`.
 12. **CNN's formulas** (above). *Changes:* nothing. Step 8 does not claim
     them.
 
@@ -590,6 +695,12 @@ the mean, not a sign error.
   contracts are already dated today before the open, and it should be re-run
   after go-live, once before 07:30 and once after. If the after-07:30 run is
   unsafe, the catch-up has to finish before 07:30 or be removed.
+  *Update, same day, from the Nov 27 evidence (Not verified 4):* a pre-open
+  trade alone opens **no** daily bar, so the GTH hazard above is probably
+  moot. A contract's `dailyBar` should not re-date before the regular open.
+  `chain-preopen`'s count of contracts dated today before the open tests this
+  directly on Dec 1 and Dec 8. Item 3's overnight answer still decides the
+  catch-up.
 - **Forming** for its first 60 sessions (parent decision 5). That is about
   three months at one session a day, longer for every gap.
 
@@ -1234,7 +1345,10 @@ is option (b), with the provisional marker (Q28, C8).
 **U0. Pre-flight: keyed probes. Operational, launched by the owner.**
 - *Status:* ~~not started. Blocked on Q27.~~ ~~Released 2026-11-17, to follow
   U10 (Q27).~~ **Script built 2026-11-29** on `phase3-step8-u0-probes`,
-  branched from `master` `71bb12b`; **the probes have not run yet.** The
+  branched from `master` `71bb12b`. ~~The probes have not run yet.~~ **First
+  live runs 2026-11-29; the remaining runs are scheduled (below).** Items 2,
+  5, 7, 9, 10 and 11 are answered. Items 1, 3, 4 and 8 are partly answered,
+  and 6 is open. The
   owner's request to finish U0 is taken as the confirmation Q27 asked for.
   *Evidence:* `tests/scripts/test_probe_phase3_step8.py` passes (43 tests,
   no network: refusals, the clock across the Nov 27 half-day and the Dec 4
@@ -1277,6 +1391,34 @@ is option (b), with the provisional marker (Q28, C8).
   - *Alternative, the owner's call:* stop the runner for each sitting and
     run at the spec's own times. The cost is a gap in news labels and in
     R8's release retries for each stop.
+  - **Decided 2026-11-29 (owner: *"run the probes by yourself please or if
+    switching to stopping the runner makes more sense do that"*).** The
+    default schedule is kept. Stopping the runner at 17:00 ends that day's
+    run for good, because `weekday_session.py` never relaunches. That would
+    cost the post-close news cycle and R8's retries to 18:00, only to read
+    the chain an hour earlier. FRED's `last_updated` replaces the 10:00 and
+    11:15 sittings with FRED's own timestamps.
+  - **Automated as one-shot Task Scheduler tasks** under `\Corollary\U0\`.
+    They run as the owner, wake the machine, and work when on battery,
+    mirroring *Weekday Session*:
+    - 1: Mon 11-30 18:10, `chain-close` `bars-close` `fred` `sectors`;
+    - 2: Tue 12-01 08:00, `chain-preopen` `bars-morning`;
+    - 3: `fred` at 18:15 on Dec 1–4;
+    - 4: Mon 12-07 18:10, `chain-eth` `fred`;
+    - 5 and 6: Tue 12-08, `chain-preopen` at 07:15 and 07:50.
+
+    Each runs a gitignored runner,
+    `.claude/scratch/phase3_step8_probe/run_u0.py` in this branch's worktree.
+    The runner launches the probe through `uv run --env-file .env` from the
+    main checkout root, holds the machine awake while it runs, retries a
+    probe refused for a still-held port 8000 (every 2 min for 30 min), and
+    logs every attempt to `runs/`. The scheduled path was tested on
+    2026-11-29: task 2 was refused by the clock, as it should be, and task 3
+    ran `fred` with the keys loaded. **The tasks can be deleted after
+    2026-12-08.**
+  - The **first live runs, Sun 11-29**, were made by hand with
+    `--ignore-clock` against the Nov 27 half-day. Their results are in *Not
+    verified*.
 - *How to launch:* from the main checkout root, so the launcher reads that
   `.env` and the script finds that `corollary.db`, while the fixtures land
   in the branch's worktree:
