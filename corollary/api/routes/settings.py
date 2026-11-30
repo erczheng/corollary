@@ -1363,19 +1363,27 @@ def _keyed_source(
 
 
 def _fred_source(env: Mapping[str, str]) -> DataSourceStatus:
-    """FRED: half wired, and the row says which half.
+    """FRED: the three series it reads, named.
 
     Phase 3 step 3 made the risk-free rate behind derived greeks live -- the
-    latest stored ``DGS3MO`` observation, refreshed by the scheduler. The macro
-    series are still a later step. So a present key is **not** "nothing reads
-    it yet" any more, and it is not the whole integration either: it reads
-    ``degraded``, the honest middle, rather than ``connected``. There is no
+    latest stored ``DGS3MO`` observation, refreshed by the scheduler. Step 8
+    (U7) added two readers of stored observations: ``VIXCLS``, Market Pulse's
+    VIX close and the composite's volatility component, and ``BAMLH0A0HYM2``,
+    the composite's junk-bond component. The row names all three.
+
+    A present key still reads ``degraded`` rather than ``connected``: the job
+    that refreshes ``VIXCLS`` and ``BAMLH0A0HYM2`` is step 8's U4, and until
+    it lands those two are read from whatever is stored. There is no
     per-render probe of FRED or of the stored observation's age; the chain
     states which rate each derived greek used (``riskFreeRateSource``), and
-    that is where a stale or defaulted rate is visible.
+    Pulse and the composite date every value they show.
     """
     name = "FRED (macro)"
-    macro = "The macro series are a later step."
+    macro = (
+        "Three series are read: DGS3MO for the risk-free rate, VIXCLS for "
+        "Market Pulse's VIX close and the composite's volatility component, "
+        "and BAMLH0A0HYM2 for the composite's junk-bond component."
+    )
     # The quoted yield and the continuous rate pricing uses, both stated:
     # a bare 10-digit figure with no convention reads as a different default.
     fallback = (

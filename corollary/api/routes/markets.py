@@ -168,11 +168,26 @@ from typing import Annotated, Final, Generic, TypeVar
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Path, Query, Request
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-from corollary.api.deps import ApiError, FundamentalsDep, ProviderDep
+from corollary.api.composite import composite_summary, read_stored_composite
+from corollary.api.deps import (
+    ApiError,
+    FundamentalsDep,
+    ProviderDep,
+    ServiceRegistry,
+    SessionDep,
+    market_data,
+    service_registry,
+)
 from corollary.api.schemas import (
     AnalyticsSource,
     IntradayPoint,
+    MarketPulse,
+    PulseTopSector,
+    PulseUnavailable,
+    PulseVix,
     OptionContract,
     OptionRight,
     PricePoint,
@@ -185,11 +200,21 @@ from corollary.calendars import nyse_session_close, nyse_session_open
 from corollary.data.providers.interface import (
     AnalyticsSource as ProviderAnalyticsSource,
 )
+from corollary.data.providers.alpaca import (
+    ALPACA_OPTIONS_FEED_ENV,
+    ALPACA_STOCK_FEED_HISTORICAL_ENV,
+    ALPACA_STOCK_FEED_REALTIME_ENV,
+    ALPACA_PAPER_KEY_ENV,
+    ALPACA_PAPER_SECRET_ENV,
+    CredentialsError,
+    FeedConfigError,
+)
 from corollary.data.providers.interface import (
     Bar,
     BarTimeframe,
     MarketDataProvider,
     OptionSnapshot,
+    ProviderError,
     StockSnapshot,
 )
 from corollary.data.providers.interface import (
@@ -201,13 +226,19 @@ from corollary.data.providers.fundamentals import (
     FundamentalsProvider,
     MarketCap,
 )
+from corollary.data.seeds import SPDR_FUNDS, SPDR_SECTORS
+from corollary.db.models import FredObservationRecord
 from corollary.instruments import OccSymbol, OptionType, parse_occ_symbol
+from corollary.wire import vendor_detail
 
 __all__ = [
     "MARKETS_FOREGROUND_POLL_MS",
     "MARKET_CAP_FETCH_BUDGET_SECONDS",
     "MARKET_CAP_RETRY_TTL",
+    "SECTOR_SNAPSHOT_TTL",
     "STOCK_SNAPSHOT_TTL",
+    "VIX_SERIES",
+    "VIX_SOURCE",
     "UNDERLYING_SYMBOLS",
     "UNIVERSE",
     "UNIVERSE_SYMBOLS",
@@ -378,6 +409,18 @@ STOCK_SNAPSHOT_TTL: Final = timedelta(milliseconds=MARKETS_FOREGROUND_POLL_MS)
 #: symbols every two-second poll, which is 780 requests a minute against a
 #: 60/min ceiling.
 MARKET_CAP_RETRY_TTL: Final = timedelta(minutes=5)
+
+#: Step 8, C11: the Pulse top-sector card's one snapshot request for the
+#: eleven sector funds is shared for a minute, so two tabs -- or a tab and a
+#: reload -- cost one request. A daily-change ranking does not need the
+#: Markets poll's 400ms freshness.
+SECTOR_SNAPSHOT_TTL: Final = timedelta(seconds=60)
+
+#: FRED's VIX close (C11). A series id, not a feed name.
+VIX_SERIES: Final = "VIXCLS"
+
+#: C11's label: VIX on this plan is the previous close, never intraday.
+VIX_SOURCE: Final = "last close, FRED (CBOE)"
 
 #: The longest the price table will wait for the market-cap column.
 #:
@@ -973,6 +1016,13 @@ class MarketCaches:
         #: mutated it would be editing another request's response.
         self.stock_snapshots: CoalescingCache[dict[str, StockSnapshot]] = (
             CoalescingCache(STOCK_SNAPSHOT_TTL)
+        )
+        #: The eleven sector funds' snapshot for Pulse's top-sector card,
+        #: shared for :data:`SECTOR_SNAPSHOT_TTL` (step 8, C11). Its own cache
+        #: rather than :attr:`stock_snapshots`, whose 400ms TTL is the Markets
+        #: poll's. Read-only, for the same reason.
+        self.sector_snapshots: CoalescingCache[dict[str, StockSnapshot]] = (
+            CoalescingCache(SECTOR_SNAPSHOT_TTL)
         )
 
     def today(self) -> date:
@@ -2575,4 +2625,330 @@ def _log_chain_analytics(underlying: str, rows: Sequence[OptionContract]) -> Non
             ),
             "at": _utc_now().isoformat(),
         },
+    )
+
+
+# --------------------------------------------------------------------------
+# Market Pulse (Phase 3 step 8, U7)
+# --------------------------------------------------------------------------
+
+_TOP_SECTOR_RULE: Final = (
+    "a provider error fetching the sector-fund snapshot is served as an "
+    "unavailable top-sector card, never a 500; VIX and the composite still serve"
+)
+
+_TOP_SECTOR_INTERNAL_RULE: Final = (
+    "any other failure reading or ranking the sector-fund snapshot is an "
+    "internal error: logged at ERROR with its traceback, served as an "
+    "unavailable top-sector card naming it, never a 500; VIX and the composite "
+    "still serve"
+)
+
+#: The two variables a :class:`CredentialsError` from the paper provider can
+#: be about. Names only -- the values are read inside the provider.
+_CREDENTIAL_VARIABLES: Final = (ALPACA_PAPER_KEY_ENV, ALPACA_PAPER_SECRET_ENV)
+
+_FEED_CONFIG_RULE: Final = (
+    "an invalid Alpaca feed configuration leaves Pulse with no market-data "
+    "provider; topSector names the feed variable, and VIX and the composite "
+    "still serve"
+)
+
+#: The three variables a :class:`FeedConfigError` can be about. Names only --
+#: the values are read inside the provider and nowhere else.
+_FEED_VARIABLES: Final = (
+    ALPACA_OPTIONS_FEED_ENV,
+    ALPACA_STOCK_FEED_HISTORICAL_ENV,
+    ALPACA_STOCK_FEED_REALTIME_ENV,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderAbsent:
+    """Why Pulse has no market-data provider, worded for the top-sector card.
+
+    Carried rather than a bare ``None`` because the two causes need different
+    sentences: missing keys and a mistyped feed variable are fixed in
+    different places, and a card that blames the keys for a feed problem
+    sends the operator to check the one thing that is fine (rule 8).
+    """
+
+    reason: str
+
+
+def optional_market_data(
+    registry: Annotated[ServiceRegistry, Depends(service_registry)],
+) -> MarketDataProvider | ProviderAbsent:
+    """The market-data provider through the existing dependency, or why there is none.
+
+    :func:`~corollary.api.deps.market_data` raises :class:`CredentialsError`
+    when the paper keys are missing and :class:`FeedConfigError` when a feed
+    variable is unset or not an accepted value. On the other markets routes
+    the first is a 503 (``app.py`` maps it) and the second, today, a 500
+    through the catch-all, since ``app.py`` has no mapping for it -- that is
+    pre-existing and outside U7. Pulse has two cards that need no provider, so
+    it asks for one optionally and says on the third card which of the two it
+    hit (C11).
+    """
+    try:
+        return market_data(registry)
+    except CredentialsError as exc:
+        # The message names the unset variables and never a value (the
+        # provider's raise is built from names only); only the names that
+        # appear in it are logged, never the message itself.
+        missing = [name for name in _CREDENTIAL_VARIABLES if name in str(exc)]
+        logger.info(
+            "pulse: no market-data provider (%s); the top-sector card is unavailable",
+            type(exc).__name__,
+            extra={
+                "event": "pulse_no_provider",
+                "rule": (
+                    "with no market-data provider, topSector says so and VIX "
+                    "and the composite still serve"
+                ),
+                "variables": missing,
+                "cause": type(exc).__name__,
+                "at": _utc_now().isoformat(),
+            },
+        )
+        return ProviderAbsent(
+            reason=(
+                "No market-data provider is configured (the Alpaca paper keys "
+                "are not set), so the sector funds cannot be read."
+            )
+        )
+    except FeedConfigError as exc:
+        # ``FeedConfigError`` is documented as deliberately fatal: a wrong feed
+        # produces plausible numbers rather than an error. Here it costs one
+        # card, not the request, so it is not raised -- but it is logged at
+        # ERROR, because it is a misconfiguration and not an expected state.
+        # Rule 6: the message carries the variable's value (``NAME='raw'``),
+        # and a key pasted into a feed variable need not match any credential
+        # shape a redactor knows -- a 20-character lowercase Finnhub key does
+        # not. So the message is never logged: the variable names and the
+        # exception type are rule 8's inputs, and the value is nobody's.
+        message = str(exc)
+        named = [name for name in _FEED_VARIABLES if name in message]
+        logger.error(
+            "pulse: the Alpaca feed configuration is invalid (%s); the "
+            "top-sector card is unavailable",
+            ", ".join(named) or "a feed variable",
+            extra={
+                "event": "pulse_feed_config_invalid",
+                "rule": _FEED_CONFIG_RULE,
+                "variables": named,
+                "cause": type(exc).__name__,
+                "at": _utc_now().isoformat(),
+            },
+        )
+        subject = " and ".join(named) if named else "an Alpaca feed variable"
+        return ProviderAbsent(
+            reason=(
+                f"The Alpaca feed configuration is invalid ({subject} is unset "
+                "or not an accepted value), so the sector funds cannot be read."
+            )
+        )
+
+
+OptionalProviderDep = Annotated[
+    MarketDataProvider | ProviderAbsent, Depends(optional_market_data)
+]
+
+
+def _vix(session: Session) -> PulseVix | PulseUnavailable:
+    """C11: the newest non-missing ``VIXCLS`` close and the change against the one before.
+
+    FRED's ``"."`` is stored as ``NULL`` and filtered by a presence test,
+    which ``Money`` permits; the value is never compared in SQL. The change is
+    derived here, exactly, and never stored.
+    """
+    found = session.scalars(
+        select(FredObservationRecord)
+        .where(
+            FredObservationRecord.series_id == VIX_SERIES,
+            FredObservationRecord.value.is_not(None),
+        )
+        .order_by(FredObservationRecord.date.desc())
+        .limit(2)
+    ).all()
+    closes = [(row.date, row.value) for row in found if row.value is not None]
+    if not closes:
+        return PulseUnavailable(
+            unavailable_reason=(
+                f"No {VIX_SERIES} close is stored yet; the FRED job writes it "
+                "after a close is published."
+            )
+        )
+    day, close = closes[0]
+    previous = closes[1][1] if len(closes) > 1 else None
+    return PulseVix(
+        close=close,
+        previous_close=previous,
+        change=None if previous is None else close - previous,
+        date=day,
+        intraday=False,
+        source=VIX_SOURCE,
+    )
+
+
+def _log_top_sector_failure(symbols: Sequence[str], exc: ProviderError) -> None:
+    """Rule 8 for a vendor failure: the rule, the inputs and the timestamp.
+
+    WARNING, the level of the ``coalesced_fetch_failed`` line the same outage
+    produces: a vendor being down is expected weather, not a fault here. The
+    cause is redacted and bounded.
+    """
+    logger.warning(
+        "pulse: the sector-fund snapshot failed; topSector served as unavailable",
+        extra={
+            "event": "pulse_top_sector_unavailable",
+            "rule": _TOP_SECTOR_RULE,
+            "code": "pulse_top_sector_unavailable",
+            "symbols": list(symbols),
+            "cause": vendor_detail(f"{type(exc).__name__}: {exc}"),
+            "at": _utc_now().isoformat(),
+        },
+    )
+
+
+def _log_top_sector_internal_error(symbols: Sequence[str], exc: Exception) -> None:
+    """Rule 8 for anything that is not a :class:`ProviderError`.
+
+    ERROR, with the traceback (``exc_info``), under its own event and rule: a
+    bug in our own code fails the same way on every call, and logged like an
+    outage -- one quiet WARNING, no traceback -- it would be indistinguishable
+    from one and the failing line would be lost. Must be called from inside
+    the ``except`` block, which is where ``exc_info=True`` finds the traceback.
+    """
+    logger.error(
+        "pulse: an internal error reading or ranking the sector-fund snapshot "
+        "(%s); topSector served as unavailable",
+        type(exc).__name__,
+        exc_info=True,
+        extra={
+            "event": "pulse_top_sector_internal_error",
+            "rule": _TOP_SECTOR_INTERNAL_RULE,
+            "code": "pulse_top_sector_internal_error",
+            "symbols": list(symbols),
+            "cause": vendor_detail(f"{type(exc).__name__}: {exc}"),
+            "at": _utc_now().isoformat(),
+        },
+    )
+
+
+async def _top_sector(
+    provider: MarketDataProvider | ProviderAbsent, caches: MarketCaches
+) -> PulseTopSector | PulseUnavailable:
+    """C11: the top-sector card, or the reason it is unavailable -- never a 500.
+
+    This is the card's one failure boundary. ``MarketPulse`` promises three
+    cards "each independently available", and the spec says a sector failure
+    is served "not as a 500", so the boundary catches ``Exception`` -- around
+    the sector fetch and ranking only, never around the VIX or composite
+    reads -- and ``asyncio.CancelledError``, a ``BaseException``, still
+    propagates. It splits by type, because the two halves mean different
+    things:
+
+    - :class:`ProviderError` is the vendor failing (a non-2xx, a timeout, an
+      undecodable body). WARNING, and the card says it is asked again on the
+      next call, because the 60-second cache does not keep a failure.
+    - Anything else is treated as a fault in the terminal: ERROR with the
+      traceback, and a card that says so. This branch also receives a
+      malformed-but-200 vendor body -- the parsers index ``payload["t"]`` and
+      call ``payload.items()`` directly, so one surfaces as ``KeyError`` or
+      ``AttributeError`` -- and at this boundary that is indistinguishable
+      from a ``KeyError`` in our own ranking. Calling both an internal error
+      is the honest reading: it is our parser that could not read the body,
+      and a parser that does not fail with ``ProviderError`` is a bug worth
+      the traceback either way.
+    """
+    if isinstance(provider, ProviderAbsent):
+        return PulseUnavailable(unavailable_reason=provider.reason)
+    symbols = SPDR_FUNDS
+    try:
+        return await _rank_sectors(provider, caches, symbols)
+    except ProviderError as exc:
+        _log_top_sector_failure(symbols, exc)
+        return PulseUnavailable(
+            unavailable_reason=(
+                f"The sector-fund snapshot could not be read ({type(exc).__name__}); "
+                "it is asked again on the next call."
+            )
+        )
+    except Exception as exc:
+        _log_top_sector_internal_error(symbols, exc)
+        return PulseUnavailable(
+            unavailable_reason=(
+                f"The top-sector card hit an internal error in the terminal "
+                f"({type(exc).__name__}) while reading or ranking the sector "
+                "funds; it is logged with its traceback."
+            )
+        )
+
+
+async def _rank_sectors(
+    provider: MarketDataProvider, caches: MarketCaches, symbols: tuple[str, ...]
+) -> PulseTopSector | PulseUnavailable:
+    """One snapshot request for the eleven funds, ranked by the table's change rule.
+
+    The change is :func:`_change_pct` over ``snapshot.price`` and
+    ``snapshot.previous_close`` -- the Markets table's rule -- and the highest
+    wins, ties broken by symbol. A fund with no price or no previous close is
+    not ranked and not counted in ``answered``. ``sessionDate`` is the winning
+    fund's daily-bar session.
+    """
+    snapshots = await caches.sector_snapshots.resolve(
+        symbols,
+        now=caches.now(),
+        fetch=lambda: provider.stock_snapshots(symbols),
+    )
+    ranked: list[tuple[Decimal, str, StockSnapshot]] = []
+    for etf in symbols:
+        snapshot = snapshots.get(etf)
+        if snapshot is None:
+            continue
+        change = _change_pct(snapshot.price, snapshot.previous_close)
+        if change is not None:
+            ranked.append((change, etf, snapshot))
+    if not ranked:
+        return PulseUnavailable(
+            unavailable_reason=(
+                f"0 of {len(symbols)} sector funds answered with a price and a "
+                "previous close."
+            )
+        )
+    ranked.sort(key=lambda entry: (-entry[0], entry[1]))
+    change, etf, snapshot = ranked[0]
+    daily = snapshot.daily_bar
+    return PulseTopSector(
+        etf=etf,
+        sector=SPDR_SECTORS[etf],
+        change_pct=change,
+        session_date=None if daily is None else _session_date(daily),
+        answered=len(ranked),
+        of=len(symbols),
+        feed=provider.stock_snapshot_feed,
+    )
+
+
+@router.get("/pulse", summary="Market Pulse: VIX's last close, the composite, the top sector")
+async def pulse(
+    session: SessionDep,
+    caches: CachesDep,
+    provider: OptionalProviderDep,
+) -> MarketPulse:
+    """Step 8, U7 (C10, C11): three cards, each available on its own.
+
+    Read-only, depending on no broker and no runtime (rule 9). Missing data is
+    never a refusal (rule 8): a card with nothing to show carries
+    ``unavailableReason``. The composite is :func:`composite_summary` of the
+    same read ``/api/news/composite`` serves, made in this request and not
+    cached (C10). One clock -- :class:`MarketCaches`' -- for the composite
+    and the sector cache.
+    """
+    composite = composite_summary(read_stored_composite(session, now=caches.now()).reading)
+    return MarketPulse(
+        vix=_vix(session),
+        composite=composite,
+        top_sector=await _top_sector(provider, caches),
     )

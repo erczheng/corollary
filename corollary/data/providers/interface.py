@@ -591,6 +591,17 @@ class MarketDataProvider(ABC):
         """
         return None
 
+    @property
+    def stock_snapshot_feed(self) -> str | None:
+        """The configured feed :meth:`stock_snapshots` reads, or ``None``.
+
+        For display beside a figure taken from a snapshot (step 8, C11: the
+        Pulse top-sector card names its feed). Configuration, reported by the
+        provider that read it -- a caller never spells a feed name. ``None``
+        -- the default -- is a provider with no notion of one.
+        """
+        return None
+
     @abstractmethod
     async def latest_stock_quotes(
         self, symbols: Sequence[str]

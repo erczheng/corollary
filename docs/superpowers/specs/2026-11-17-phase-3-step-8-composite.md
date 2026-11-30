@@ -44,7 +44,7 @@ is at `71bb12b` (#31).
 | U4 FRED job | Not started. **Unblocked:** U0's `fred` check is in (items 8 and 9) | — |
 | U5 prices job | Not started. **Unblocked to build:** items 5, 7 and 10 are in. Item 6 (Tue's `bars-morning`) tunes `RECHECK_SESSIONS` only | — |
 | U6 put/call job | Not started. **Waits on Tue 12-01's `chain-preopen`**, which decides C4's pre-open catch-up (item 3) | — |
-| U7 routes | Not started. **Unblocked:** U2 and U3 are merged | — |
+| U7 routes | **Built** 2026-11-30 on `phase3-step8-u7-routes`; not yet merged. Backend only; the TS types are a separate dispatch. Live check waits on U4–U6 writing rows | `phase3-step8-u7-routes` |
 | U8 News gauge, U9 Market Pulse | Not started. Follow U7 | — |
 | U11 doc amendments | Not started. Last | — |
 
@@ -1768,8 +1768,106 @@ is option (b), with the provisional marker (Q28, C8).
   - live, three consecutive trading days write three rows.
 
 **U7. The two routes.**
-- *Status:* not started. ~~Blocked on Q27 and Q28 (through U2).~~ Released
-  2026-11-17, to follow U10 (Q27). Q28 is answered.
+- *Status:* ~~not started.~~ ~~Blocked on Q27 and Q28 (through U2).~~ Released
+  2026-11-17, to follow U10 (Q27). Q28 is answered. **Built 2026-11-30 on
+  `phase3-step8-u7-routes`; not yet merged.** The backend half only; the
+  `web/src/lib/{api,types}.ts` response types are a separate dispatch.
+  - *Evidence, 2026-11-30:*
+    - `uv run python -m pytest -m risk`: 723 passed.
+    - `uv run python -m pytest tests/api`: 1346 passed, 1 failed -- `test_engine_routes.py`'s route inventory, which lists every served path; the two new paths were added to it, and it then passed.
+    - `uv run python -m pytest` (after that fix): 7505 passed.
+    - `uv run python -m mypy corollary`: no issues in 124 source files.
+    - `tests/api/test_composite_routes.py` (26 tests): populated, forming,
+      stale, empty and provisional stores; the `IncompleteLoad` reload;
+      News-and-Pulse agreement on all five stores; VIX change with `"."`
+      skipped; ties by symbol; the 60-second cache; no provider; a provider
+      error logged with its rule; the C15 route listing.
+  - *Evidence, 2026-11-30, after the rules-auditor's F1/F2 fix:*
+    - `uv run python -m pytest -m risk`: 723 passed, 6787 deselected.
+    - `uv run python -m pytest tests/api`: 1352 passed.
+    - `uv run python -m mypy corollary`: no issues in 124 source files.
+    - `tests/api/test_composite_routes.py` (31 tests, +5): missing keys name
+      the keys and not a feed; a `FeedConfigError` (real `FeedConfig.from_env`
+      raise, `ALPACA_STOCK_FEED_REALTIME=iexx`) names the variable, not the
+      keys, logs at WARNING or above with rule and time and no key; a 200
+      snapshot whose quote lacks `t` (`KeyError`) and a 200 `[]` body
+      (`AttributeError`) each serve 200 with topSector unavailable and VIX
+      and the composite present; `asyncio.CancelledError` still propagates
+      through the top-sector boundary. The feed-config and both malformed-body
+      tests were run red against the unfixed code first (the card blamed the
+      keys; the request answered 500).
+  - *Evidence, 2026-11-30, after the re-audit's LOW finding and notes:*
+    - `uv run python -m pytest tests/api/test_composite_routes.py`: 34 passed.
+    - `uv run python -m pytest -m risk`: 723 passed, 6790 deselected.
+    - `uv run python -m mypy corollary`: no issues in 124 source files.
+    - `tests/api/test_composite_routes.py` (34 tests, +3, two changed): a
+      `RuntimeError` raised inside ranking (`_change_pct` patched) is logged
+      ERROR as `pulse_top_sector_internal_error` with `exc_info`, and the card
+      says it is an internal error naming `RuntimeError`, not that the vendor
+      could not be read or will be asked again, with VIX and the composite
+      present; the two malformed-body tests now expect that branch; a
+      `ProviderError` keeps WARNING, no `exc_info`, and the "could not be
+      read ... asked again" wording; a feed variable holding a 20-character
+      lowercase key-shaped value appears in no log record; a
+      `CredentialsError` logs the variable names. All but the
+      `ProviderError` guard were run red first (the value was in the log's
+      `detail`; there was no `variables`; all three failures read "could not
+      be read ... asked again").
+  - *Departures and choices, recorded:*
+    - The shared helper is `corollary/api/composite.py`, not a route
+      module: `routes/news.py` imports `routes/markets.py`, so neither can
+      host what both call. `composite_summary()` builds the four head
+      fields; `composite_response()` spreads that object into the News
+      response, so C10's agreement holds by construction.
+    - The feed `topSector` names comes from a new non-abstract
+      `MarketDataProvider.stock_snapshot_feed` (default `None`), which
+      `AlpacaProvider` answers from its `FeedConfig`. No feed literal leaves
+      the provider.
+    - With no Alpaca row at all, U2 returns no component readings; the
+      route serves seven `no_value` rows worded as U2 words its own.
+    - `z` is served at four places (half-even). U2's 40-digit z cannot
+      round-trip a JSON number, and `JsonMoney` would log a lossy
+      serialization on every request. Scores use the unrounded value.
+    - Two fields beyond *Design → API*: `excludedDetail` per component
+      (U2's words naming the inputs) and `unavailableCode`
+      (`no_rows` | `no_usable_components`) beside the worded
+      `unavailableReason`.
+    - With no market-data provider (`CredentialsError` or
+      `FeedConfigError` from the existing `market_data` dependency), Pulse
+      still answers 200, and the top-sector card names the true cause:
+      missing paper keys for `CredentialsError` (logged INFO with the
+      variable names), the feed variable that is unset or not accepted for
+      `FeedConfigError` (logged ERROR as `pulse_feed_config_invalid`, with
+      rule, variable names, exception type and time). Neither log carries the
+      exception message: `FeedConfigError`'s message holds the variable's
+      raw value, and a key pasted there need not match any credential shape
+      a redactor knows (a 20-character lowercase Finnhub key does not), so
+      rule 6 drops it and the names stand as rule 8's input. On the other
+      markets routes `CredentialsError` is a 503 (`app.py` maps it) and
+      `FeedConfigError` is today a 500 through the catch-all, because
+      `app.py` has no mapping for it -- pre-existing, outside U7.
+    - The top-sector card catches `Exception`, not only `ProviderError`, at
+      its one boundary (the sector fetch and ranking, never the VIX or
+      composite reads): a malformed-but-200 snapshot surfaces from the
+      provider's parsers as `KeyError`/`AttributeError`, and "not as a 500"
+      plus "each independently available" require it to cost only its own
+      card. `asyncio.CancelledError` still propagates. The parsers
+      themselves are unchanged; `/stocks` shares that exposure. The catch
+      splits by type: `ProviderError` is the vendor failing, logged WARNING
+      as `pulse_top_sector_unavailable` and worded "could not be read ...
+      asked again on the next call"; anything else is treated as a fault in
+      the terminal, logged ERROR as `pulse_top_sector_internal_error` with
+      its own rule and the traceback (`exc_info`), and worded as an internal
+      error naming the exception type, without promising a retry, because a
+      bug fails the same way every call and a quiet WARNING would make it
+      look like an outage. A malformed-but-200 body lands in the second
+      branch: at the boundary it cannot be told from a `KeyError` in our own
+      ranking, and a parser that fails without `ProviderError` is worth the
+      traceback either way.
+    - The settings FRED row stays `degraded` with a key: `VIXCLS` and
+      `BAMLH0A0HYM2` have no refresh job until U4.
+  - *Live Done when* (both routes serving a stored composite) waits on U4–U6
+    writing rows.
 - *Depends on:* U2, U3. U4–U6 are needed for the live check, not for the
   code.
 - *What it does:*
@@ -1782,8 +1880,10 @@ is option (b), with the provisional marker (Q28, C8).
   dependency.
 - *Rule 8:* a route never refuses a request for missing data. It answers
   200 with the stated `unavailableReason` (decision 1's *never silence*). A
-  provider error on the sector snapshot is logged with its rule and served
-  as unavailable, not as a 500.
+  failure fetching or ranking the sector snapshot is logged with its rule
+  and served as unavailable, not as a 500: a provider error at WARNING,
+  anything else (a malformed-but-200 body included) at ERROR with the
+  traceback and a card that calls it an internal error.
 - *Decimal:* every exact value is `JsonMoney` at the display boundary.
   Nothing parses it back.
 - *Files:*
