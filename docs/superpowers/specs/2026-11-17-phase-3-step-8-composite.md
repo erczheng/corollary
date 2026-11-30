@@ -10,6 +10,8 @@ reaches are marked.
 2026-11-17 (Q27, Q28)* below). Q27 releases U10 now, ahead of the rest, and
 the rest of step 8 after it. Q28 takes option (b), with a *provisional*
 marker added. Nothing is blocked on a question.
+*Amended 2026-11-30:* **in implementation.** The spec, U10, U1, U2 and U3 are
+merged, and U0 is in progress. See *Where it stands* directly below.
 **Parent spec:** `2026-09-23-phase-3-context-design.md`. This spec carries its
 step 8: decision 5 (the composite), decision 16 (the real halt), decision 19's
 FRED client, owner decision Q2 (the seven proxies), and the PRD §8.3 and §8.5
@@ -22,6 +24,49 @@ figures in the parent's *Feeds and budgets* and one stale dependency (see
 an input to anything that could place one.** No consumer of the composite as
 an input is built here. That is Phase 4's scanner, and it is not this spec's
 job.
+
+---
+
+## Where it stands — 2026-11-30, 15:45 ET
+
+*A snapshot, rewritten in place each time it is updated. Each unit's own
+**Status** under *Order of work* holds the detail and the evidence.* `master`
+is at `71bb12b` (#31).
+
+| Unit | State | Where |
+|---|---|---|
+| Spec | **Merged** 2026-11-21 | #25 |
+| U10 real halt | **Merged** 2026-11-21 | #26 |
+| U1 components | **Merged** 2026-11-23 | #29 |
+| U2 composite | **Merged** 2026-11-24 | #30 |
+| U3 store, migration 0021 | **Merged** 2026-11-29 (22:03 ET) | #31 |
+| U0 probes | **In progress.** Script built; first live runs made 2026-11-29; the rest scheduled to 2026-12-08 | draft #32, `phase3-step8-u0-probes` |
+| U4 FRED job | Not started. **Unblocked:** U0's `fred` check is in (items 8 and 9) | — |
+| U5 prices job | Not started. **Unblocked to build:** items 5, 7 and 10 are in. Item 6 (Tue's `bars-morning`) tunes `RECHECK_SESSIONS` only | — |
+| U6 put/call job | Not started. **Waits on Tue 12-01's `chain-preopen`**, which decides C4's pre-open catch-up (item 3) | — |
+| U7 routes | Not started. **Unblocked:** U2 and U3 are merged | — |
+| U8 News gauge, U9 Market Pulse | Not started. Follow U7 | — |
+| U11 doc amendments | Not started. Last | — |
+
+**U0's runs.** The Weekday Session started at 14:00 today and holds port 8000
+until 18:05 ET, so nothing has run yet today.
+
+| Task (`\Corollary\U0\`) | When (ET) | Checks | State |
+|---|---|---|---|
+| — (by hand) | Sun 11-29, ~23:00 | all but the pre-open pair, `--ignore-clock`, Nov 27 half-day | **Done.** Items 2, 5, 7, 9, 10, 11 answered; 1, 3, 4, 8 partly |
+| 1 | Mon 11-30 18:10 | `chain-close` `bars-close` `fred` `sectors` | Scheduled |
+| 2 | Tue 12-01 08:00 | `chain-preopen` `bars-morning` | Scheduled. Decides items 3 and 6, and C4 |
+| 3 | Dec 1–4, 18:15 | `fred` | Scheduled. Item 8's samples |
+| 4 | Mon 12-07 18:10 | `chain-eth` `fred` | Scheduled. Item 4 |
+| 5, 6 | Tue 12-08 07:15, 07:50 | `chain-preopen` | Scheduled. The GTH question in C4 |
+
+The tasks write logs to the worktree's
+`.claude/scratch/phase3_step8_probe/runs/`. No session watches that folder,
+because the background watcher was stopped for low memory on 2026-11-30. So
+**each batch's results go into this spec when someone processes them**, not
+on their own. **U0's *Done when* is met after task 2's results are recorded**,
+apart from items 4 and 8, which have dated follow-ups through Dec 8. Delete
+the tasks after 2026-12-08, and keep the worktree until then.
 
 ---
 
@@ -1465,7 +1510,8 @@ is option (b), with the provisional marker (Q28, C8).
 **U1. Session ranges and the seven raw computations, pure.**
 - *Status:* ~~not started. Blocked on Q27.~~ ~~Released 2026-11-17, to
   follow U10 (Q27).~~ **Built 2026-11-21** on `phase3-step8-u1-components`,
-  stacked on `phase3-step8-spec`; not yet merged. *Evidence:* the U1 tests
+  stacked on `phase3-step8-spec`; ~~not yet merged~~ **merged 2026-11-23
+  (#29)**. *Evidence:* the U1 tests
   pass (101, in `test_components.py` and `test_calendars.py`), `pytest -m
   risk` passes (723), the full suite passes (7,249), and `mypy corollary` is
   clean (120 files, `compiled: no`). Ten deliberate mutations of the module
@@ -1509,7 +1555,8 @@ is option (b), with the provisional marker (Q28, C8).
 - *Status:* ~~not started. Blocked on Q27 and **Q28**.~~ ~~Released
   2026-11-17, to follow U10 (Q27).~~ ~~Built 2026-11-21, except one case
   open with the owner.~~ **Built 2026-11-21 and amended 2026-11-23 for Q29**,
-  on `phase3-step8-u2-composite`, stacked on U1's branch; not yet merged.
+  on `phase3-step8-u2-composite`, stacked on U1's branch; ~~not yet merged~~
+  **merged 2026-11-24 (#30)**.
   The as-of rule is option (b) (Q28), with *D* taken from the Alpaca
   components that have rows (Q29).
   - *Evidence, 2026-11-21:* Φ agrees with an independent series to better
@@ -1574,7 +1621,7 @@ is option (b), with the provisional marker (Q28, C8).
 
 **U3. Schema and store.**
 - *Status:* ~~not started.~~ ~~Blocked on Q27.~~ Released 2026-11-17, to follow
-  U10 (Q27). **Built 2026-11-24.**
+  U10 (Q27). **Built 2026-11-24; merged 2026-11-29 (#31).**
   - *Evidence, 2026-11-24:*
     - `uv run python -m pytest`: 7433 passed.
     - `-m risk`: 723 passed.
@@ -1805,8 +1852,8 @@ is option (b), with the provisional marker (Q28, C8).
 - *Status:* ~~not started. Blocked on Q27 only. It is the one unit Q27
   option (b) releases on its own.~~ ~~**Released 2026-11-17 (Q27), first,**
   ahead of every other unit.~~ **Built 2026-11-17** on
-  `phase3-step8-u10-real-halt`, stacked on `phase3-step8-spec`; not yet
-  merged. *Evidence:* `npm run typecheck` is clean and `npm run test` passes
+  `phase3-step8-u10-real-halt`, stacked on `phase3-step8-spec`; ~~not yet
+  merged~~ **merged 2026-11-21 (#26)**. *Evidence:* `npm run typecheck` is clean and `npm run test` passes
   (1,479 tests in 46 files, after the audit fixes below). The guard test
   fails by name on a planted `useUIStore((s) => s.isHalted)` in a new page
   file, which was removed afterwards. `npm run build` succeeds, and the
