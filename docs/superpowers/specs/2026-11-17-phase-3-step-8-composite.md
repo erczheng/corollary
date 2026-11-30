@@ -410,6 +410,9 @@ states what its answer changes.
    `dailyBar.v`.** *Changes:* nothing in the code. If they do, the put/call
    row's description gains a dated note that the series includes GTH volume
    from that date. Re-probed in the first week after go-live.
+   *Re-probe owner (2026-11-29):* **the owner**, `chain-eth` on **Mon
+   2026-12-07** after 18:05 ET. The script refuses `chain-eth` before
+   2026-12-04. If go-live slips, the date moves with it.
 5. **That a daily bar's close excludes extended hours,** as the FAQ table
    says. U0 compares SPY's daily close with its last regular-session minute
    bar on one day. *Changes:* if it does not hold, momentum, strength and
@@ -576,6 +579,17 @@ the mean, not a sign error.
   later session has opened, and U0 showed expired contracts stay listed
   until the next open, the catch-up reads it. Otherwise it records the gap
   and logs why.
+  *Note added 2026-11-29, while U0 was built. For the owner; not decided
+  here.* From 2026-12-04, SPY options trade 07:30–09:25 ET (GTH). If GTH
+  trades update `dailyBar` (*Not verified* 4), then after 07:30 a contract
+  that has traded that morning carries a `dailyBar` dated the new session,
+  and its bar for the session that just closed has moved to
+  `prevDailyBar`. A catch-up at 08:45 would then silently drop those
+  contracts from the closed session's put/call. So a pre-Dec 4 "safe" from
+  `chain-preopen` does not carry over. `chain-preopen` reports how many
+  contracts are already dated today before the open, and it should be re-run
+  after go-live, once before 07:30 and once after. If the after-07:30 run is
+  unsafe, the catch-up has to finish before 07:30 or be removed.
 - **Forming** for its first 60 sessions (parent decision 5). That is about
   three months at one session a day, longer for every gap.
 
@@ -1218,8 +1232,55 @@ are answered. U10 goes first, and the rest follow it (Q27). U2's as-of rule
 is option (b), with the provisional marker (Q28, C8).
 
 **U0. Pre-flight: keyed probes. Operational, launched by the owner.**
-- *Status:* not started. ~~Blocked on Q27.~~ Released 2026-11-17, to follow
-  U10 (Q27).
+- *Status:* ~~not started. Blocked on Q27.~~ ~~Released 2026-11-17, to follow
+  U10 (Q27).~~ **Script built 2026-11-29** on `phase3-step8-u0-probes`,
+  branched from `master` `71bb12b`; **the probes have not run yet.** The
+  owner's request to finish U0 is taken as the confirmation Q27 asked for.
+  *Evidence:* `tests/scripts/test_probe_phase3_step8.py` passes (43 tests,
+  no network: refusals, the clock across the Nov 27 half-day and the Dec 4
+  go-live, the session filter, the catch-up verdict, and offline
+  end-to-end runs through a fake GET-only client). `tests/test_hard_rules.py`
+  walks the new script and passes; the rules audit confirmed it by injecting
+  a `.post(` and seeing the guard fail. `pytest -m risk` passes (723). A real
+  keyless launch refuses with exit 3 (clock) or exit 4 (keys), one JSON line
+  each, with no request made. *The audit's fixes are in:* fixture names carry
+  the session (and `chain-preopen`'s run time), so the scheduled re-runs
+  never collide, and a collision is refused before any request (exit 8);
+  `chain-preopen` compares against `chain-eth`'s evening when there is no
+  `chain-close`, so the Dec 8 runs get a verdict; bodies are redacted before
+  they are cut; a slow `/api/health` counts as running, and health is asked
+  again before every page; `--ignore-clock` marks its RESULT lines and never
+  lifts the Dec 4 gate; a lost bars batch marks every bars RESULT line
+  INCOMPLETE. The eth fallback and the redaction order were each reverted
+  once, and each one's test failed.
+  *Done when* is not met until the runs below are made and their `RESULT`
+  lines are struck into *Not verified*.
+- *Run schedule (2026-11-29).* **The weekday runner holds port 8000 from
+  08:30 to 18:05 ET on every trading day** (`scripts/weekday_session.py`,
+  Task Scheduler *Weekday Session*), and the probe refuses while anything
+  answers `/api/health`. So the 17:00, 08:45, 10:00 and 11:15 sittings
+  below all collide with it. Default schedule, which avoids the runner:
+  - **Mon 2026-11-30, after 18:05 ET:** `chain-close`, `bars-close`, `fred`,
+    `sectors`. The chain is then read about an hour after the job's 17:00
+    slot. That still answers item 1's question, since the indicative feed's
+    15-minute lag has long passed, but it cannot prove the 17:00 read is
+    complete. `fred` reads FRED's own `last_updated`, so the day's posting
+    time comes from FRED's timestamp, not from two clock samples.
+  - **Tue 2026-12-01, before 08:30 ET:** `chain-preopen`, `bars-morning`.
+    Before Dec 4 nothing trades before the open, so 08:00 reads the same
+    chain as 08:45.
+  - **Each evening of that week, after 18:05 ET:** `fred` again. One
+    posting-time sample a day for item 8.
+  - **Mon 2026-12-07, after 18:05 ET:** `chain-eth` (item 4). **Tue
+    2026-12-08:** `chain-preopen` once before 07:30 ET and once after
+    (see C4's note on GTH below).
+  - *Alternative, the owner's call:* stop the runner for each sitting and
+    run at the spec's own times. The cost is a gap in news labels and in
+    R8's release retries for each stop.
+- *How to launch:* from the main checkout root, so the launcher reads that
+  `.env` and the script finds that `corollary.db`, while the fixtures land
+  in the branch's worktree:
+  `uv run --env-file .env python .claude/worktrees/phase3-step8-u0-probes/scripts/probe_phase3_step8.py <check>`.
 - *Depends on:* nothing.
 - *What it does:* `scripts/probe_phase3_step8.py`, run with `uv run --env-file
   .env python scripts/probe_phase3_step8.py <check>`, so no agent reads
