@@ -1,0 +1,17 @@
+{
+  "recorded_at": "2026-11-30T04:05:10+00:00",
+  "request": "https://data.alpaca.markets/v1beta1/options/snapshots/SPY?feed=indicative&limit=10&root_symbol=SPY&expiration_date=2026-11-27",
+  "status_code": 200,
+  "content_type": "application/json",
+  "truncated": {},
+  "summary": {
+    "expiration_date": "2026-11-27",
+    "limit": 10
+  },
+  "body_note": "body was parsed through a float (probe_phase3.Http); read exact figures from body_raw here, or from the matching *_raw fixture",
+  "body": {
+    "next_page_token": null,
+    "snapshots": {}
+  },
+  "body_raw": "{\"next_page_token\":null,\"snapshots\":{}}"
+}
