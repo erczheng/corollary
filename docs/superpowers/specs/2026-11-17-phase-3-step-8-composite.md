@@ -1843,9 +1843,11 @@ is option (b), with the provisional marker (Q28, C8).
       raw value, and a key pasted there need not match any credential shape
       a redactor knows (a 20-character lowercase Finnhub key does not), so
       rule 6 drops it and the names stand as rule 8's input. On the other
-      markets routes `CredentialsError` is a 503 (`app.py` maps it) and
-      `FeedConfigError` is today a 500 through the catch-all, because
-      `app.py` has no mapping for it -- pre-existing, outside U7.
+      markets routes both are a 503 that `app.py` maps: `CredentialsError`
+      as `credentials_missing`, and `FeedConfigError` as
+      `feed_config_invalid`, naming the variable (from the same
+      `FEED_VARIABLES` list Pulse uses) and never its value, in the body
+      and in its ERROR log (`api_feed_config_invalid`).
     - The top-sector card catches `Exception`, not only `ProviderError`, at
       its one boundary (the sector fetch and ranking, never the VIX or
       composite reads): a malformed-but-200 snapshot surfaces from the

@@ -106,7 +106,11 @@ from corollary.api.routes import (
     ws_router,
 )
 from corollary.api.schemas import ApiErrorBody, ApiErrorResponse
-from corollary.api.routes.markets import UNIVERSE_FUND_SYMBOLS, UNIVERSE_SYMBOLS
+from corollary.api.routes.markets import (
+    FEED_VARIABLES,
+    UNIVERSE_FUND_SYMBOLS,
+    UNIVERSE_SYMBOLS,
+)
 from corollary.data.news.assets import AssetDirectoryHolder
 from corollary.data.news.pollers import NewsStore, news_name_books
 from corollary.data.providers.sec import SEC_USER_AGENT_ENV
@@ -115,8 +119,15 @@ from corollary.data.providers.alpaca import (
     ALPACA_LIVE_KEY_ENV,
     ALPACA_LIVE_SECRET_ENV,
     ALPACA_PAPER_KEY_ENV,
+    ALPACA_OPTIONS_FEED_ENV,
     ALPACA_PAPER_SECRET_ENV,
+    ALPACA_STOCK_FEED_HISTORICAL_ENV,
+    ALPACA_STOCK_FEED_REALTIME_ENV,
+    OPTION_FEEDS,
+    STOCK_HISTORICAL_FEEDS,
+    STOCK_REALTIME_FEEDS,
     CredentialsError,
+    FeedConfigError,
 )
 from corollary.data.providers.interface import (
     FeedAccessError,
@@ -216,6 +227,24 @@ _VENDOR_FAILURES: Final[tuple[tuple[type[Exception], int, str], ...]] = (
     (CredentialsError, 503, "credentials_missing"),
 )
 
+#: A feed variable unset or not an accepted value. Not in
+#: :data:`_VENDOR_FAILURES`, because that handler puts the exception's message
+#: in the body and the log, and this one's message carries the variable's
+#: *value* (``NAME='raw'``) -- see :func:`_feed_config_handler`.
+_FEED_CONFIG_STATUS: Final = 503
+_FEED_CONFIG_CODE: Final = "feed_config_invalid"
+_FEED_CONFIG_RULE: Final = (
+    "an invalid Alpaca feed configuration is a stated server-side condition "
+    "naming the variable, never its value, and never a 500"
+)
+#: Each feed variable's accepted values: the same sets ``FeedConfig.from_env``
+#: validates against, so the 503 can name them without printing the bad value.
+_ACCEPTED_FEEDS: Final[dict[str, frozenset[str]]] = {
+    ALPACA_OPTIONS_FEED_ENV: OPTION_FEEDS,
+    ALPACA_STOCK_FEED_HISTORICAL_ENV: STOCK_HISTORICAL_FEEDS,
+    ALPACA_STOCK_FEED_REALTIME_ENV: STOCK_REALTIME_FEEDS,
+}
+
 _HTTP_CODES: Final[dict[int, str]] = {
     400: "bad_request",
     401: "unauthorized",
@@ -302,6 +331,60 @@ def _vendor_handler(
         return _envelope(status_code, code, message)
 
     return handle
+
+
+def _feed_config_handler(request: Request, exc: Exception) -> Response:
+    """A bad feed variable is a 503 naming the variable -- never its value.
+
+    Server-side configuration, like :class:`CredentialsError`: only the
+    server can see the environment, so 503 rather than a 4xx. It differs
+    from the credentials handler in one way that matters. ``FeedConfigError``'s
+    message carries the variable's value (``NAME='raw'``), and rule 6 cannot
+    trust :func:`_scrub` with it: a key pasted into the wrong variable need
+    not match any credential shape the redactor knows -- a 20-character
+    lowercase Finnhub key does not -- nor be a value of
+    :data:`SECRET_ENV_VARS`. So the message reaches neither the body nor the
+    log. The names are read off it against :data:`FEED_VARIABLES`, the same
+    list Pulse's ``optional_market_data`` uses, and those names, the rule and
+    the time are rule 8's inputs.
+
+    ERROR, not WARNING: this is a misconfiguration, not a transient, and it
+    is deliberately fatal -- a wrong feed produces plausible numbers rather
+    than an error. Logged without ``exc_info``, because a traceback would
+    print the message this handler exists to keep out of the log.
+    """
+    assert isinstance(exc, FeedConfigError)
+    message = str(exc)
+    named = [name for name in FEED_VARIABLES if name in message]
+    logger.error(
+        "FeedConfigError answering %d: %s is unset or not an accepted value",
+        _FEED_CONFIG_STATUS,
+        ", ".join(named) or "an Alpaca feed variable",
+        extra={
+            "event": "api_feed_config_invalid",
+            "rule": _FEED_CONFIG_RULE,
+            "code": _FEED_CONFIG_CODE,
+            "status": _FEED_CONFIG_STATUS,
+            "variables": named,
+            "cause": type(exc).__name__,
+            "path": request.url.path,
+            "at": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+    subject = " and ".join(named) if named else "an Alpaca feed variable"
+    # The accepted values are constants, not configuration, so they are safe
+    # to show; the operator's value is what stays out (see above).
+    accepted = "; ".join(
+        f"{name} accepts {', '.join(sorted(_ACCEPTED_FEEDS[name]))}" for name in named
+    )
+    return _envelope(
+        _FEED_CONFIG_STATUS,
+        _FEED_CONFIG_CODE,
+        f"The Alpaca feed configuration is invalid: {subject} is unset or not "
+        "an accepted value. Fix it in the environment the server was started "
+        "with (.env, passed with --env-file)."
+        + (f" {accepted}." if accepted else ""),
+    )
 
 
 def _api_error_handler(request: Request, exc: Exception) -> Response:
@@ -1405,6 +1488,7 @@ def create_app(
 
     for exception, status_code, code in _VENDOR_FAILURES:
         app.add_exception_handler(exception, _vendor_handler(status_code, code))
+    app.add_exception_handler(FeedConfigError, _feed_config_handler)
     app.add_exception_handler(ApiError, _api_error_handler)
     app.add_exception_handler(SQLAlchemyError, _database_handler)
     app.add_exception_handler(RequestValidationError, _validation_handler)
