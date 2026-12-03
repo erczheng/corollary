@@ -2655,8 +2655,11 @@ _FEED_CONFIG_RULE: Final = (
 )
 
 #: The three variables a :class:`FeedConfigError` can be about. Names only --
-#: the values are read inside the provider and nowhere else.
-_FEED_VARIABLES: Final = (
+#: the values are read inside the provider and nowhere else. Public because
+#: ``app.py``'s ``FeedConfigError`` handler names the variable from this same
+#: list: one list, so Pulse's card and every other route's 503 cannot
+#: disagree about which variables exist.
+FEED_VARIABLES: Final = (
     ALPACA_OPTIONS_FEED_ENV,
     ALPACA_STOCK_FEED_HISTORICAL_ENV,
     ALPACA_STOCK_FEED_REALTIME_ENV,
@@ -2684,11 +2687,11 @@ def optional_market_data(
     :func:`~corollary.api.deps.market_data` raises :class:`CredentialsError`
     when the paper keys are missing and :class:`FeedConfigError` when a feed
     variable is unset or not an accepted value. On the other markets routes
-    the first is a 503 (``app.py`` maps it) and the second, today, a 500
-    through the catch-all, since ``app.py`` has no mapping for it -- that is
-    pre-existing and outside U7. Pulse has two cards that need no provider, so
-    it asks for one optionally and says on the third card which of the two it
-    hit (C11).
+    both are a 503 that ``app.py`` maps: ``credentials_missing`` and
+    ``feed_config_invalid``, the latter naming the variable from
+    :data:`FEED_VARIABLES` and never its value. Pulse has two cards that need
+    no provider, so it asks for one optionally and says on the third card
+    which of the two it hit (C11) -- before either handler can run.
     """
     try:
         return market_data(registry)
@@ -2728,7 +2731,7 @@ def optional_market_data(
         # not. So the message is never logged: the variable names and the
         # exception type are rule 8's inputs, and the value is nobody's.
         message = str(exc)
-        named = [name for name in _FEED_VARIABLES if name in message]
+        named = [name for name in FEED_VARIABLES if name in message]
         logger.error(
             "pulse: the Alpaca feed configuration is invalid (%s); the "
             "top-sector card is unavailable",
