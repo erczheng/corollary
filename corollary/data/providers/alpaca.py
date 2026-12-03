@@ -536,12 +536,154 @@ class AlpacaCredentials:
 #: and wrapped in :func:`corollary.wire.translating` so a malformed value
 #: still surfaces as the ``ProviderError`` this module's callers handle. A
 #: ``TypeError`` is deliberately not translated: a float reaching the money
-#: path is a bug in this repository, not a vendor response.
+#: path is a bug in this repository, not a vendor response. The two numeric
+#: coercions are not wrapped here: :func:`_as_decimal` and :func:`_as_int`
+#: below catch their failures themselves, because ``translating`` would both
+#: miss ``as_int``'s bare ``ValueError`` and copy the vendor's string into the
+#: message.
 _decode = translating(ProviderError, decode_json)
-_as_decimal = translating(ProviderError, as_decimal)
-_as_int = translating(ProviderError, as_int)
 _as_datetime = translating(ProviderError, as_datetime)
 _as_date = translating(ProviderError, as_date)
+
+
+# --------------------------------------------------------------------------
+# The shape of a 200 body
+# --------------------------------------------------------------------------
+#
+# A 200 whose body is not the shape the parsers walk -- a required field
+# absent, an array where an object belongs, an object where a number does --
+# used to escape as a bare ``KeyError``/``AttributeError``/``TypeError``, which
+# no caller handles: ``/api/markets/stocks`` answered 500 and the Pulse card
+# called the vendor's fault the terminal's. These helpers turn exactly those
+# lookups into the ``ProviderError`` every caller already handles, and nothing
+# wider. Their messages name *what* was malformed from our own vocabulary
+# (the endpoint, the record kind, the field, JSON's type name) and quote no
+# vendor value; the one vendor string they may carry is a symbol map key,
+# which is why each still goes through ``vendor_detail`` for its bound.
+
+
+def _json_type(value: Any) -> str:
+    """JSON's name for a decoded value's type -- a fixed vocabulary, never vendor text."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, Mapping):
+        return "object"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, (int, Decimal)):
+        return "number"
+    return type(value).__name__
+
+
+def _malformed(text: str) -> ProviderError:
+    return ProviderError(f"malformed response: {vendor_detail(text)}")
+
+
+class _UnreadableNumber(ProviderError):
+    """A string in a number's place that does not read as one.
+
+    A ``ProviderError`` like any other malformed body, and its message is
+    our words only. ``vendor_text`` is the coercion's own message, which
+    quotes the vendor's string whole and unbounded; it is kept for exactly
+    one reader, the quote stream's unreadable-quote WARNING, which passes it
+    through its ``_detail`` bound and scrub so that a broken field's log
+    still shows what arrived. Nothing else reads it, so the REST path's
+    ``ProviderError`` -- the one a 502 body and the Pulse card carry --
+    quotes nothing.
+    """
+
+    def __init__(self, text: str, vendor_text: str) -> None:
+        super().__init__(f"malformed response: {vendor_detail(text)}")
+        self.vendor_text = vendor_text
+
+
+def _object(value: Any, what: str) -> Mapping[str, Any]:
+    """``value``, which the body must hold as a JSON object."""
+    if not isinstance(value, Mapping):
+        raise _malformed(f"{what} is a JSON {_json_type(value)}, not an object")
+    return value
+
+
+def _array(value: Any, what: str) -> list[Any]:
+    """``value``, which the body must hold as a JSON array."""
+    if not isinstance(value, list):
+        raise _malformed(f"{what} is a JSON {_json_type(value)}, not an array")
+    return value
+
+
+def _required(row: Mapping[str, Any], key: str, what: str) -> Any:
+    """``row[key]``, where the field's absence is the vendor's fault, not ours."""
+    if key not in row:
+        raise _malformed(f"{what} is missing required field {key!r}")
+    return row[key]
+
+
+def _refuse_container(value: Any) -> None:
+    """A number's place holding a JSON array, object or boolean is a vendor shape.
+
+    ``wire.as_decimal`` and ``wire.as_int`` raise ``TypeError`` for these, and
+    that ``TypeError`` is deliberately left untranslated so that a *float*
+    reaching the money path stays a loud error. These three are different:
+    ``decode_json`` produces them, so they are what Alpaca sent, and they are
+    refused here as a malformed body.
+
+    **A float is not refused here and still raises ``TypeError`` -- and a
+    200 body can produce one.** ``decode_json`` parses with
+    ``parse_float=Decimal``, but ``json.loads`` routes the non-standard
+    literals ``NaN``, ``Infinity`` and ``-Infinity`` through ``parse_constant``
+    instead, which yields a ``float``. So ``{"p": NaN}`` from the vendor
+    decodes cleanly and reaches the Decimal boundary as a ``TypeError``, not
+    a ``ProviderError``. That predates this guard and is pinned as it stands
+    by ``test_a_float_still_reaches_the_decimal_boundary_as_a_type_error``;
+    whether to refuse it as a malformed body instead is an open decision,
+    not settled here. (The *string* ``"NaN"`` is a different path:
+    ``wire.as_decimal`` refuses it as non-finite, and :func:`_as_decimal`
+    reports that as malformed.)
+    """
+    if isinstance(value, (bool, list, Mapping)):
+        raise _malformed(f"expected a number, got a JSON {_json_type(value)}")
+
+
+def _as_decimal(value: Any) -> Decimal | None:
+    """A price or other exact amount, or ``None`` if absent.
+
+    A string that is not a finite number -- ``"abc"``, ``"NaN"`` -- is a
+    malformed body. ``wire.as_decimal``'s own message quotes the string
+    whole, so it is replaced with ours, and the chain is cut (``from None``)
+    so that a logged traceback does not print the vendor's text either; the
+    quote stream's log gets it back, bounded, through
+    :class:`_UnreadableNumber`.
+    """
+    _refuse_container(value)
+    try:
+        return as_decimal(value)
+    except WireFormatError as exc:
+        raise _UnreadableNumber(
+            "expected a number, got a string that is not a finite number", str(exc)
+        ) from None
+
+
+def _as_int(value: Any) -> int | None:
+    """A count (a size, a volume, open interest), or ``None`` if absent.
+
+    ``wire.as_int`` reads a string with a bare ``int()``, so ``"abc"``,
+    ``"1.5"``, ``"1e3"`` and a string past Python's 4,300-digit conversion
+    limit all raise ``ValueError`` -- which ``translating`` would not have
+    caught, and which quotes the string. Both are replaced with ours, chain
+    cut, for the reason :func:`_as_decimal` gives. ``WireFormatError`` (a
+    non-finite ``Decimal``) is a ``ValueError`` too, so one clause covers it.
+    """
+    _refuse_container(value)
+    try:
+        return as_int(value)
+    except ValueError as exc:
+        raise _UnreadableNumber(
+            "expected a count, got a string that is not a whole number", str(exc)
+        ) from None
 
 
 def _price_or_none(value: Any) -> Decimal | None:
@@ -572,38 +714,49 @@ def _price_or_none(value: Any) -> Decimal | None:
     return parsed
 
 
-def _quote(symbol: str, payload: Mapping[str, Any] | None) -> Quote | None:
+#: ``_quote``, ``_trade`` and ``_bar`` read a falsy record (``null``, ``{}``,
+#: ``[]``) as *no record*, as they always have; a truthy one that is not an
+#: object is malformed.
+
+
+def _quote(symbol: str, payload: Any) -> Quote | None:
     if not payload:
         return None
+    what = f"quote for {symbol}"
+    row = _object(payload, what)
     return Quote(
         symbol=symbol,
-        bid=_price_or_none(payload.get("bp")),
-        ask=_price_or_none(payload.get("ap")),
-        bid_size=_as_int(payload.get("bs")) or 0,
-        ask_size=_as_int(payload.get("as")) or 0,
-        at=_as_datetime(payload["t"]),
+        bid=_price_or_none(row.get("bp")),
+        ask=_price_or_none(row.get("ap")),
+        bid_size=_as_int(row.get("bs")) or 0,
+        ask_size=_as_int(row.get("as")) or 0,
+        at=_as_datetime(_required(row, "t", what)),
     )
 
 
-def _trade(symbol: str, payload: Mapping[str, Any] | None) -> Trade | None:
+def _trade(symbol: str, payload: Any) -> Trade | None:
     if not payload:
         return None
-    price = _as_decimal(payload.get("p"))
+    what = f"trade for {symbol}"
+    row = _object(payload, what)
+    price = _as_decimal(row.get("p"))
     if price is None:
         return None
     return Trade(
         symbol=symbol,
         price=price,
-        size=_as_int(payload.get("s")) or 0,
-        at=_as_datetime(payload["t"]),
+        size=_as_int(row.get("s")) or 0,
+        at=_as_datetime(_required(row, "t", what)),
     )
 
 
-def _bar(symbol: str, payload: Mapping[str, Any] | None) -> Bar | None:
+def _bar(symbol: str, payload: Any) -> Bar | None:
     if not payload:
         return None
+    row = _object(payload, f"bar for {symbol}")
+
     def need(key: str) -> Decimal:
-        value = _as_decimal(payload.get(key))
+        value = _as_decimal(row.get(key))
         if value is None:
             # ``payload!r`` is unbounded and unredacted deliberately. This is
             # reached only after a 200 -- ``_get`` raises on >= 400 before
@@ -618,34 +771,54 @@ def _bar(symbol: str, payload: Mapping[str, Any] | None) -> Bar | None:
 
     return Bar(
         symbol=symbol,
-        at=_as_datetime(payload["t"]),
+        at=_as_datetime(_required(row, "t", f"bar for {symbol}")),
         open=need("o"),
         high=need("h"),
         low=need("l"),
         close=need("c"),
-        volume=_as_int(payload.get("v")) or 0,
-        trade_count=_as_int(payload.get("n")) or 0,
-        vwap=_as_decimal(payload.get("vw")),
+        volume=_as_int(row.get("v")) or 0,
+        trade_count=_as_int(row.get("n")) or 0,
+        vwap=_as_decimal(row.get("vw")),
     )
 
 
-def _option_contract(payload: Mapping[str, Any]) -> OptionContract:
-    symbol = str(payload["symbol"])
-    underlying = str(payload["underlying_symbol"])
+def _latest_quotes(payload: Any, endpoint: str) -> dict[str, Quote]:
+    """A latest-quotes body: ``{"quotes": {symbol: quote}}``, stocks or options."""
+    quotes = _object(payload, f"{endpoint} body").get("quotes") or {}
+    result: dict[str, Quote] = {}
+    for symbol, raw in _object(quotes, f"{endpoint}'s 'quotes'").items():
+        quote = _quote(symbol, raw)
+        if quote is not None:
+            result[symbol] = quote
+    return result
+
+
+def _option_contract(payload: Any) -> OptionContract:
+    row = _object(payload, "option contract row")
+    symbol = str(_required(row, "symbol", "option contract row"))
+    what = f"option contract {symbol}"
+    underlying = str(_required(row, "underlying_symbol", what))
     # `root_symbol` is NOT in the endpoint's `required` list, so it can be
     # absent even though every contract sampled carried it. Falling back to
     # the OCC root keeps adjusted-contract detection working rather than
     # defaulting it to the underlying, which would call every adjusted
     # contract standard — the failure direction that costs money.
-    root = payload.get("root_symbol")
-    root_symbol = str(root).strip() if root else parse_occ_symbol(symbol).root
-
-    expiration = _as_date(payload["expiration_date"])
+    root = row.get("root_symbol")
+    if root:
+        root_symbol = str(root).strip()
+    else:
+        try:
+            root_symbol = parse_occ_symbol(symbol).root
+        except ValueError:
+            raise _malformed(
+                f"{what} has no root_symbol and its symbol is not OCC"
+            ) from None
+    expiration = _as_date(_required(row, "expiration_date", what))
     if expiration is None:
         raise ProviderError(f"contract {symbol} has no expiration date")
-    strike = _as_decimal(payload["strike_price"])
-    multiplier = _as_decimal(payload["multiplier"])
-    size = _as_decimal(payload["size"])
+    strike = _as_decimal(_required(row, "strike_price", what))
+    multiplier = _as_decimal(_required(row, "multiplier", what))
+    size = _as_decimal(_required(row, "size", what))
     if strike is None or multiplier is None or size is None:
         # Unbounded ``payload!r`` on purpose -- the second of the two sites
         # noted in ``_bar``. Bounding costs more here than anywhere: an
@@ -657,44 +830,50 @@ def _option_contract(payload: Mapping[str, Any]) -> OptionContract:
         raise ProviderError(
             f"contract {symbol} is missing strike, multiplier or size: {payload!r}"
         )
+    try:
+        option_type = OptionType(str(_required(row, "type", what)).lower())
+    except ValueError:
+        raise _malformed(f"{what} has a 'type' that is neither call nor put") from None
     return OptionContract(
         symbol=symbol,
         underlying_symbol=underlying,
         root_symbol=root_symbol,
         expiration=expiration,
-        option_type=OptionType(str(payload["type"]).lower()),
+        option_type=option_type,
         strike=strike,
-        style=str(payload.get("style", "")),
+        style=str(row.get("style", "")),
         multiplier=multiplier,
         size=size,
-        open_interest=_as_int(payload.get("open_interest")),
-        open_interest_date=_as_date(payload.get("open_interest_date")),
-        close_price=_as_decimal(payload.get("close_price")),
-        close_price_date=_as_date(payload.get("close_price_date")),
-        tradable=bool(payload.get("tradable", False)),
-        status=str(payload.get("status", "")),
-        name=str(payload.get("name", "")),
+        open_interest=_as_int(row.get("open_interest")),
+        open_interest_date=_as_date(row.get("open_interest_date")),
+        close_price=_as_decimal(row.get("close_price")),
+        close_price_date=_as_date(row.get("close_price_date")),
+        tradable=bool(row.get("tradable", False)),
+        status=str(row.get("status", "")),
+        name=str(row.get("name", "")),
         deliverables=tuple(
-            _deliverable(item) for item in payload.get("deliverables") or ()
+            _deliverable(item, what)
+            for item in _array(row.get("deliverables") or [], f"{what} deliverables")
         ),
     )
 
 
-def _deliverable(payload: Mapping[str, Any]) -> OptionDeliverable:
+def _deliverable(payload: Any, contract: str) -> OptionDeliverable:
     """One entry of a contract's deliverables array.
 
     ``amount`` is documented nullable -- *"can be null in case the deliverable
     settlement is delayed and the amount is yet to be determined"* -- so the
     ``None`` survives rather than becoming a zero.
     """
+    row = _object(payload, f"a deliverable of {contract}")
     return OptionDeliverable(
-        type=str(payload.get("type", "")),
-        symbol=str(payload.get("symbol", "")),
-        amount=_as_decimal(payload.get("amount")),
-        allocation_percentage=_as_decimal(payload.get("allocation_percentage")),
-        settlement_type=str(payload.get("settlement_type", "")),
-        settlement_method=str(payload.get("settlement_method", "")),
-        delayed_settlement=bool(payload.get("delayed_settlement", False)),
+        type=str(row.get("type", "")),
+        symbol=str(row.get("symbol", "")),
+        amount=_as_decimal(row.get("amount")),
+        allocation_percentage=_as_decimal(row.get("allocation_percentage")),
+        settlement_type=str(row.get("settlement_type", "")),
+        settlement_method=str(row.get("settlement_method", "")),
+        delayed_settlement=bool(row.get("delayed_settlement", False)),
     )
 
 
@@ -1061,13 +1240,7 @@ class AlpacaProvider(MarketDataProvider):
             "/v2/stocks/quotes/latest",
             {"symbols": ",".join(symbols), "feed": self._feeds.stock_realtime},
         )
-        quotes = payload.get("quotes") or {}
-        result: dict[str, Quote] = {}
-        for symbol, raw in quotes.items():
-            quote = _quote(symbol, raw)
-            if quote is not None:
-                result[symbol] = quote
-        return result
+        return _latest_quotes(payload, "GET /v2/stocks/quotes/latest")
 
     async def stock_snapshots(
         self, symbols: Sequence[str]
@@ -1096,7 +1269,7 @@ class AlpacaProvider(MarketDataProvider):
                 daily_bar=_bar(symbol, raw.get("dailyBar")),
                 previous_daily_bar=_bar(symbol, raw.get("prevDailyBar")),
             )
-            for symbol, raw in payload.items()
+            for symbol, raw in _object(payload, "GET /v2/stocks/snapshots body").items()
             if isinstance(raw, dict)
         }
 
@@ -1161,13 +1334,7 @@ class AlpacaProvider(MarketDataProvider):
             "/v1beta1/options/quotes/latest",
             {"symbols": ",".join(symbols), "feed": self._feeds.options},
         )
-        quotes = payload.get("quotes") or {}
-        result: dict[str, Quote] = {}
-        for symbol, raw in quotes.items():
-            quote = _quote(symbol, raw)
-            if quote is not None:
-                result[symbol] = quote
-        return result
+        return _latest_quotes(payload, "GET /v1beta1/options/quotes/latest")
 
     async def option_bars(
         self,
@@ -1241,8 +1408,10 @@ class AlpacaProvider(MarketDataProvider):
             },
         )
         snapshots: dict[str, OptionSnapshot] = {}
+        what = "GET /v1beta1/options/snapshots page"
         for page in pages:
-            for symbol, raw in (page.get("snapshots") or {}).items():
+            entries = _object(page, what).get("snapshots") or {}
+            for symbol, raw in _object(entries, f"{what}'s 'snapshots'").items():
                 if not isinstance(raw, dict):
                     continue
                 snapshots[symbol] = _option_snapshot(symbol, raw)
@@ -1389,8 +1558,10 @@ class AlpacaProvider(MarketDataProvider):
         )
         contracts: list[OptionContract] = []
         adjusted: list[str] = []
+        what = "GET /v2/options/contracts page"
         for page in pages:
-            for raw in page.get("option_contracts") or []:
+            rows = _object(page, what).get("option_contracts") or []
+            for raw in _array(rows, f"{what}'s 'option_contracts'"):
                 contract = _option_contract(raw)
                 if contract.is_adjusted and not include_adjusted:
                     adjusted.append(contract.symbol)
@@ -2143,6 +2314,20 @@ def _derived(
     )
 
 
+def _bar_rows(page: Any) -> dict[str, list[Any]]:
+    """One bars page as symbol -> its rows, refusing any other shape.
+
+    A falsy ``bars`` or row list is *none*, as it always was; anything truthy
+    that is not the documented object-of-arrays is malformed.
+    """
+    what = "bars page"
+    bars = _object(page, what).get("bars") or {}
+    return {
+        symbol: _array(rows or [], f"bars for {symbol}")
+        for symbol, rows in _object(bars, f"{what}'s 'bars'").items()
+    }
+
+
 def _count_bars(page: Any) -> int:
     """How many bar rows one page carried, across every symbol in it.
 
@@ -2150,17 +2335,15 @@ def _count_bars(page: Any) -> int:
     budget is spent against what Alpaca actually returned, including rows a
     later mapping step might drop.
     """
-    if not isinstance(page, dict):
-        return 0
-    return sum(len(rows or ()) for rows in (page.get("bars") or {}).values())
+    return sum(len(rows) for rows in _bar_rows(page).values())
 
 
 def _collect_bars(pages: Sequence[Any]) -> dict[str, list[Bar]]:
     collected: dict[str, list[Bar]] = {}
     for page in pages:
-        for symbol, rows in (page.get("bars") or {}).items():
+        for symbol, rows in _bar_rows(page).items():
             bucket = collected.setdefault(symbol, [])
-            for row in rows or []:
+            for row in rows:
                 bar = _bar(symbol, row)
                 if bar is not None:
                     bucket.append(bar)
@@ -2914,7 +3097,13 @@ class AlpacaQuoteStream(VendorStream):
                 )
             quote = _quote(symbol, message)
         except (ProviderError, ArithmeticError, KeyError, TypeError, ValueError) as exc:
-            detail = self._detail(str(exc))
+            # A number that would not read carries the vendor's text apart
+            # from its message (see `_UnreadableNumber`); the sample is what
+            # makes a newly broken field diagnosable, and `_detail` bounds it.
+            text = str(exc)
+            if isinstance(exc, _UnreadableNumber):
+                text = f"{text} ({exc.vendor_text})"
+            detail = self._detail(text)
             # Loud once per field, then counted: see `_unreadable_quotes`.
             self._unreadable_quotes.warn(
                 self._unreadable_field(message),
@@ -2982,7 +3171,7 @@ class AlpacaQuoteStream(VendorStream):
             return "symbol"
         for field, read in cls._QUOTE_FIELD_READERS:
             if field not in message and field == "t":
-                return "t"  # `_quote` indexes ``t``; the others default
+                return "t"  # `_quote` requires ``t``; the others default
             try:
                 read(message.get(field))
             except Exception:  # classification only: any failure names the field
