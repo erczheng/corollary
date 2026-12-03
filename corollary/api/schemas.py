@@ -108,6 +108,17 @@ __all__ = [
     "DecimalString",
     "ManualCalendarEventRequest",
     "ChainSpec",
+    "Composite",
+    "CompositeComponent",
+    "CompositeExclusion",
+    "CompositeOrientation",
+    "CompositePrevious",
+    "CompositeSummary",
+    "CompositeUnavailableCode",
+    "MarketPulse",
+    "PulseTopSector",
+    "PulseUnavailable",
+    "PulseVix",
     "DataFeed",
     "DataSourceStatus",
     "Direction",
@@ -2817,3 +2828,159 @@ class CashSessionState(ApiModel):
     account_number_masked: str | None
     confirmed_at: datetime | None
     balance: DecimalString | None
+
+
+# --------------------------------------------------------------------------
+# The Fear & Greed composite and Market Pulse (Phase 3 step 8, U7)
+# --------------------------------------------------------------------------
+#
+# Spec ``2026-11-17-phase-3-step-8-composite.md``, *Design -> API* and C8-C11,
+# C14, C15. Everything here is derived on read by
+# ``corollary.data.macro.composite.read_composite`` over stored rows; nothing
+# is stored that these models carry except each component's latest raw value.
+
+#: C1's orientation, said in words: which way a higher raw value points.
+CompositeOrientation: TypeAlias = Literal["greed_up", "fear_up"]
+#: ``ExclusionReason``'s values, as U2 defines them (rule 8).
+CompositeExclusion: TypeAlias = Literal["forming", "stale", "no_variance", "no_value"]
+#: ``UnavailableReason``'s values: no Alpaca row at all, or rows but nothing usable.
+CompositeUnavailableCode: TypeAlias = Literal["no_rows", "no_usable_components"]
+
+
+class CompositeSummary(ApiModel):
+    """The composite's head: the four fields News and Pulse both print (C10).
+
+    One type, built by one function (``corollary.api.composite.composite_summary``)
+    for both routes, so "Pulse agrees with the gauge to the digit" holds by
+    construction. :class:`Composite` extends it; Pulse embeds it bare.
+    """
+
+    as_of: CalendarDate | None
+    composite: int | None
+    components_averaged: int
+    components_total: int
+
+
+class CompositePrevious(ApiModel):
+    """C9: the composite as of the session before ``asOf``, by the same function."""
+
+    as_of: CalendarDate
+    composite: int | None
+    components_averaged: int
+
+
+class CompositeComponent(ApiModel):
+    """One of the seven components, always present (rule 8).
+
+    ``raw_value`` is the component's **latest** raw value, for display only
+    (C15) -- never a series. ``raw_label`` says it in words. Both are ``None``
+    when the component has no value (``no_value``).
+
+    ``lag_sessions`` is 0 or 1 when the component is averaged; a ``stale``
+    one reports its actual lag. ``z`` is unoriented and is rounded to
+    :data:`~corollary.api.composite.Z_DISPLAY_QUANTUM` *for display*: the
+    score beside it was computed from the unrounded value, and nothing reads
+    this one back.
+    """
+
+    key: str
+    name: str
+    #: What the row is a proxy of, in a sentence (C2).
+    description: str
+    #: The thing the component stands in for -- C2's *Proxy of* column.
+    proxy_of: str
+    #: What is actually measured, on this plan's data.
+    proxy: str
+    #: The stored row's source, e.g. ``alpaca_daily:sip`` or ``fred:VIXCLS``.
+    source: str | None
+    raw_value: JsonMoney | None
+    raw_label: str | None
+    value_date: CalendarDate | None
+    lag_sessions: int | None
+    observations: int
+    forming_needs: int
+    forming: bool
+    z: JsonMoney | None
+    score: int | None
+    orientation: CompositeOrientation
+    excluded_reason: CompositeExclusion | None
+    #: U2's words for the exclusion, naming its inputs. ``None`` when averaged.
+    excluded_detail: str | None
+    members: int | None
+    universe_as_of: CalendarDate | None
+
+
+class Composite(CompositeSummary):
+    """``GET /api/news/composite``: the head (C10), the as-of rule (C8, C14), C9, seven rows."""
+
+    expected_as_of: CalendarDate
+    #: C14: ``asOf`` is older than ``expectedAsOf``. Derived from the rows and
+    #: the calendar, never from the scheduler's in-memory status.
+    stale: bool
+    #: C8 (Q28 b): an averaged component lags ``asOf`` by one session.
+    provisional: bool
+    #: Names each lagged component and its date. ``None`` when not provisional.
+    provisional_note: str | None
+    #: Why there is no composite, in words. ``None`` when there is one.
+    unavailable_reason: str | None
+    #: The same, as a code a client can branch on.
+    unavailable_code: CompositeUnavailableCode | None
+    previous: CompositePrevious | None
+    #: Points, only when both days average the same component set (C9).
+    change: int | None
+    #: ``"component set changed"`` when they do not.
+    change_note: str | None
+    #: The newest ``computed_at`` among the rows in ``asOf``'s windows.
+    computed_at: datetime | None
+    components: list[CompositeComponent]
+
+
+class PulseUnavailable(ApiModel):
+    """A Pulse card with nothing to show, and why (rule 8: never silence)."""
+
+    unavailable_reason: str
+
+
+class PulseVix(ApiModel):
+    """C11: the newest non-missing ``VIXCLS`` close, and the change against the one before.
+
+    ``intraday`` is always ``False``: this plan has no intraday VIX source
+    (C5), and the card says *last close*. ``previous_close`` and ``change``
+    are ``None`` when only one observation is stored.
+    """
+
+    close: JsonMoney
+    previous_close: JsonMoney | None
+    change: JsonMoney | None
+    date: CalendarDate
+    intraday: Literal[False]
+    source: str
+
+
+class PulseTopSector(ApiModel):
+    """C11: the best of the eleven sector funds today, from one snapshot request.
+
+    Ranked by the Markets table's change rule; ties by symbol. ``answered``
+    is how many of ``of`` funds had a price and a previous close.
+    ``session_date`` is the session of the winning fund's daily bar (``None``
+    if its snapshot carried none). ``feed`` is the configured snapshot feed
+    the provider reports, never a literal; ``None`` from a provider that does
+    not report one.
+    """
+
+    etf: str
+    sector: str
+    change_pct: JsonMoney
+    session_date: CalendarDate | None
+    answered: int
+    of: int
+    feed: str | None
+
+
+class MarketPulse(ApiModel):
+    """``GET /api/markets/pulse``: three cards, each independently available."""
+
+    vix: PulseVix | PulseUnavailable
+    #: The same type and the same function as News's head (C10).
+    composite: CompositeSummary
+    top_sector: PulseTopSector | PulseUnavailable

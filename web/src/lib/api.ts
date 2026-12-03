@@ -49,11 +49,13 @@ import type {
   CalendarRange,
   CashSessionState,
   ChartRange,
+  Composite,
   DataFeed,
   DataSourceStatus,
   EngineStateResponse,
   FeedKey,
   ManualCalendarEntry,
+  MarketPulse,
   NewsFeed,
   NewsMovers,
   NewsLookback,
@@ -1517,4 +1519,22 @@ export function fetchNewsMovers(
   options: RequestOptions = {},
 ): Promise<NewsMovers> {
   return request<NewsMovers>('/news/movers', { params: { lookback }, ...options })
+}
+
+/* -------------------------------------------------------------------------
+ * The sentiment composite and Market Pulse (Phase 3 step 8)
+ * ---------------------------------------------------------------------- */
+
+/** `GET /api/news/composite` — the composite, its as-of rule, the previous
+ * session's figure and all seven components. Computed by the server; the
+ * client never re-averages. Not account-scoped. */
+export function fetchComposite(options: RequestOptions = {}): Promise<Composite> {
+  return request<Composite>('/news/composite', options)
+}
+
+/** `GET /api/markets/pulse` — VIX, the composite's head and the top sector.
+ * `vix` and `topSector` are each independently unavailable; narrow them with
+ * `isPulseUnavailable` before reading a figure. Not account-scoped. */
+export function fetchMarketPulse(options: RequestOptions = {}): Promise<MarketPulse> {
+  return request<MarketPulse>('/markets/pulse', options)
 }

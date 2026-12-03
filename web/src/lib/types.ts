@@ -1898,3 +1898,153 @@ export interface SentimentAuditStarted {
   runId: number
   requestedAt: string
 }
+
+/* -------------------------------------------------------------------------
+ * The sentiment composite and Market Pulse (Phase 3 step 8, U7)
+ *
+ * Mirrors `corollary/api/schemas.py`'s `CompositeSummary`, `Composite`,
+ * `CompositePrevious`, `CompositeComponent`, `MarketPulse`, `PulseVix`,
+ * `PulseTopSector` and `PulseUnavailable`. Every number here is **display
+ * only**: exact values arrive as JSON numbers (JsonMoney) and the server
+ * computed them. Dates (`asOf`, `valueDate`, `date`, …) are bare
+ * `YYYY-MM-DD` — format them in UTC; `computedAt` is an ISO instant.
+ * ---------------------------------------------------------------------- */
+
+/** C1: which way a higher raw value points. */
+export type CompositeOrientation = 'greed_up' | 'fear_up'
+
+/** Why a component is not in the average (rule 8: never silence). */
+export type CompositeExclusion = 'forming' | 'stale' | 'no_variance' | 'no_value'
+
+/** No Alpaca row at all, or rows but nothing usable. */
+export type CompositeUnavailableCode = 'no_rows' | 'no_usable_components'
+
+/** The composite's head (C10): the four fields News and Pulse both print,
+ * built by one server function for both routes, so Pulse agrees with the
+ * gauge to the digit. `Composite` extends it; Pulse embeds it bare. */
+export interface CompositeSummary {
+  /** Date-only — format in UTC. `null` when there is no composite. */
+  asOf: string | null
+  /** 0-100, or `null` when unavailable. */
+  composite: number | null
+  componentsAveraged: number
+  componentsTotal: number
+}
+
+/** C9: the composite as of the session before `asOf`. */
+export interface CompositePrevious {
+  /** Date-only — format in UTC. */
+  asOf: string
+  composite: number | null
+  componentsAveraged: number
+}
+
+/** One of the seven components, always present (rule 8). Named apart from
+ * the Phase 1 fixture's `SentimentComponent`, which U8/U9 retire. */
+export interface CompositeComponent {
+  key: string
+  name: string
+  /** What the row is a proxy of, in a sentence (C2). */
+  description: string
+  /** The thing the component stands in for — C2's *Proxy of* column. */
+  proxyOf: string
+  /** What is actually measured, on this plan's data. */
+  proxy: string
+  /** The stored row's source, e.g. `alpaca_daily:sip` or `fred:VIXCLS`. */
+  source: string | null
+  /** The **latest** raw value, display only — never a series. `null` with
+   * `no_value`. */
+  rawValue: number | null
+  rawLabel: string | null
+  /** Date-only — format in UTC. */
+  valueDate: string | null
+  /** 0 or 1 when averaged; a `stale` component reports its actual lag. */
+  lagSessions: number | null
+  observations: number
+  formingNeeds: number
+  forming: boolean
+  /** Unoriented, rounded for display; the score was computed unrounded. */
+  z: number | null
+  score: number | null
+  orientation: CompositeOrientation
+  /** `null` when the component is averaged. */
+  excludedReason: CompositeExclusion | null
+  /** The server's words for the exclusion. `null` when averaged. */
+  excludedDetail: string | null
+  members: number | null
+  /** Date-only — format in UTC. */
+  universeAsOf: string | null
+}
+
+/** `GET /api/news/composite`: the head (C10), the as-of rule (C8, C14),
+ * C9, and seven rows. */
+export interface Composite extends CompositeSummary {
+  /** Date-only — format in UTC. */
+  expectedAsOf: string
+  /** C14: `asOf` is older than `expectedAsOf`. */
+  stale: boolean
+  /** C8: an averaged component lags `asOf` by one session. */
+  provisional: boolean
+  /** Names each lagged component and its date. `null` when not provisional. */
+  provisionalNote: string | null
+  /** Why there is no composite, in words. `null` when there is one. */
+  unavailableReason: string | null
+  /** The same, as a code to branch on. */
+  unavailableCode: CompositeUnavailableCode | null
+  previous: CompositePrevious | null
+  /** Points, only when both days average the same component set (C9). */
+  change: number | null
+  /** `"component set changed"` when they do not. */
+  changeNote: string | null
+  /** ISO instant: the newest `computed_at` among the rows in `asOf`'s windows. */
+  computedAt: string | null
+  /** Always seven. */
+  components: CompositeComponent[]
+}
+
+/** A Pulse card with nothing to show, and why. */
+export interface PulseUnavailable {
+  unavailableReason: string
+}
+
+/** C11: the newest non-missing VIXCLS close. `intraday` is always false —
+ * this plan has no intraday VIX source, so the card says *last close*.
+ * `previousClose` and `change` are `null` with only one observation. */
+export interface PulseVix {
+  close: number
+  previousClose: number | null
+  change: number | null
+  /** Date-only — format in UTC. */
+  date: string
+  intraday: false
+  source: string
+}
+
+/** C11: the best of the eleven sector funds today. `answered` of `of` funds
+ * had a price and a previous close. `feed` is the configured snapshot feed,
+ * never a literal. */
+export interface PulseTopSector {
+  etf: string
+  sector: string
+  changePct: number
+  /** Date-only — format in UTC. */
+  sessionDate: string | null
+  answered: number
+  of: number
+  feed: string | null
+}
+
+/** `GET /api/markets/pulse`: three cards, each independently available. */
+export interface MarketPulse {
+  vix: PulseVix | PulseUnavailable
+  /** The same type and the same server function as News's head (C10). */
+  composite: CompositeSummary
+  topSector: PulseTopSector | PulseUnavailable
+}
+
+/** Narrow a Pulse card: true when it carries nothing but a reason. */
+export function isPulseUnavailable<T extends object>(
+  card: T | PulseUnavailable,
+): card is PulseUnavailable {
+  return 'unavailableReason' in card
+}
