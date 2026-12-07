@@ -140,6 +140,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request
 from sqlalchemy import Select, and_, exists, func, literal, or_, select, union_all
 from sqlalchemy.orm import Session, aliased
 
+from corollary.api.composite import composite_response, read_stored_composite
 from corollary.api.deps import (
     ApiError,
     AssetDirectoryDep,
@@ -157,6 +158,7 @@ from corollary.api.operator import (
 )
 from corollary.api.routes.markets import UNIVERSE_SYMBOLS
 from corollary.api.schemas import (
+    Composite,
     DiscoveryEvaluation,
     DiscoveryFeedFreshness,
     DiscoveryFeedName,
@@ -844,6 +846,27 @@ def _mover(
         tradeability_session_date=candidate.tradeability_session_date,
         tradeability_checked_at=candidate.tradeability_checked_at,
     )
+
+
+@router.get(
+    "/composite",
+    summary="The Fear & Greed composite: as-of session, seven components, yesterday's change",
+)
+def read_composite_route(session: SessionDep, now: NowDep) -> Composite:
+    """Step 8, U7: the stored composite, derived on read (C8-C10, C14).
+
+    Read-only and account-independent: no broker, no runtime (rule 9). Missing
+    data is never a refusal (rule 8) -- an empty, forming or stale store
+    answers 200 with ``unavailableReason``, ``stale`` and seven component
+    rows, always. ``stale`` comes from the rows and the calendar, never the
+    scheduler's in-memory status (C14).
+
+    C15: each component's **latest** raw value is served for display; there
+    is no history, no series and no export of the composite or of FRED.
+    ``/api/markets/pulse`` embeds this response's head through the same
+    function (C10).
+    """
+    return composite_response(read_stored_composite(session, now=now))
 
 
 @router.get("/movers", summary="Discovery candidates: off-watch names flagged by news, ranked")

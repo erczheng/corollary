@@ -762,6 +762,11 @@ class AlpacaProvider(MarketDataProvider):
         return self._feeds
 
     @property
+    def stock_snapshot_feed(self) -> str:
+        """The real-time equity feed, which is what :meth:`stock_snapshots` requests."""
+        return self._feeds.stock_realtime
+
+    @property
     def limiter(self) -> HostRateLimiter:
         """The budget this provider spends against. Shared by default."""
         return self._limiter

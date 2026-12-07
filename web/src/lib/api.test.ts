@@ -25,6 +25,8 @@ import {
   fetchActivityStats,
   fetchAuditLog,
   fetchChain,
+  fetchComposite,
+  fetchMarketPulse,
   fetchPositions,
   fetchStocks,
   fetchTransfers,
@@ -50,7 +52,7 @@ import {
   type ChartSeries,
   type SeriesPoint,
 } from './api'
-import type { AccountMode, UnderlyingQuote } from './types'
+import { isPulseUnavailable, type AccountMode, type MarketPulse, type UnderlyingQuote } from './types'
 import { marketToday } from './format'
 
 /** A response stub carrying only what `request` touches. Built by hand
@@ -475,6 +477,49 @@ describe('the sentiment audit', () => {
     } as unknown as Response)
     const dated = (await startSentimentAudit().catch((e: unknown) => e)) as ApiError
     expect(dated.retryAfterSeconds).toBeNull()
+  })
+})
+
+describe('the composite and Market Pulse', () => {
+  it('reads the composite from /news/composite, unscoped', async () => {
+    const fetchMock = stubFetch(jsonResponse(200, { composite: 54, components: [] }))
+
+    await fetchComposite()
+
+    expect(calledUrl(fetchMock)).toBe(`${API_BASE}/news/composite`)
+    expect(calledInit(fetchMock).method).toBe('GET')
+  })
+
+  it('reads the pulse from /markets/pulse, unscoped', async () => {
+    const fetchMock = stubFetch(jsonResponse(200, {}))
+
+    await fetchMarketPulse()
+
+    expect(calledUrl(fetchMock)).toBe(`${API_BASE}/markets/pulse`)
+    expect(calledInit(fetchMock).method).toBe('GET')
+  })
+
+  it('tells an unavailable card from one with a figure', async () => {
+    const body: MarketPulse = {
+      vix: { unavailableReason: 'No VIXCLS observation stored yet.' },
+      composite: { asOf: null, composite: null, componentsAveraged: 0, componentsTotal: 7 },
+      topSector: {
+        etf: 'XLK',
+        sector: 'Technology',
+        changePct: 1.25,
+        sessionDate: '2026-11-27',
+        answered: 11,
+        of: 11,
+        feed: 'iex',
+      },
+    }
+    stubFetch(jsonResponse(200, body))
+
+    const pulse = await fetchMarketPulse()
+
+    expect(isPulseUnavailable(pulse.vix)).toBe(true)
+    expect(isPulseUnavailable(pulse.topSector)).toBe(false)
+    if (!isPulseUnavailable(pulse.topSector)) expect(pulse.topSector.etf).toBe('XLK')
   })
 })
 

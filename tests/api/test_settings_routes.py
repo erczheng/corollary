@@ -1065,26 +1065,40 @@ def test_a_source_nothing_reads_yet_does_not_claim_to_be_connected(
     assert "key present" in finnhub["detail"].lower()
 
 
-def test_fred_says_the_risk_free_rate_is_live_and_the_macro_series_are_not(
+def test_fred_names_the_three_series_it_reads(
     settings_client: TestClient,
 ) -> None:
-    """Step 3 landed: derived greeks read FRED's DGS3MO. The macro series are
-    still a later step, so the row must say both -- and must no longer claim
-    nothing reads the key."""
+    """Step 8, U7: the row names DGS3MO, VIXCLS and BAMLH0A0HYM2, and stops
+    calling the macro series a later step. It must still not claim nothing
+    reads the key."""
     response = settings_client.get("/api/settings/sources")
     body = response.json()
     fred = next(row for row in body if row["name"].startswith("FRED"))
-    detail = fred["detail"].lower()
+    detail = fred["detail"]
 
-    # Half the integration is live: `connected` would overclaim.
+    # VIXCLS and BAMLH0A0HYM2 have no refresh job until U4: `connected`
+    # would overclaim.
     assert fred["status"] == "degraded"
     # Rule 6: the sources row names the variable, never its value.
     assert "not-a-real-secret-fred" not in response.text
-    assert "nothing reads it" not in detail
-    assert "risk-free rate" in detail
-    assert "dgs3mo" in detail
-    assert "macro series" in detail
-    assert "later step" in detail
+    assert "nothing reads it" not in detail.lower()
+    assert "risk-free rate" in detail.lower()
+    for series in ("DGS3MO", "VIXCLS", "BAMLH0A0HYM2"):
+        assert series in detail
+    assert "later step" not in detail.lower()
+
+
+def test_fred_without_a_key_still_names_the_three_series(
+    settings_app: FastAPI, settings_client: TestClient
+) -> None:
+    set_env(settings_app, FRED_API_KEY=None)
+
+    body = settings_client.get("/api/settings/sources").json()
+    detail = next(row for row in body if row["name"].startswith("FRED"))["detail"]
+
+    for series in ("DGS3MO", "VIXCLS", "BAMLH0A0HYM2"):
+        assert series in detail
+    assert "later step" not in detail.lower()
 
 
 def test_fred_without_a_key_says_what_the_greeks_fall_back_to(
