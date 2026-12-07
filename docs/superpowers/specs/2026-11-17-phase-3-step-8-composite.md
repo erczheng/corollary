@@ -1843,16 +1843,20 @@ is option (b), with the provisional marker (Q28, C8).
       raw value, and a key pasted there need not match any credential shape
       a redactor knows (a 20-character lowercase Finnhub key does not), so
       rule 6 drops it and the names stand as rule 8's input. On the other
-      markets routes `CredentialsError` is a 503 (`app.py` maps it) and
-      `FeedConfigError` is today a 500 through the catch-all, because
-      `app.py` has no mapping for it -- pre-existing, outside U7.
+      markets routes both are a 503 that `app.py` maps: `CredentialsError`
+      as `credentials_missing`, and `FeedConfigError` as
+      `feed_config_invalid`, naming the variable (from the same
+      `FEED_VARIABLES` list Pulse uses) and never its value, in the body
+      and in its ERROR log (`api_feed_config_invalid`).
     - The top-sector card catches `Exception`, not only `ProviderError`, at
       its one boundary (the sector fetch and ranking, never the VIX or
-      composite reads): a malformed-but-200 snapshot surfaces from the
-      provider's parsers as `KeyError`/`AttributeError`, and "not as a 500"
-      plus "each independently available" require it to cost only its own
-      card. `asyncio.CancelledError` still propagates. The parsers
-      themselves are unchanged; `/stocks` shares that exposure. The catch
+      composite reads): "not as a 500" plus "each independently available"
+      require any failure there, including one in our own ranking code, to
+      cost only its own card. `asyncio.CancelledError` still propagates. A
+      malformed-but-200 snapshot no longer reaches this catch as a bare
+      exception: the provider's parsers raise `ProviderError` for a missing
+      required field or a value of the wrong JSON type, which also takes
+      `/stocks` from a 500 to its 502 `provider_unavailable`. The catch
       splits by type: `ProviderError` is the vendor failing, logged WARNING
       as `pulse_top_sector_unavailable` and worded "could not be read ...
       asked again on the next call"; anything else is treated as a fault in
@@ -1860,10 +1864,8 @@ is option (b), with the provisional marker (Q28, C8).
       its own rule and the traceback (`exc_info`), and worded as an internal
       error naming the exception type, without promising a retry, because a
       bug fails the same way every call and a quiet WARNING would make it
-      look like an outage. A malformed-but-200 body lands in the second
-      branch: at the boundary it cannot be told from a `KeyError` in our own
-      ranking, and a parser that fails without `ProviderError` is worth the
-      traceback either way.
+      look like an outage. A malformed-but-200 body lands in the first
+      branch, as the vendor's fault, because the parser names it so.
     - The settings FRED row stays `degraded` with a key: `VIXCLS` and
       `BAMLH0A0HYM2` have no refresh job until U4.
   - *Live Done when* (both routes serving a stored composite) waits on U4–U6
@@ -1881,9 +1883,10 @@ is option (b), with the provisional marker (Q28, C8).
 - *Rule 8:* a route never refuses a request for missing data. It answers
   200 with the stated `unavailableReason` (decision 1's *never silence*). A
   failure fetching or ranking the sector snapshot is logged with its rule
-  and served as unavailable, not as a 500: a provider error at WARNING,
-  anything else (a malformed-but-200 body included) at ERROR with the
-  traceback and a card that calls it an internal error.
+  and served as unavailable, not as a 500: a provider error (a
+  malformed-but-200 body included, which the parser raises as one) at
+  WARNING, anything else at ERROR with the traceback and a card that calls
+  it an internal error.
 - *Decimal:* every exact value is `JsonMoney` at the display boundary.
   Nothing parses it back.
 - *Files:*
