@@ -2853,17 +2853,21 @@ async def _top_sector(
     things:
 
     - :class:`ProviderError` is the vendor failing (a non-2xx, a timeout, an
-      undecodable body). WARNING, and the card says it is asked again on the
-      next call, because the 60-second cache does not keep a failure.
+      undecodable body, or a malformed-but-200 one -- the provider's parsers
+      raise ``ProviderError`` for a missing required field, a value of the
+      wrong JSON type, or a string where a number belongs that does not read
+      as one). WARNING, and the card says it is asked again on the next
+      call, because the 60-second cache does not keep a failure.
     - Anything else is treated as a fault in the terminal: ERROR with the
-      traceback, and a card that says so. This branch also receives a
-      malformed-but-200 vendor body -- the parsers index ``payload["t"]`` and
-      call ``payload.items()`` directly, so one surfaces as ``KeyError`` or
-      ``AttributeError`` -- and at this boundary that is indistinguishable
-      from a ``KeyError`` in our own ranking. Calling both an internal error
-      is the honest reading: it is our parser that could not read the body,
-      and a parser that does not fail with ``ProviderError`` is a bug worth
-      the traceback either way.
+      traceback, and a card that says so. The broad catch is kept for our
+      own ranking code, and a bare ``KeyError`` or ``ValueError`` here is
+      ours. **One vendor shape still lands in this branch:** a 200 body
+      carrying the non-standard JSON literal ``NaN`` or ``Infinity`` decodes
+      to a ``float``, and the provider deliberately raises ``TypeError`` for
+      a float at the Decimal boundary (see ``_refuse_container`` in
+      ``corollary/data/providers/alpaca.py``). Whether that should be a
+      ``ProviderError`` instead is an open decision, so a ``TypeError`` here
+      is not proof the fault is ours.
     """
     if isinstance(provider, ProviderAbsent):
         return PulseUnavailable(unavailable_reason=provider.reason)

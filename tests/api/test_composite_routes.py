@@ -628,9 +628,9 @@ def test_no_provider_leaves_vix_and_the_composite_serving(
     assert transport.requests == []
 
 
-#: The event for a failure that is not :class:`ProviderError` -- our own code,
-#: or a 200 whose body the parsers could not walk; the two are indistinguishable
-#: at the boundary, so both are logged as a fault, with the traceback.
+#: The event for a failure that is not :class:`ProviderError` -- our own code.
+#: A 200 whose body the parsers cannot walk is a ``ProviderError`` from the
+#: parser itself, so it is not logged here; see the malformed-snapshot cases.
 INTERNAL_EVENT = "pulse_top_sector_internal_error"
 
 
@@ -808,20 +808,20 @@ def test_a_feed_config_error_names_the_feed_variable_not_the_keys(
 
 
 @pytest.mark.parametrize(
-    ("served", "cause"),
+    "served",
     [
-        # A 200 whose quote lacks ``t``: ``_quote`` indexes it directly.
-        ((200, '{"XLK": {"latestQuote": {"bp": 1, "ap": 2, "bs": 1, "as": 1}}}'), "KeyError"),
-        # A 200 whose top level is not an object: ``payload.items()``.
-        ((200, "[]"), "AttributeError"),
+        # A 200 whose quote lacks ``t``, which ``_quote`` requires.
+        (200, '{"XLK": {"latestQuote": {"bp": 1, "ap": 2, "bs": 1, "as": 1}}}'),
+        # A 200 whose top level is not an object.
+        (200, "[]"),
     ],
+    ids=["quote missing t", "top level array"],
 )
 def test_a_malformed_snapshot_is_unavailable_not_a_500(
     make_app: Callable[..., Any],
     db_engine: Engine,
     caplog: pytest.LogCaptureFixture,
     served: Served,
-    cause: str,
 ) -> None:
     """F2: "each independently available" -- a bad sector body costs only its own card."""
     _seed_history(db_engine)
@@ -834,9 +834,25 @@ def test_a_malformed_snapshot_is_unavailable_not_a_500(
     assert set(body["topSector"]) == {"unavailableReason"}
     assert body["vix"]["date"] == "2026-11-24"
     assert body["composite"]["composite"] == _news(client)["composite"]
-    # Not a ``ProviderError``, so not told apart from a fault in our own
-    # ranking: the internal-error branch, at ERROR, with the traceback.
-    _assert_internal_error(caplog, body["topSector"]["unavailableReason"], cause)
+    # The parser refuses the body as a ``ProviderError``, so this is the
+    # vendor's fault and reads as one: the "could not be read" branch at
+    # WARNING, never the internal-error branch that our own bugs take.
+    reason = body["topSector"]["unavailableReason"]
+    assert "could not be read (ProviderError)" in reason
+    assert "asked again" in reason
+    assert "internal error" not in reason
+    assert not _events(caplog, INTERNAL_EVENT)
+    records = _events(caplog, "pulse_top_sector_unavailable")
+    assert len(records) == 1
+    record = records[0]
+    assert record.levelno == logging.WARNING
+    assert record.exc_info is None
+    assert getattr(record, "rule", "")
+    assert getattr(record, "symbols") == list(SPDR_FUNDS)
+    assert getattr(record, "at", "")
+    logged = record.getMessage() + str(record.__dict__)
+    assert TEST_CREDENTIALS.secret_key not in logged
+    assert TEST_CREDENTIALS.key_id not in logged
 
 
 def test_a_fault_in_our_own_ranking_is_an_error_with_its_traceback(

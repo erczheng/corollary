@@ -1888,6 +1888,34 @@ def test_a_denied_feed_is_a_stated_condition_not_a_traceback(
     assert response.json()["error"]["code"] == "feed_unavailable"
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        # SYNTHETIC: a quote with no ``t``, which ``_quote`` used to index.
+        '{"NVDA": {"latestQuote": {"bp": 1, "ap": 2, "bs": 1, "as": 1}}}',
+        # SYNTHETIC: a top level that is not an object -- ``payload.items()``.
+        "[]",
+    ],
+    ids=["quote missing t", "top level array"],
+)
+def test_a_malformed_snapshot_body_is_a_502_not_a_500(
+    make_market_client: MarketClient, body: str
+) -> None:
+    """A 200 the parser cannot walk is the vendor's fault: ``provider_unavailable``.
+
+    It used to escape the parser as a bare ``KeyError``/``AttributeError`` and
+    answer 500, which says the terminal broke. The parser raises
+    ``ProviderError`` now, so the route answers what it answers for any other
+    unreadable vendor response.
+    """
+    client, _ = make_market_client(market_data_routes(snapshots=lambda _r: (200, body)))
+
+    response = client.get("/api/markets/stocks", params={"symbols": "NVDA"})
+
+    assert response.status_code == 502, response.text
+    assert response.json()["error"]["code"] == "provider_unavailable"
+
+
 def test_an_underlying_that_is_not_a_symbol_is_refused(
     make_market_client: MarketClient, caplog: pytest.LogCaptureFixture
 ) -> None:
