@@ -204,6 +204,13 @@ spend dominates this project's cost and reading is most of it:
 
 ## Finishing
 
+**The gate signs off; it does not search.** Before it, run `npm run
+typecheck` and the Vitest files that import what you changed (`npx vitest
+run <files>` from `web/`), and get them green. Then run the gate once. If
+you touched `web/src/lib/types.ts` or `settings.ts`, the gate also runs the
+backend suite, so run `uv run python -m pytest tests/api/test_schema_contract.py
+tests/db/test_calendar_event.py -q` from the repo root first.
+
 Finish with `uv run python scripts/gate.py <every file you changed>` from
 the repo root. It runs `npm run typecheck` and `npm run test` in `web/` and
 writes a receipt for the exact tree it tested, so the test-runner and the

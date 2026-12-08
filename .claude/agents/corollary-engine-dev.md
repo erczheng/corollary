@@ -168,7 +168,22 @@ back under a concurrent writer is its own hazard.
 
 ## Finishing
 
-Finish with one command, in the foreground with a 600000 ms timeout:
+**The gate signs off; it does not search.** On 2026-12-08, three of this
+agent's gate runs came back red, at about 3.5 min each, on failures a
+30-second targeted run would have found. So before the gate, run every
+test that imports what you changed:
+
+```
+git grep -l -e "corollary.engine.ledger" -e "from corollary.engine import ledger" -- tests/   # per changed module
+uv run python -m pytest <those files> <your new test files> -q -n 8
+```
+
+`-n 8` spreads them across pytest-xdist workers. Fix anything red there,
+and re-run with `--lf` until it is green. Only then run the gate, once. If
+the gate is still red, fix with the failing tests alone (`--lf`), and gate
+again only when they pass.
+
+Then finish with one command, in the foreground with a 600000 ms timeout:
 
 ```
 uv run python scripts/gate.py <every file you changed>
