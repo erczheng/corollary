@@ -1,0 +1,82 @@
+{
+  "recorded_at": "2026-11-30T23:11:13+00:00",
+  "request": "https://data.alpaca.markets/v2/stocks/bars?symbols=A%2CAAPL%2CABBV%2CABNB%2CABT%2CACGL%2CACN%2CADBE%2CADI%2CADM%2CADP%2CADSK%2CAEE%2CAEP%2CAES%2CAFL%2CAIG%2CAIZ%2CAJG%2CAKAM%2CALB%2CALGN%2CALL%2CALLE%2CAMAT%2CAMCR%2CAMD%2CAME%2CAMGN%2CAMP%2CAMT%2CAMZN%2CANET%2CAON%2CAOS%2CAPA%2CAPD%2CAPH%2CAPO%2CAPP%2CAPTV%2CARE%2CARES%2CATO%2CAVGO%2CAVY%2CAWK%2CAXON%2CAXP%2CAZO%2CBA%2CBAC%2CBALL%2CBAX%2CBBY%2CBDX%2CBE%2CBEN%2CBF.B%2CBG%2CBIIB%2CBKNG%2CBKR%2CBLK%2CBMY%2CBNY%2CBR%2CBRK.B%2CBRO%2CBSX%2CBX%2CBXP%2CC%2CCAH%2CCARR%2CCASY%2CCAT%2CCB%2CCBOE%2CCBRE%2CCCI%2CCCL%2CCDNS%2CCDW%2CCEG%2CCF%2CCFG%2CCHD%2CCHRW%2CCHTR%2CCI%2CCIEN%2CCINF%2CCL%2CCLX%2CCMCSA%2CCME%2CCMG%2CCMI%2CCMS%2CCNC%2CCNP%2CCOF%2CCOHR%2CCOIN%2CCOO%2CCOP%2CCOR%2CCOST%2CCPAY%2CCPRT%2CCPT%2CCRH%2CCRL%2CCRM%2CCRWD%2CCSCO%2CCSGP%2CCSX%2CCTAS%2CCTSH%2CCTVA%2CCVNA%2CCVS%2CCVX%2CD%2CDAL%2CDASH%2CDD%2CDDOG%2CDE%2CDECK%2CDELL%2CDG%2CDGX%2CDHI%2CDHR%2CDIS%2CDLR%2CDLTR%2CDOC%2CDOV%2CDOW%2CDPZ%2CDRI%2CDTE%2CDUK%2CDVA%2CDVN%2CDXCM%2CEBAY%2CECHO%2CECL%2CED%2CEFX%2CEG%2CEIX%2CEL%2CELV%2CEME%2CEMR%2CEOG%2CEQIX%2CEQT%2CERIE%2CES%2CESS%2CETN%2CETR%2CEVRG%2CEW%2CEXC%2CEXE%2CEXPD%2CEXPE%2CEXR%2CF%2CFANG%2CFAST%2CFCX%2CFDS%2CFDX%2CFDXF%2CFE%2CFERG%2CFFIV%2CFICO%2CFIS%2CFISV%2CFITB%2CFIX%2CFLEX%2CFOX%2CFOXA%2CFRT%2CFSLR%2CFTNT%2CFTV%2CGD%2CGDDY&timeframe=1Day&start=2026-11-30T05%3A00%3A00Z&end=2026-11-30T22%3A55%3A09Z&feed=sip&adjustment=split&limit=10000&sort=asc",
+  "status_code": 200,
+  "content_type": "application/json",
+  "truncated": {
+    ".bars": 200
+  },
+  "summary": {
+    "symbols_sent": 200,
+    "symbols_param_chars": 845,
+    "status": 200,
+    "symbols_returned": 200,
+    "next_page_token": false
+  },
+  "body_note": "body was parsed through a float (probe_phase3.Http); read exact figures from body_raw here, or from the matching *_raw fixture",
+  "body": {
+    "bars": {
+      "AMP": [
+        {
+          "c": 504.38,
+          "h": 513.02,
+          "l": 502.795,
+          "n": 20340,
+          "o": 509.26,
+          "t": "2026-11-30T05:00:00Z",
+          "v": 1042566,
+          "vw": 504.695579
+        }
+      ],
+      "BNY": [
+        {
+          "c": 148.28,
+          "h": 150.88,
+          "l": 148.24,
+          "n": 41904,
+          "o": 150.18,
+          "t": "2026-11-30T05:00:00Z",
+          "v": 4367554,
+          "vw": 148.686382
+        }
+      ],
+      "CAT": [
+        {
+          "c": 572.28,
+          "h": 582.2,
+          "l": 569.5,
+          "n": 115880,
+          "o": 570.89,
+          "t": "2026-11-30T05:00:00Z",
+          "v": 6474198,
+          "vw": 575.06793
+        }
+      ],
+      "DAL": [
+        {
+          "c": 83.83,
+          "h": 84.81,
+          "l": 83.37,
+          "n": 63014,
+          "o": 84.5,
+          "t": "2026-11-30T05:00:00Z",
+          "v": 5057788,
+          "vw": 84.065648
+        }
+      ],
+      "DVA": [
+        {
+          "c": 165.31,
+          "h": 165.87,
+          "l": 161.5458,
+          "n": 17262,
+          "o": 163.59,
+          "t": "2026-11-30T05:00:00Z",
+          "v": 842260,
+          "vw": 164.945816
+        }
+      ]
+    },
+    "next_page_token": null
+  }
+}

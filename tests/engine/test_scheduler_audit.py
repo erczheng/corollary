@@ -319,6 +319,7 @@ def test_another_audit_run_holding_the_lock_skips_at_once_without_waiting(
     assert _scheduled_runs(db_engine) == []
 
 
+@pytest.mark.serial
 def test_a_cancel_during_the_lock_wait_ends_the_job_at_once_and_writes_nothing(
     db_engine: Engine,
 ) -> None:

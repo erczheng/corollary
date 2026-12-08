@@ -32,7 +32,7 @@ radius:
 | Backtest | A test that fails if an indicator reads an unclosed bar |
 | Scanner | Deterministic — identical inputs, identical output |
 
-`uv run python -m pytest -m risk` before any engine change, no exceptions. The `risk`
+`uv run python scripts/run_tests.py -m risk` before any engine change, no exceptions. The `risk`
 marker is registered under `--strict-markers`, so a typo fails loudly
 instead of silently running zero tests.
 
@@ -100,8 +100,9 @@ irreducible; most of it is not. Four habits, in order of what they save:
   read in full, on every dispatch, is the single largest avoidable cost here.
 - **Run the test you are writing, not the whole suite.** During a red-green
   cycle run the one file: `uv run python -m pytest tests/engine/test_ledger.py -q`.
-  The full 880-test suite takes 25s and belongs at the *end* of your step,
-  once, plus `mypy`. Running it after every edit is the second largest cost.
+  The full suite (7,600+ tests, ~3 min in `scripts/gate.py`) belongs at the
+  *end* of your step, once. Running it after every edit is the second
+  largest cost.
 - **Do not re-derive what your dispatch already told you.** The orchestrator
   quotes the constraints that matter verbatim precisely so you need not go
   hunting for them. If a constraint is in your prompt, it is authoritative;
@@ -167,9 +168,21 @@ back under a concurrent writer is its own hazard.
 
 ## Finishing
 
-Report what you wrote, the tests you added, and the **actual** output of
-`uv run python -m pytest`, `uv run python -m pytest -m risk`, and `uv run python -m mypy corollary`. Paste
-the real result lines. If something fails, say so with the output — a
+Finish with one command, in the foreground with a 600000 ms timeout:
+
+```
+uv run python scripts/gate.py <every file you changed>
+```
+
+It runs the full suite in two lanes, `mypy corollary` and a check that
+`-m risk` still collects tests. It writes a receipt for the exact tree it
+tested, so the simplifier's baseline, the test-runner and the committer skip
+re-running it until the tree changes. Separate `run_tests.py` and mypy runs
+would leave no receipt, and each later agent would run them again.
+
+Report what you wrote, the tests you added, and the **actual** output: each
+check's summary line and the final `== gate: … -> exit N ==` line. Paste the
+real result lines. If something fails, say so with the output — a
 truthful failure is worth more than a confident claim, and the orchestrator
 re-verifies anyway. Do not commit; the orchestrator approves and the
 committer commits.
