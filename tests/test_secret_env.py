@@ -70,6 +70,9 @@ def test_every_owning_modules_name_is_in_the_list() -> None:
         ALPACA_PAPER_KEY_ENV,
         ALPACA_PAPER_SECRET_ENV,
     )
+    from corollary.data.providers.finnhub import FINNHUB_API_KEY_ENV
+    from corollary.data.providers.fred import FRED_API_KEY_ENV
+    from corollary.data.providers.massive import MASSIVE_API_KEY_ENV
     from corollary.data.providers.openfigi import OPENFIGI_API_KEY_ENV
     from corollary.data.providers.sec import SEC_USER_AGENT_ENV
     from corollary.engine.runtime import DISCORD_WEBHOOK_ENV
@@ -79,6 +82,9 @@ def test_every_owning_modules_name_is_in_the_list() -> None:
         ALPACA_PAPER_SECRET_ENV,
         ALPACA_LIVE_KEY_ENV,
         ALPACA_LIVE_SECRET_ENV,
+        FINNHUB_API_KEY_ENV,
+        FRED_API_KEY_ENV,
+        MASSIVE_API_KEY_ENV,
         OPENFIGI_API_KEY_ENV,
         SEC_USER_AGENT_ENV,
         DISCORD_WEBHOOK_ENV,

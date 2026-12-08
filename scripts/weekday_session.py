@@ -152,11 +152,11 @@ credential shapes, and any credential-named URL query value -- tracebacks
 included, line by line. **Its raw stdout and stderr still go to**
 ``DEVNULL`` **and are never written to disk** (rule 6: "no keys ... in log
 output"): whatever uvicorn prints outside logging is unscrubbed, for the
-reason ``scripts/weekly_audit.py`` gives. **So two things are not captured
+reason ``scripts/weekly_audit.py`` gives. **So three things are not captured
 anywhere**: an uncaught exception in a non-asyncio thread
-(``threading.excepthook``) and anything ``sys.excepthook`` prints both go to
-that stderr. No excepthook is installed; ``corollary.logsetup`` records the
-limit. A ``logs/app.log`` that cannot be written does not stop the server:
+(``threading.excepthook``), anything ``sys.excepthook`` prints, and Python
+warnings (nothing calls ``logging.captureWarnings``) all go to that stderr.
+No excepthook is installed; ``corollary.logsetup`` records the limit. A ``logs/app.log`` that cannot be written does not stop the server:
 each record fails on its own.
 
 **Known limits, accepted:**

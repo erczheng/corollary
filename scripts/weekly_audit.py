@@ -91,11 +91,11 @@ is written outside that formatter -- uvicorn's own prints, and the raw
 traceback, chained ``__cause__`` included, of a start-up that dies before or
 while the log config loads -- so it bypasses
 :func:`corollary.wire.vendor_detail`, and an httpx transport error can name a
-URL with ``api_key=`` in its query string. **So two things are not captured
+URL with ``api_key=`` in its query string. **So three things are not captured
 anywhere**: an uncaught exception in a non-asyncio thread
-(``threading.excepthook``) and anything ``sys.excepthook`` prints both go to
-that stderr. No excepthook is installed; ``corollary.logsetup`` records the
-limit. A ``logs/app.log`` that cannot be written does not stop the server:
+(``threading.excepthook``), anything ``sys.excepthook`` prints, and Python
+warnings (nothing calls ``logging.captureWarnings``) all go to that stderr.
+No excepthook is installed; ``corollary.logsetup`` records the limit. A ``logs/app.log`` that cannot be written does not stop the server:
 each record fails on its own.
 
 **Known limits, accepted:**

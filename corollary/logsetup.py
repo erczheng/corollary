@@ -81,8 +81,9 @@ gets the full scrub too, and nothing outside them is exempt: a UUID under
 ``detail``, ``id`` or ``symbol`` still reads ``<redacted>``.
 
 **Not captured here** (no excepthook is installed, by design for this unit):
-an uncaught exception in a non-asyncio thread (``threading.excepthook``) and
-anything printed through ``sys.excepthook`` go to stderr, raw, and under the
+an uncaught exception in a non-asyncio thread (``threading.excepthook``),
+anything printed through ``sys.excepthook``, and Python warnings (nothing
+calls ``logging.captureWarnings``) go to stderr, raw, and under the
 unattended launchers stderr is ``DEVNULL``. An exception the event loop or a
 logged ``except`` handles is captured as normal.
 
