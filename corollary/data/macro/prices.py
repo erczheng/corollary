@@ -72,7 +72,8 @@ Rule 8
   no bars, and never stops the run for the other names or components.
 
 Every record this module emits for a run carries one ``correlation_id``
-(``uuid4().hex``, the sibling jobs' format), the caller's when it passes one;
+(``str(uuid4())``, the hyphenated form the app log keeps; bare hex is a
+FRED key's shape and ``corollary.logsetup`` redacts it), the caller's when it passes one;
 the report carries it too. The store's own ``composite_recheck_window``
 refusal (``store.upsert_values``) does not carry it: it logs its own inputs,
 and the run then raises, which the scheduler records with the job's rule.
@@ -895,7 +896,7 @@ async def run_composite_prices(
     :data:`LATEST_NOT_CLOSED_RULE`. ``load_seed`` is
     :func:`~corollary.data.seeds.nport.load_spdr_seed_from_db` in production.
     ``correlation_id`` goes on every log record and the report; ``None``
-    generates one (``uuid4().hex``).
+    generates one (``str(uuid4())``).
 
     Raises, with nothing written, on a SPY or TLT fetch failure (logged with
     :data:`FETCH_RULE`) and on corrupt SPY or TLT bars. On a universe fetch
@@ -906,7 +907,7 @@ async def run_composite_prices(
     :class:`PricesRunReport`; a skipped component is in the report, not an
     exception.
     """
-    run_id = uuid.uuid4().hex if correlation_id is None else correlation_id
+    run_id = str(uuid.uuid4()) if correlation_id is None else correlation_id
     close = _require_inputs(latest_completed, now, run_id)
     feed = source.feeds.stock_historical
     source_label = f"{SOURCE_PREFIX}:{feed}"
