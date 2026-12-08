@@ -390,7 +390,7 @@ async def _attempt(
     clock: Callable[[], datetime],
 ) -> ReleaseAttempt:
     """One release: fetch, record, and never raise (bar cancellation)."""
-    correlation_id = uuid.uuid4().hex
+    correlation_id = str(uuid.uuid4())
     secrets = tuple(source.secrets)
     started = _utc(clock(), "clock()")
     bug = False
@@ -497,7 +497,7 @@ async def fill_first_prints(
     """
     now = _utc(clock(), "clock()")
     # The run's read and what it skips share one id; each attempt mints its own.
-    run_id = uuid.uuid4().hex
+    run_id = str(uuid.uuid4())
     releases = await asyncio.to_thread(_read_blocking, session_factory, seeds, now, run_id)
 
     attempted: list[ReleaseAttempt] = []

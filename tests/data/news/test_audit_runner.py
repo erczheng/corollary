@@ -22,6 +22,7 @@ import inspect
 import json
 import logging
 import threading
+import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
@@ -48,6 +49,8 @@ from corollary.data.news.audit_runner import (
     SentimentAuditDeps,
     WatchUniverseUnavailable,
     run_sentiment_audit,
+    shutdown_cancel_message,
+    shutdown_correlation_id,
 )
 from corollary.data.news.labels import Direction
 from corollary.data.news.signals import group_labels
@@ -70,6 +73,10 @@ from corollary.wire import WireFormatError
 
 UTC = timezone.utc
 _ET = ZoneInfo("America/New_York")
+
+#: Shutdown's second cancel, as the scheduler words it (owner decision Q26).
+_SHUTDOWN_CID = "0f6c7a52-3d1e-4b8a-9c2f-5e4d3b2a1908"
+_SHUTDOWN_CANCEL = shutdown_cancel_message(_SHUTDOWN_CID)
 
 #: Monday 2026-11-16 10:00 ET (EST, UTC-5).
 MONDAY_10 = datetime(2026, 11, 16, 15, 0, tzinfo=UTC)
@@ -1299,7 +1306,7 @@ def test_a_second_cancellation_abandons_the_step_and_leaves_the_row_running(
             for _ in range(5):
                 await asyncio.sleep(0)
             assert not task.done()  # the first cancellation waits for the thread
-            task.cancel("shutdown-cid")
+            task.cancel(_SHUTDOWN_CANCEL)
             done, _ = await asyncio.wait({task}, timeout=10)
             assert done == {task} and task.cancelled()
             assert not finished.is_set()  # let go while the thread was still held
@@ -1331,9 +1338,12 @@ def test_a_second_cancellation_abandons_the_step_and_leaves_the_row_running(
     assert getattr(line, "audit_run_id") == abandoned_id
     assert (getattr(line, "stage"), getattr(line, "step")) == ("grade", "_write_outcomes")
     assert getattr(line, "trigger") == "scheduled"
-    assert getattr(line, "cancel_message") == "shutdown-cid"
+    assert getattr(line, "cancel_message") == _SHUTDOWN_CANCEL
+    assert getattr(line, "shutdown_correlation_id") == _SHUTDOWN_CID
     assert "Q26" in getattr(line, "rule")
-    assert len(getattr(line, "correlation_id")) == 32
+    # A canonical hyphenated UUID, which the log file keeps verbatim.
+    correlation_id = getattr(line, "correlation_id")
+    assert str(uuid.UUID(correlation_id)) == correlation_id
     # Audit L3: the step is in the words, and they do not promise ``running``
     # unconditionally -- an abandoned close may still commit ``succeeded``.
     assert "_write_outcomes" in line.getMessage()
@@ -1346,7 +1356,8 @@ def test_a_second_cancellation_abandons_the_step_and_leaves_the_row_running(
     assert getattr(finished_line, "step") == "_write_outcomes"
     assert getattr(finished_line, "audit_run_id") == abandoned_id
     assert getattr(finished_line, "correlation_id") == getattr(line, "correlation_id")
-    assert getattr(finished_line, "cancel_message") == "shutdown-cid"
+    assert getattr(finished_line, "cancel_message") == _SHUTDOWN_CANCEL
+    assert getattr(finished_line, "shutdown_correlation_id") == _SHUTDOWN_CID
 
     # The next run past the bound closes the row, as it would a dead process's.
     monkeypatch.undo()
@@ -1367,7 +1378,7 @@ def _cancel_twice_while_opening(
     *,
     committed: bool,
 ) -> None:
-    """Hold ``_open_run``; cancel; then cancel again with ``"shutdown-cid"``.
+    """Hold ``_open_run``; cancel; then cancel again with shutdown's message.
 
     ``committed=False`` sends the second cancel with the insert still held.
     ``committed=True`` releases it first and blocks the loop until the
@@ -1396,7 +1407,7 @@ def _cancel_twice_while_opening(
             if committed:
                 release.set()
                 pool.submit(lambda: None).result(timeout=10)  # blocks the loop
-            task.cancel("shutdown-cid")
+            task.cancel(_SHUTDOWN_CANCEL)
             done, _ = await asyncio.wait({task}, timeout=10)
             assert done == {task} and task.cancelled()
         finally:
@@ -1407,6 +1418,18 @@ def _cancel_twice_while_opening(
 
     with caplog.at_level(logging.INFO, logger=audit_runner.__name__):
         asyncio.run(scenario())
+
+
+def test_shutdowns_cancel_message_yields_its_correlation_id_and_nothing_else_does() -> None:
+    """The one format and its one extraction (owner decision Q26). The id
+    rides in ``cancel_message`` as free text, which the log file redacts as
+    a 32+ character run, so each runner line also logs it as its own field."""
+    assert _SHUTDOWN_CANCEL == f"shutdown grace expired; correlation_id {_SHUTDOWN_CID}"
+    assert shutdown_correlation_id(_SHUTDOWN_CANCEL) == _SHUTDOWN_CID
+    assert shutdown_correlation_id(None) is None
+    assert shutdown_correlation_id("") is None
+    assert shutdown_correlation_id("shutdown-cid") is None
+    assert shutdown_correlation_id(f"x {_SHUTDOWN_CANCEL}") is None
 
 
 def test_a_second_cancellation_before_the_row_is_confirmed_logs_shutdowns_message(
@@ -1422,7 +1445,8 @@ def test_a_second_cancellation_before_the_row_is_confirmed_logs_shutdowns_messag
     )]
     assert getattr(line, "row_confirmed") is False
     assert getattr(line, "error_type") == "WorkerAbandoned"
-    assert getattr(line, "cancel_message") == "shutdown-cid"
+    assert getattr(line, "cancel_message") == _SHUTDOWN_CANCEL
+    assert getattr(line, "shutdown_correlation_id") == _SHUTDOWN_CID
     events = [getattr(r, "event", None) for r in caplog.records]
     assert "sentiment_audit_run_abandoned" not in events
     assert "sentiment_audit_failed" not in events
@@ -1454,7 +1478,8 @@ def test_a_second_cancellation_after_the_open_committed_leaves_that_row_running(
     assert getattr(line, "audit_run_id") == run.id
     assert (getattr(line, "stage"), getattr(line, "step")) == ("open", "open_and_note")
     assert getattr(line, "trigger") == "manual"
-    assert getattr(line, "cancel_message") == "shutdown-cid"
+    assert getattr(line, "cancel_message") == _SHUTDOWN_CANCEL
+    assert getattr(line, "shutdown_correlation_id") == _SHUTDOWN_CID
     events = [getattr(r, "event", None) for r in caplog.records]
     assert "sentiment_audit_not_started" not in events
     assert "sentiment_audit_failed" not in events
@@ -1484,7 +1509,7 @@ def test_an_abandoned_close_can_still_commit_succeeded_and_its_notices_are_never
             task.cancel()
             for _ in range(5):
                 await asyncio.sleep(0)
-            task.cancel("shutdown-cid")
+            task.cancel(_SHUTDOWN_CANCEL)
             done, _ = await asyncio.wait({task}, timeout=10)
             assert done == {task} and task.cancelled()
         finally:

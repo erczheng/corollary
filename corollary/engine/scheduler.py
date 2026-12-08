@@ -235,6 +235,7 @@ from corollary.data.news.audit_runner import (
     backfill_verdicts,
     load_verdicts_needed,
     run_sentiment_audit,
+    shutdown_cancel_message,
     try_run_lock,
 )
 from corollary.data.news.pollers import (
@@ -1114,7 +1115,7 @@ async def await_cancelled_audit(
         task.cancel()
         raise
     if not task.done():
-        correlation_id = uuid.uuid4().hex
+        correlation_id = str(uuid.uuid4())
         waited = loop.time() - began
         logger.error(
             "a sentiment audit was still running %.1f s after shutdown cancelled it; "
@@ -1140,7 +1141,7 @@ async def await_cancelled_audit(
                 "correlation_id": correlation_id,
             },
         )
-        task.cancel(f"shutdown grace expired; correlation_id {correlation_id}")
+        task.cancel(shutdown_cancel_message(correlation_id))
     await asyncio.gather(task, return_exceptions=True)
 
 
@@ -2205,7 +2206,7 @@ def spdr_amended_notice(
             "seed now serves the amended holdings."
         ),
         at=at,
-        correlation_id=uuid.uuid4().hex,
+        correlation_id=str(uuid.uuid4()),
     )
 
 
@@ -2639,7 +2640,7 @@ async def _off_watch_verdict_backfill(
     budget = max(0, TRADEABILITY_BACKFILL_BOUND - spent_roots)
     ipo_budget = max(0, MAX_IPO_LOOKUPS_PER_RUN - spent_ipo)
     at = _require_utc(clock())
-    correlation_id = uuid.uuid4().hex
+    correlation_id = str(uuid.uuid4())
     inputs: dict[str, object] = {
         "max_pairs": budget,
         "max_ipo_lookups": ipo_budget,

@@ -111,6 +111,7 @@ __all__ = [
     "operator_text",
     "require_aware",
     "rfc3339",
+    "secret_literals",
     "translating",
     "url_secrets",
     "vendor_detail",
@@ -250,6 +251,11 @@ def vendor_detail(
     credential pair would otherwise turn a readable error into one
     ``<redacted>`` per character.
 
+    Each secret's whitespace is collapsed the same way before it is looked
+    for, or a secret holding a run of it (an ``SEC_USER_AGENT`` typed with a
+    double space) could never match the collapsed text. One that is nothing
+    but whitespace is skipped, as an empty one is.
+
     ``patterns`` are further shapes to blank out, applied after the literal
     secrets and the account number and -- like them -- before truncation.
     Vendor callers pass none; :func:`operator_text` passes
@@ -258,8 +264,9 @@ def vendor_detail(
     """
     detail = " ".join(text.split())
     for secret in secrets:
-        if secret:
-            detail = detail.replace(secret, REDACTED)
+        needle = " ".join(secret.split())
+        if needle:
+            detail = detail.replace(needle, REDACTED)
     detail = _ACCOUNT_NUMBER.sub(REDACTED, detail)
     for pattern in patterns:
         detail = pattern.sub(REDACTED, detail)
@@ -366,8 +373,36 @@ def _is_http_url(value: str) -> bool:
         return value.strip().lower().startswith(("http://", "https://"))
 
 
+def secret_literals(secrets: Sequence[str]) -> tuple[str, ...]:
+    """The literal strings :func:`operator_text` substitutes for ``secrets``.
+
+    Each non-empty value, and for an ``http(s)`` URL its
+    :func:`url_secrets` parts too, longest first. Exposed so a boundary that
+    lifts the *shapes* for a field it has proven safe -- the log formatter's
+    UUID and snake_case exemptions -- still runs the literal pass with the
+    same expansion, rather than a copy of it.
+    """
+    expanded: set[str] = set()
+    for secret in secrets:
+        if not secret:
+            continue
+        # The literal value is redacted whatever happens next. Neither helper
+        # below can raise -- both absorb urlsplit's ValueError on a malformed
+        # value (``https://[bad``) -- because the caller is the halt route,
+        # and a halt that 500s and records nothing over a scrubbing detail is
+        # worse than any line this protects.
+        expanded.add(secret)
+        if _is_http_url(secret):
+            expanded.update(url_secrets(secret))
+    return tuple(sorted(expanded, key=len, reverse=True))
+
+
 def operator_text(
-    text: str, *, secrets: Sequence[str] = (), limit: int = ERROR_BODY_MAX
+    text: str,
+    *,
+    secrets: Sequence[str] = (),
+    limit: int = ERROR_BODY_MAX,
+    patterns: Sequence[re.Pattern[str]] = (),
 ) -> str:
     """Owner-typed free text, de-identified and bounded, before anything keeps it.
 
@@ -389,29 +424,22 @@ def operator_text(
     characters of :data:`REDACTED`), so a reason the schema admitted at the
     column's width can come out wider than the column. Text that fits is
     returned whole; text that does not is cut short enough for the notice.
+
+    ``patterns`` are further shapes for a boundary that needs more than
+    :data:`CREDENTIAL_SHAPES`, applied **before** them, through
+    :func:`vendor_detail`'s own ``patterns`` so the ordering still lives in
+    one place. Empty by default, which is every caller but the log
+    formatter: ``corollary.logsetup`` passes its URL query-parameter shape.
     """
-    expanded: set[str] = set()
-    for secret in secrets:
-        if not secret:
-            continue
-        # The literal value is redacted whatever happens next. Neither helper
-        # below can raise -- both absorb urlsplit's ValueError on a malformed
-        # value (``https://[bad``) -- because the caller is the halt route,
-        # and a halt that 500s and records nothing over a scrubbing detail is
-        # worse than any line this protects.
-        expanded.add(secret)
-        if _is_http_url(secret):
-            expanded.update(url_secrets(secret))
-    ordered = tuple(sorted(expanded, key=len, reverse=True))
-    detail = vendor_detail(
-        text, secrets=ordered, patterns=CREDENTIAL_SHAPES, limit=limit
-    )
+    shapes = (*patterns, *CREDENTIAL_SHAPES)
+    ordered = secret_literals(secrets)
+    detail = vendor_detail(text, secrets=ordered, patterns=shapes, limit=limit)
     if len(detail) <= limit:
         return detail
     return vendor_detail(
         text,
         secrets=ordered,
-        patterns=CREDENTIAL_SHAPES,
+        patterns=shapes,
         limit=max(limit - _TRUNCATION_NOTICE_MAX, 0),
     )
 

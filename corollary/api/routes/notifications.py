@@ -38,6 +38,7 @@ from sqlalchemy.orm import Session
 from corollary.api.deps import AccountModeDep, ApiError, SessionDep
 from corollary.api.schemas import AccountMode, NotificationItem
 from corollary.db.models import NotificationDelivery, NotificationRecord
+from corollary.engine.runtime import notification_log_id
 
 __all__ = ["MAX_NOTIFICATIONS", "router"]
 
@@ -111,7 +112,7 @@ def _renderable(row: NotificationRecord) -> NotificationItem | None:
                     "an unrenderable row is logged and skipped so every other "
                     "row, halt alerts included, is still served"
                 ),
-                "notification_id": row.id,
+                "notification_id": notification_log_id(row.id),
                 "notification_event": row.event,
                 "severity": row.severity,
                 "account": row.account,
