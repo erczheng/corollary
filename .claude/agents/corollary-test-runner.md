@@ -29,6 +29,8 @@ paths:
   - `mypy corollary`, run beside the parallel lane;
   - a collect-only check that `-m risk` still selects tests.
 - **web**, for `web/`: `npm run typecheck` and `npm run test`.
+  `web/src/lib/types.ts` and `settings.ts` also put the backend part in
+  scope, because backend tests check the API against them.
 
 The backend part takes ~3 min. The full suite already runs every risk test,
 so the gate does not run `-m risk` a second time. It checks that the marker
@@ -54,9 +56,14 @@ Exit codes:
 
 - **0**: green, or nothing in scope.
 - **1**: a check failed.
-- **6**: the tree changed while the checks ran. The results describe no
-  single tree and no receipt was written. Report it as **not evidence**, not
-  as a pass.
+- **4**: usage error, including a path that is not in the repo. Paths may
+  be absolute or relative to where you run it, but a typo is refused rather
+  than scoped to nothing.
+- **6**: the tree changed while the checks ran, green or red. The results
+  describe no single tree and no receipt was written. Report it as **not
+  evidence**: neither a pass nor a failure.
+- **Anything else** (2 is an interrupt): the gate did not finish. Report the
+  output, not a verdict.
 
 A serial-lane failure while another suite was running on the machine may be
 load. Rerun that test id alone with `uv run python -m pytest <id>` and

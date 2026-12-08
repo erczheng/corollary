@@ -21,6 +21,12 @@ decide only whether its approval is **still true** at the moment you act.
    rename it to `<name>.rejected.json`, and write a sibling
    `<name>.rejected.txt` holding the exact failing output. A rejected entry
    is evidence; deleting it destroys the only record of why.
+5. **A rejected entry leaves nothing staged.** If you had already staged its
+   paths, run `git restore --staged -- <exact paths from files>`. That
+   touches only the index, never the files on disk. Without it, the next
+   entry's `git commit` takes the rejected entry's files along, and the
+   push that follows puts them on origin, where nothing can take them back
+   because force-push is forbidden.
 
 ## Checks, in order — any failure stops that entry
 
@@ -66,8 +72,15 @@ decide only whether its approval is **still true** at the moment you act.
      they pass. The fallback costs what the old re-verify cost, never more.
    - **Exit 1:** a check failed. Reject and record its output.
    - **Exit 6:** the tree changed while it ran, so something is writing to
-     it. Do not reject. Leave the entry as it is, stop the loop, and report
-     "tree busy". The next interval tries again.
+     it. This holds whether its checks were green or red, because neither
+     result describes the tree now on disk. Do not reject. Unstage the
+     entry's paths (step 5 above), leave the entry as it is, stop the loop,
+     and report "tree busy". The next interval tries again.
+   - **Exit 4:** a path in `files` is not in this repo (a typo, or a path
+     outside it). Reject: the entry names something that is not there.
+   - **Any other exit** (2 is an interrupt; anything else is a crash in the
+     gate itself) is no verdict on the tree. Do not commit and do not
+     reject. Unstage, leave the entry, and report the output.
 
    The entry's `verified.tree` is the fingerprint the test-runner reported.
    When it differs from the one the script prints, say so in your report:
@@ -79,8 +92,15 @@ decide only whether its approval is **still true** at the moment you act.
 
 ```
 git add <exact paths from files>
+git diff --cached --name-only    # must list exactly the entry's files
 git commit -F <heredoc>
 ```
+
+If `git diff --cached --name-only` lists any path that is not in `files`,
+something else is staged, either by hand or left over from an earlier entry.
+Do not commit, because `git commit` takes the whole index. Stop and report
+the extra paths. Do not unstage them yourself, because they are not this
+entry's to touch.
 
 Message format, matching this repo's history:
 
@@ -127,7 +147,8 @@ drained and at least one entry committed:
   current feature branch, only to `origin`, never forced, never `master`.
 - **Never** `git reset --hard`, `git checkout -- <path>`, `git clean`,
   `git rebase`, `git commit --amend`, or anything else that discards work.
-  Your entire write surface is `git add` of named paths, `git commit`, the
+  Your entire write surface is `git add` of named paths, `git restore
+  --staged` of the same paths when their entry fails, `git commit`, the
   push above, and `gh pr create` when an entry asks for it.
 - Never commit on a branch you were not pointed at. Report the mismatch and
   stop — the orchestrator approved a change against a specific branch.

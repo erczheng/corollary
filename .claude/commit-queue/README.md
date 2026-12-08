@@ -74,9 +74,15 @@ Filename order, which is timestamp order. Per entry:
    - **No receipt:** the tree moved after the gate, or a part was never run.
      It runs the checks itself, which costs what the old re-verify cost.
    - **Exit 1:** reject.
-   - **Exit 6:** the tree changed during that run. Leave the entry untouched
-     for the next interval.
-5. Commit, then delete the queue file.
+   - **Exit 4:** a listed path is not in the repo. Reject.
+   - **Exit 6:** the tree changed during that run, green or red. Leave the
+     entry untouched for the next interval.
+   - **Any other exit:** no verdict. Leave the entry and report the output.
+5. Check that `git diff --cached --name-only` lists exactly the entry's
+   files, because `git commit` takes the whole index. Then commit and delete
+   the queue file. An entry that does not commit leaves nothing staged: its
+   paths are unstaged with `git restore --staged`, which never touches the
+   files on disk.
 6. Once the queue is drained, push the feature branch to `origin`: never
    `master`, never forced. Then open the PR if an entry asked for one. A
    rejected push is reported, never forced or rebased.
@@ -97,6 +103,7 @@ Never `reset --hard`, `checkout -- <path>`, `clean`, `rebase`, or
 `commit --amend`. Its entire write surface is:
 
 - `git add` of named paths;
+- `git restore --staged` of those paths, when their entry does not commit;
 - `git commit`;
 - `git push origin <feature-branch>`;
 - `gh pr create`, when an entry asks for it.

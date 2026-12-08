@@ -638,9 +638,13 @@ Its checks depend on the paths:
   - the two-lane suite;
   - `mypy corollary`, run beside the parallel lane;
   - a collect-only check that `-m risk` still selects tests.
-- **`web/` paths:** `npm run typecheck` and `npm run test`.
+- **`web/` paths:** `npm run typecheck` and `npm run test`. `web/src/lib/types.ts`
+  and `settings.ts` also bring in the backend part, because backend tests check
+  the API against them.
 
-The suite already runs every risk test, so the gate does not run `-m risk`
+Paths may be absolute or relative to the current directory. A path that is
+not in the repo is a usage error (exit 4) rather than "nothing in scope",
+which would exit 0 having run nothing. The suite already runs every risk test, so the gate does not run `-m risk`
 again. A green run writes a receipt under `.git/` keyed by a fingerprint of
 the working tree's content, which is `git write-tree` over a throwaway
 index. Committing does not change that content. Any edit to a file git does
