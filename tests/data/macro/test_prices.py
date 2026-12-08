@@ -596,6 +596,55 @@ async def test_per_name_gaps_are_one_record_a_run_with_a_bounded_sample(
 
 
 @pytest.mark.asyncio
+async def test_one_names_corrupt_bars_are_rejected_and_every_component_still_writes(
+    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger=prices.__name__)
+    # BBB's feed repeats a session: U1 refuses the series with ValueError. Left
+    # to raise, it would stop all four components on every run for as long as
+    # the bar stays in strength's lookback (about a year).
+    span = [d for d in CALENDAR if d <= LATEST]
+    corrupt = [_bar("BBB", day, "split") for day in span]
+    corrupt.insert(len(corrupt) // 2, corrupt[len(corrupt) // 2])
+    source = FakeSource(prebuilt={("BBB", "split"): corrupt})
+
+    report = await _run(source, factory)
+
+    for component in PRICE_COMPONENTS:
+        assert report.outcome(component).written == HISTORY_LOAD, component
+    [record] = _records(caplog, rule=GAPS_RULE)
+    assert getattr(record, "counts")["rejected_bars"] == 1
+    assert getattr(record, "samples")["rejected_bars"] == ["BBB"]
+    assert "BBB" in getattr(record, "rejected_reasons")
+    # Refused, not absent: the feed did return bars for it.
+    assert getattr(record, "counts")["no_bars"] == 0
+    assert report.gaps["rejected_bars"].count == 1
+    # Strength counts it ineligible, so its members are the other four.
+    assert report.strength_ineligible == 1
+    assert {r.members for r in _rows(factory, ST)} == {len(NAMES) - 1}
+
+
+@pytest.mark.asyncio
+async def test_a_wrong_type_from_u1_still_fails_the_run(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Only a data fault is per-name. A TypeError is a code fault for every
+    # name, and must not be swallowed as a "rejected" one.
+    real = prices.bar_series
+
+    def wrong_type(symbol: str, *args: Any, **kwargs: Any) -> BarSeries:
+        if symbol == "BBB":
+            raise TypeError("a wrong type reached U1")
+        return real(symbol, *args, **kwargs)
+
+    monkeypatch.setattr(prices, "bar_series", wrong_type)
+    with pytest.raises(TypeError):
+        await _run(FakeSource(), factory)
+    for component in PRICE_COMPONENTS:
+        assert _dates(factory, component) == []
+
+
+@pytest.mark.asyncio
 async def test_the_universe_fetch_starts_before_the_earliest_strength_window(
     factory: sessionmaker[Session],
 ) -> None:
@@ -772,6 +821,7 @@ async def test_a_run_without_a_correlation_id_generates_one_and_uses_it_througho
 # --- Rule 9 ------------------------------------------------------------------------------
 
 
+@pytest.mark.serial
 @pytest.mark.asyncio
 async def test_the_event_loop_stays_responsive_while_253000_bars_are_computed(
     factory: sessionmaker[Session],

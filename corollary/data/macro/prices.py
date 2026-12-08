@@ -60,7 +60,9 @@ Rule 8
   It writes no row.
 * Per-name gaps in the universe are logged **once a run**, with
   :data:`GAPS_RULE`: counts, and a sample of at most :data:`GAP_SAMPLE`
-  symbols per kind, never a line per name.
+  symbols per kind, never a line per name. A name whose bars U1 refuses as
+  corrupt is one of those kinds (``rejected_bars``): it is computed as having
+  no bars, and never stops the run for the other names or components.
 
 Every record this module emits for a run carries one ``correlation_id``
 (``uuid4().hex``, the sibling jobs' format), the caller's when it passes one;
@@ -279,7 +281,8 @@ class PricesRunReport:
     strength on the newest session computed (no bar on it, or a first bar
     after its window's start, C3), or ``None`` when strength was not
     computed. ``gaps`` maps each gap kind -- ``no_bars``,
-    ``missing_sessions``, ``strength_ineligible`` -- to its count and sample;
+    ``missing_sessions``, ``rejected_bars``, ``strength_ineligible`` -- to its
+    count and sample;
     empty when the universe was not fetched. ``correlation_id`` is the one
     every log record of the run carries.
     """
@@ -616,16 +619,51 @@ def _sample(symbols: Collection[str]) -> NameGaps:
     return NameGaps(count=len(symbols), sample=tuple(sorted(symbols)[:GAP_SAMPLE]))
 
 
+def _universe_series(
+    plan: _Plan, fetched: _Fetched, through: date
+) -> tuple[list[BarSeries], dict[str, str]]:
+    """Each universe name's :class:`BarSeries`, and the names whose bars were refused.
+
+    One name's corrupt bars -- a non-positive price, or sessions out of order or
+    duplicated, which U1 refuses with ``ValueError`` -- must not stop the run for
+    the other ~500, nor momentum and safe_haven beside them. A corrupt bar stays
+    inside strength's lookback for about a year, so letting it raise would fail
+    every run for that long. The refused name is computed as having **no bars**
+    (strength counts it ineligible; breadth leaves it out) and is reported under
+    ``rejected_bars`` on the run's gaps record, with its reason (rule 8).
+
+    Only ``ValueError`` is caught: a ``TypeError`` from U1 is a wrong type
+    reaching it, which is a code fault for every name, not a data fault for one.
+    SPY and TLT are not built here and still raise: a single-series component
+    has nothing honest to compute around a corrupt series.
+    """
+    series: list[BarSeries] = []
+    rejected: dict[str, str] = {}
+    for symbol in plan.universe:
+        try:
+            built = bar_series(
+                symbol, fetched.universe.get(symbol, ()), Adjustment.SPLIT, through=through
+            )
+        except ValueError as exc:
+            rejected[symbol] = str(exc)
+            built = BarSeries(symbol=symbol, adjustment=Adjustment.SPLIT, bars=())
+        series.append(built)
+    return series, rejected
+
+
 def _universe_gaps(
     universe: Sequence[BarSeries],
     plan: _Plan,
     strength_ineligible: int | None,
+    rejected: Collection[str] = (),
 ) -> dict[str, NameGaps]:
     """Per-name gaps over the universe's bars.
 
     ``strength_ineligible`` is strength's own count of ineligible names on its
     newest session, or ``None`` when strength was not computed. Only the
-    sample naming those names is derived here.
+    sample naming those names is derived here. ``rejected`` names (see
+    :func:`_universe_series`) are reported as ``rejected_bars``, not as
+    ``no_bars``: the feed did return bars for them.
     """
     strength_sessions = plan.sessions[ComponentKey.STRENGTH]
     computed = set(strength_sessions) | set(plan.sessions[ComponentKey.BREADTH])
@@ -638,7 +676,8 @@ def _universe_gaps(
     )
     for series in universe:
         if not series.bars:
-            no_bars.append(series.symbol)
+            if series.symbol not in rejected:
+                no_bars.append(series.symbol)
             if newest is not None:
                 ineligible.append(series.symbol)
             continue
@@ -654,6 +693,7 @@ def _universe_gaps(
     gaps = {
         "no_bars": _sample(no_bars),
         "missing_sessions": _sample(missing),
+        "rejected_bars": _sample(rejected),
     }
     if strength_ineligible is not None:
         gaps["strength_ineligible"] = NameGaps(
@@ -690,10 +730,7 @@ def _compute(
     st_sessions = plan.sessions[ComponentKey.STRENGTH]
     br_sessions = plan.sessions[ComponentKey.BREADTH]
     if plan.universe and (st_sessions or br_sessions):
-        universe = [
-            bar_series(symbol, fetched.universe.get(symbol, ()), Adjustment.SPLIT, through=through)
-            for symbol in plan.universe
-        ]
+        universe, rejected = _universe_series(plan, fetched, through)
         if st_sessions:
             values[ComponentKey.STRENGTH] = strength_over(universe, st_sessions)
             newest_value = values[ComponentKey.STRENGTH][st_sessions[-1]]
@@ -703,7 +740,8 @@ def _compute(
             ineligible = len(universe) - eligible
         if br_sessions:
             values[ComponentKey.BREADTH] = _breadth_over(universe, br_sessions)
-        gaps = _universe_gaps(universe, plan, ineligible)
+        gaps = _universe_gaps(universe, plan, ineligible, rejected)
+        rejected_sample = gaps["rejected_bars"].sample
         if any(g.count for g in gaps.values()):
             logger.warning(
                 "composite universe gaps over %d names: %s",
@@ -719,6 +757,9 @@ def _compute(
                     ),
                     "counts": {kind: g.count for kind, g in gaps.items()},
                     "samples": {kind: list(g.sample) for kind, g in gaps.items()},
+                    # Why each sampled name's bars were refused: U1's message,
+                    # which names a price and a session, never a credential.
+                    "rejected_reasons": {s: rejected[s] for s in rejected_sample},
                     "sample_cap": GAP_SAMPLE,
                     "at": now.isoformat(),
                 },
