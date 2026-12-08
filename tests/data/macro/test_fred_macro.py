@@ -463,6 +463,34 @@ async def test_junk_not_yet_posted_for_l_logs_at_info_and_volatility_still_write
 
 
 @pytest.mark.asyncio
+async def test_vix_missing_for_l_at_11_15_is_info_like_junk(
+    sessions: Callable[[], Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    # VIX usually posts earlier than junk (09:38 ET in the one sample), so a
+    # VIX still missing at 11:15 is later than usual. The owner's rule
+    # (2026-12-07) is about the session, not the series: any absence on L,
+    # judged by the clock, is not yet due. The after-close run is what
+    # escalates it to WARNING if it is still missing then.
+    histories = _histories()
+    histories[VIX_SERIES] = _without(histories[VIX_SERIES], L)
+    caplog.set_level(logging.INFO, logger=fred_macro.__name__)
+
+    await refresh_fred_macro(
+        fred=FakeFred(histories), session_factory=sessions, now=_clock(NOW)
+    )
+
+    rows = _components(sessions)
+    assert (ComponentKey.VOLATILITY.value, L) not in rows
+    assert (ComponentKey.JUNK_BOND.value, L) in rows
+    [record] = _no_value_records(caplog)
+    _assert_not_yet_due(record)
+    assert record.rule == NoValueRule.NO_OBSERVATION_ON_SESSION.value  # type: ignore[attr-defined]
+    assert record.series_id == VIX_SERIES  # type: ignore[attr-defined]
+    assert record.component == ComponentKey.VOLATILITY.value  # type: ignore[attr-defined]
+    assert record.session == L.isoformat()  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
 async def test_a_retracted_value_for_l_logs_missing_observation_and_keeps_the_stored_row(
     sessions: Callable[[], Session], caplog: pytest.LogCaptureFixture
 ) -> None:
