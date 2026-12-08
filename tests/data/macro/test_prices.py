@@ -43,9 +43,11 @@ from corollary.data.macro.components import (
     safe_haven,
     strength_over,
 )
+from corollary.data.macro.composite import WINDOW_SESSIONS, load_start
 from corollary.data.macro.prices import (
     GAP_SAMPLE,
     LATEST_NOT_CLOSED_RULE,
+    LOOKBACK_MARGIN_SESSIONS,
     GAPS_RULE,
     FETCH_RULE,
     NO_SEED_RULE,
@@ -77,6 +79,11 @@ SH = ComponentKey.SAFE_HAVEN
 #: Every session the fake can answer for, ascending.
 CALENDAR = nyse_sessions_between(date(2023, 6, 1), date(2027, 3, 31))
 INDEX = {day: i for i, day in enumerate(CALENDAR)}
+
+#: An empty component's history load: ``load_start(latest)`` through
+#: ``latest``, so U2's ``previous`` window (C9) is complete on the first day
+#: -- the span U4's ``fred_macro`` loads too. One more than the window.
+HISTORY_LOAD = WINDOW_SESSIONS + 1
 
 
 def _before(session: date, count: int) -> date:
@@ -297,17 +304,18 @@ def _records(caplog: pytest.LogCaptureFixture, **match: Any) -> list[logging.Log
 
 
 @pytest.mark.asyncio
-async def test_an_empty_table_loads_252_sessions_of_each_through_latest_completed(
+async def test_an_empty_table_loads_253_sessions_of_each_from_load_start_through_latest_completed(
     factory: sessionmaker[Session],
 ) -> None:
     source = FakeSource()
     report = await _run(source, factory)
 
-    window = _ending(LATEST, 252)
+    window = _ending(LATEST, HISTORY_LOAD)
+    assert window[0] == load_start(LATEST)
     for component in PRICE_COMPONENTS:
         assert _dates(factory, component) == list(window), component
         outcome = report.outcome(component)
-        assert (outcome.written, outcome.first, outcome.last) == (252, window[0], LATEST)
+        assert (outcome.written, outcome.first, outcome.last) == (HISTORY_LOAD, window[0], LATEST)
         assert outcome.skipped is None
     assert report.strength_ineligible == 0
 
@@ -496,7 +504,7 @@ async def test_a_non_sip_feed_refuses_strength_and_breadth_and_the_others_write(
     report = await _run(source, factory)
 
     assert _dates(factory, ST) == [] and _dates(factory, BR) == []
-    assert len(_dates(factory, M)) == 252 and len(_dates(factory, SH)) == 252
+    assert len(_dates(factory, M)) == HISTORY_LOAD and len(_dates(factory, SH)) == HISTORY_LOAD
     assert {r.source for r in _rows(factory, M)} == {"alpaca_daily:iex"}
     for component in (ST, BR):
         skipped = report.outcome(component).skipped
@@ -522,7 +530,7 @@ async def test_no_seed_skips_strength_and_breadth_with_the_reason(
     report = await _run(source, factory, seed=_no_seed)
 
     assert _dates(factory, ST) == [] and _dates(factory, BR) == []
-    assert len(_dates(factory, M)) == 252 and len(_dates(factory, SH)) == 252
+    assert len(_dates(factory, M)) == HISTORY_LOAD and len(_dates(factory, SH)) == HISTORY_LOAD
     for component in (ST, BR):
         assert report.outcome(component).skipped is not None
     assert source.universe_calls() == []
@@ -543,7 +551,7 @@ async def test_a_missing_spy_or_tlt_bar_is_no_row_and_a_logged_no_value(
 
     assert spy_gap not in _dates(factory, M)
     assert tlt_gap not in _dates(factory, SH)
-    assert len(_dates(factory, M)) == 251 and len(_dates(factory, SH)) == 251
+    assert len(_dates(factory, M)) == HISTORY_LOAD - 1 and len(_dates(factory, SH)) == HISTORY_LOAD - 1
     assert report.outcome(M).no_value == 1 and report.outcome(SH).no_value == 1
 
     momentum_gap = _records(caplog, event=NO_VALUE_EVENT, component="momentum")
@@ -591,7 +599,7 @@ async def test_per_name_gaps_are_one_record_a_run_with_a_bounded_sample(
 async def test_the_universe_fetch_starts_before_the_earliest_strength_window(
     factory: sessionmaker[Session],
 ) -> None:
-    earliest = _ending(LATEST, 252)[0]
+    earliest = _ending(LATEST, HISTORY_LOAD)[0]
     earliest_window_start = _before(earliest, 251)
     latest_window_start = _before(LATEST, 251)
     listings = {
@@ -606,7 +614,13 @@ async def test_the_universe_fetch_starts_before_the_earliest_strength_window(
     starts = {c.start for c in source.universe_calls()}
     assert len(starts) == 1
     start = starts.pop()
-    assert start is not None and start.astimezone(NYSE_TZ).date() < earliest_window_start
+    # Exactly the margin before the earliest window's first session (C3, U1's
+    # note), not merely before it. The margin is a literal here, the 10 its
+    # docstring names, so shrinking the constant fails this test rather than
+    # moving the expectation with it.
+    assert LOOKBACK_MARGIN_SESSIONS == 10
+    assert start is not None
+    assert start.astimezone(NYSE_TZ).date() == _before(earliest_window_start, 10)
 
     by_date = {r.date: r for r in _rows(factory, ST)}
     # On the earliest session: AAA, BBB, ONW eligible; AFT and NEW not.
@@ -763,7 +777,7 @@ async def test_the_event_loop_stays_responsive_while_253000_bars_are_computed(
     factory: sessionmaker[Session],
 ) -> None:
     names = [f"U{i:03d}" for i in range(500)]
-    span = CALENDAR[INDEX[_before(_ending(LATEST, 252)[0], 251 + 20)] : INDEX[LATEST] + 1]
+    span = CALENDAR[INDEX[_before(_ending(LATEST, HISTORY_LOAD)[0], 251 + 20)] : INDEX[LATEST] + 1]
     prebuilt = {(n, "split"): [_bar(n, day, "split") for day in span] for n in names}
     assert sum(len(bars) for bars in prebuilt.values()) >= 253_000
     source = FakeSource(prebuilt=prebuilt)
@@ -786,8 +800,8 @@ async def test_the_event_loop_stays_responsive_while_253000_bars_are_computed(
     done.set()
     await task
 
-    assert report.outcome(ST).written == 252
-    assert report.outcome(BR).written == 252
+    assert report.outcome(ST).written == HISTORY_LOAD
+    assert report.outcome(BR).written == HISTORY_LOAD
     # The run was long enough to mean something, and the loop never stalled.
     assert elapsed > 0.5
     assert len(gaps) > 20

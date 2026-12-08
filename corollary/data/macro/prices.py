@@ -20,11 +20,14 @@ For a component with stored rows: every NYSE session from
 :data:`~corollary.data.macro.store.RECHECK_SESSIONS` sessions before its
 newest stored row through ``latest_completed`` -- exactly the store's own
 recheck floor, so the store never refuses a batch this module builds. For a
-component with no rows, the history load: the
-:data:`~corollary.data.macro.composite.WINDOW_SESSIONS` sessions ending
-``latest_completed``. Nothing after ``latest_completed`` is ever computed or
-written, whatever the feed returns: the store does not refuse a future-dated
-session, so this module is where that bound holds (U3's note to U5).
+component with no rows, the history load: every session from
+:func:`~corollary.data.macro.composite.load_start` of ``latest_completed``
+through ``latest_completed`` -- ``WINDOW_SESSIONS + 1`` (253) sessions, so
+U2's ``previous`` window (C9), which starts one session before today's, is
+complete on the first day. U4's ``fred_macro`` loads the same span.
+Nothing after ``latest_completed`` is ever computed or written, whatever the
+feed returns: the store does not refuse a future-dated session, so this
+module is where that bound holds (U3's note to U5).
 
 ``latest_completed`` is the caller's: the latest NYSE session whose close +
 60 minutes has passed, which is exactly
@@ -110,7 +113,7 @@ from corollary.data.macro.components import (
     safe_haven,
     strength_over,
 )
-from corollary.data.macro.composite import WINDOW_SESSIONS, ComponentRow, expected_as_of
+from corollary.data.macro.composite import ComponentRow, expected_as_of, load_start
 from corollary.data.macro.store import RECHECK_SESSIONS, newest_dates, upsert_values
 from corollary.data.providers.interface import Bar, BarAdjustment, BarTimeframe
 from corollary.data.seeds.nport import load_spdr_seed_from_db
@@ -359,7 +362,9 @@ def _session_before(session: date, count: int) -> date:
 def _to_compute(newest: date | None, latest_completed: date) -> tuple[date, ...]:
     """C1's sessions for one component: the recheck window, or the history load."""
     if newest is None:
-        return _sessions_back(latest_completed, WINDOW_SESSIONS - 1)
+        # The history load: load_start(L) through L, WINDOW_SESSIONS + 1
+        # sessions, so C9's ``previous`` window is whole on the first day.
+        return nyse_sessions_between(load_start(latest_completed), latest_completed)
     floor = _session_before(newest, RECHECK_SESSIONS)
     if floor > latest_completed:
         return ()
