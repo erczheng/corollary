@@ -19,6 +19,7 @@ is what proves the lifespan wires the database sink at all.
 
 import importlib
 import logging
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import get_args
 
@@ -220,6 +221,25 @@ def test_a_row_with_an_unknown_event_does_not_hide_the_rest(
     assert skipped[0].levelno == logging.ERROR
     assert getattr(skipped[0], "notification_id") == "future"
     assert getattr(skipped[0], "notification_event") == "an_event_from_the_future"
+
+
+def test_an_unrenderable_rows_hex_id_is_logged_hyphenated(
+    client: TestClient, db_engine: Engine, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A real id is ``uuid4().hex``, a FRED key's shape, which the log file
+    redacts; the line carries the hyphenated UUID, which reads back to it."""
+    stored = uuid.uuid4().hex
+    _add(db_engine, stored, account=None, minutes=2, event="an_event_from_the_future")
+    with caplog.at_level(logging.ERROR):
+        assert _ids(client, "paper") == []
+    (skipped,) = [
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == "notification_unrenderable"
+    ]
+    logged = getattr(skipped, "notification_id")
+    assert logged == str(uuid.UUID(hex=stored))
+    assert uuid.UUID(logged).hex == stored
 
 
 def test_an_unrenderable_row_is_a_named_error_and_is_left_untouched(
