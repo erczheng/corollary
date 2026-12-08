@@ -1,0 +1,285 @@
+# Durable, redacted application logging for the app process
+
+Status: approved by the owner 2026-12-08 (design below is the owner's
+proposal; deviations are recorded with a reason).
+
+## Problem
+
+- Nothing under `corollary/` configures logging. The root logger has no
+  handler, so Python's last-resort handler prints WARNING+ to stderr and
+  every `.info(` record (~87 call sites, including U4's not-yet-due FRED
+  records and U5's ineligible-name count) is dropped.
+- The unattended launchers, `scripts/weekday_session.py` and
+  `scripts/weekly_audit.py`, start `uvicorn corollary.api:headless_app` with
+  stdout and stderr on `DEVNULL`, on purpose (rule 6: tracebacks render
+  unscrubbed, and an httpx transport error can name a URL with a key in its
+  query string). So in unattended runs **every** app record is discarded.
+- Rule 8 ("the rule, the inputs, the timestamp") and post-mortems of a failed
+  context job (U4's 11:15 `fred_macro`, U5's after-close `composite_prices`)
+  therefore have no record outside DB rows and Discord.
+
+## Decisions
+
+### D1. Opt-in is uvicorn's `--log-config`, not a lifespan env var
+
+The configuration is a dictConfig JSON file, `corollary/logconfig.json`,
+passed as `--log-config corollary/logconfig.json`. It references the
+formatter and handler in `corollary/logsetup.py` by dotted path.
+
+Why this over "the lifespan configures logging when `COROLLARY_LOG_FILE` is
+set":
+- It is applied at the launcher, before the app is imported, exactly as
+  `.env` loading is kept at the launcher. Nothing in `create_app()`'s import
+  path or lifespan touches logging, so tests and `caplog` are unaffected by
+  construction rather than by an env var happening to be unset.
+- One flag, identical in PowerShell and bash. An env-var opt-in needs shell
+  specific syntax on an interactive command line, and putting it in `.env`
+  would turn it on silently for every run.
+- It also covers records emitted before the lifespan starts (app import,
+  uvicorn's own startup), which a lifespan hook would miss.
+
+Interactive opt-in: append `--log-config corollary/logconfig.json` to either
+`uvicorn` command in CLAUDE.md.
+
+### D2. Destination, format, rotation
+
+- `logs/app.log` (`logs/` is gitignored, verified), resolved **relative to
+  the repo root**, not the process cwd, and the directory is created if
+  missing.
+- **A bad destination never stops the server starting.** `dictConfig`
+  turns a handler constructor that raises into a `ValueError`, and uvicorn
+  then exits, which under the unattended launchers means no session. So the
+  directory is created best-effort (an `OSError` from `mkdir` is swallowed)
+  and the file is opened lazily (`delay=True`). A `logs` that is a regular
+  file, a read-only `app.log`, or one another process holds exclusively
+  fails **per record**, inside `emit`, through the overridden `handleError`
+  (`log_write_failed` plus the error's type name on stderr), and the stderr
+  handler keeps working beside it.
+- One JSON object per line, INFO and above, on the root logger and
+  `uvicorn.error`. `httpx` and `httpcore` are pinned at WARNING: httpx logs
+  every request URL at INFO, query string included, which is both a rule 6
+  vector and noise. `watchfiles` is pinned at WARNING too: under `--reload`
+  it logs every detected change at INFO, one line per save. `uvicorn.access` is pinned at WARNING with
+  `propagate: false` (and the same two handlers, so a warning on it is
+  redacted rather than reaching Python's last-resort handler raw) for the
+  same reason: an access line names the request URL, and an interactive
+  run without `--no-access-log` would otherwise write one per request.
+  uvicorn's `color_message` record attribute, an ANSI copy of the message,
+  is not an extra and is not written. `disable_existing_loggers: false`.
+- Each line: `ts` (UTC ISO-8601, `Z`), `level`, `logger`, `message`, and
+  every non-standard `LogRecord` attribute the call site passed via `extra`
+  (`event`, `rule`, `inputs`, `correlation_id`, ...). Values that are not
+  JSON-native fall back to `str` (Decimal, datetime -> isoformat, anything
+  else -> `str`), recursively for dicts/lists/tuples, with a depth bound.
+- Size rotation: 10 MB per file, 5 backups (`app.log.1` .. `app.log.5`),
+  so the total is bounded at ~60 MB **for a single-process run**, which is
+  what both launchers are. Size, not daily, because a runaway loop can fill
+  a disk within a day and a daily rotation bounds only the file count.
+  Every line carries a UTC timestamp, so "today" is a filter.
+- A failed rollover (on Windows, another process holding the file, e.g. the
+  `--reload` parent) must not drop records: the handler keeps appending to
+  the current file and retries rollover later -- **once the file has grown
+  by 1 MB more** (`ROLLOVER_RETRY_BYTES`) past where it stood at the
+  failure, not on every record. Growth rather than 60 s because the size is
+  already read per record and a test drives it without a clock.
+- **A reader holding `app.log` without share-delete defers rotation.**
+  Python's own `open()`, most editors and a script tailing the file all hold
+  it without `FILE_SHARE_DELETE`, so the rename fails exactly as under
+  `--reload`, for as long as the reader holds it.
+- **Known limit: `--reload` disables rotation.** The reloader parent emits
+  records of its own, so it opens `app.log` and holds it all session;
+  every rollover in the child then fails, and the live file grows past
+  10 MB until the server is restarted. Nothing is lost, but the ~60 MB
+  bound does not hold. Accepted: `--reload` is the interactive editing
+  entry point (`dev_app`), never a launcher's.
+- A stderr handler at WARNING with the same redacting formatter, so an
+  interactive run still shows warnings on its console, now scrubbed. Under
+  the launchers that stream is `DEVNULL` and goes nowhere.
+
+### D3. Redaction (rule 6) -- one redactor, the one in `corollary/wire.py`
+
+- The rendered message, every string anywhere in the extras (keys and
+  values), and all exception and stack text go through the existing wire
+  scrubber: `CREDENTIAL_SHAPES`, the paper account-number shape, and literal
+  substitution of secrets (with `url_secrets` expansion for URL-valued ones,
+  as `operator_text` does). No second redactor.
+- Literal secrets are the **current** values of the credential env vars,
+  read at format time (uvicorn configures logging *before* it loads
+  `--env-file`, so values captured at construction would be empty). The
+  names are the one existing list, `SECRET_ENV_VARS` (today in
+  `corollary/api/app.py`); it moves to a module `logsetup` can import
+  without importing `corollary.api`, and `app.py` keeps re-exporting it. A
+  test pins that every credential-named key in `.env.example` is in it.
+- Additionally, URL query-parameter values for credential-ish names
+  (`api_key`, `apikey`, `token`, `key`, `secret`, `access_token`, ...,
+  case-insensitive) are redacted, passed to the wire redactor as an extra
+  pattern. Reason: a Finnhub/FRED-style key is ~20-32 lowercase characters,
+  which `CREDENTIAL_SHAPES` does not catch below 32, and a key that is not
+  this process's current value (rotated, another machine) has no literal to
+  match.
+- **Exceptions: type name plus a scrubbed traceback**, scrubbed line by line
+  so it stays readable (`exc_type`, `exc_traceback` as a list of lines).
+  Chosen over type-only because the job post-mortems this unit exists for
+  need the failing frame; standard tracebacks carry source lines and the
+  exception message but no locals, and the message is the part scrubbed.
+- A record that fails to format (bad `%` args, an extra whose `__str__`
+  raises, anything) must not crash the app or leak raw text: it is replaced
+  by a minimal line (`ts`, `level`, `logger`, `event: "log_format_failed"`,
+  the failure's type name) and nothing from the record's message or args.
+- The handler's `handleError` is overridden: the stdlib default prints the
+  raw record's message and args to stderr.
+- **Whitespace in secret values.** The wire scrubber collapses the text's
+  whitespace before substituting, so a secret holding a run of it (a
+  double-spaced `SEC_USER_AGENT`) could never match. `vendor_detail`
+  normalises each secret the same way, `" ".join(value.split())`, before
+  substitution, so every caller gets it; a secret that is only whitespace is
+  skipped as an empty one is. Normal secrets are unaffected.
+- **Field-scoped exemptions from the shapes, never from the literal pass.**
+  `CREDENTIAL_SHAPES`' 32+ run takes every canonical UUID, every sha256
+  digest and every long snake_case name, which made every correlation id
+  and every long `event` read `<redacted>`. Each pattern is matched against
+  the **whole** value (`fullmatch`), and chosen by the **name** of the field
+  the value sits under:
+  - any extra or mapping key ending `_id` or `_ids`, at any depth, list and
+    tuple elements included (a set's take none): a canonical UUID,
+    `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
+    (lowercase, as `str(uuid4())` and Alpaca write it), or Alpaca's
+    activity form `[0-9]{17}::<that UUID>`, either with an optional
+    `#replan-[0-9]{1,9}` suffix (`AlpacaProvider` mints `<uuid>#replan-N`;
+    the counter bound is a tightening, it counts re-plans). This covers
+    `previous_correlation_id`, `activity_ids` lists and `activity_id` /
+    `order_id` nested in `inputs`;
+  - `notification_id`, exactly that key: also `uuid4().hex`, constrained to
+    uuid4's layout, `[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}`. The ids
+    stay `uuid4().hex` because the column is `String(32)`;
+  - `fingerprint`, exactly that key: 64 lowercase hex, a sha256 digest
+    (`ingest._fingerprint`);
+  - the top-level `event` and `rule` values, and every extra name and
+    mapping key at any depth: lowercase snake_case, at least one underscore,
+    **every segment 1-19 characters**,
+    `[a-z][a-z0-9]{0,18}(?:_[a-z0-9]{1,19})+`. The underscore because a
+    FRED key is 32 lowercase hex and has none; the segment bound because 20
+    characters is the shortest key shape in play, so a key glued to a word
+    (`key_<32 hex>`) is not a name. Every `VoidRule`, `IngestRule` and
+    `RejectionRule` value passes; `not_latest_non_voided_terminal_run` (34)
+    was the one redacted before;
+  - free text -- the message and each traceback or stack line: the literal
+    pass runs over the whole text first, then a maximal 32+ run that is
+    wholly that snake_case rule and that **no other shape touches** (a
+    credential-named query value, a webhook URL's tail) is held out of the
+    full scrub and put back, so a constraint name survives beside a key
+    that does not. Text already holding the placeholder, or past
+    `FIELD_MAX` once restored, gets the plain full scrub.
+
+  There is no general "looks like an identifier" exemption. A value of an
+  exempt shape is written whole only if the literal pass (`vendor_detail`
+  over `wire.secret_literals`, the same expansion `operator_text` uses)
+  leaves it unchanged. If it holds a current secret, it gets the full scrub.
+  Anything else in those fields gets the full scrub too: unhyphenated hex
+  outside `notification_id`, an uppercase UUID, a key. So does every other
+  field, e.g. a UUID under `detail`, `id` or `symbol`. Correlation-id
+  producers were moved from `uuid4().hex` to `str(uuid4())` so the general
+  id rule never has to cover unhyphenated hex; `notification.id`, a 32-wide
+  DB key and never a correlation id, is unchanged and takes the one keyed
+  exception above.
+
+  **Accepted residual, `notification_id` only.** A FRED key is 32 lowercase
+  hex, and one in 64 random ones also fits uuid4's layout. Such a key, set
+  in no variable of this process (rotated, another machine), logged under
+  exactly `notification_id`, would be written. Nothing writes a credential
+  there -- the value is always `Notification.id` -- and one the environment
+  holds is still caught by the literal pass. The rule-6 test for that place
+  uses a 32-hex key outside the layout, and says so.
+- **Mapping keys that collide once scrubbed** (two secrets both reading
+  `<redacted>`, or `7` beside `"7"`) keep every value: a later one is
+  prefixed `extra_` until free, the top level's own mechanism.
+- **`route` takes no exemption.** A test formats every path registered on
+  `dev_app` as `route=` and requires each verbatim: the `{param}` braces
+  break every run below 32.
+- **Known limit, not addressed in this unit: excepthooks.** No
+  `sys.excepthook` or `threading.excepthook` is installed. An uncaught
+  exception in a non-asyncio thread, and anything `sys.excepthook` prints,
+  go to raw stderr, which is `DEVNULL` under the launchers, so they are not
+  captured anywhere.
+
+### D4. Launchers
+
+Both scripts keep `DEVNULL` for raw stdout/stderr (uvicorn's non-logging
+output stays discarded) and add `--log-config <repo>/corollary/logconfig.json`.
+`--no-access-log` stays. Docstrings updated to say app records go to
+`logs/app.log`, redacted. Their source-pinning tests are updated
+deliberately.
+
+## What the rule 6 tests cover
+
+- An httpx-style error whose URL carries a key-shaped query param
+  (`...?series_id=X&api_key=<20 lowercase chars>`), raised and logged with
+  `logger.exception`: the value appears nowhere in the written line.
+- A 20-character lowercase value set as a credential env var (the
+  FeedConfigError case U7 hit) and echoed in a message, an extra, a nested
+  extra, and an exception message: redacted everywhere.
+- Env values set **after** the formatter was constructed are redacted.
+- A credential shape (`PK...`, `sk-ant-...`, a Discord webhook URL, a 32+
+  run) in each field kind.
+- A secret with a double space (`SEC_USER_AGENT`) is redacted through the
+  formatter, and in a `wire.vendor_detail` unit test; a whitespace-only
+  secret blanks nothing.
+- The exemptions: a canonical UUID, the activity form and a `#replan-N`
+  suffix, in any `*_id` field (`previous_correlation_id`, `other_id`, ...),
+  nested in `inputs`, and in `*_ids` lists and tuples, are written
+  verbatim; a set is not. `uuid4().hex` under `notification_id` only (64
+  freshly minted ones too), a sha256 under `fingerprint` only. A long
+  snake_case `event`, `rule`, extra name and nested key, and every refusal
+  enum value as `rule`. Near misses get the full scrub (unhyphenated hex,
+  uppercase, a suffix, a malformed or 10-digit re-plan counter, 16 or 18
+  digits, a single `:`, no underscore), and so does a UUID under any other
+  name.
+- The snake_case segment bound at its edge: two 19-character segments are
+  kept; a 20-character segment, `key_<32 hex>` and a 20-character key
+  inside a name are redacted -- as `event`, `rule`, a top-level and a
+  nested key name, and in free text.
+- Every literal `"event": "..."` and `event="..."` under `corollary/` passes
+  the snake_case rule (the scan must find at least 300).
+- Free text: a long constraint name survives in the message and the
+  traceback beside each of the four keys below, which do not. A snake_case
+  run inside a credential-named query value or a webhook URL's tail is
+  redacted with it; text holding the placeholder character gets the full
+  scrub; text past `FIELD_MAX` is bounded and redacted. The spared shape is
+  pinned to `wire.CREDENTIAL_SHAPES`' own 32+ run.
+- In **every** exempt place (each id field, `fingerprint`, `event`, `rule`,
+  the nested and list/tuple id positions, a top-level and a nested key
+  name, the message, a traceback, a stack), a key-shaped value is still
+  redacted: a 20-character lowercase key and a 20-character snake_case key,
+  both set as credential env vars (literal pass), a 32-hex FRED-shaped key
+  set nowhere (shape; under `notification_id` one outside uuid4's layout,
+  see the residual above), an `sk-ant-` key and a `PK...` key id. An exempt
+  shape that **is** a current credential -- a UUID in each id field, the
+  activity and re-plan forms, a uuid4 hex, a sha256, a snake_case `event`,
+  `rule` and free-text name -- is redacted.
+- Mapping keys colliding after scrubbing keep both values.
+- `color_message` is not written.
+- Every route path on `dev_app`, as `route=`, renders verbatim.
+- Format failure: bad `%` args and a raising `__str__` produce the fallback
+  line, with neither the raw message nor the secret in it, and no exception
+  escapes.
+- `handleError` writes nothing containing the record.
+- Rotation and a failed rollover keep writing, without eating a backup;
+  after a failure the next attempt waits until the file has grown by
+  `retryBytes` more (never one attempt per record), and once released the
+  next attempt rotates.
+- Loading `corollary/logconfig.json` through `logging.config.dictConfig`
+  wires the file handler, formatter, levels and the `httpx`, `httpcore`,
+  `watchfiles` and `uvicorn.access` pins as specified.
+- A bad destination (read-only `app.log`, `app.log` held with share mode 0
+  by another handle on Windows, `logs` a regular file): `dictConfig`
+  succeeds in a fresh interpreter, each record fails on its own through
+  `handleError`, and the stderr handler still writes.
+- `create_app()` import adds no handler to the root logger.
+
+## Order of work
+
+1. `corollary/logsetup.py`, `corollary/logconfig.json`, the
+   `SECRET_ENV_VARS` move, tests.
+2. The two launchers, their docstrings and pins; CLAUDE.md *Commands*.
+
+Both steps go to one implementer dispatch; they are queued as two commits.
