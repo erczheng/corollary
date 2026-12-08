@@ -168,7 +168,42 @@ back under a concurrent writer is its own hazard.
 
 ## Finishing
 
-Finish with one command, in the foreground with a 600000 ms timeout:
+**The gate signs off; it does not search.** On 2026-12-08, three of this
+agent's gate runs came back red, at about 3.5 min each, on failures a
+30-second targeted run would have found. So before the gate, run every
+test that imports what you changed:
+
+```
+m=ledger   # once per changed module
+git grep -lE "corollary(\.[a-z_]+)*\.$m\b|from corollary[a-z_.]* import [^#]*\b$m\b|^\s+$m,\s*$" -- 'tests/*.py'
+COROLLARY_TEST_WORKERS=8 uv run python scripts/run_tests.py <those files> <your new test files> <the route tests for any API behaviour you changed> -q
+```
+
+The pattern matches the dotted module path, `from corollary.engine import
+grouping, ledger`, and a name on its own line inside a multi-line import.
+A bare word grep would match every test that merely says "state" (67
+files, against 3 that import it). Tests that reach your module only
+through the API are not found by any grep, so name the route tests
+yourself. The gate catches what both miss. `run_tests.py` with files runs
+the same two lanes as the gate on just those files. The `serial` timing
+tests stay out of the parallel lane, where load makes them fail for
+reasons unrelated to your change. Do not use plain `pytest -n`, which
+would put them there. **Never run `run_tests.py` with an empty file
+list**: with no paths it runs the whole suite.
+
+Fix anything red, and re-run the same command with `--lf` added until it
+is green. Only then run the gate, once. If the gate is still red:
+
+- **a test failed:** re-run that test with the same command and `--lf`,
+  fix it, and gate again when it passes;
+- **only mypy failed:** re-run `uv run python -m mypy corollary`, not the
+  suite. `--lf` with nothing failed re-runs everything;
+- **a `serial` test failed:** run it alone first. CLAUDE.md says a red
+  serial test is not real until it fails on its own. **Never widen a
+  timing bound to make it pass**; a time limit that a change broke is a
+  finding to report, not a number to edit.
+
+Then finish with one command, in the foreground with a 600000 ms timeout:
 
 ```
 uv run python scripts/gate.py <every file you changed>

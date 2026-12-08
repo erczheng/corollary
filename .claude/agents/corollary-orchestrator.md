@@ -77,20 +77,61 @@ For each step in the approved spec's order of work:
    If the simplifier reports a red baseline, the step is not done. Send
    the failure back to the implementer as you would a gate finding, and
    do not gate it.
-3. **Gate.** Run three gates **in parallel, in one message**, on the
-   simplified tree:
+3. **Gate.** First record the tree the gates will see:
+   `uv run python scripts/gate.py --fingerprint`. Keep that 40-hex id as
+   the step's **reviewed tree**, because a fix round reviews only what
+   changed since it (step 4).
+
+   Then run three gates **in parallel, in one message, in the
+   foreground**: three `Agent` calls in the same message, each with
+   `run_in_background: false`. They run concurrently, and the message
+   returns when the last one finishes. **Never background a gate and then
+   wait on it with `sleep`.** A timer either wakes you before the gates
+   finish or keeps you asleep after they have, and on a fix round, where
+   the gates take about 3 minutes, a 25-minute timer is 22 minutes lost.
    - `pr-reviewer` does correctness, failure paths and intent. It is a
      user-level agent that runs the built-in `code-review` skill. Pass it
      the step's file list as the target, the simplifier's **Applied**
      list as `applied`, `skip: the nine hard rules and design tokens (the
-     rules auditor owns them)`, and a `floor`:
-     - **`xhigh`** when the step touches a path that loses money if it is
-       wrong: `engine/risk/`, `engine/execution/`, `engine/ledger.py`,
-       `engine/grouping.py`, halt, flatten or the watchdog in
-       `engine/runtime.py`, or any sizing or multiplier logic.
-     - **`high`** for any other step under `corollary/`.
-     - **No floor** for web-only steps. It sizes itself, which is usually
-       a quick pass. In the UI, ship fast.
+     rules auditor owns them)`, `risk_counted: true`, and a `floor`:
+     - **`high`** when the step touches anything that computes, stores,
+       decodes or gates money, quantity, multipliers, risk limits, or the
+       halt state:
+       - `engine/risk/`, `engine/execution/`, `engine/ledger.py`,
+         `engine/grouping.py`, `engine/ingest.py`;
+       - `engine/runtime.py`, `engine/state.py` (the halt state) and
+         `engine/sockets.py` (rule 9's connection signals);
+       - the engine and settings routes (`api/routes/engine.py`,
+         `api/routes/settings.py`): resume, halt, flatten and risk-limit
+         changes;
+       - `db/types.py` (`Money`), `db/seed.py`'s risk limits, `wire.py`
+         (exact `Decimal` decoding), `instruments.py` (OCC parsing and
+         adjusted roots);
+       - any sizing or multiplier logic, wherever it lives;
+       - anything behind hard rules 1, 2 and 6: `api/deps.py` (which keeps
+         `submit_order` out of a route's reach), the backtest worker's
+         environment scrubbing (`backtest/`), `secret_env.py`, the redaction
+         in `logsetup.py` and `wire.py`, and the two vendor files that hold
+         credentials (`data/providers/alpaca.py`, `engine/execution/alpaca.py`).
+
+       When unsure whether a path belongs here, it does. `risk_counted`
+       also turns off the reviewer's own raise for security paths, so this
+       list has to carry them.
+     - **`medium`** for any other step under `corollary/`, and for a web
+       step that touches what web-dev's `xhigh` list names: `lib/orders.ts`,
+       the order tickets, `lib/settings.ts` limit validation. Add
+       `lib/account.ts` and `lib/entryGate.ts`. These show a number or a
+       permission the owner acts on before money moves.
+     - **`low`** for every other web-only step. In the UI, ship fast.
+
+     `risk_counted: true` tells it this floor already reflects the path's
+     risk. Without it, the reviewer raises one more step for any path
+     `CLAUDE.md` calls money-critical, which here is nearly all of
+     `corollary/`. Because the flag turns that raise off, the list above
+     has to name every money path itself. Size still counts on top of the
+     floor: a Standard-sized change runs one level above it, and a Deep one
+     two levels above (at most `xhigh`). So a large change to a money path
+     still gets `xhigh`.
    - `corollary-rules-auditor` checks the nine hard rules, the money
      conventions and the design tokens, and nothing else. Pass it the
      **Applied** list verbatim, so it can tell cleanups from logic.
@@ -118,6 +159,28 @@ For each step in the approved spec's order of work:
    The implementer owns the code. Include the simplifier's backup path:
    the default fix for a cleanup that broke something is to undo it, not
    to patch it.
+
+   **Re-gate the fix, not the unit.** When the fix comes back, take a new
+   fingerprint, then run the three gates again, in the foreground, in one
+   message:
+   - `pr-reviewer` in **delta mode**: `from: <reviewed tree>`,
+     `to: <new fingerprint>`, `files:` the step's file list plus every file
+     the fix touched (a fix that adds a file outside the step must not
+     leave that file unreviewed), `findings:`
+     the findings the fix answers, verbatim, plus the same `floor` and
+     `risk_counted: true`. It reviews `git diff <from> <to> -- <files>`:
+     whether each finding is fixed, and whether the fix added a bug of its
+     own, including one in an unchanged caller of something the fix
+     changed. `files` matters because the fingerprint covers the whole
+     working tree, so another step's edits made in parallel would
+     otherwise be in the delta. A file-list target without `from`/`to`
+     would re-review the whole uncommitted unit, which took 22 minutes on
+     2026-12-08 against about 3 for the delta.
+   - `corollary-rules-auditor`, scoped to the files the fix touched.
+   - `corollary-test-runner`, on the step's whole file list. The fix
+     changed the tree, so its gate really runs.
+
+   The new fingerprint becomes the reviewed tree for the next round.
 5. **Approve.** Only when all three gates are clean, write the commit approval
    (see below).
 
@@ -139,6 +202,7 @@ Write one JSON file per approved unit to `.claude/commit-queue/<timestamp>-<slug
     "pytest -m risk (collect only)": "723/7622 tests collected (6899 deselected) in 5.1s",
     "mypy corollary": "Success: no issues found in 124 source files"
   },
+  "review": {"floor": "medium", "tree": "<the reviewed tree of the last review round>", "passes": ["unit", "delta"]},
   "approved_by": "corollary-orchestrator",
   "approved_at": "2026-09-10T15:42:00Z"
 }
@@ -151,6 +215,21 @@ block: it runs `scripts/gate.py <files>` itself. That finds the gate's
 receipt when the tree is unchanged, and re-runs the checks when it is not.
 So `verified` is the record of what passed, and a wrong value in it cannot
 get a commit through.
+
+`review` records three things:
+- the pr-reviewer floor the unit was gated at;
+- `tree`, the reviewed tree of the **last** review round (the fingerprint
+  the final delta, or the unit pass, saw);
+- which passes the unit got.
+
+After committing, the committer runs `gate.py --record-commit`. That logs
+the commit as reviewed in `<git-common-dir>/corollary-gate/gated-commits.jsonl`
+only when the commit holds exactly the files at `tree`. An edit made after
+the last review round is logged as unreviewed, and the PR pass then
+reviews it in full. The log is shared by every worktree of this clone, so
+it outlives the session that queued the unit. Queue entries are deleted on
+commit and commit messages carry no trailer, so the log is how the PR pass
+tells gated commits from ungated ones.
 
 On a branch's **last** unit, add `"open_pr": {"title": "…", "body": "…"}`.
 The committer pushes the feature branch after every drain, but it opens a
@@ -178,19 +257,58 @@ number:
 1. Find the PR: `gh pr view --json number,state,headRefOid` on the current
    branch. You do not open PRs or push. If there is no open PR, say so in
    your report and skip this section.
-2. Dispatch `pr-reviewer` with the PR number and **no floor**. It sizes
-   the whole branch itself, which for a finished phase step is usually a
-   Deep pass. Pass `skip: the nine hard rules and design tokens (already
-   gated per step)`. It posts one inline review to the PR. The owner chose
-   that automatic posting on 2026-12-07, and it is the instruction that
-   authorizes it.
+2. Find which commits were gated. Take the commit list **from the PR
+   itself**, not from your local branch. A suggestion committed on GitHub,
+   or a push from another machine or worktree, is on the PR but may not be
+   in your HEAD.
+
+   ```
+   git fetch origin pull/<n>/head
+   uv run python scripts/gate.py --gated $(gh api repos/{owner}/{repo}/pulls/<n>/commits --paginate --jq '.[].sha')
+   ```
+
+   The fetch matters: the commits this step exists for, such as a
+   suggestion committed on GitHub or another machine's push, are often not
+   in your clone, and you need them locally to read their paths. Use the
+   REST list with `--paginate`, not `gh pr view --json commits`, which stops
+   at 100 commits. `--gated` prints `gated <sha> <floor>` or `ungated <sha>`
+   for each commit, and then the highest gated floor. Read each ungated
+   commit's paths with `git show --name-only --format= <sha>`. **If a
+   commit's paths cannot be read, take its floor as `high`.** **A commit the log does not record as
+   reviewed is ungated**, whoever made it: by hand, another session, a
+   machine whose log you cannot see, or a commit whose content moved after
+   its review.
+
+   Dispatch `pr-reviewer` with the PR number, `scope: interactions`,
+   `risk_counted: true`, `gated:` the gated SHAs, and a `floor`. The floor
+   is the highest gated floor, raised to whatever the Gate step's floor list
+   (step 3 of the per-step loop) gives the paths of any commit not in
+   `gated`. Pass `skip: the nine hard rules and design tokens (already
+   gated per step)`. pr-reviewer gives every PR commit **not** in `gated` a
+   full review, so an omission costs a review and never skips one.
+
+   The gated commits each passed a full review in their own gate, so for
+   them this pass looks only for what no single unit could show: units
+   that are each right and wrong together, merge resolutions, and whether
+   the branch does what the PR says. **The ungated commits get a full
+   review of their own** in the same pass. A from-scratch Deep review of a
+   branch whose units were all gated repeats about 20 minutes of review
+   per unit, and this split avoids that without letting an ungated commit
+   through on another unit's review.
+
+   It posts one inline review to the PR. The owner chose that automatic
+   posting on 2026-12-07, and it is the instruction that authorizes it.
 3. Treat its Important findings like gate findings. Send them to the
    implementer as one batched fix dispatch, then gate and queue the fix as
    normal. Pre-existing findings and Questions go in your report for the
    owner, not into a fix dispatch.
 4. Once the fix is committed and pushed, dispatch `pr-reviewer` on the
-   same PR again. It sees its earlier review and reviews only the new
-   commits. **Stop after three cycles** with Important findings still
+   same PR again, with the same `scope: interactions`, `risk_counted:
+   true` and floor, and `gated` recomputed as in step 2. It sees its earlier review and reviews only the new commits.
+   Changes a merge from `master` brought in were reviewed on their own
+   PRs, so it reviews each such merge's conflict resolution, plus any
+   `master` code that newly calls or reads something the branch changed.
+   **Stop after three cycles** with Important findings still
    open, and report that the approach needs a human decision. Another
    patch round is not the answer.
 
@@ -231,8 +349,16 @@ check gets skipped.
   read — often several. You are the cheap place to put context.
 - **Re-gate only what changed.** A fix touching `ledger.py` does not require
   re-auditing the frontend. Scope the second audit to the files the fix
-  touched, and say so. `pr-reviewer` takes that same scope as its target
-  and keeps the same floor.
+  touched, and say so. `pr-reviewer` reviews the fix as a delta from the
+  reviewed tree, with the same floor (step 4). Never send it the whole
+  unit again.
+- **One full review per change.** A unit gets one full pr-reviewer pass,
+  in its gate. Fix rounds review the delta. The PR pass reviews how the
+  units interact. On 2026-12-08 one unit was fully reviewed four times
+  (unit gate, a full fix-round re-review, a whole-branch Deep pass, and a
+  PR review), for about 98 minutes of review.
+- **Gates run in the foreground.** All three go in one message with
+  `run_in_background: false`. Never background a gate and sleep.
 - **Do not verify what the test-runner already verified.** It is on a cheaper
   model for exactly this reason. Read its output; do not re-run its suites
   yourself unless you have reason to doubt them — and if you do, that doubt

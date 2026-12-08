@@ -204,6 +204,22 @@ spend dominates this project's cost and reading is most of it:
 
 ## Finishing
 
+**The gate signs off; it does not search.** Before it, run `npm run
+typecheck` and the Vitest files that import what you changed (`npx vitest
+run <files>` from `web/`), and get them green. Then run the gate once. If
+you touched `web/src/lib/types.ts` or `settings.ts`, the gate also runs the
+backend suite. So first run the backend tests that read them, from the
+repo root:
+
+```
+COROLLARY_TEST_WORKERS=8 uv run python scripts/run_tests.py $(git grep -l -e types.ts -e settings.ts -- 'tests/*.py') -q
+```
+
+The `git grep` finds them rather than a fixed list, so a new contract test
+is picked up without anyone editing this file. If it ever prints nothing,
+stop: `run_tests.py` with no paths runs the whole backend suite, so an
+empty grep means the grep is wrong, not that there is nothing to run.
+
 Finish with `uv run python scripts/gate.py <every file you changed>` from
 the repo root. It runs `npm run typecheck` and `npm run test` in `web/` and
 writes a receipt for the exact tree it tested, so the test-runner and the

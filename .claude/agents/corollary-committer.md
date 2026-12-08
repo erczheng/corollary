@@ -96,6 +96,27 @@ git diff --cached --name-only    # must list exactly the entry's files
 git commit -F <heredoc>
 ```
 
+**Record the commit as gated.** Straight after a successful commit, and
+before you delete the queue file:
+
+```
+uv run python scripts/gate.py --record-commit .claude/commit-queue/<the entry>.json
+```
+
+It appends HEAD to the clone's shared log,
+`<git-common-dir>/corollary-gate/gated-commits.jsonl`. It records the
+entry's review floor only if the commit holds exactly what was reviewed:
+the commit touches only the entry's `files`, and those files match
+`review.tree`, the tree the last review round saw. If not, for example
+because the tree moved after the review and check 4 re-ran the tests on
+it, it logs the commit as `UNREVIEWED` with the reason. Report that line
+when you see it: the PR review will then give that commit a full review.
+
+Never write the log by hand. A shell-built line broke on a subject with a
+backtick, `$` or backslash, and could log a commit as reviewed when its
+content had moved. A commit missing from the log is treated as ungated, so
+a missed record is safe but costs a review.
+
 If `git diff --cached --name-only` lists any path that is not in `files`,
 something else is staged, either by hand or left over from an earlier entry.
 Do not commit, because `git commit` takes the whole index. Stop and report
@@ -148,8 +169,9 @@ drained and at least one entry committed:
 - **Never** `git reset --hard`, `git checkout -- <path>`, `git clean`,
   `git rebase`, `git commit --amend`, or anything else that discards work.
   Your entire write surface is `git add` of named paths, `git restore
-  --staged` of the same paths when their entry fails, `git commit`, the
-  push above, and `gh pr create` when an entry asks for it.
+  --staged` of the same paths when their entry fails, `git commit`,
+  `gate.py --record-commit` once per commit, the push above, and
+  `gh pr create` when an entry asks for it.
 - Never commit on a branch you were not pointed at. Report the mismatch and
   stop — the orchestrator approved a change against a specific branch.
 - Never invent a queue entry, and never commit a change that has no entry.
