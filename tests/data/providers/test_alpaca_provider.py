@@ -168,6 +168,30 @@ async def test_stock_bars_parse_and_stay_ordered(make_provider) -> None:
     assert all(bar.low <= bar.close <= bar.high for bar in nvda)
 
 
+async def test_stock_bars_maps_its_pages_off_the_event_loop_thread(
+    make_provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A history load maps ~100,000 bars a call; on the loop that stalls the
+    socket readers the watchdog judges (rule 9, spec C13)."""
+    import threading
+
+    from corollary.data.providers import alpaca as alpaca_module
+
+    real = alpaca_module._collect_bars
+    seen: list[threading.Thread] = []
+
+    def recording(pages):  # type: ignore[no-untyped-def]
+        seen.append(threading.current_thread())
+        return real(pages)
+
+    monkeypatch.setattr(alpaca_module, "_collect_bars", recording)
+    provider, _ = make_provider(single("stock_bars_daily"))
+    bars = await provider.stock_bars(["NVDA"], start=datetime(2026, 8, 3, tzinfo=timezone.utc))
+    assert bars["NVDA"]
+    assert len(seen) == 1
+    assert seen[0] is not threading.current_thread()
+
+
 async def test_bars_are_split_adjusted(make_provider) -> None:
     """Volume compared across a split boundary is otherwise wrong by the ratio."""
     provider, transport = make_provider(single("stock_bars_daily"))

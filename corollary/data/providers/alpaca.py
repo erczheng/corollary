@@ -69,6 +69,7 @@ accident, in the direction nobody chose. The environment is the input;
 appears in this module.
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -1320,7 +1321,11 @@ class AlpacaProvider(MarketDataProvider):
             },
             limit=limit,
         )
-        return _collect_bars(pages)
+        # Mapping to `Bar` builds Decimals for every price on every row, which
+        # over a composite history load is ~100,000 bars a call: long enough
+        # on the event loop to stall the socket readers the watchdog judges
+        # (rule 9). It is pure, so it runs in a worker thread.
+        return await asyncio.to_thread(_collect_bars, pages)
 
     # ------------------------------------------------------------ options
 
@@ -1370,7 +1375,11 @@ class AlpacaProvider(MarketDataProvider):
             },
             limit=limit,
         )
-        return _collect_bars(pages)
+        # Mapping to `Bar` builds Decimals for every price on every row, which
+        # over a composite history load is ~100,000 bars a call: long enough
+        # on the event loop to stall the socket readers the watchdog judges
+        # (rule 9). It is pure, so it runs in a worker thread.
+        return await asyncio.to_thread(_collect_bars, pages)
 
     async def option_snapshots(
         self,

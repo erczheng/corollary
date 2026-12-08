@@ -163,6 +163,7 @@ from sqlalchemy.orm import Session
 from corollary.calendars import (
     NYSE_TZ,
     nyse_session_close,
+    nyse_next_open,
     nyse_session_containing,
     nyse_session_open,
 )
@@ -208,10 +209,22 @@ from corollary.data.calendar_releases import (
     ReleasesNotFetched,
     fetch_release_events,
 )
+from corollary.data.macro.components import ComponentKey
+from corollary.data.macro.composite import AS_OF_DELAY, expected_as_of
 from corollary.data.macro.fred_macro import (
     FRED_MACRO_SERIES,
+    FredMacroRefreshed,
     catch_up_fred_macro,
     refresh_fred_macro,
+)
+from corollary.data.macro.prices import (
+    PRICE_COMPONENTS,
+    PriceBarsSource,
+    PricesRunReport,
+    SeedLoader,
+    UniverseSeed,
+    needs_catch_up,
+    run_composite_prices,
 )
 from corollary.data.macro.risk_free import (
     NotRefreshed,
@@ -268,7 +281,8 @@ from corollary.data.news.tradeability import (
 from corollary.data.news.watchlist import watch_universe as watch_universe_of
 from corollary.data.providers.finnhub import CalendarAccessDenied
 from corollary.data.providers.fred import FRED_API_KEY_ENV
-from corollary.data.providers.interface import AssetDirectory
+from corollary.data.macro.store import newest_dates
+from corollary.data.providers.interface import AssetDirectory, OptionSnapshot
 from corollary.data.seeds import SpdrSeed
 from corollary.data.seeds.calendar_seeds import load_econ_release_seeds, load_econ_release_times
 from corollary.data.seeds.isin import IsinMappingSource, OpenFigiIsinResolver
@@ -284,6 +298,7 @@ from corollary.data.seeds.nport import (
     stored_snapshot_amendments,
 )
 from corollary.engine.cash_session import CashSession, CashSessionReader
+from corollary.instruments import OptionType
 from corollary.pricing.rates import DGS3MO_SERIES, RiskFreeRateSource
 from corollary.ratelimit import (
     ALPACA_DATA_HOST,
@@ -327,12 +342,17 @@ __all__ = [
     "SentimentAuditUnavailable",
     "TRADEABILITY_BACKFILL_BOUND",
     "TRADEABILITY_EVERY",
+    "AfterClose",
     "AlpacaContextSource",
     "AtTime",
+    "COMPOSITE_PRICES_AFTER_CLOSE",
+    "COMPOSITE_PRICES_JOB",
+    "COMPOSITE_PRICES_RULE",
     "CatchUpGate",
     "AUDIT_SHUTDOWN_GRACE",
     "CONTEXT_SESSIONS_DRAIN_TIMEOUT",
     "ContextServices",
+    "MacroPricesSource",
     "ContextSessions",
     "DayRule",
     "EveryInterval",
@@ -461,7 +481,9 @@ class Schedule(Protocol):
     def describe(self) -> str: ...
 
 
-#: Which calendar days an :class:`AtTime` job runs on.
+#: Which dates a schedule accepts. :class:`AtTime` asks it about the ET date
+#: the job runs on; :class:`AfterClose` asks it about the *session's* date,
+#: which is not the run date when the offset crosses midnight ET.
 DayRule = Callable[[date], bool]
 
 
@@ -571,6 +593,93 @@ class AtTime:
     def describe(self) -> str:
         name = getattr(self.days, "__name__", "selected days")
         return f"at {self.at.isoformat(timespec='minutes')} ET on {name}"
+
+
+#: The exclusive ceiling on :class:`AfterClose`'s offset. The slots stay in
+#: session order whatever the offset, because closes increase with the date
+#: and the offset is fixed. The ceiling is what bounds where the search
+#: starts: a close is on its own ET date, so under a day after it the slot
+#: is over by the end of the next ET date, and only yesterday's session can
+#: still be pending. (It does *not* keep a slot before the next session's
+#: close: a 23h offset puts 23 Dec 2026's slot at 20:00 UTC on 24 Dec, after
+#: that half-day's 18:00 UTC close. Nothing here relies on that.)
+_AFTER_CLOSE_MAX_OFFSET = timedelta(days=1)
+
+
+@dataclass(frozen=True, slots=True)
+class AfterClose:
+    """``offset`` after the close of each session ``days`` accepts (step 8, C13).
+
+    The close is the one :func:`corollary.calendars.nyse_session_close`
+    publishes for that date, so a half-day's 13:00 ET close with a 60-minute
+    offset runs at 14:00 ET, not 17:00. Only sessions have slots: a day with
+    no session -- a holiday, or a weekend under :func:`every_day` -- has
+    none, and ``days`` is never asked about it. Unlike :class:`AtTime`, the
+    offset is added to a UTC instant, so the slot follows the DST change
+    with the close and never meets the doubled or missing 02:00 ET hour.
+
+    ``days`` is read against the **session's** date, not the date the slot
+    lands on: "the close of a Friday session". With an offset that crosses
+    midnight ET, a Fridays-only job therefore runs early on Saturday ET.
+    The 60-minute offset never crosses midnight, so the two readings agree
+    for it.
+
+    ``offset`` must be in ``[0, 1 day)``. A slot may fall on the next ET date
+    (a late offset after a 16:00 close), so the search starts one day before
+    the asking instant's ET date. It then walks forward session by session
+    with no fixed horizon, so a sparse rule (Fridays only, across two Friday
+    holidays) still finds its next session; ``None`` means only that the
+    published calendar ran out first.
+    """
+
+    offset: timedelta
+    days: DayRule
+
+    def __post_init__(self) -> None:
+        if self.offset < timedelta(0):
+            raise ValueError(
+                f"AfterClose offset must not be negative, got {self.offset!r}"
+            )
+        if self.offset >= _AFTER_CLOSE_MAX_OFFSET:
+            raise ValueError(
+                f"AfterClose offset must be under {_AFTER_CLOSE_MAX_OFFSET!r}, "
+                f"got {self.offset!r}"
+            )
+
+    def next_run(self, after: datetime) -> datetime | None:
+        moment = _require_utc(after)
+        first_day = moment.astimezone(NYSE_TZ).date() - timedelta(days=1)
+        # Midnight ET at the start of a date: every session on or after that
+        # date opens at or after it.
+        cursor = datetime.combine(first_day, time(0), tzinfo=NYSE_TZ)
+        # Build (or read the cached) calendar *outside* the try below, so a
+        # build failure -- exchange_calendars and pandas raise ValueError
+        # subclasses of their own -- propagates and the runner retries,
+        # instead of being read as "the calendar has ended" and stopping the
+        # job for good.
+        nyse_session_close(first_day)
+        while True:
+            try:
+                opens = nyse_next_open(cursor)
+            except ValueError:
+                # nyse_next_open's one ValueError for an aware instant: no
+                # open within its search window, i.e. the published calendar
+                # has ended. This is the only way this loop answers None.
+                return None
+            day = opens.astimezone(NYSE_TZ).date()
+            closes = nyse_session_close(day)
+            if closes is not None and self.days(day):
+                candidate = closes + self.offset
+                if candidate > moment:
+                    return candidate
+            # Strictly forward by at least a day, so the loop ends at the
+            # calendar's last session.
+            next_day = day + timedelta(days=1)
+            cursor = datetime.combine(next_day, time(0), tzinfo=NYSE_TZ)
+
+    def describe(self) -> str:
+        name = getattr(self.days, "__name__", "selected days")
+        return f"{self.offset} after the NYSE close on {name}"
 
 
 #: Where :class:`EveryInterval`'s grid is anchored. Any fixed UTC instant on a
@@ -1802,6 +1911,28 @@ class AlpacaContextSource(
     """
 
 
+class MacroPricesSource(PriceBarsSource, Protocol):
+    """Market data for the composite's price and options components (step 8). ``AlpacaProvider`` satisfies it.
+
+    Daily stock bars and the historical feed they come from
+    (:class:`~corollary.data.macro.prices.PriceBarsSource`, which the
+    ``composite_prices`` job reads), and the raw option chain snapshots U6's
+    put/call component will read. The market-data provider -- **never the
+    broker**: nothing here reads an account or can place an order.
+    """
+
+    async def option_snapshots(
+        self,
+        underlying: str,
+        *,
+        expiration_lte: date | None = ...,
+        expiration_gte: date | None = ...,
+        strike_gte: Decimal | None = ...,
+        strike_lte: Decimal | None = ...,
+        option_type: OptionType | None = ...,
+    ) -> Mapping[str, OptionSnapshot]: ...
+
+
 class FinnhubNewsSource(CompanyNewsSource, MarketNewsSource, IpoDateSource, Protocol):
     """Finnhub as the context jobs use it. ``FinnhubProvider`` satisfies it.
 
@@ -2250,6 +2381,12 @@ class ContextServices:
     #: refreshes -- refused in ``__post_init__``.
     news_store: NewsStore | None = None
     alpaca: AlpacaContextSource | None = None
+    #: The market-data provider as the composite's price jobs read it (step 8,
+    #: U5): daily bars, the historical feed's name, and option snapshots for
+    #: U6. In production the same ``AlpacaProvider`` as :attr:`alpaca`, so the
+    #: ``data.`` bucket is counted once -- market data, never the broker. ``None``
+    #: without the paper keys; ``composite_prices`` then skips its prices part.
+    macro_prices: MacroPricesSource | None = None
     finnhub: FinnhubNewsSource | None = None
     #: Massive, or ``None`` when ``MASSIVE_API_KEY`` is unset.
     massive: MassiveNewsSource | None = None
@@ -4918,6 +5055,314 @@ def _econ_first_prints_job(
     )
 
 
+# -- the composite's price components (Phase 3 step 8, U5, C13) --------------
+
+COMPOSITE_PRICES_JOB: Final = "composite_prices"
+#: C13: an hour after each session's **calendar** close -- C14's own
+#: ``AS_OF_DELAY``, so at the slot instant ``expected_as_of`` is the slot's
+#: own session (a half-day's 13:00 ET close runs at 14:00 ET). The scheduler
+#: never runs a slot before its instant: ``_sleep_until`` re-reads the clock
+#: after every sleep and returns only once ``due - now <= 0``, so a sleep that
+#: wakes early sleeps again, and the body's own clock reading is later still.
+COMPOSITE_PRICES_AFTER_CLOSE: Final = AS_OF_DELAY
+COMPOSITE_PRICES_RULE: Final = (
+    "the Fear & Greed composite's momentum, strength, breadth and safe_haven "
+    "raws (C2) from daily bars an hour after each close, then fred_macro's "
+    "VIXCLS and BAMLH0A0HYM2 fetch (C13); either part failing leaves the "
+    "other to run, the composite reads the last stored rows with their "
+    "dates, and the next close's slot runs both again. Never a rule 9 input"
+)
+_NO_MACRO_PRICES: Final = (
+    "no Alpaca market-data provider (the paper keys are unset), so no daily "
+    "bars: the four price components were not computed"
+)
+_MACRO_PRICES_UNUSABLE: Final = (
+    "the market-data provider offers no daily bars or no historical feed "
+    "name (logged at start-up as composite_prices_source_unusable), so the "
+    "four price components were not computed"
+)
+
+
+def _no_macro_prices(services: ContextServices) -> JobSkipped:
+    """Why the prices part has no source: no provider at all, or one that lacks bars.
+
+    Only the first is the paper keys; blaming them for the second sends
+    the reader to ``.env`` for a fault that is in the provider.
+    """
+    return JobSkipped(_NO_MACRO_PRICES if services.alpaca is None else _MACRO_PRICES_UNUSABLE)
+
+
+def _prices_seed(services: ContextServices) -> SeedLoader:
+    """The services' SPDR seed loader, in the shape ``run_composite_prices`` takes.
+
+    ``services.seed_loader`` -- in production ``app.state.spdr_seed_loader`` --
+    so the composite's universe is the seed the watch routes read. It opens
+    its own session, so it is safe on ``run_composite_prices``' worker thread.
+    """
+    loader = services.seed_loader
+    assert loader is not None  # filled by ContextServices.__post_init__
+
+    def load(_session_factory: Callable[[], Session]) -> UniverseSeed | None:
+        return loader()
+
+    return load
+
+
+async def _composite_prices_part(
+    services: ContextServices, now: datetime, correlation_id: str
+) -> PricesRunReport | JobSkipped:
+    """The prices part: C14's latest completed session at ``now``, computed and stored."""
+    source = services.macro_prices
+    if source is None:
+        return _no_macro_prices(services)
+    return await run_composite_prices(
+        source,
+        services.session_factory,
+        latest_completed=expected_as_of(now),
+        now=now,
+        load_seed=_prices_seed(services),
+        correlation_id=correlation_id,
+    )
+
+
+def _log_composite_part_failed(
+    part: str, exc: Exception, *, correlation_id: str, at: datetime
+) -> None:
+    """One part's failure: the rule, the part, the exception **type** -- never its text.
+
+    The text can carry a request URL, and FRED's key travels in the query
+    string. The scheduler's own failure record (with the redacted detail)
+    follows when the run re-raises.
+    """
+    logger.error(
+        "a composite_prices part failed; the other part still runs",
+        extra={
+            "event": "composite_prices_part_failed",
+            "job": COMPOSITE_PRICES_JOB,
+            "rule": COMPOSITE_PRICES_RULE,
+            "part": part,
+            "error_type": type(exc).__name__,
+            "correlation_id": correlation_id,
+            "at": at.isoformat(),
+        },
+    )
+
+
+def _fred_in_words(outcome: FredMacroRefreshed | NotRefreshed | None, failed: bool) -> str:
+    if failed:
+        return "failed"
+    if outcome is None:
+        return "not called"
+    if isinstance(outcome, NotRefreshed):
+        return f"not refreshed: {outcome.reason}"
+    return "refreshed"
+
+
+def _log_composite_summary(
+    *,
+    phase: str,
+    prices: PricesRunReport | JobSkipped | None,
+    fred: FredMacroRefreshed | NotRefreshed | None,
+    failed_parts: Sequence[str],
+    correlation_id: str,
+    at: datetime,
+) -> None:
+    """The run's one summary line: what each part did, under the run's one id.
+
+    ``written`` counts rows per component; ``strength_ineligible`` is how many
+    seed names were not eligible for strength (the live Done-when). ERROR when
+    a part failed, so the line names every part that did -- the scheduler's
+    record that follows names only the first.
+    """
+    report = prices if isinstance(prices, PricesRunReport) else None
+    if "prices" in failed_parts:
+        prices_words = "failed"
+    elif report is None:
+        prices_words = "skipped"
+    else:
+        prices_words = "ran"
+    fred_words = _fred_in_words(fred, "fred_macro" in failed_parts)
+    logger.log(
+        logging.ERROR if failed_parts else logging.INFO,
+        "composite_prices %s: prices %s, fred_macro %s",
+        phase,
+        prices_words,
+        fred_words,
+        extra={
+            "event": "composite_prices_ran",
+            "job": COMPOSITE_PRICES_JOB,
+            "phase": phase,
+            "correlation_id": correlation_id,
+            "failed_parts": list(failed_parts),
+            "latest_completed": (
+                None if report is None else report.latest_completed.isoformat()
+            ),
+            "feed": None if report is None else report.feed,
+            "written": (
+                None
+                if report is None
+                else {o.component.value: o.written for o in report.outcomes}
+            ),
+            "no_value": (
+                None
+                if report is None
+                else {o.component.value: o.no_value for o in report.outcomes}
+            ),
+            "components_skipped": (
+                None
+                if report is None
+                else {o.component.value: o.skipped for o in report.outcomes if o.skipped}
+            ),
+            "prices_skipped": prices.reason if isinstance(prices, JobSkipped) else None,
+            "universe_as_of": (
+                None
+                if report is None or report.universe_as_of is None
+                else report.universe_as_of.isoformat()
+            ),
+            "universe_size": None if report is None else report.universe_size,
+            "strength_ineligible": None if report is None else report.strength_ineligible,
+            "fetch_calls": None if report is None else report.fetch_calls,
+            "fred": fred_words,
+            "at": at.isoformat(),
+        },
+    )
+
+
+async def _composite_prices(services: ContextServices, clock: UtcClock) -> JobSkipped | None:
+    """The after-close body: the prices part, then ``fred_macro``'s fetch, **each regardless**.
+
+    C13 refused one combined job because one outage would stop the other's
+    components, so a failure of either part is logged and the other still
+    runs; only then does the run re-raise the first failure, so the
+    scheduler records it with the job's rule and inputs. ``fred=None``
+    (``NotRefreshed``) is not a failure. A skip only when both parts skipped.
+
+    ``now`` is read once, here, after the scheduler has woken at or past the
+    slot, and both the prices part's ``latest_completed`` and its ``now``
+    come from that one reading.
+    """
+    run_id = uuid.uuid4().hex
+    now = _require_utc(clock())
+    failures: list[tuple[str, Exception]] = []
+    prices: PricesRunReport | JobSkipped | None = None
+    fred: FredMacroRefreshed | NotRefreshed | None = None
+    try:
+        prices = await _composite_prices_part(services, now, run_id)
+    except Exception as exc:
+        failures.append(("prices", exc))
+        _log_composite_part_failed("prices", exc, correlation_id=run_id, at=now)
+    try:
+        fred = await refresh_fred_macro(
+            fred=services.fred, session_factory=services.session_factory, now=clock
+        )
+    except Exception as exc:
+        failures.append(("fred_macro", exc))
+        _log_composite_part_failed("fred_macro", exc, correlation_id=run_id, at=now)
+    _log_composite_summary(
+        phase="after_close",
+        prices=prices,
+        fred=fred,
+        failed_parts=[part for part, _ in failures],
+        correlation_id=run_id,
+        at=now,
+    )
+    if failures:
+        raise failures[0][1]
+    if isinstance(prices, JobSkipped) and isinstance(fred, NotRefreshed):
+        return JobSkipped(f"{prices.reason}; {fred.reason}")
+    return None
+
+
+def _newest_component_dates_blocking(
+    session_factory: Callable[[], Session],
+) -> dict[ComponentKey, date]:
+    with session_factory() as session:
+        return newest_dates(session)
+
+
+async def _composite_prices_catch_up(
+    services: ContextServices, clock: UtcClock
+) -> JobSkipped | None:
+    """The start-up catch-up: the prices part when C13's condition holds -- the history load.
+
+    Runs when any of the four components' newest row is older than C14's
+    latest completed session, a component with no rows included (an empty
+    one loads its whole window, ``load_start`` through that session). Never
+    calls FRED: ``fred_macro`` catches up in its own job. Otherwise a skip
+    naming the newest dates, and a restart once all four are current does
+    not re-fetch.
+
+    **A restart does re-fetch while any component cannot land** -- the
+    historical feed is not ``sip``, there is no SPDR seed yet, or SPY's or
+    TLT's bar for the latest session is missing. That component's newest row
+    stays behind C14's session, so C13's condition holds again on every
+    start, ``dev_app``'s ``--reload`` saves included, and each re-runs the
+    prices part: roughly 3 to 28 requests against ``data.``'s rate-limited
+    bucket per restart, until the cause clears. Deliberate: C13 states the
+    condition per component, and a component that cannot land is exactly
+    the one still owed.
+    """
+    if services.macro_prices is None:
+        return _no_macro_prices(services)
+    now = _require_utc(clock())
+    latest = expected_as_of(now)
+    newest = await asyncio.to_thread(
+        _newest_component_dates_blocking, services.session_factory
+    )
+    if not needs_catch_up(newest, latest):
+        stored = ", ".join(
+            f"{component.value} {newest[component].isoformat()}"
+            for component in PRICE_COMPONENTS
+        )
+        return JobSkipped(
+            f"the four price components are current through {latest.isoformat()} "
+            f"(newest rows: {stored})"
+        )
+    run_id = uuid.uuid4().hex
+    try:
+        prices = await _composite_prices_part(services, now, run_id)
+    except Exception as exc:
+        _log_composite_part_failed("prices", exc, correlation_id=run_id, at=now)
+        _log_composite_summary(
+            phase="catch_up",
+            prices=None,
+            fred=None,
+            failed_parts=["prices"],
+            correlation_id=run_id,
+            at=now,
+        )
+        raise
+    _log_composite_summary(
+        phase="catch_up",
+        prices=prices,
+        fred=None,
+        failed_parts=[],
+        correlation_id=run_id,
+        at=now,
+    )
+    return prices if isinstance(prices, JobSkipped) else None
+
+
+def _composite_prices_job(services: ContextServices, clock: UtcClock) -> ScheduledJob:
+    """``composite_prices`` (C13): an hour after each close, with a start-up history load."""
+    return ScheduledJob(
+        name=COMPOSITE_PRICES_JOB,
+        schedule=AfterClose(COMPOSITE_PRICES_AFTER_CLOSE, trading_days),
+        run=functools.partial(_composite_prices, services, clock),
+        catch_up=functools.partial(_composite_prices_catch_up, services, clock),
+        rule=COMPOSITE_PRICES_RULE,
+        inputs={
+            "host": ALPACA_DATA_HOST,
+            "endpoint": "/v2/stocks/bars",
+            "symbols": "SPY, TLT and the SPDR seed universe",
+            "also": (
+                f"{FRED_HOST} /fred/series/observations "
+                f"{' and '.join(FRED_MACRO_SERIES)} (fred_macro's fetch)"
+            ),
+        },
+    )
+
+
 def context_jobs(
     services: ContextServices,
     *,
@@ -4986,6 +5431,7 @@ def context_jobs(
         _sentiment_audit_job(services, clock, sleep),
         *_calendar_jobs(services, _watch_universe_source(services), clock, release_plan),
         _econ_first_prints_job(services, clock, release_plan),
+        _composite_prices_job(services, clock),
     ]
 
 

@@ -1973,8 +1973,112 @@ is option (b), with the provisional marker (Q28, C8).
     previous session's VIX and junk.
 
 **U5. The composite prices job and the history load.**
-- *Status:* not started. ~~Blocked on Q27.~~ Released 2026-11-17, to follow
-  U10 (Q27).
+- *Status:* ~~not started.~~ ~~Blocked on Q27.~~ Released 2026-11-17, to follow
+  U10 (Q27). **Built 2026-12-07** on `phase3-step8-u5-prices`, stacked on
+  U4's fetch (`f538c96`, `phase3-step8-u4-fred`); not yet merged. ~~Merges
+  after U4 (#38).~~ *Amended 2026-12-08:* U4 merged in #38. U4's final head
+  (`a1e8801`, with the not-yet-due INFO fix of #41) is merged into this
+  branch, so both jobs ship together. **Merges after #41.**
+  - *Evidence on the merged tree, 2026-12-08:* `uv run python -m pytest`:
+    7723 passed. `-m risk`: 723 passed. `mypy corollary`: no issues in 126
+    source files. Both `risk` isolation tests run `fred_macro` and
+    `composite_prices` together without naming either.
+  - *Evidence, 2026-12-07:*
+    - `uv run python -m pytest`: 7702 passed.
+    - `-m risk`: 723 passed.
+    - `uv run python -m mypy corollary`: no issues in 126 source files
+      (`compiled: no`).
+    - `tests/engine/test_after_close.py` (27): a full day gives 17:00 ET, the
+      Nov 27 half-day 14:00 ET, Thanksgiving and two daylight-time holidays
+      no slot, on both sides of both DST changes; a Fridays-only rule reaches
+      past the Dec 25 and Jan 1 Friday holidays; a calendar build failure
+      raises rather than reading as the calendar's end.
+    - `tests/data/macro/test_prices.py` (42): the history load, the recheck
+      window, never past the latest completed session, the non-`sip` refusal,
+      no seed, a missing SPY or TLT bar, gaps logged once with a bounded
+      sample, the fetch starting 10 sessions before the earliest strength
+      window, 200-symbol batches, a fetch failure writing nothing, and the
+      event loop staying responsive over a 253,000-bar fixture. Ten
+      deliberate mutations each failed at least one test.
+    - `tests/engine/test_composite_prices_job.py` and
+      `tests/api/test_composite_wiring.py` (24): **the after-close run calls
+      `fred_macro`'s fetch** (`refresh_fred_macro`, with the job's clock);
+      a prices failure still calls FRED and a FRED failure still writes
+      prices, and either raises afterwards, logged by exception type, never
+      text; a run at the slot instant writes the slot's own session; the
+      catch-up loads 253 sessions on an empty table and never calls FRED.
+    - Both `risk`-marked isolation tests run the real prices body against a
+      daily-bars fake, unedited as to the job's name.
+  - *Departures:*
+    - **The history load writes 253 sessions, not 252**
+      (`load_start(latest)`), the same as U4's `fred_macro`, so that C9's
+      `previous` window is complete on the first day.
+    - `latest_completed` is C14's `expected_as_of(now)` (close + 60 min). A
+      later one is refused and logged before any request.
+    - The after-close run's two parts are independent: a failure of either
+      never stops the other (C13's reason for rejecting one combined job).
+      The first failure is re-raised after both. With no market-data
+      provider the prices part is skipped and the FRED call still runs. A
+      run that only skips prices counts as a success in the scheduler's
+      status; the stored dates show the lag.
+    - The catch-up runs prices only. `fred_macro`'s own job (U4) does FRED's.
+    - One correlation id per run on every record `prices.py` and the job
+      emit. `refresh_fred_macro`'s own records do not carry it (U4's logging
+      is unchanged).
+    - `AfterClose` reads the day rule against the **session's** date, and
+      refuses an offset outside `[0, 1 day)`.
+    - **One universe name's corrupt bars never stop the run** *(2026-12-08,
+      PR #42 review)*. A name whose bars U1 refuses with `ValueError` (a
+      non-positive price, sessions out of order or duplicated) is computed
+      as having no bars: strength counts it ineligible and breadth leaves
+      it out. It is reported once a run under a `rejected_bars` gap kind,
+      with U1's reason for each sampled name. Left to raise, a corrupt bar
+      inside strength's ~265-session lookback would have stopped all four
+      components on every run for about a year. A `TypeError` still fails
+      the run (a code fault, not one name's data), and SPY and TLT still
+      raise: a single-series component has nothing honest to compute
+      around a corrupt series. ~~A failed universe *fetch* still writes
+      nothing, as tested: it is transient, and the next run's recheck
+      refills every component from its own newest row.~~ *Reversed by the
+      owner 2026-12-08:* a failed universe fetch no longer stops momentum
+      and safe_haven, which read only SPY and TLT. They are computed and
+      written; strength and breadth are skipped for that run, the failure
+      is logged with `composite_prices_fetch` (inputs, error type, the
+      components written and skipped, the time), and the run then re-raises
+      it, so the job still records a failed prices part. A SPY or TLT fetch
+      failure still writes nothing.
+  - *Known limitations, accepted:*
+    - ~~The provider decodes each bars page on the event loop (existing
+      provider code).~~ *Fixed 2026-12-08 (PR #42 review):* the provider's
+      mapping of raw bars to `Bar` (`_collect_bars`, the Decimal-heavy part)
+      now runs in `to_thread`, for `stock_bars` and `option_bars` alike, so
+      C13 holds as written. Only each page's JSON parse stays on the loop,
+      one page of at most `_BARS_PAGE_LIMIT` bars at a time.
+    - Strength eligibility depends on the fetch's 10-session margin. A
+      long-listed name with no bar for more than 10 sessions at the fetch's
+      start reads as newly listed, so a recheck can change that session's
+      `members`. This is rare for index members.
+    - A start-up catch-up that runs across 17:00 ET skips that day's slot.
+      The next day's recheck fills it in.
+    - While any of the four components cannot land (a non-`sip` feed, no
+      seed yet, a missing SPY or TLT bar on the latest session), every start
+      re-runs the catch-up, including each `dev_app` `--reload` save. That
+      costs about 3 to 28 `data.` requests. This is C13's condition as
+      written.
+    - `RECHECK_SESSIONS = 5` (owner, 2026-12-07). ~~*Not verified* item 6 is
+      re-probed on Dec 7 and 8 and may tune that one constant in `store.py`.~~
+      Item 6 answered 2026-12-08 (#46): the constant stays 5.
+    - When the FRED part of `composite_prices` fails, the scheduler's
+      failure record names the job's `host` input, `data.alpaca.markets`.
+      The job's own `composite_prices_part_failed` record names the part
+      (`fred_macro`), and the job's `also` input names the FRED endpoint.
+    - Both jobs can call FRED at once only if `fred_macro`'s start-up
+      catch-up is still running at the close + 60 slot. SQLite's write lock
+      puts the two writes in order. The cost is duplicate requests.
+  - *Pending (live, after merge):* the first live run's 253 sessions and its
+    ineligible count; the next trading day's 17:00 ET run. The run's
+    `composite_prices_ran` summary, which carries the ineligible count, is
+    INFO, so the live check needs INFO logging at the launcher.
 - *Depends on:* U0 (`bars-*`), U1, U3. Runs in parallel with U4 and U6.
 - *What it does:* C3, C13.
   - `prices.py`: fetches SPY `split`, SPY and TLT `all`, and the seed
@@ -1983,7 +2087,8 @@ is option (b), with the provisional marker (Q28, C8).
   - The `AfterClose` schedule type.
   - `ContextServices.macro_prices`.
   - The `composite_prices` job with its catch-up (the history load). It
-    also calls U4's fetch, if U4 has merged; until then that call is absent.
+    also calls U4's fetch ~~, if U4 has merged; until then that call is
+    absent~~ (`refresh_fred_macro`, amended 2026-12-07).
 - *Rule 9:* a context job. The bar-to-input mapping and every computation
   run in `asyncio.to_thread`. `macro_prices` is market data, and the
   isolation walker refuses a broker there.
@@ -2001,10 +2106,15 @@ is option (b), with the provisional marker (Q28, C8).
 - *Done when:*
   - on fixtures, the history load and the recheck behave as *Testing*
     says.
-  - live, the first run writes 252 sessions of each of the four, and
-    reports how many seed names were ineligible.
-  - the next trading day's 17:00 ET run writes that session and rechecks
-    four before it.
+  - live, the first run writes ~~252~~ 253 sessions of each of the four
+    *(amended 2026-12-07, see Departures)*, and reports how many seed names
+    were ineligible.
+  - **the after-close `composite_prices` job calls `fred_macro`'s fetch,
+    with a test proving it** *(owner, 2026-12-07)*.
+  - the next trading day's 17:00 ET run writes that session and recomputes
+    the six before it: from `RECHECK_SESSIONS` (5) sessions before the
+    newest stored row, through that row *(amended 2026-12-08: "rechecks
+    four" predated `RECHECK_SESSIONS = 5` and the store's floor)*.
 
 **U6. The put/call job.**
 - *Status:* not started. ~~Blocked on Q27.~~ Released 2026-11-17, to follow

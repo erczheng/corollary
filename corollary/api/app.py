@@ -70,7 +70,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any, Final, cast, get_args
+from typing import TYPE_CHECKING, Any, Final, cast, get_args
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -161,6 +161,7 @@ from corollary.engine.scheduler import (
     HeldCashUnderlyings,
     HeldPositionUnderlyings,
     FinnhubNewsSource,
+    MacroPricesSource,
     Scheduler,
     SchedulerFactory,
     await_cancelled_audit,
@@ -760,6 +761,13 @@ _FINNHUB_NEWS_METHODS: Final = ("company_news", "market_news", "ipo_date")
 #: What the step 7 calendar jobs call, checked the same way.
 _FINNHUB_CALENDAR_METHODS: Final = ("earnings_calendar", "ipo_calendar")
 _DIVIDEND_METHODS: Final = ("cash_dividends",)
+#: What the composite's price jobs call (step 8, U5; ``option_snapshots`` for U6).
+_MACRO_PRICES_METHODS: Final = ("stock_bars", "option_snapshots")
+_MACRO_PRICES_SOURCE_RULE: Final = (
+    "composite_prices reads daily bars, option snapshots and the historical "
+    "feed's name off the one market-data provider (C13); a provider lacking "
+    "any of them is no source, and the job skips its prices part"
+)
 _RELEASE_DATES_METHODS: Final = ("release_dates",)
 _VINTAGE_METHODS: Final = ("vintage_window",)
 
@@ -781,7 +789,7 @@ def _alpaca_context_source(registry: ServiceRegistry) -> AlpacaContextSource | N
     except Exception as exc:
         logger.warning(
             "Alpaca market data is unavailable to the context jobs; the Alpaca "
-            "news, asset-directory and tradeability jobs will skip",
+            "news, asset-directory, tradeability and composite-prices jobs will skip",
             extra={
                 "event": "context_alpaca_unavailable",
                 "error_type": type(exc).__name__,
@@ -792,7 +800,7 @@ def _alpaca_context_source(registry: ServiceRegistry) -> AlpacaContextSource | N
     if not _offers(provider, _ALPACA_CONTEXT_METHODS):
         logger.info(
             "the market-data provider offers no news or asset list; the Alpaca "
-            "news, asset-directory and tradeability jobs will skip",
+            "news, asset-directory, tradeability and composite-prices jobs will skip",
             extra={
                 "event": "context_alpaca_unavailable",
                 "provider": type(provider).__name__,
@@ -861,6 +869,50 @@ def _dividend_source(provider: AlpacaContextSource | None) -> CashDividendSource
     if provider is None or not _offers(provider, _DIVIDEND_METHODS):
         return None
     return cast(CashDividendSource, provider)
+
+
+def _macro_prices_source(provider: AlpacaContextSource | None) -> MacroPricesSource | None:
+    """The market-data provider as the composite's price jobs read it -- or ``None``.
+
+    The same provider object the other Alpaca jobs hold, so ``data.``'s bucket
+    is counted once: daily bars, the configured historical feed's name
+    (``feeds.stock_historical``, read from the provider, never the
+    environment) and option snapshots. Market data, never the broker.
+    ``None`` -- without the paper keys, or from a provider lacking any of
+    those (logged once, as ``composite_prices_source_unusable``) -- makes
+    ``composite_prices`` skip its prices part and still run ``fred_macro``'s
+    fetch.
+    """
+    if provider is None:
+        return None
+    missing = [name for name in _MACRO_PRICES_METHODS if not _offers(provider, (name,))]
+    feeds = getattr(provider, "feeds", None)
+    if getattr(feeds, "stock_historical", None) is None:
+        missing.append("feeds.stock_historical")
+    if missing:
+        # A provider is configured, so this is not the paper keys: say what
+        # it lacks (attribute names only -- never a key, never a URL).
+        logger.warning(
+            "the market-data provider cannot serve the composite's daily bars; "
+            "composite_prices will skip its prices part",
+            extra={
+                "event": "composite_prices_source_unusable",
+                "rule": _MACRO_PRICES_SOURCE_RULE,
+                "provider_type": type(provider).__name__,
+                "missing": missing,
+            },
+        )
+        return None
+    return cast(MacroPricesSource, provider)
+
+
+if TYPE_CHECKING:
+    # Type-only: mypy's proof that the production provider satisfies the
+    # protocol the ``cast`` above names, which the cast alone would hide.
+    from corollary.data.providers.alpaca import AlpacaProvider
+
+    def _alpaca_is_a_macro_prices_source(provider: AlpacaProvider) -> MacroPricesSource:
+        return provider
 
 
 def _release_dates_source(fred: object | None) -> ReleaseDatesSource | None:
@@ -1029,6 +1081,10 @@ def _context_services(
         # ``None`` when its vendor is unconfigured, and its job skips.
         finnhub_calendar=_finnhub_calendar_source(registry),
         dividends=_dividend_source(alpaca),
+        # Step 8, U5: the composite's daily bars (and U6's option snapshots),
+        # off the same provider; ``None`` without the paper keys, and the
+        # ``composite_prices`` job skips its prices part.
+        macro_prices=_macro_prices_source(alpaca),
         fred_releases=_release_dates_source(fred),
         fred_vintages=_vintage_source(fred),
     )
