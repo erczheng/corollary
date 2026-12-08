@@ -379,3 +379,120 @@ def test_the_web_summaries_are_counts_not_npms_echo(gate: ModuleType) -> None:
 def test_the_pytest_summary_line_is_found_under_trailing_output(gate: ModuleType) -> None:
     text = "....\n===== 7598 passed, 3 skipped in 170.2s (0:02:50) =====\n\n"
     assert gate.pytest_summary(text) == "===== 7598 passed, 3 skipped in 170.2s (0:02:50) ====="
+
+
+# ------------------------------------------------------- the gated-commits log
+#
+# A PR review gives a commit this log calls reviewed only an interactions
+# pass, so the failure that matters is a commit logged as reviewed when what
+# it holds was never reviewed. Each test below is one way that could happen.
+
+
+def _commit_unit(repo: Path, gate: ModuleType, *, floor: str = "medium") -> dict[str, Any]:
+    """Edit engine.py, fingerprint it as the reviewed tree, commit it, and
+    return the queue entry the committer would have held."""
+    (repo / "corollary" / "engine.py").write_text("x = 10\n", encoding="utf-8")
+    reviewed = gate.fingerprint(repo)
+    _git(repo, "add", "corollary/engine.py")
+    _git(repo, "commit", "-q", "-m", "feat(engine): ten")
+    return {"files": ["corollary/engine.py"], "review": {"floor": floor, "tree": reviewed}}
+
+
+def test_a_commit_holding_exactly_the_reviewed_content_is_logged_reviewed(
+    gate: ModuleType, repo: Path
+) -> None:
+    entry = _commit_unit(repo, gate, floor="high")
+    line = gate.record_commit(repo, entry)
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    assert line["commit"] == head and line["review"]["floor"] == "high"
+    assert gate.gated_commits(repo, [head]) == {head: "high"}
+
+
+def test_an_edit_after_the_review_is_logged_unreviewed(gate: ModuleType, repo: Path) -> None:
+    """The committer's tests re-run on a moved tree and pass, so the content
+    check here is the only thing between that edit and a "reviewed" line."""
+    (repo / "corollary" / "engine.py").write_text("x = 10\n", encoding="utf-8")
+    reviewed = gate.fingerprint(repo)
+    (repo / "corollary" / "engine.py").write_text("x = 11  # nobody reviewed this\n", encoding="utf-8")
+    _git(repo, "add", "corollary/engine.py")
+    _git(repo, "commit", "-q", "-m", "feat(engine): eleven")
+    line = gate.record_commit(repo, {"files": ["corollary/engine.py"], "review": {"floor": "high", "tree": reviewed}})
+    assert line["review"] is None and "differ from the reviewed tree" in line["unreviewed_because"]
+    assert gate.gated_commits(repo, [line["commit"]]) == {}
+
+
+def test_a_commit_touching_a_file_outside_the_entry_is_logged_unreviewed(
+    gate: ModuleType, repo: Path
+) -> None:
+    (repo / "corollary" / "engine.py").write_text("x = 10\n", encoding="utf-8")
+    reviewed = gate.fingerprint(repo)
+    (repo / "corollary" / "other.py").write_text("y = 1\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "feat(engine): rider")
+    line = gate.record_commit(repo, {"files": ["corollary/engine.py"], "review": {"floor": "medium", "tree": reviewed}})
+    assert line["review"] is None and "corollary/other.py" in line["unreviewed_because"]
+
+
+@pytest.mark.parametrize(
+    ("review", "why"),
+    [
+        (None, "no review block"),
+        ({"floor": "extreme", "tree": "abc"}, "not one of"),
+        ({"floor": "medium"}, "no reviewed tree"),
+        ({"floor": "medium", "tree": "0" * 40}, "not in this repository"),
+    ],
+)
+def test_a_missing_or_unusable_review_block_is_logged_unreviewed(
+    gate: ModuleType, repo: Path, review: Any, why: str
+) -> None:
+    entry = _commit_unit(repo, gate)
+    entry["review"] = review
+    line = gate.record_commit(repo, entry)
+    assert line["review"] is None and why in line["unreviewed_because"]
+    assert gate.gated_commits(repo, [line["commit"]]) == {}
+
+
+def test_a_subject_with_shell_and_json_metacharacters_round_trips(gate: ModuleType, repo: Path) -> None:
+    """The shell heredoc this replaces ran backticks as commands, expanded
+    ``$HOME`` and wrote ``\`` as invalid JSON."""
+    (repo / "corollary" / "engine.py").write_text("x = 12\n", encoding="utf-8")
+    reviewed = gate.fingerprint(repo)
+    subject = 'docs: `--reload` costs $HOME a "\\" each'
+    _git(repo, "add", "corollary/engine.py")
+    _git(repo, "commit", "-q", "-m", subject)
+    gate.record_commit(repo, {"files": ["corollary/engine.py"], "review": {"floor": "low", "tree": reviewed}})
+    lines = gate.gated_log(repo).read_text(encoding="utf-8").splitlines()
+    assert json.loads(lines[-1])["subject"] == subject
+
+
+def test_unknown_unreadable_and_null_lines_are_ungated(gate: ModuleType, repo: Path) -> None:
+    entry = _commit_unit(repo, gate)
+    gated = gate.record_commit(repo, entry)["commit"]
+    log = gate.gated_log(repo)
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write("{not json\n")
+        handle.write(json.dumps({"commit": "b" * 40, "review": None}) + "\n")
+    assert gate.gated_commits(repo, [gated, "b" * 40, "c" * 40]) == {gated: "medium"}
+
+
+def test_the_log_is_shared_by_every_worktree_of_the_clone(gate: ModuleType, repo: Path, tmp_path: Path) -> None:
+    other = tmp_path / "other-worktree"
+    _git(repo, "worktree", "add", "-q", "-b", "side", str(other))
+    assert gate.gated_log(other) == gate.gated_log(repo)
+    assert gate.receipt_dir(other) != gate.receipt_dir(repo)
+
+
+def test_the_log_commands_through_main(
+    gate: ModuleType, repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entry = _commit_unit(repo, gate, floor="high")
+    path = tmp_path / "entry.json"
+    path.write_text(json.dumps(entry), encoding="utf-8")
+    assert gate.main(["--record-commit", str(path)]) == gate.OK
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    capsys.readouterr()
+    assert gate.main(["--gated", head, "d" * 40]) == gate.OK
+    out = capsys.readouterr().out.splitlines()
+    assert out == [f"gated {head} high", f"ungated {'d' * 40}", "highest gated floor: high"]
+    assert gate.main(["--record-commit", str(tmp_path / "missing.json")]) == gate.USAGE_ERROR
+    assert gate.main(["--gated", head, "--check"]) == gate.USAGE_ERROR

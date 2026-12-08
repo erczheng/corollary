@@ -8,6 +8,14 @@ From the repo root::
     uv run python scripts/gate.py --check FILE ... # is the tree as it is now covered?
     uv run python scripts/gate.py --force ...      # run even when a receipt covers it
     uv run python scripts/gate.py --fingerprint    # print the tree fingerprint
+    uv run python scripts/gate.py --record-commit ENTRY.json   # committer: log HEAD as gated
+    uv run python scripts/gate.py --gated SHA ...  # which of these commits were reviewed, at what floor
+
+**The gated-commits log.** ``<git-common-dir>/corollary-gate/gated-commits.jsonl``
+records each commit the committer made from a queue entry. It records the
+pr-reviewer floor only when the commit holds exactly the reviewed content.
+A PR review uses it to give gated commits an interactions pass and every
+other commit a full review. A commit it does not list is ungated.
 
 **What it runs.** Two parts, chosen from the paths in scope:
 
@@ -281,6 +289,101 @@ def receipt_dir(root: Path) -> Path:
     return _git_path(root, "corollary-gate")
 
 
+# ------------------------------------------------------- the gated-commits log
+
+#: pr-reviewer's levels, lowest first.
+REVIEW_LEVELS = ("low", "medium", "high", "xhigh")
+
+
+def gated_log(root: Path) -> Path:
+    """``<git-common-dir>/corollary-gate/gated-commits.jsonl``.
+
+    The *common* dir, unlike the receipts' per-worktree one: a PR pass in
+    one worktree must see commits another worktree's committer recorded.
+    """
+    common = Path(_git(root, "rev-parse", "--git-common-dir").strip())
+    common = common if common.is_absolute() else root / common
+    return common / "corollary-gate" / "gated-commits.jsonl"
+
+
+def _unreviewed_reason(root: Path, entry: dict[str, Any]) -> str | None:
+    """Why HEAD may not be recorded as reviewed, or None when it may.
+
+    HEAD counts as reviewed only when the commit holds exactly the reviewed
+    content: it touches only the entry's ``files``, and those files in HEAD
+    equal the tree the last review round saw. A tree that moved after the
+    review still passes the committer's re-run of the tests, so without this
+    an edit nobody reviewed would be logged as reviewed.
+    """
+    review = entry.get("review")
+    if not isinstance(review, dict):
+        return "the entry carries no review block"
+    if review.get("floor") not in REVIEW_LEVELS:
+        return f"review floor {review.get('floor')!r} is not one of {', '.join(REVIEW_LEVELS)}"
+    tree, files = review.get("tree"), entry.get("files")
+    if not isinstance(tree, str) or not tree:
+        return "the review block names no reviewed tree"
+    if not isinstance(files, list) or not files or not all(isinstance(f, str) for f in files):
+        return "the entry names no files"
+    touched = set(_git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "HEAD").split())
+    extra = sorted(touched - {normalize(f) for f in files})
+    if extra:
+        return f"the commit touches files outside the entry: {', '.join(extra)}"
+    same = subprocess.run(
+        ["git", "diff", "--quiet", tree, "HEAD", "--", *files], cwd=root, capture_output=True, check=False
+    ).returncode
+    if same == 1:
+        return f"the committed files differ from the reviewed tree {tree[:12]}"
+    if same != 0:
+        return f"the reviewed tree {tree[:12]} is not in this repository"
+    return None
+
+
+def record_commit(root: Path, entry: dict[str, Any]) -> dict[str, Any]:
+    """Append HEAD to the gated-commits log, and return the line written.
+
+    Built here rather than in the committer's shell: a subject carrying a
+    backtick, ``$`` or backslash broke the JSON, or ran as a command.
+    """
+    reason = _unreviewed_reason(root, entry)
+    line = {
+        "commit": _git(root, "rev-parse", "HEAD").strip(),
+        "subject": _git(root, "log", "-1", "--format=%s", "HEAD").rstrip("\n"),
+        "review": entry["review"] if reason is None else None,
+        "unreviewed_because": reason,
+        "at": _now(),
+    }
+    log = gated_log(root)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(line) + "\n")
+    return line
+
+
+def gated_commits(root: Path, shas: Iterable[str]) -> dict[str, str]:
+    """``{sha: floor}`` for those of ``shas`` the log records as reviewed.
+
+    Anything else, including a SHA the log never saw, an unreadable line, or
+    a ``"review": null`` line, is ungated. Missing is never "probably fine".
+    """
+    wanted = set(shas)
+    found: dict[str, str] = {}
+    log = gated_log(root)
+    if not log.exists():
+        return found
+    for raw in log.read_text(encoding="utf-8").splitlines():
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(line, dict) or line.get("commit") not in wanted:
+            continue
+        review = line.get("review")
+        if isinstance(review, dict) and review.get("floor") in REVIEW_LEVELS:
+            found[line["commit"]] = review["floor"]
+    return found
+
+
 def load_receipt(root: Path, tree: str) -> dict[str, Any] | None:
     try:
         data = json.loads((receipt_dir(root) / f"{tree}.json").read_text(encoding="utf-8"))
@@ -500,7 +603,44 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--check", action="store_true", help="report coverage; run nothing")
     parser.add_argument("--force", action="store_true", help="run even when a receipt covers the tree")
     parser.add_argument("--fingerprint", action="store_true", help="print the tree fingerprint")
+    parser.add_argument(
+        "--record-commit", metavar="ENTRY", help="append HEAD to the gated-commits log, from this queue entry"
+    )
+    parser.add_argument(
+        "--gated", nargs="+", metavar="SHA", help="report which of these commits the log records as reviewed"
+    )
     return parser.parse_args(argv)
+
+
+def _log_command(root: Path, args: argparse.Namespace) -> int:
+    """``--record-commit`` and ``--gated``: the log, with no checks run."""
+    if args.record_commit is not None and args.gated is not None:
+        print("gate: --record-commit and --gated are separate calls", file=sys.stderr)
+        return USAGE_ERROR
+    if args.files or args.all or args.check or args.force or args.fingerprint:
+        print("gate: --record-commit and --gated take no other options", file=sys.stderr)
+        return USAGE_ERROR
+    if args.record_commit is not None:
+        try:
+            entry = json.loads(Path(args.record_commit).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"gate: cannot read queue entry {args.record_commit}: {exc}", file=sys.stderr)
+            return USAGE_ERROR
+        if not isinstance(entry, dict):
+            print(f"gate: queue entry {args.record_commit} is not a JSON object", file=sys.stderr)
+            return USAGE_ERROR
+        line = record_commit(root, entry)
+        if line["review"] is None:
+            _banner(f"recorded {line['commit'][:12]} as UNREVIEWED: {line['unreviewed_because']}")
+        else:
+            _banner(f"recorded {line['commit'][:12]} as reviewed at floor {line['review']['floor']}")
+        return OK
+    found = gated_commits(root, args.gated)
+    for sha in args.gated:
+        print(f"gated {sha} {found[sha]}" if sha in found else f"ungated {sha}")
+    highest = max(found.values(), key=REVIEW_LEVELS.index) if found else "none"
+    print(f"highest gated floor: {highest}")
+    return OK
 
 
 def main(argv: Sequence[str]) -> int:
@@ -513,6 +653,8 @@ def main(argv: Sequence[str]) -> int:
         return USAGE_ERROR
 
     root = repo_root(Path.cwd())
+    if args.record_commit is not None or args.gated is not None:
+        return _log_command(root, args)
     tree = fingerprint(root)
     if args.fingerprint:
         print(tree)
