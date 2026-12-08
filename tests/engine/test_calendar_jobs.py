@@ -23,7 +23,8 @@ is in ``tests/engine/test_scheduler.py``, beside the rest of the shipped set.
 import asyncio
 import logging
 import threading
-import time as time_module
+import os
+import sys
 from collections.abc import Iterator, Sequence
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
@@ -31,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, event, select
 from sqlalchemy.orm import Session
 
 from corollary.api.deps import POSITION_UNDERLYINGS_TTL
@@ -1476,49 +1477,116 @@ async def test_a_quiet_feed_and_an_empty_feed_each_cost_one_request_per_restart(
 # Off the loop: every database touch and blocking call of the shipped bodies
 # --------------------------------------------------------------------------
 
-#: How long each spied call blocks. A spied call made on the event-loop
-#: thread stalls the loop this long, which the lag probe below sees.
-_BLOCK_SECONDS = 0.25
-_TICK_SECONDS = 0.01
+#: Audit events (``sys.addaudithook``) that mean blocking I/O. One raised on
+#: the event-loop thread blocks the loop for as long as that I/O takes, and
+#: no wall-clock threshold is needed to say so: the thread is the evidence.
+_BLOCKING_AUDIT_EVENTS = frozenset(
+    {
+        "open",
+        "time.sleep",
+        "socket.connect",
+        "socket.getaddrinfo",
+        "sqlite3.connect",
+        "subprocess.Popen",
+        "os.system",
+    }
+)
+
+#: An ``open`` of one of these is an import loading a module, which can
+#: happen lazily on any thread; reading the interpreter's own files
+#: (``sys.prefix``: the venv, its packages, tzdata) is the same. Neither is
+#: something a job body chose to do.
+_IMPORT_SUFFIXES = (".py", ".pyc", ".pyd", ".pth", ".so", ".dll")
+_INTERPRETER_ROOTS = tuple(
+    {str(Path(root).resolve()).lower() for root in (sys.prefix, sys.base_prefix, sys.exec_prefix)}
+)
+
+
+class _LoopTripwire:
+    """Records blocking I/O raised on one thread while armed.
+
+    Audit hooks cannot be removed, so one hook is installed per process and
+    stays inert (one ``is None`` check per event) whenever no tripwire is
+    armed.
+    """
+
+    _armed: "_LoopTripwire | None" = None
+    _installed = False
+
+    def __init__(self, thread: int) -> None:
+        self.thread = thread
+        self.hits: list[str] = []
+
+    def __enter__(self) -> "_LoopTripwire":
+        if not _LoopTripwire._installed:
+            sys.addaudithook(_LoopTripwire._hook)
+            _LoopTripwire._installed = True
+        _LoopTripwire._armed = self
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        _LoopTripwire._armed = None
+
+    @staticmethod
+    def _hook(event: str, args: tuple[Any, ...]) -> None:
+        wire = _LoopTripwire._armed
+        if wire is None or event not in _BLOCKING_AUDIT_EVENTS:
+            return
+        if threading.get_ident() != wire.thread:
+            return
+        if event == "open" and _is_import_or_interpreter(args[0] if args else None):
+            return
+        wire.hits.append(f"{event}{args!r}"[:300])
+
+
+def _is_import_or_interpreter(target: object) -> bool:
+    if not isinstance(target, (str, bytes, os.PathLike)):
+        return False
+    path = os.fsdecode(target)
+    if path.lower().endswith(_IMPORT_SUFFIXES):
+        return True
+    try:
+        resolved = str(Path(path).resolve()).lower()
+    except OSError:
+        return False
+    return resolved.startswith(_INTERPRETER_ROOTS)
+
+
+#: How long a spied call on a worker waits for the loop to run a callback.
+#: Not a measurement: a responsive loop runs it in microseconds, and a loop
+#: blocked waiting on this very worker never runs it at all, so this only
+#: bounds how long that deadlock takes to fail.
+_LOOP_PING_DEADLINE_S = 30.0
 
 
 class _ThreadSpy:
-    """Wraps blocking callables; records which thread each call ran on."""
+    """Wraps blocking callables; records which thread each call ran on.
 
-    def __init__(self) -> None:
+    A call made off the loop also pings the loop and waits for the answer.
+    Running a body on a worker proves nothing if the loop then blocks on it
+    (``pool.submit(...).result()``, ``thread.join()``, a lock), because the
+    loop is stalled for the whole call either way. A loop blocked like that
+    cannot run the ping, so the call is recorded as unanswered.
+    """
+
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        self.loop = loop
+        self.loop_thread = threading.get_ident()
         self.calls: list[tuple[str, int]] = []
+        self.unanswered: list[str] = []
 
     def wrap(self, name: str, inner: Any) -> Any:
         def spied(*args: Any, **kwargs: Any) -> Any:
-            self.calls.append((name, threading.get_ident()))
-            time_module.sleep(_BLOCK_SECONDS)
+            thread = threading.get_ident()
+            self.calls.append((name, thread))
+            if thread != self.loop_thread:
+                answered = threading.Event()
+                self.loop.call_soon_threadsafe(answered.set)
+                if not answered.wait(_LOOP_PING_DEADLINE_S):
+                    self.unanswered.append(name)
             return inner(*args, **kwargs)
 
         return spied
-
-
-async def _run_measuring_lag(body: JobBody) -> tuple[JobSkipped | None, float]:
-    """Run ``body`` while a ticker on the same loop measures its worst stall."""
-    stop = asyncio.Event()
-    worst = 0.0
-
-    async def ticker() -> None:
-        nonlocal worst
-        last = time_module.perf_counter()
-        while not stop.is_set():
-            await asyncio.sleep(_TICK_SECONDS)
-            now = time_module.perf_counter()
-            worst = max(worst, now - last)
-            last = now
-
-    probe = asyncio.create_task(ticker())
-    await asyncio.sleep(0)
-    try:
-        outcome = await body()
-    finally:
-        stop.set()
-        await probe
-    return outcome, worst
 
 
 #: What each job's catch-up, on an empty table, must reach -- so a spy that is
@@ -1541,14 +1609,31 @@ async def test_each_shipped_calendar_body_blocks_only_off_the_event_loop(
 ) -> None:
     """The hang test in ``test_scheduler.py`` replaces the bodies; this runs
     the real ones. Every session, mapper, file read and store write must run
-    on a worker thread, and the loop -- the one rule 9's heartbeat runs on --
-    must never stall while a body runs.
+    on a worker thread, because the loop is the one rule 9's heartbeat runs on.
+
+    Four checks, none of which reads a clock, so machine load cannot fail
+    them and they need no serial lane:
+
+    - every spied call (the named blocking functions) ran off the loop;
+    - the loop stayed free while each of those calls ran on its worker: it
+      answered a ping the call sent it, so the body did not run on a worker
+      and then block the loop waiting for it;
+    - every SQL statement, commit and rollback the body executed ran off
+      the loop (SQLAlchemy listeners record the thread), which also covers
+      a session created on a worker and then queried on the loop;
+    - no blocking I/O the test does *not* name -- a file opened, a socket,
+      a sleep, a subprocess -- was raised on the loop thread (an audit hook).
+
+    This replaced a lag probe that asserted the loop never stalled 0.15 s.
+    That probe failed under parallel load with no code change, and missed
+    what it was there for: an unnamed SQLite query or file read on the loop
+    takes milliseconds, far under any bound a busy machine leaves room for.
 
     The pure mappers inside ``fetch_dividends`` and ``fetch_release_events``
     (``dividend_events``, ``release_events``) run on the loop by design: in
     memory, over one response, no I/O.
     """
-    spy = _ThreadSpy()
+    spy = _ThreadSpy(asyncio.get_running_loop())
     for attr in (
         "earnings_events",
         "ipo_events",
@@ -1575,16 +1660,46 @@ async def test_each_shipped_calendar_body_blocks_only_off_the_event_loop(
     )
     catch_up = _jobs(services)[name].catch_up
     assert catch_up is not None
-    loop_thread = threading.get_ident()
+    loop_thread = spy.loop_thread
 
-    outcome, worst = await _run_measuring_lag(catch_up)
+    statements: list[tuple[int, str]] = []
+
+    def record_statement(_conn: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        statements.append((threading.get_ident(), statement.split(None, 1)[0]))
+
+    # A commit or rollback is a write to the file too, and it executes no
+    # statement, so before_cursor_execute never sees it.
+    def record_commit(_conn: Any) -> None:
+        statements.append((threading.get_ident(), "COMMIT"))
+
+    def record_rollback(_conn: Any) -> None:
+        statements.append((threading.get_ident(), "ROLLBACK"))
+
+    listeners = (
+        ("before_cursor_execute", record_statement),
+        ("commit", record_commit),
+        ("rollback", record_rollback),
+    )
+    for identifier, listener in listeners:
+        event.listen(db_engine, identifier, listener)
+    try:
+        with _LoopTripwire(loop_thread) as tripwire:
+            outcome = await catch_up()
+    finally:
+        for identifier, listener in listeners:
+            event.remove(db_engine, identifier, listener)
 
     assert outcome is None
     reached = {called for called, _ in spy.calls}
     assert _EXPECTED_BLOCKING[name] <= reached, reached
     on_loop = [called for called, thread in spy.calls if thread == loop_thread]
     assert on_loop == [], on_loop
-    assert worst < _BLOCK_SECONDS * 0.6, f"the loop stalled {worst:.3f}s while {name} ran"
+    assert spy.unanswered == [], f"{name} blocked the loop on a worker during: {spy.unanswered}"
+    # Every body writes, so an empty list means the listener saw nothing.
+    assert statements, f"{name} executed no SQL the listener saw"
+    sql_on_loop = [verb for thread, verb in statements if thread == loop_thread]
+    assert sql_on_loop == [], f"{name} ran SQL on the event loop: {sql_on_loop}"
+    assert tripwire.hits == [], f"{name} did blocking I/O on the event loop: {tripwire.hits}"
 
 
 # --------------------------------------------------------------------------

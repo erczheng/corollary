@@ -27,11 +27,11 @@ job.
 
 ---
 
-## Where it stands — 2026-11-30, 15:45 ET
+## Where it stands — 2026-12-07, 16:00 ET
 
 *A snapshot, rewritten in place each time it is updated. Each unit's own
 **Status** under *Order of work* holds the detail and the evidence.* `master`
-is at `71bb12b` (#31).
+is at `9053403` (#36).
 
 | Unit | State | Where |
 |---|---|---|
@@ -40,32 +40,37 @@ is at `71bb12b` (#31).
 | U1 components | **Merged** 2026-11-23 | #29 |
 | U2 composite | **Merged** 2026-11-24 | #30 |
 | U3 store, migration 0021 | **Merged** 2026-11-29 (22:03 ET) | #31 |
-| U0 probes | **In progress.** Script built; first live runs made 2026-11-29; the rest scheduled to 2026-12-08 | draft #32, `phase3-step8-u0-probes` |
-| U4 FRED job | Not started. **Unblocked:** U0's `fred` check is in (items 8 and 9) | — |
-| U5 prices job | Not started. **Unblocked to build:** items 5, 7 and 10 are in. Item 6 (Tue's `bars-morning`) tunes `RECHECK_SESSIONS` only | — |
-| U6 put/call job | Not started. **Waits on Tue 12-01's `chain-preopen`**, which decides C4's pre-open catch-up (item 3) | — |
-| U7 routes | **Built** 2026-11-30 on `phase3-step8-u7-routes`; not yet merged. Backend only; the TS types are a separate dispatch. Live check waits on U4–U6 writing rows | `phase3-step8-u7-routes` |
+| U0 probes | **Script merged** (#32). Tasks 1 and 3 done and recorded; **task 2 lost** (fired at 14:37 ET into the Weekday Session, every attempt refused). Items 3 and 6 move to Dec 7–8 | #32 |
+| U4 FRED job | **Started 2026-12-07.** Items 8 and 9 are in | `phase3-step8-u4-fred` |
+| U5 prices job | **Started 2026-12-07**, alongside U4, **merged only after U4 and rebased onto it** (owner, 2026-12-07). Builds with `RECHECK_SESSIONS = 5`; item 6 (Dec 7 `bars-close` against Dec 8 `bars-morning`) may tune it | `phase3-step8-u5-prices` |
+| U6 put/call job | Not started. **Waits on item 3's overnight half**, now Dec 7 `chain-eth` against Dec 8 `chain-preopen` (tasks 4–6) | — |
+| U7 routes | **Merged** 2026-11-30 (#33–#36). Live check waits on U4–U6 writing rows | #36 |
 | U8 News gauge, U9 Market Pulse | Not started. Follow U7 | — |
 | U11 doc amendments | Not started. Last | — |
 
-**U0's runs.** The Weekday Session started at 14:00 today and holds port 8000
-until 18:05 ET, so nothing has run yet today.
+**U0's runs.** Task 2 was meant for 08:00 on Tue 12-01 and fired at 14:37 ET,
+most likely because the machine was asleep at 08:00 (the task is
+`WakeToRun`, but that did not hold). By then the Weekday Session held port
+8000, and all 32 attempts, 16 per check, refused with exit 5. Task 3's Dec 3
+run likewise fired at 19:51, not 18:15. **A scheduled time here is a
+request, not a guarantee.** Read the log's timestamp, never the schedule.
 
 | Task (`\Corollary\U0\`) | When (ET) | Checks | State |
 |---|---|---|---|
 | — (by hand) | Sun 11-29, ~23:00 | all but the pre-open pair, `--ignore-clock`, Nov 27 half-day | **Done.** Items 2, 5, 7, 9, 10, 11 answered; 1, 3, 4, 8 partly |
-| 1 | Mon 11-30 18:10 | `chain-close` `bars-close` `fred` `sectors` | Scheduled |
-| 2 | Tue 12-01 08:00 | `chain-preopen` `bars-morning` | Scheduled. Decides items 3 and 6, and C4 |
-| 3 | Dec 1–4, 18:15 | `fred` | Scheduled. Item 8's samples |
-| 4 | Mon 12-07 18:10 | `chain-eth` `fred` | Scheduled. Item 4 |
-| 5, 6 | Tue 12-08 07:15, 07:50 | `chain-preopen` | Scheduled. The GTH question in C4 |
+| 1 | Mon 11-30 18:10 | `chain-close` `bars-close` `fred` `sectors` | **Done** (18:11–18:13). Items 1, 2, 5, 7, 10, 11 re-read on a full session; 3's close half; 8 |
+| 2 | Tue 12-01 08:00 | `chain-preopen` `bars-morning` | **Lost.** Fired at 14:37 ET; every attempt refused (port 8000). Items 3 and 6 unanswered |
+| 3 | Dec 1–4, 18:15 | `fred` | **Done** (Dec 3 at 19:51). Item 8's samples |
+| 4 | Mon 12-07 18:10 | `chain-eth` `fred` `bars-close` | Scheduled. Item 4, item 3's close half, and **item 6's evening fetch** (`bars-close` added 2026-12-07) |
+| 5, 6 | Tue 12-08 07:15, 07:50 | `chain-preopen` (5 also `bars-morning`) | Scheduled. Item 3's overnight half and C4's GTH question; **5 also answers item 6** |
 
 The tasks write logs to the worktree's
 `.claude/scratch/phase3_step8_probe/runs/`. No session watches that folder,
 because the background watcher was stopped for low memory on 2026-11-30. So
 **each batch's results go into this spec when someone processes them**, not
-on their own. **U0's *Done when* is met after task 2's results are recorded**,
-apart from items 4 and 8, which have dated follow-ups through Dec 8. Delete
+on their own. **U0's *Done when* is met after tasks 4 and 5 are recorded**
+(items 3 and 6, in place of the lost task 2), apart from item 4's
+follow-up. Delete
 the tasks after 2026-12-08, and keep the worktree until then.
 
 ---
@@ -465,6 +470,22 @@ plus the FRED and sectors fixtures.
      and in no minute bar.
    - Whether all of this already holds at **17:00 ET**, rather than two days
      later, is the Mon Nov 30 `chain-close`.
+
+   *Answered for 18:10 ET (2026-11-30, a full session, read 70 minutes after
+   the close):*
+   - **12,776 contracts in 13 pages.** 6,139 carry a `dailyBar` dated the
+     session. Put/call is **0.9296** filtered (6,139 members) and 0.9167
+     unfiltered.
+   - The filter holds again. **300 of 300** session-dated `dailyBar`s equal
+     the historical 1Day bar, and **0 of 200** earlier-dated contracts have a
+     bar on the session.
+   - Curb trades (16:00–16:15) are inside `dailyBar.v` on all 50 sampled.
+     **`dailyBar.v` equals the minute-bar sum on all 50.** The half-day's +1
+     to +90 excess did not recur on a full session.
+   - Pre-open-only contracts again have no bar for the session: **0 of 50**.
+   - Not read: **17:00 ET itself.** The Weekday Session holds port 8000 until
+     18:05, so the probe cannot run at 17:00. If U6's slot is earlier than
+     18:10, that slot is still an inference from this read.
 2. ~~**What `prevDailyBar` is.** Is it the contract's previous *traded*
    session, or the previous calendar session? *Changes:* nothing in the
    design, which reads `dailyBar` only. It is recorded because the
@@ -476,7 +497,8 @@ plus the FRED and sectors fixtures.
    - **older than that on 585**;
    - missing on 342.
 
-   Nothing in the design changes.
+   Nothing in the design changes. *Confirmed on Nov 30:* of 6,139, 4,428 on
+   Nov 27, **1,305 older**, 406 missing.
 3. **Whether a contract that expired today is still in the chain snapshot
    after the close, and still there before the next open.** SPY lists daily
    expiries, so 0DTE contracts carry much of the day's volume. *Changes:* if
@@ -487,6 +509,13 @@ plus the FRED and sectors fixtures.
    Sunday**, so over a weekend they are gone. The overnight case decides C4.
    That is the Mon Nov 30 `chain-close` against the Tue Dec 1
    `chain-preopen`.
+   *Close half (2026-11-30, 18:10 ET):* **576 contracts expiring that day
+   were still listed**, 416 of them dated the session, and they carried
+   **70.2% of the session's volume**. So 0DTE is most of the ratio, and a
+   catch-up that loses them loses most of the session.
+   *Overnight half: not answered.* Tue 12-01's `chain-preopen` was lost (see
+   *U0's runs*). It moves to Mon 12-07's `chain-eth` (which `evening_chain`
+   reads when no `chain-close` ran) against Tue 12-08's tasks 5 and 6.
 4. **Whether extended-hours option trades (from Dec 4) count in
    `dailyBar.v`.** *Changes:* nothing in the code. If they do, the put/call
    row's description gains a dated note that the series includes GTH volume
@@ -518,7 +547,9 @@ plus the FRED and sectors fixtures.
    safe haven take the 15:59 minute bar's close instead, a bigger fetch.~~
    **Answered (2026-11-29): the daily close is the official closing auction
    price.** It is not the last minute's close, and it is not an
-   extended-hours trade.
+   extended-hours trade. *Confirmed on Nov 30, a full session:* daily close
+   732.92, last regular minute 732.12, and Arca's closing print (`6`,
+   4,380,376 shares) at 16:00:00.26 ET.
    - SPY's Nov 27 daily close was **728.32**. The last regular minute
      (12:59) closed at 728.72, and no minute closed at 728.32.
    - The trades show where 728.32 came from. At **13:00:00.18 ET, NYSE
@@ -534,6 +565,11 @@ plus the FRED and sectors fixtures.
    fetches the universe at 17:00 and again the next morning, and reports the
    largest change in close, in volume share, and in each raw value. *Changes:*
    `RECHECK_SESSIONS` (C1), if a value still moves after five sessions.
+   *Not answered (2026-12-07).* Nov 30's `bars-close` ran, but Tue 12-01's
+   `bars-morning` was lost (see *U0's runs*). Re-probed as Mon 12-07
+   `bars-close` (added to task 4) against Tue 12-08 `bars-morning` (task 5,
+   07:15). **U5 builds with `RECHECK_SESSIONS = 5`** (owner, 2026-12-07) and
+   tunes the constant only if this answer says a value still moves.
 7. ~~**The real symbol cap on `/v2/stocks/bars`.** U0 tries 200 and 503.
    *Changes:* only the batch size.~~
    **Answered (2026-11-29): no cap was reached at 499.**
@@ -542,6 +578,8 @@ plus the FRED and sectors fixtures.
      answered 200 with all 499 back. So did 200.
    - The batch size can stay at 200 (`ADV_MAX_SYMBOLS`). A larger batch
      would only save a few of the ~27 history-load requests.
+   - *Confirmed on Nov 30:* all **501** in one request (2,102 characters)
+     answered 200 with all 501 back.
 8. **FRED's posting times**, beyond the one sample above. *Changes:* the
    11:15 ET slot, if junk often posts later. The close-hour refetch bounds the
    damage either way.
@@ -557,6 +595,27 @@ plus the FRED and sectors fixtures.
        posted by Sunday night.
    - More samples come from the evening `fred` runs, Nov 30–Dec 4 (tasks 1
      and 3).
+
+   *Five full-session samples (2026-11-30 to 12-04), each for the previous
+   session:*
+
+   | Read | Session | `VIXCLS` updated (ET) | `BAMLH0A0HYM2` updated (ET) |
+   |---|---|---|---|
+   | Mon 11-30 | Fri 11-27 | 11-30 09:38 | 11-30 10:21 |
+   | Tue 12-01 | Mon 11-30 | 12-01 09:37 | **12-01 11:28** |
+   | Wed 12-02 | Tue 12-01 | 12-02 09:38 | 12-02 10:20 |
+   | Thu 12-03 | Wed 12-02 | 12-03 09:38 | 12-03 10:28 |
+   | Fri 12-04 | Thu 12-03 | 12-04 09:37 | 12-04 10:21 |
+
+   - **VIX posts at 09:37–09:38 ET**, every time.
+   - **Junk posts at 10:20–10:28 ET, once at 11:28.** So the 11:15 slot
+     catches it on four of five full sessions, and the close-hour refetch
+     catches the fifth. With the half-day's 12:46, that is two late samples
+     out of six. The slot stays; the refetch is load-bearing, not a
+     nicety.
+   - Each series is one session behind at any read on the next day before
+     it posts. Nov 27's half-day value posted on Mon 11-30, not over the
+     weekend.
 9. ~~**`BAMLH0A0HYM2`'s real depth on FRED.** U0 counts it. *Changes:*
    nothing, unless it is under 252 sessions.~~
    **Answered (2026-11-29): deep enough.**
@@ -578,6 +637,8 @@ plus the FRED and sectors fixtures.
     - No name had no bars, and no bar was malformed.
     - The history load took **27 requests**, as *Feeds and budgets* says.
     - All four bars components computed for every recheck session.
+    - *Re-read on Nov 30:* the seed reads **501** names now. 496 full, 5
+      short, the same 2 under 253 bars, none empty, in **28 requests**.
 11. ~~**Whether all eleven sector-fund snapshots come back on `iex`.** The
     parent's probe saw lists come back short. *Changes:* nothing. Pulse ranks
     whatever returns and says how many (C11).~~
@@ -585,6 +646,9 @@ plus the FRED and sectors fixtures.
     field (latest trade, quote, daily and previous daily bar), in one
     request. That read was taken on a Sunday night. A live in-session read
     comes with Monday's `sectors`.
+    *Re-read Mon 11-30 at 18:13 ET:* 11 of 11 again, none missing, top XLK
+    +1.80%. That is after the close, not in session; the Weekday Session
+    holds the port until 18:05.
 12. **CNN's formulas** (above). *Changes:* nothing. Step 8 does not claim
     them.
 

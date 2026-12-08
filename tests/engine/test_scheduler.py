@@ -2700,6 +2700,7 @@ _HANG_FROM = datetime(2026, 11, 27, 7, 55, tzinfo=UTC)
 _HANG_UNTIL = SATURDAY_AUDIT + timedelta(minutes=10)
 
 
+@pytest.mark.serial
 @pytest.mark.risk
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hang", ["awaiting", "in_a_worker_thread"])

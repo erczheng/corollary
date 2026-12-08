@@ -29,8 +29,10 @@ Corollary is a single-user equity options trading terminal. Python engine, React
 
 ```bash
 uv sync                          # install
-uv run python -m pytest           # backend tests — NOT `uv run pytest`, see below
-uv run python -m pytest -m risk   # risk tests only — run before any engine change
+uv run python scripts/run_tests.py          # backend tests, ~3 min: parallel lane, then the serial lane — see below
+uv run python scripts/run_tests.py -m risk  # risk tests only, ~1.5 min — run before any engine change
+uv run python -m pytest tests/engine/test_ledger.py -q  # one file while iterating — NOT `uv run pytest`, see below
+uv run python scripts/gate.py FILE ...       # the gate: full suite + mypy (+ web checks), once per tree — see below
 uv run alembic upgrade head       # migrations — wired, 0020 is head
 uv run python -m corollary.engine    # start engine
 uv run python -m uvicorn corollary.api:dev_app --reload --env-file .env  # start API for editing — no sockets
@@ -610,7 +612,51 @@ Coverage requirements scale with blast radius:
 | Scanner | Deterministic: same inputs produce identical output. |
 | UI | Typecheck passes. Component tests for tables and forms. |
 
-Run `uv run python -m pytest -m risk` before any change to the engine, no exceptions. The `risk` marker is registered in `pyproject.toml` under `--strict-markers`, so a typo fails loudly instead of quietly running zero tests.
+Run `uv run python scripts/run_tests.py -m risk` before any change to the engine, no exceptions. The `risk` marker is registered in `pyproject.toml` under `--strict-markers`, so a typo fails loudly instead of quietly running zero tests.
+
+**Full runs go through `scripts/run_tests.py`, which runs two lanes.** It
+runs every test not marked `serial` across pytest-xdist workers, then the
+`serial` tests alone in one process. Serially the suite took ~15.7 min on
+2026-12-07; the two lanes take ~3. A test is `serial` when it asserts an
+*upper* bound on real elapsed time, such as a regex finishing in 0.5 s or the
+event loop never stalling 0.15 s, or when it failed under parallel load.
+Twenty workers make the machine the variable those tests measure.
+`tests/test_serial_lane.py` fails when a test that reads a wall clock is
+neither marked nor listed as safe, and when a `serial` test has no stated
+reason. Adding a timing test therefore means placing it on purpose, and the
+serial lane cannot quietly fill up with flakes. Expect two pytest summary
+lines, one per lane, then a combined `== run_tests: … -> exit N ==` line.
+A plain `uv run python -m pytest` still runs everything in one process, so
+it is slow but complete. The runner does not protect a serial test from a
+*second* run on the machine: two concurrent gates load each other. Rerun a
+red serial test on its own before calling it real.
+
+**Every check that signs off on a tree goes through `scripts/gate.py`.**
+Its checks depend on the paths:
+
+- **backend paths** (`corollary/`, `tests/`, `scripts/`, the Python config):
+  - the two-lane suite;
+  - `mypy corollary`, run beside the parallel lane;
+  - a collect-only check that `-m risk` still selects tests.
+- **`web/` paths:** `npm run typecheck` and `npm run test`. `web/src/lib/types.ts`
+  and `settings.ts` also bring in the backend part, because backend tests check
+  the API against them.
+
+Paths may be absolute or relative to the current directory. A path that is
+not in the repo is a usage error (exit 4) rather than "nothing in scope",
+which would exit 0 having run nothing. The suite already runs every risk test, so the gate does not run `-m risk`
+again. A green run writes a receipt under `.git/` keyed by a fingerprint of
+the working tree's content, which is `git write-tree` over a throwaway
+index. Committing does not change that content. Any edit to a file git does
+not ignore does. A later gate on the same content finds the receipt and
+returns in about a second. So the implementer's finishing run, the
+simplifier's baseline, the test-runner and the committer cost one run
+between them, not four. The committer commits on a receipt rather than
+re-running, and re-runs only when the tree moved after the gate. A run whose
+tree changed mid-way writes no receipt and exits 6. `--force` re-runs
+regardless; use it only with a concrete doubt about a specific receipt.
+`-m risk` through `run_tests.py` is still the quick check *before* an
+engine change. The gate is for signing off *after* one.
 
 ---
 
