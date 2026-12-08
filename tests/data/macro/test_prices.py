@@ -17,7 +17,6 @@ from bisect import bisect_left, bisect_right
 import asyncio
 import json
 import logging
-import time as wallclock
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
@@ -834,19 +833,21 @@ async def test_the_event_loop_stays_responsive_while_253000_bars_are_computed(
 
     gaps: list[float] = []
     done = asyncio.Event()
+    # The loop's own monotonic clock: what a stall is measured against.
+    loop = asyncio.get_running_loop()
 
     async def ticker() -> None:
-        last = wallclock.perf_counter()
+        last = loop.time()
         while not done.is_set():
             await asyncio.sleep(0.01)
-            current = wallclock.perf_counter()
+            current = loop.time()
             gaps.append(current - last)
             last = current
 
     task = asyncio.create_task(ticker())
-    started = wallclock.perf_counter()
+    started = loop.time()
     report = await _run(source, factory, seed=_seed_of(names))
-    elapsed = wallclock.perf_counter() - started
+    elapsed = loop.time() - started
     done.set()
     await task
 
