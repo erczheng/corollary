@@ -37,7 +37,7 @@ uv run alembic upgrade head       # migrations — wired, 0020 is head
 uv run python -m corollary.engine    # start engine
 uv run python -m uvicorn corollary.api:dev_app --reload --env-file .env  # start API for editing — no sockets
 uv run python -m uvicorn corollary.api:app --env-file .env             # start API for real — opens the vendor sockets
-#   either one: append `--log-config corollary/logconfig.json` to keep the app's records — see below
+#   either one: append `--log-config corollary/logconfig.json` to keep the app's records — see below; with it the console shows WARNING and up only, and uvicorn's startup INFO lines go to `logs/app.log`
 uv run python scripts/weekly_audit.py  # unattended weekly audit: starts corollary.api:headless_app (no sockets, Discord on), waits for the Saturday run, stops it
 uv run python scripts/weekday_session.py  # unattended trading day: runs corollary.api:headless_app until the later of the calendar close + 30 min and 18:05 ET (R8), keeping the machine awake only meanwhile; holds port 8000 -- see its docstring to stop it
 uv run python -m mypy corollary  # type check, must be clean — NOT `uv run mypy`, see below
@@ -94,8 +94,9 @@ never `create_app()`'s. **The ~60 MB bound holds for single-process runs
 only**, such as the launchers. Under `--reload` the reloader parent holds
 `app.log` open all session and Windows refuses the rename, so the live file
 grows past 10 MB until the server restarts: nothing is lost, but the bound
-is. Not captured either way: uncaught exceptions in non-asyncio threads and
-`sys.excepthook` output, which go to raw stderr (`DEVNULL` under the
+is. Not captured either way: uncaught exceptions in non-asyncio threads,
+`sys.excepthook` output, and Python warnings (nothing calls
+`logging.captureWarnings`), which go to raw stderr (`DEVNULL` under the
 launchers).
 
 **Two entry points, and `--reload` must use the streamless one.**
