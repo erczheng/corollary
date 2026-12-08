@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import ast
 import warnings
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
@@ -78,19 +80,66 @@ def _parse(path: Path) -> ast.Module:
         return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
 
-def _calls_a_clock(node: ast.AST, helpers: set[str]) -> bool:
-    """A clock call in ``node``, or a call to one of ``helpers`` (which make one)."""
+#: The modules in :data:`_CLOCKS`, as against ``loop``, which is a variable.
+_CLOCK_MODULES = frozenset({"time"})
+
+
+@dataclass(frozen=True)
+class _ClockNames:
+    """How one module spells the clocks: the names its imports bind.
+
+    ``modules`` maps a local name to the clock module it is (``import time as
+    wallclock`` binds ``wallclock`` to ``time``). ``functions`` holds the bare
+    names bound to a clock (``from time import perf_counter as pc`` binds
+    ``pc``). Without these, a clock read under a renamed import went unseen:
+    ``tests/data/macro/test_prices.py`` imported ``time as wallclock`` to
+    leave ``time`` free for ``datetime.time``, and its 0.5 s upper bound sat
+    in the parallel lane with nothing flagging it (PR #42 review, 2026-12-08).
+    """
+
+    modules: Mapping[str, str] = field(default_factory=dict)
+    functions: frozenset[str] = frozenset()
+
+
+def _clock_names(tree: ast.AST) -> _ClockNames:
+    """The clock names ``tree``'s imports bind, at any depth (an import inside
+    a test function counts too)."""
+    modules: dict[str, str] = {}
+    functions: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in _CLOCK_MODULES:
+                    modules[alias.asname or alias.name] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in _CLOCK_MODULES:
+            for alias in node.names:
+                if (node.module, alias.name) in _CLOCKS:
+                    functions.add(alias.asname or alias.name)
+    return _ClockNames(modules=modules, functions=frozenset(functions))
+
+
+def _calls_a_clock(
+    node: ast.AST, helpers: set[str], names: _ClockNames = _ClockNames()
+) -> bool:
+    """A clock call in ``node``, or a call to one of ``helpers`` (which make one).
+
+    ``names`` is the module's own spelling of the clocks (:func:`_clock_names`).
+    The literal ``time.perf_counter()`` and ``loop.time()`` count whatever it
+    says, so a module that rebinds ``time`` to ``datetime.time`` is still read
+    the conservative way.
+    """
     for call in ast.walk(node):
         if not isinstance(call, ast.Call):
             continue
         func = call.func
-        if (
-            isinstance(func, ast.Attribute)
-            and isinstance(func.value, ast.Name)
-            and (func.value.id, func.attr) in _CLOCKS
-        ):
-            return True
-        if isinstance(func, ast.Name) and func.id in helpers:
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            base = func.value.id
+            if (base, func.attr) in _CLOCKS:
+                return True
+            module = names.modules.get(base)
+            if module is not None and (module, func.attr) in _CLOCKS:
+                return True
+        if isinstance(func, ast.Name) and (func.id in helpers or func.id in names.functions):
             return True
     return False
 
@@ -98,6 +147,7 @@ def _calls_a_clock(node: ast.AST, helpers: set[str]) -> bool:
 def _clocked_helpers(rel: str, tree: ast.Module) -> set[str]:
     """This module's non-test functions that read a clock, directly or
     through each other, less the ones in :data:`HELPERS_DESPITE_THE_CLOCK`."""
+    names = _clock_names(tree)
     helpers = {
         node.name: node
         for node in tree.body
@@ -110,7 +160,7 @@ def _clocked_helpers(rel: str, tree: ast.Module) -> set[str]:
     while changed:
         changed = False
         for name, node in helpers.items():
-            if name not in clocked and _calls_a_clock(node, clocked):
+            if name not in clocked and _calls_a_clock(node, clocked, names):
                 clocked.add(name)
                 changed = True
     return clocked
@@ -125,9 +175,10 @@ def _test_functions() -> list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef,
         tree = _parse(path)
         rel = path.relative_to(TESTS).as_posix()
         clocked = _clocked_helpers(rel, tree)
+        names = _clock_names(tree)
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
-                found.append((f"{rel}::{node.name}", node, _calls_a_clock(node, clocked)))
+                found.append((f"{rel}::{node.name}", node, _calls_a_clock(node, clocked, names)))
     return found
 
 
@@ -177,7 +228,9 @@ def test_the_lists_name_only_tests_that_exist_and_agree_with_their_markers() -> 
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
         assert helper in nodes, f"stale helper entry: {key}"
-        assert _calls_a_clock(nodes[helper], set()), f"listed helper reads no clock: {key}"
+        assert _calls_a_clock(nodes[helper], set(), _clock_names(tree)), (
+            f"listed helper reads no clock: {key}"
+        )
 
 
 def test_a_clock_read_through_a_module_helper_counts() -> None:
@@ -203,3 +256,33 @@ def test_a_clock_read_through_a_module_helper_counts() -> None:
     tests = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name.startswith("test_")}
     assert _calls_a_clock(tests["test_fast"], clocked)
     assert not _calls_a_clock(tests["test_pure"], clocked)
+
+
+def test_a_clock_read_under_a_renamed_import_counts() -> None:
+    """``import time as wallclock`` and ``from time import perf_counter as pc``
+    both read the clock; ``datetime.time`` imported as ``time`` does not
+    hide the literal spelling."""
+    tree = ast.parse(
+        "import time as wallclock\n"
+        "from time import perf_counter as pc, sleep\n"
+        "from datetime import time\n"
+        "def test_aliased_module():\n"
+        "    assert wallclock.perf_counter() > 0\n"
+        "def test_aliased_function():\n"
+        "    assert pc() > 0\n"
+        "def test_not_a_clock():\n"
+        "    sleep(0)\n"
+        "    assert wallclock.sleep(0) is None\n"
+        "    assert time(9, 30).hour == 9\n"
+    )
+    names = _clock_names(tree)
+    assert names.modules == {"wallclock": "time"}
+    assert names.functions == {"pc"}
+    tests = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    assert _calls_a_clock(tests["test_aliased_module"], set(), names)
+    assert _calls_a_clock(tests["test_aliased_function"], set(), names)
+    assert not _calls_a_clock(tests["test_not_a_clock"], set(), names)
+    # Without the module's names, the renamed reads are invisible: the gap
+    # this closes.
+    assert not _calls_a_clock(tests["test_aliased_module"], set())
+    assert not _calls_a_clock(tests["test_aliased_function"], set())
