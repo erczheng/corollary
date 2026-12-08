@@ -156,8 +156,12 @@ reason ``scripts/weekly_audit.py`` gives. **So three things are not captured
 anywhere**: an uncaught exception in a non-asyncio thread
 (``threading.excepthook``), anything ``sys.excepthook`` prints, and Python
 warnings (nothing calls ``logging.captureWarnings``) all go to that stderr.
-No excepthook is installed; ``corollary.logsetup`` records the limit. A ``logs/app.log`` that cannot be written does not stop the server:
-each record fails on its own.
+No excepthook is installed; ``corollary.logsetup`` records the limit. A ``logs/app.log`` that cannot be written does not stop the server, and no
+record is lost to it: ``corollary.logsetup`` holds them and writes them back by
+itself when it can. A log config that cannot load does not stop it either:
+the launch checks it first (``corollary.logpreflight``) and, on a definite no,
+launches without ``--log-config`` and records ``app_log_config_unloadable``
+here; the next launch checks again. Nothing about either needs a human.
 
 **Known limits, accepted:**
 
@@ -199,6 +203,7 @@ from typing import Protocol, cast
 import httpx
 
 from corollary.calendars import NYSE_TZ, nyse_next_open, nyse_session_close
+from corollary.logpreflight import check_log_config
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LOG_DIR = REPO_ROOT / "logs"
@@ -570,6 +575,38 @@ class KeepAwake:
         return self.call(flags) != 0
 
 
+#: Whether the app's log config loads; a test replaces it.
+log_config_check = check_log_config
+
+
+def _app_log_args() -> list[str]:
+    """``--log-config`` for the app's records, unless that config cannot load.
+
+    uvicorn applies the config before it imports the app, so one that cannot
+    load would stop the server at start-up, and the run with it. It is
+    checked first (:mod:`corollary.logpreflight`, in a child interpreter). On
+    a definite no the server launches without it: the app's records are not
+    captured this run, as before the app log existed, and this script's own
+    log says why. The next launch checks again, so a fixed config is picked
+    back up with nobody involved. A check that cannot run keeps the flag.
+    """
+    verdict = log_config_check(LOG_CONFIG, cwd=REPO_ROOT)
+    if verdict.loads is False:
+        _log("app_log_config_unloadable",
+             "the app's log config does not load; launching without it so the server "
+             "still runs, and the app's records are not captured this run",
+             exit_code=verdict.exit_code, config=str(LOG_CONFIG), at=utc_now(),
+             level=logging.ERROR)
+        return []
+    if verdict.loads is None:
+        _log("app_log_config_unchecked",
+             "the app's log config could not be checked; launching with it",
+             error_type=verdict.error_type, at=utc_now(), level=logging.WARNING)
+    # The app's own records: to logs/app.log, redacted by corollary.logsetup.
+    # See the module docstring.
+    return ["--log-config", str(LOG_CONFIG)]
+
+
 @dataclass(slots=True)
 class UvicornServer:
     """``python -m uvicorn corollary.api:headless_app`` as a child process."""
@@ -582,9 +619,7 @@ class UvicornServer:
             sys.executable, "-m", "uvicorn", "corollary.api:headless_app",
             "--host", HOST, "--port", str(PORT),
             "--env-file", str(ENV_FILE),
-            # The app's own records: to logs/app.log, redacted by
-            # corollary.logsetup. See the module docstring.
-            "--log-config", str(LOG_CONFIG),
+            *_app_log_args(),
             "--no-access-log",
         ]
         # A process group of its own on Windows, so CTRL_BREAK_EVENT reaches

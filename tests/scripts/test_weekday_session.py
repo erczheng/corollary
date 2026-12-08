@@ -39,6 +39,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from corollary.logpreflight import LogConfigVerdict
+
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "weekday_session.py"
 UTC = timezone.utc
 NEW_YORK = ZoneInfo("America/New_York")
@@ -63,6 +65,8 @@ def ws(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, "weekday_session", module)
     spec.loader.exec_module(module)
+    # No launch test spawns the real config check; the ones about it say so.
+    module.log_config_check = lambda *_a, **_k: LogConfigVerdict(loads=True, exit_code=0)
     yield module
 
 
@@ -778,3 +782,69 @@ def test_the_real_execution_state_call_is_typed_dword_to_dword(ws: ModuleType) -
     assert function is not None
     assert function.argtypes == [ctypes.c_uint32]
     assert function.restype is ctypes.c_uint32
+
+
+# ------------------------------------------------- a log config that cannot load
+
+
+def _launched_command(ws: ModuleType, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    seen: dict[str, Any] = {}
+
+    class FakePopen:
+        pid = 1
+
+        def __init__(self, command: list[str], **kwargs: Any) -> None:
+            seen.update(kwargs, command=command)
+
+    monkeypatch.setattr(ws.subprocess, "Popen", FakePopen)
+    ws.UvicornServer.launch()
+    command: list[str] = seen["command"]
+    return command
+
+
+def test_a_log_config_that_cannot_load_launches_without_it_and_says_why(
+    ws: ModuleType, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """uvicorn would exit at start-up on it, and the run with it. The server
+    runs instead, uncaptured, and this script's own log records why; the
+    next launch checks again."""
+    caplog.set_level(logging.INFO, logger="weekday_session")
+    asked: list[tuple[Any, Any]] = []
+
+    def broken(config: Any, *, cwd: Any) -> LogConfigVerdict:
+        asked.append((config, cwd))
+        return LogConfigVerdict(loads=False, exit_code=1)
+
+    monkeypatch.setattr(ws, "log_config_check", broken)
+    command = _launched_command(ws, monkeypatch)
+    assert "--log-config" not in command
+    assert command[1:4] == ["-m", "uvicorn", "corollary.api:headless_app"]
+    assert "--no-access-log" in command
+    assert asked == [(ws.LOG_CONFIG, ws.REPO_ROOT)]
+    [record] = [r for r in caplog.records if getattr(r, "fields", {}).get("event") == "app_log_config_unloadable"]
+    assert record.levelno == logging.ERROR
+    assert record.fields["exit_code"] == 1  # type: ignore[attr-defined]
+
+
+def test_a_log_config_check_that_cannot_run_keeps_the_flag(
+    ws: ModuleType, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Not knowing is not a no: dropping the app log on a slow start would
+    trade a real record for a guess."""
+    caplog.set_level(logging.INFO, logger="weekday_session")
+    monkeypatch.setattr(
+        ws,
+        "log_config_check",
+        lambda *_a, **_k: LogConfigVerdict(loads=None, exit_code=None, error_type="TimeoutExpired"),
+    )
+    command = _launched_command(ws, monkeypatch)
+    assert command[command.index("--log-config") + 1] == str(ws.LOG_CONFIG)
+    [record] = [r for r in caplog.records if getattr(r, "fields", {}).get("event") == "app_log_config_unchecked"]
+    assert record.fields["error_type"] == "TimeoutExpired"  # type: ignore[attr-defined]
+
+
+def test_the_launcher_asks_the_real_check_by_default() -> None:
+    source = _source()
+    assert "from corollary.logpreflight import check_log_config" in source
+    assert "log_config_check = check_log_config" in source
+    assert "*_app_log_args()," in source

@@ -52,8 +52,7 @@ Interactive opt-in: append `--log-config corollary/logconfig.json` to either
   directory is created best-effort (an `OSError` from `mkdir` is swallowed)
   and the file is opened lazily (`delay=True`). A `logs` that is a regular
   file, a read-only `app.log`, or one another process holds exclusively
-  fails **per record**, inside `emit`, through the overridden `handleError`
-  (`log_write_failed` plus the error's type name on stderr), and the stderr
+  fails inside `emit`, and the record is **held, not lost** (D5); the stderr
   handler keeps working beside it.
 - One JSON object per line, INFO and above, on the root logger and
   `uvicorn.error`. `httpx` and `httpcore` are pinned at WARNING: httpx logs
@@ -206,6 +205,44 @@ output stays discarded) and add `--log-config <repo>/corollary/logconfig.json`.
 `logs/app.log`, redacted. Their source-pinning tests are updated
 deliberately.
 
+### D5. An unwritable log heals itself; nobody is notified (owner, 2026-12-08)
+
+PR #44's review asked how an unattended run would ever learn that
+`logs/app.log` could not be written, or that the config did not load: both
+were reported only on stderr, which the launchers send to `DEVNULL`. The
+owner's answer: it must fix itself, with no notification.
+
+- **Records are held, never dropped.** The first `OSError` writing the live
+  file degrades `AppLogFileHandler`. Records go to a per-process fallback
+  file under `%LOCALAPPDATA%\Corollary\log-fallback\<hash of the log's
+  path>\` (outside the repository, so whatever broke `logs/` does not break
+  it; keyed by path, so a worktree's or a test's records only merge back
+  into their own log), headed by `app_log_unwritable`. If that fails too
+  (a full disk), they wait in memory up to 16 MB, oldest dropped and
+  counted past that. They are already formatted, so already redacted.
+- **It retries by itself**, at most every 30 s, on the next record (no
+  timer, no thread), recreating `logs/` if it went. On success it writes
+  the fallback file and then the memory buffer into `app.log`, in order,
+  then `app_log_recovered` (when, why, how many held, how many dropped),
+  and deletes the fallback file.
+- **A run that ends degraded is healed by the next one.** The first open of
+  `app.log` merges any fallback file an ended process left, under
+  `app_log_recovered_from_earlier_run`. A file a live process still holds
+  is skipped (Windows refuses the rename) and merged by its owner.
+- **A config that cannot load no longer costs the session.** Both
+  launchers ask `corollary.logpreflight` first: `dictConfig` on the file in
+  a child interpreter (never the launcher's own process, and the module
+  imports only the stdlib, so a broken `logsetup` cannot crash the
+  launcher). On a definite no they launch without `--log-config` -- the
+  app's records are not captured that run, as before this unit -- and log
+  `app_log_config_unloadable` in their own log. A check that cannot run or
+  times out keeps the flag. The next launch checks again.
+- *Accepted:* a failure part-way through copying held records back can
+  duplicate lines (they are deleted only after a complete copy); it never
+  loses them. The copy runs on the event loop, once per recovery, bounded
+  by the 60 MB fallback cap. On POSIX a live process's fallback file can be
+  claimed by another's merge; the app runs on Windows.
+
 ## What the rule 6 tests cover
 
 - An httpx-style error whose URL carries a key-shaped query param
@@ -268,8 +305,10 @@ deliberately.
   `watchfiles` and `uvicorn.access` pins as specified.
 - A bad destination (read-only `app.log`, `app.log` held with share mode 0
   by another handle on Windows, `logs` a regular file): `dictConfig`
-  succeeds in a fresh interpreter, each record fails on its own through
-  `handleError`, and the stderr handler still writes.
+  succeeds in a fresh interpreter, both records are held in the fallback
+  file with nothing on stderr but the stderr handler's own line, and once
+  the cause is fixed the next start writes them into `app.log`, in order,
+  under `app_log_recovered_from_earlier_run`, and leaves nothing held (D5).
 - `create_app()` import adds no handler to the root logger.
 
 ## Order of work
