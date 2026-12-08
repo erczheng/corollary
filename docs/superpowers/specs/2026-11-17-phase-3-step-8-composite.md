@@ -41,7 +41,7 @@ is at `9053403` (#36).
 | U2 composite | **Merged** 2026-11-24 | #30 |
 | U3 store, migration 0021 | **Merged** 2026-11-29 (22:03 ET) | #31 |
 | U0 probes | **Script merged** (#32). Tasks 1 and 3 done and recorded; **task 2 lost** (fired at 14:37 ET into the Weekday Session, every attempt refused). Items 3 and 6 move to Dec 7–8 | #32 |
-| U4 FRED job | **Started 2026-12-07.** Items 8 and 9 are in | `phase3-step8-u4-fred` |
+| U4 FRED job | **Merged** 2026-12-08, with the not-yet-due follow-up | #41 |
 | U5 prices job | **Started 2026-12-07**, alongside U4, **merged only after U4 and rebased onto it** (owner, 2026-12-07). Builds with `RECHECK_SESSIONS = 5`; item 6 (Dec 7 `bars-close` against Dec 8 `bars-morning`) may tune it | `phase3-step8-u5-prices` |
 | U6 put/call job | Not started. **Waits on item 3's overnight half**, now Dec 7 `chain-eth` against Dec 8 `chain-preopen` (tasks 4–6) | — |
 | U7 routes | **Merged** 2026-11-30 (#33–#36). Live check waits on U4–U6 writing rows | #36 |
@@ -1915,10 +1915,26 @@ is option (b), with the provisional marker (Q28, C8).
       is unchanged).
     - `AfterClose` reads the day rule against the **session's** date, and
       refuses an offset outside `[0, 1 day)`.
+    - **One universe name's corrupt bars never stop the run** *(2026-12-08,
+      PR #42 review)*. A name whose bars U1 refuses with `ValueError` (a
+      non-positive price, sessions out of order or duplicated) is computed
+      as having no bars: strength counts it ineligible and breadth leaves
+      it out. It is reported once a run under a `rejected_bars` gap kind,
+      with U1's reason for each sampled name. Left to raise, a corrupt bar
+      inside strength's ~265-session lookback would have stopped all four
+      components on every run for about a year. A `TypeError` still fails
+      the run (a code fault, not one name's data), and SPY and TLT still
+      raise: a single-series component has nothing honest to compute
+      around a corrupt series. A failed universe *fetch* still writes
+      nothing, as tested: it is transient, and the next run's recheck
+      refills every component from its own newest row.
   - *Known limitations, accepted:*
-    - The provider decodes each bars page on the event loop (existing
-      provider code). Only the mapping and the arithmetic run in
-      `to_thread`, as this unit's *Rule 9* says.
+    - ~~The provider decodes each bars page on the event loop (existing
+      provider code).~~ *Fixed 2026-12-08 (PR #42 review):* the provider's
+      mapping of raw bars to `Bar` (`_collect_bars`, the Decimal-heavy part)
+      now runs in `to_thread`, for `stock_bars` and `option_bars` alike, so
+      C13 holds as written. Only each page's JSON parse stays on the loop,
+      one page of at most `_BARS_PAGE_LIMIT` bars at a time.
     - Strength eligibility depends on the fetch's 10-session margin. A
       long-listed name with no bar for more than 10 sessions at the fetch's
       start reads as newly listed, so a recheck can change that session's
@@ -1975,8 +1991,10 @@ is option (b), with the provisional marker (Q28, C8).
     were ineligible.
   - **the after-close `composite_prices` job calls `fred_macro`'s fetch,
     with a test proving it** *(owner, 2026-12-07)*.
-  - the next trading day's 17:00 ET run writes that session and rechecks
-    four before it.
+  - the next trading day's 17:00 ET run writes that session and recomputes
+    the six before it: from `RECHECK_SESSIONS` (5) sessions before the
+    newest stored row, through that row *(amended 2026-12-08: "rechecks
+    four" predated `RECHECK_SESSIONS = 5` and the store's floor)*.
 
 **U6. The put/call job.**
 - *Status:* not started. ~~Blocked on Q27.~~ Released 2026-11-17, to follow
