@@ -32,6 +32,7 @@ uv sync                          # install
 uv run python scripts/run_tests.py          # backend tests, ~3 min: parallel lane, then the serial lane — see below
 uv run python scripts/run_tests.py -m risk  # risk tests only, ~1.5 min — run before any engine change
 uv run python -m pytest tests/engine/test_ledger.py -q  # one file while iterating — NOT `uv run pytest`, see below
+uv run python scripts/gate.py FILE ...       # the gate: full suite + mypy (+ web checks), once per tree — see below
 uv run alembic upgrade head       # migrations — wired, 0020 is head
 uv run python -m corollary.engine    # start engine
 uv run python -m uvicorn corollary.api:dev_app --reload --env-file .env  # start API for editing — no sockets
@@ -629,6 +630,29 @@ A plain `uv run python -m pytest` still runs everything in one process, so
 it is slow but complete. The runner does not protect a serial test from a
 *second* run on the machine: two concurrent gates load each other. Rerun a
 red serial test on its own before calling it real.
+
+**Every check that signs off on a tree goes through `scripts/gate.py`.**
+Its checks depend on the paths:
+
+- **backend paths** (`corollary/`, `tests/`, `scripts/`, the Python config):
+  - the two-lane suite;
+  - `mypy corollary`, run beside the parallel lane;
+  - a collect-only check that `-m risk` still selects tests.
+- **`web/` paths:** `npm run typecheck` and `npm run test`.
+
+The suite already runs every risk test, so the gate does not run `-m risk`
+again. A green run writes a receipt under `.git/` keyed by a fingerprint of
+the working tree's content, which is `git write-tree` over a throwaway
+index. Committing does not change that content. Any edit to a file git does
+not ignore does. A later gate on the same content finds the receipt and
+returns in about a second. So the implementer's finishing run, the
+simplifier's baseline, the test-runner and the committer cost one run
+between them, not four. The committer commits on a receipt rather than
+re-running, and re-runs only when the tree moved after the gate. A run whose
+tree changed mid-way writes no receipt and exits 6. `--force` re-runs
+regardless; use it only with a concrete doubt about a specific receipt.
+`-m risk` through `run_tests.py` is still the quick check *before* an
+engine change. The gate is for signing off *after* one.
 
 ---
 

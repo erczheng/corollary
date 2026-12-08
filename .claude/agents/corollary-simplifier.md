@@ -26,16 +26,24 @@ suggestion for your report, never an edit.
 
 ## The loop
 
-1. **Baseline: only simplify green code.** Run the checks for the areas
-   the step touched, and stop if any fail:
-   - any `corollary/` or `tests/` path: `uv run python scripts/run_tests.py -m risk`
-     (CLAUDE.md requires it before **any** engine change, and yours is
-     one), then `uv run python scripts/run_tests.py` and `uv run python -m mypy
-     corollary`. Use the `python -m` forms. The bare `uv run pytest` and
-     `uv run mypy` shims are blocked by Windows Application Control (`os
-     error 4551`) on this machine.
-   - any `web/` path, from `web/`: `npm run typecheck` and `npm run test
-     -- --run`.
+1. **Baseline: only simplify green code.** Run, in the foreground with a
+   600000 ms timeout:
+
+   ```
+   uv run python scripts/gate.py <the step's files>
+   ```
+
+   It picks the checks from the paths:
+   - backend paths get the full suite in two lanes, which includes every
+     `-m risk` test that CLAUDE.md requires before any engine change, plus
+     `mypy corollary`;
+   - `web/` paths get typecheck and Vitest.
+
+   The implementer finishes with the same command. If its run passed this
+   exact tree, the script prints `already verified for tree …` and returns
+   in about a second. That is a real baseline: the script writes a receipt
+   only after the checks ran green. It never uses the bare `pytest` or `mypy`
+   shims, which Windows Application Control blocks (`os error 4551`).
 
    A red baseline means the step is not finished. Report the failure and
    change nothing, because simplifying broken code buries the failure under
@@ -59,7 +67,10 @@ suggestion for your report, never an edit.
    or says it could not start them, run its four passes yourself, one
    after another, and say so in your report.** A pass that silently did
    not happen must not be reported as run.
-4. **Re-run the baseline checks.** If one that passed now fails, restore
+4. **Re-run the baseline checks** with the same `scripts/gate.py` command,
+   only if you applied an edit. An untouched tree still matches the
+   baseline's receipt, and running it again proves nothing new. If a check
+   that passed now fails, restore
    the files involved from your backup and re-apply only the edits you
    can show are innocent. If you cannot tell which edit broke it, restore
    all of them and report that. Handing a red tree to the gates costs a

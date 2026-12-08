@@ -25,26 +25,26 @@ The orchestrator writes one JSON file per approved unit of work:
   ],
   "branch": "phase2-real-data",
   "verified": {
-    "uv run python -m pytest": "142 passed",
-    "uv run python -m pytest -m risk": "18 passed",
-    "uv run mypy corollary": "Success: no issues found in 31 source files"
+    "tree": "<the 40-hex fingerprint gate.py printed>",
+    "pytest parallel lane": "===== 7598 passed in 170.2s =====",
+    "pytest serial lane": "===== 24 passed in 19.8s =====",
+    "pytest -m risk (collect only)": "723/7622 tests collected (6899 deselected) in 5.1s",
+    "mypy corollary": "Success: no issues found in 124 source files"
   },
   "approved_by": "corollary-orchestrator",
   "approved_at": "2026-09-10T15:42:00Z"
 }
 ```
 
-The command keys are the **`python -m` forms on purpose**. `uv run pytest` is
-blocked by Windows Application Control on this machine (`os error 4551`, the
-generated console shim), so a key written that way re-runs as a failure and the
-committer rejects an approval that was actually sound. Record the form that
-runs. Omit the timing line — it differs on every run by design, and a
-committer comparing it literally would reject every entry.
+`verified` holds the **actual output** `corollary-test-runner` reported from
+`scripts/gate.py`, not the orchestrator's expectation of it. `tree` is the
+fingerprint that the gate printed. The committer does not trust the block.
+It is the record of what passed, and a wrong value in it cannot carry a
+commit through.
 
-`verified` holds the **actual output** `corollary-test-runner` reported — not
-the orchestrator's expectation of it. The committer re-runs these checks and
-refuses the commit if its own output disagrees, because an approval written
-twenty minutes ago describes a tree that has since changed.
+A branch's last unit may add `"open_pr": {"title": "…", "body": "…"}`. That
+asks the committer to open a pull request against `master` once the unit is
+pushed. Only the orchestrator decides that a branch is finished.
 
 ## What the committer does
 
@@ -61,20 +61,30 @@ Filename order, which is timestamp order. Per entry:
    a debugging tool.
 3. Reject on anything credential-shaped in the staged diff, and on any staged
    path that is `.env*`, `*.pem` or `*.key`. Anchor the key-prefix pattern as
-   `sk-[A-Za-z0-9_-]{20,}` — a bare `sk-` matches inside ordinary prose like
+   `sk-[A-Za-z0-9_-]{20,}` — a bare `sk-` matches inside ordinary prose like
    "risk-free", and a scanner that cries wolf gets waved through. Report false
    positives with their surrounding text rather than passing them silently.
    `.env.example` with bare names and no values is fine and expected.
-4. **Re-derive which suites are in scope from the `files` list**, then run
-   them. Backend paths pull in `pytest -m risk` and `mypy`; frontend paths
-   pull in `typecheck` and Vitest. An entry may *claim* no suite applies;
-   that claim is a hint, never a substitute for checking the paths yourself.
+4. **`uv run python scripts/gate.py <files>`.** The script, not the entry,
+   decides which suites the paths put in scope. It fingerprints the working
+   tree's content and looks for a receipt that a green gate run wrote for
+   that same content.
+   - **Receipt found:** it returns in about a second. That is the common
+     case, because the test-runner's gate wrote the receipt.
+   - **No receipt:** the tree moved after the gate, or a part was never run.
+     It runs the checks itself, which costs what the old re-verify cost.
+   - **Exit 1:** reject.
+   - **Exit 6:** the tree changed during that run. Leave the entry untouched
+     for the next interval.
 5. Commit, then delete the queue file.
+6. Once the queue is drained, push the feature branch to `origin`: never
+   `master`, never forced. Then open the PR if an entry asked for one. A
+   rejected push is reported, never forced or rebased.
 
-The `Co-Authored-By:` trailer comes from the **attribution directive in the
-committer's own invocation context**, never from a string baked into a role
-file. A hardcoded model name goes stale the moment the model behind the agent
-changes, and it will change.
+Commits carry **no `Co-Authored-By:` trailer** and no other AI attribution
+line. CLAUDE.md's Conventions say so, and the owner removed Claude as a
+co-author from this history on 2026-09-23. That rule outranks any attribution
+directive in the committer's invocation context.
 
 On failure the entry is **not** deleted. It is renamed `<name>.rejected.json`
 with a sibling `<name>.rejected.txt` holding the exact failing output. A
@@ -82,10 +92,14 @@ rejected entry is evidence; deleting it destroys the only record of why.
 
 ## What the committer never does
 
-Never pushes. Never `reset --hard`, `checkout -- <path>`, `clean`, `rebase`, or
-`commit --amend`. Its entire write surface is `git add` of named paths and
-`git commit`. Committing is local and reversible; everything on that list is
-not, and none of it is the committer's call.
+Never force-pushes, never pushes `master`, never merges or closes a PR.
+Never `reset --hard`, `checkout -- <path>`, `clean`, `rebase`, or
+`commit --amend`. Its entire write surface is:
+
+- `git add` of named paths;
+- `git commit`;
+- `git push origin <feature-branch>`;
+- `gh pr create`, when an entry asks for it.
 
 ## Running it in the background
 

@@ -204,7 +204,11 @@ spend dominates this project's cost and reading is most of it:
 
 ## Finishing
 
-Report what you changed and the **actual** output of `npm run typecheck` and
-`npm run test -- --run` from `web/`. If you touched `@theme`, include the
+Finish with `uv run python scripts/gate.py <every file you changed>` from
+the repo root. It runs `npm run typecheck` and `npm run test` in `web/` and
+writes a receipt for the exact tree it tested, so the test-runner and the
+committer skip re-running them until the tree changes. Report what you
+changed and the **actual** output: each check's summary line and the final
+`== gate: … -> exit N ==` line. If you touched `@theme`, include the
 `npm run build` grep proving the utility exists. Do not commit — the
 orchestrator approves and the committer commits.
