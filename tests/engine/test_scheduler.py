@@ -26,6 +26,7 @@ import inspect
 import json
 import logging
 import threading
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import date, datetime, time, timedelta, timezone
@@ -42,6 +43,8 @@ from corollary.db.models import Base
 from corollary.db.seed import seed
 from corollary.db.session import create_db_engine, sqlite_url
 from corollary.engine import scheduler as scheduler_module
+from corollary.logsetup import RedactingJsonFormatter
+from corollary.wire import REDACTED
 from corollary.engine.runtime import EngineRuntime, Notification
 from corollary.engine.scheduler import (
     AUDIT_SHUTDOWN_GRACE,
@@ -1105,11 +1108,19 @@ async def test_aclose_cancels_a_held_sentiment_audit_again_once_its_grace_has_pa
     assert "Q26" in getattr(expired, "rule")
     assert datetime.fromisoformat(getattr(expired, "at")).tzinfo is not None
     correlation_id = getattr(expired, "correlation_id")
-    assert len(correlation_id) == 32
+    # A canonical hyphenated UUID, which the log file keeps verbatim.
+    assert str(uuid.UUID(correlation_id)) == correlation_id
     # The runner's own line names the run, and carries shutdown's id.
     (abandoned,) = _events(caplog, "sentiment_audit_run_abandoned")
     assert (getattr(abandoned, "stage"), getattr(abandoned, "step")) == ("plan", "_first_plan")
     assert correlation_id in getattr(abandoned, "cancel_message")
+    assert getattr(abandoned, "shutdown_correlation_id") == correlation_id
+    # In the log file the free-text message loses the id to the 32+ character
+    # shape; the field of its own keeps it verbatim, so the link survives.
+    written = json.loads(RedactingJsonFormatter().format(abandoned))
+    assert written["shutdown_correlation_id"] == correlation_id
+    assert correlation_id not in written["cancel_message"]
+    assert REDACTED in written["cancel_message"]
     assert not _events(caplog, "sentiment_audit_failed")
     ((status, detail),) = _audit_rows(db_engine)
     assert getattr(abandoned, "audit_run_id") is not None
@@ -1171,6 +1182,8 @@ async def test_a_step_ending_just_at_the_grace_leaves_shutdown_waiting_on_the_fa
     # The runner's line for the window carries shutdown's correlation id.
     (cancelled,) = _events(caplog, "sentiment_audit_failure_recording_cancelled")
     assert getattr(expired, "correlation_id") in getattr(cancelled, "cancel_message")
+    written = json.loads(RedactingJsonFormatter().format(cancelled))
+    assert written["shutdown_correlation_id"] == getattr(expired, "correlation_id")
     assert not _events(caplog, "sentiment_audit_run_abandoned")
     assert len(_events(caplog, "sentiment_audit_failed")) == 1
 

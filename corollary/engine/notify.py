@@ -53,7 +53,12 @@ import httpx
 from sqlalchemy.orm import Session
 
 from corollary.db.models import NotificationDelivery, NotificationRecord
-from corollary.engine.runtime import DISCORD_WEBHOOK_ENV, Notification, Notifier
+from corollary.engine.runtime import (
+    DISCORD_WEBHOOK_ENV,
+    Notification,
+    Notifier,
+    notification_log_id,
+)
 from corollary.wire import ERROR_BODY_MAX, url_secrets, vendor_detail
 
 __all__ = [
@@ -128,7 +133,7 @@ def _truncate(text: str, limit: int) -> str:
 def _log_fields(notification: Notification) -> dict[str, Any]:
     """The fields every line about one notification carries -- never a URL."""
     return {
-        "notification_id": notification.id,
+        "notification_id": notification_log_id(notification.id),
         "notification_event": notification.event,
         "severity": notification.severity,
         "account": notification.account,

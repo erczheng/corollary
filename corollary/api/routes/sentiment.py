@@ -154,6 +154,7 @@ from corollary.data.news.audit_runner import (
     OnOpened,
     WatchUniverseUnavailable,
     WorkerAbandoned,
+    shutdown_correlation_id,
 )
 from corollary.db.models import (
     SENTIMENT_SOURCES,
@@ -492,7 +493,7 @@ def _source_audit(
 def read_sentiment_audit(
     session: SessionDep, scheduler: SchedulerStatusDep, now: AuditNowDep
 ) -> SentimentAuditStatus:
-    correlation_id = uuid.uuid4().hex
+    correlation_id = str(uuid.uuid4())
     accuracy_run = _latest_run(session, succeeded_only=True)
     last_run = _latest_run(session, succeeded_only=False)
     by_source = _accuracy_by_source(session, accuracy_run, correlation_id)
@@ -610,6 +611,7 @@ def _log_outcome(
                     "abandoned": True,
                     "step": stopped.step,
                     "cancel_message": stopped.cancel_message,
+                    "shutdown_correlation_id": shutdown_correlation_id(stopped.cancel_message),
                     "correlation_id": correlation_id,
                     "at": datetime.now(timezone.utc).isoformat(),
                 },
@@ -626,6 +628,9 @@ def _log_outcome(
                 "abandoned": False,
                 "step": None,
                 "cancel_message": cancels[-1] if cancels else None,
+                "shutdown_correlation_id": shutdown_correlation_id(
+                    cancels[-1] if cancels else None
+                ),
                 "correlation_id": correlation_id,
                 "at": datetime.now(timezone.utc).isoformat(),
             },
@@ -676,7 +681,7 @@ def _log_outcome(
 async def start_sentiment_audit(
     request: Request, background: BackgroundTasks, session: SessionDep, now: AuditNowDep
 ) -> SentimentAuditStarted:
-    correlation_id = uuid.uuid4().hex
+    correlation_id = str(uuid.uuid4())
     state = request.app.state
     services: ContextServices | None = getattr(state, "context_services", None)
     if services is None:

@@ -16,6 +16,7 @@ scheduler's ``sentiment_audit_deps`` is replaced, because building real
 import ast
 import asyncio
 import inspect
+import json
 import logging
 import re
 import time
@@ -54,6 +55,7 @@ from corollary.data.news.audit_runner import SentimentAuditDeps, WatchUniverseUn
 from corollary.data.providers.interface import Bar
 from corollary.db.models import AuditRun, SentimentSourceStatus
 from corollary.engine.runtime import OperatorNotice
+from corollary.logsetup import RedactingJsonFormatter
 from corollary.engine import scheduler as scheduler_module
 from corollary.engine.scheduler import SENTIMENT_AUDIT_JOB, JobStatus, await_cancelled_audit
 from tests.data.news.test_audit_runner import hold_worker_step
@@ -2264,6 +2266,8 @@ def test_a_manual_run_cancelled_at_shutdown_logs_what_became_of_its_row(
         assert status == "running"
         assert line.__dict__["step"] == "_first_plan"
         assert expired.__dict__["correlation_id"] in line.__dict__["cancel_message"]
+        written = json.loads(RedactingJsonFormatter().format(line))
+        assert written["shutdown_correlation_id"] == expired.__dict__["correlation_id"]
         assert "ABANDONED_RUN_AFTER" in line.getMessage()
         assert "closed its row failed" not in line.getMessage()
     else:

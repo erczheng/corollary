@@ -113,11 +113,8 @@ from corollary.api.routes.markets import (
 )
 from corollary.data.news.assets import AssetDirectoryHolder
 from corollary.data.news.pollers import NewsStore, news_name_books
-from corollary.data.providers.sec import SEC_USER_AGENT_ENV
 from corollary.data.seeds.nport import CusipResolver, DatabaseSeedLoader
 from corollary.data.providers.alpaca import (
-    ALPACA_LIVE_KEY_ENV,
-    ALPACA_LIVE_SECRET_ENV,
     ALPACA_PAPER_KEY_ENV,
     ALPACA_OPTIONS_FEED_ENV,
     ALPACA_PAPER_SECRET_ENV,
@@ -172,6 +169,7 @@ from corollary.engine.scheduler import (
     no_scheduler,
 )
 from corollary.engine.sockets import SocketSupervisor
+from corollary.secret_env import SECRET_ENV_VARS, secret_env_values
 from corollary.wire import vendor_detail
 
 __all__ = [
@@ -185,25 +183,11 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-#: Every environment variable whose **value** must never appear in a response
-#: body. Taken from ``.env.example``; ``COROLLARY_DATABASE_URL`` is absent on
-#: purpose, since it is a SQLite path rather than a credential, and redacting
-#: it would turn a useful "no such file" into ``<redacted>``.
-SECRET_ENV_VARS: Final[tuple[str, ...]] = (
-    ALPACA_PAPER_KEY_ENV,
-    ALPACA_PAPER_SECRET_ENV,
-    ALPACA_LIVE_KEY_ENV,
-    ALPACA_LIVE_SECRET_ENV,
-    "ANTHROPIC_API_KEY",
-    "MASSIVE_API_KEY",
-    "FINNHUB_API_KEY",
-    "FRED_API_KEY",
-    "DISCORD_WEBHOOK_URL",
-    # Not a credential, but rule 6 treats it as one: it carries the owner's
-    # name and email, and SEC sees it on every request. sec.py scrubs it from
-    # its own errors; this scrubs it from any response body as well.
-    SEC_USER_AGENT_ENV,
-)
+# ``SECRET_ENV_VARS`` -- every environment variable whose value must never
+# appear in a response body -- lives in ``corollary/secret_env.py`` and is
+# re-exported from here (``__all__``). It moved so ``corollary.logsetup`` can
+# scrub log records with the same list without importing this module, which
+# builds apps at import. One list, not two.
 
 #: ``(exception, status, code)``. Registered in this order, though order does
 #: not decide the outcome: Starlette resolves a handler by walking the raised
@@ -268,20 +252,6 @@ _DATABASE_MESSAGE: Final = (
 # --------------------------------------------------------------------------
 # Redaction
 # --------------------------------------------------------------------------
-
-
-def _environment_secrets() -> tuple[str, ...]:
-    """The values of :data:`SECRET_ENV_VARS` that are actually set.
-
-    Read per request rather than captured at startup, so a key added to the
-    environment of a reloaded process is redacted from the first response
-    after it, not from the next restart.
-    """
-    return tuple(
-        value
-        for name in SECRET_ENV_VARS
-        if (value := (os.environ.get(name) or "").strip())
-    )
 
 
 def _scrub(request: Request, text: str) -> str:
@@ -1518,8 +1488,11 @@ def create_app(
     # frontend's ``underlyings`` map. The vendor sockets publish into it;
     # ``api/routes/ws.py`` reads it and nothing else writes.
     app.state.fanout = Fanout()
+    # Read per request rather than captured at startup, so a key added to the
+    # environment of a reloaded process is redacted from the first response
+    # after it, not from the next restart.
     app.state.secret_values = (
-        _environment_secrets if secrets is None else (lambda: tuple(secrets))
+        secret_env_values if secrets is None else (lambda: tuple(secrets))
     )
     # Phase 3 step 4's news state. The news routes *read* these and never
     # fetch: the asset list is refreshed daily by the scheduler (and is

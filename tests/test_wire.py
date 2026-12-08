@@ -94,6 +94,17 @@ def test_an_empty_secret_does_not_blank_the_whole_body() -> None:
     assert detail == '{"message": "nope"}'
 
 
+def test_a_secret_holding_a_whitespace_run_is_collapsed_like_the_text() -> None:
+    """The text's whitespace collapses before substitution, so a secret with a
+    double space (an ``SEC_USER_AGENT`` typed with one) is collapsed the same
+    way, or it could never match. A whitespace-only secret is skipped, as an
+    empty one is, rather than redacting every space in the body."""
+    agent = "Fake  Research\tfake@example.test"
+    detail = vendor_detail(f"403 for agent {agent} today", secrets=(agent,))
+    assert detail == f"403 for agent {REDACTED} today"
+    assert vendor_detail("a b c", secrets=("  ",)) == "a b c"
+
+
 def test_an_account_number_is_replaced_without_being_named() -> None:
     """The shape rule, for an identifier no caller can pass in as a literal.
 
@@ -434,6 +445,25 @@ def test_operator_text_fits_its_limit_even_when_redaction_lengthens_it() -> None
     out = operator_text(reason, secrets=("abc",), limit=256)
     assert len(out) <= 256
     assert "abc" not in out
+
+
+def test_operator_text_applies_extra_patterns_before_the_credential_shapes() -> None:
+    """The log formatter's keyword. Before, so a query value redacted by the
+    extra shape leaves its parameter name readable rather than being taken,
+    name and all, by the 32-run (``_`` and ``=`` are inside that class)."""
+    import re
+
+    value = "z" * 40
+    text = f"GET /x?a=1&api_key={value}"
+    extra = re.compile(r"(?<=[?&]api_key=)[A-Za-z0-9]+")
+    assert operator_text(text, patterns=(extra,)) == f"GET /x?a=1&api_key={REDACTED}"
+    # Without it, the shapes alone still redact -- the name goes too.
+    assert operator_text(text) == f"GET /x?a=1&{REDACTED}"
+
+
+def test_operator_text_without_extra_patterns_is_unchanged() -> None:
+    reason = "halting: AKAM261218C00100000 printed at zero, PKWIREWIREWIREWIRE"
+    assert operator_text(reason, patterns=()) == operator_text(reason)
 
 
 def test_url_secrets_splits_a_webhook_into_its_authenticating_parts() -> None:

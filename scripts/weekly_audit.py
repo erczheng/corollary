@@ -75,14 +75,32 @@ UTC). They carry what this script decided and the ``audit_run`` fields it read
 -- never a response body, never an exception message, so nothing
 vendor-shaped or secret can reach them.
 
-**The server's own output goes to** ``DEVNULL`` **and is never written to
-disk** (rule 6: "no keys ... in log output"). Its stderr carries tracebacks
-that ``logging.lastResort`` renders raw, chained ``__cause__`` included, which
-bypass :func:`corollary.wire.vendor_detail`; an httpx transport error can name
-a URL such as FRED's with ``api_key=`` in its query string. Scrubbing was
-rejected because ``corollary.wire`` has no pattern that removes a short
-query-string secret (``api_key=SECRET123``) or a ~20-character Finnhub token
-without knowing the value -- and this script never knows the values.
+**The server's own records go to** ``logs/app.log``, redacted: the launch
+passes ``--log-config corollary/logconfig.json``, so every record -- the
+audit's own, the context jobs', uvicorn's startup -- is written by
+``corollary.logsetup`` as one JSON object per line (UTC, INFO and above,
+rotated at 10 MB to ``app.log.1`` .. ``.5``). That formatter scrubs in the
+server's process, which does know the values: the credential variables'
+current values literally, the credential shapes, and the value of any
+credential-named URL query parameter (FRED's ``api_key=``), tracebacks
+included, line by line. This script still never knows the values.
+
+**The server's raw stdout and stderr go to** ``DEVNULL`` **and are never
+written to disk** (rule 6: "no keys ... in log output"). What reaches them
+is written outside that formatter -- uvicorn's own prints, and the raw
+traceback, chained ``__cause__`` included, of a start-up that dies before or
+while the log config loads -- so it bypasses
+:func:`corollary.wire.vendor_detail`, and an httpx transport error can name a
+URL with ``api_key=`` in its query string. **So three things are not captured
+anywhere**: an uncaught exception in a non-asyncio thread
+(``threading.excepthook``), anything ``sys.excepthook`` prints, and Python
+warnings (nothing calls ``logging.captureWarnings``) all go to that stderr.
+No excepthook is installed; ``corollary.logsetup`` records the limit. A ``logs/app.log`` that cannot be written does not stop the server, and no
+record is lost to it: ``corollary.logsetup`` holds them and writes them back by
+itself when it can. A log config that cannot load does not stop it either:
+the launch checks it first (``corollary.logpreflight``) and, on a definite no,
+launches without ``--log-config`` and records ``app_log_config_unloadable``
+here; the next launch checks again. Nothing about either needs a human.
 
 **Known limits, accepted:**
 
@@ -120,6 +138,7 @@ from typing import Protocol
 import httpx
 
 from corollary.calendars import NYSE_TZ, nyse_session_close
+from corollary.logpreflight import check_log_config
 from corollary.engine.scheduler import (
     SENTIMENT_AUDIT_AT,
     SENTIMENT_AUDIT_DAYS,
@@ -130,6 +149,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 LOG_DIR = REPO_ROOT / "logs"
 LOG_FILE = LOG_DIR / "weekly-audit.log"
 ENV_FILE = REPO_ROOT / ".env"
+#: The app's logging config, handed to uvicorn: records to ``logs/app.log``.
+LOG_CONFIG = REPO_ROOT / "corollary" / "logconfig.json"
 
 HOST = "127.0.0.1"
 PORT = 8000
@@ -522,6 +543,38 @@ def http_status(client: httpx.Client) -> AuditStatus:
     return parse_status(response.json())
 
 
+#: Whether the app's log config loads; a test replaces it.
+log_config_check = check_log_config
+
+
+def _app_log_args() -> list[str]:
+    """``--log-config`` for the app's records, unless that config cannot load.
+
+    uvicorn applies the config before it imports the app, so one that cannot
+    load would stop the server at start-up, and the run with it. It is
+    checked first (:mod:`corollary.logpreflight`, in a child interpreter). On
+    a definite no the server launches without it: the app's records are not
+    captured this run, as before the app log existed, and this script's own
+    log says why. The next launch checks again, so a fixed config is picked
+    back up with nobody involved. A check that cannot run keeps the flag.
+    """
+    verdict = log_config_check(LOG_CONFIG, cwd=REPO_ROOT)
+    if verdict.loads is False:
+        _log("app_log_config_unloadable",
+             "the app's log config does not load; launching without it so the server "
+             "still runs, and the app's records are not captured this run",
+             exit_code=verdict.exit_code, config=str(LOG_CONFIG), at=utc_now(),
+             level=logging.ERROR)
+        return []
+    if verdict.loads is None:
+        _log("app_log_config_unchecked",
+             "the app's log config could not be checked; launching with it",
+             error_type=verdict.error_type, at=utc_now(), level=logging.WARNING)
+    # The app's own records: to logs/app.log, redacted by corollary.logsetup.
+    # See the module docstring.
+    return ["--log-config", str(LOG_CONFIG)]
+
+
 @dataclass(slots=True)
 class UvicornServer:
     """``python -m uvicorn corollary.api:headless_app`` as a child process."""
@@ -534,6 +587,7 @@ class UvicornServer:
             sys.executable, "-m", "uvicorn", "corollary.api:headless_app",
             "--host", HOST, "--port", str(PORT),
             "--env-file", str(ENV_FILE),
+            *_app_log_args(),
             "--no-access-log",
         ]
         # A process group of its own on Windows, so CTRL_BREAK_EVENT reaches
@@ -543,7 +597,8 @@ class UvicornServer:
             command,
             cwd=REPO_ROOT,
             stdin=subprocess.DEVNULL,
-            # Rule 6: never to disk. Its tracebacks are unscrubbed -- see the
+            # Rule 6: the raw streams never reach disk -- only the records
+            # --log-config routes through the redacting formatter do. See the
             # module docstring.
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

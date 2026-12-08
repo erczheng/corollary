@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "disable_existing_loggers": false,
+  "formatters": {
+    "redacted_json": {
+      "()": "corollary.logsetup.RedactingJsonFormatter"
+    }
+  },
+  "handlers": {
+    "app_file": {
+      "class": "corollary.logsetup.AppLogFileHandler",
+      "level": "INFO",
+      "formatter": "redacted_json"
+    },
+    "stderr": {
+      "class": "corollary.logsetup.RedactedStderrHandler",
+      "level": "WARNING",
+      "formatter": "redacted_json",
+      "stream": "ext://sys.stderr"
+    }
+  },
+  "loggers": {
+    "uvicorn.error": {
+      "level": "INFO",
+      "handlers": ["app_file", "stderr"],
+      "propagate": false
+    },
+    "uvicorn.access": {
+      "level": "WARNING",
+      "handlers": ["app_file", "stderr"],
+      "propagate": false
+    },
+    "httpx": {
+      "level": "WARNING"
+    },
+    "httpcore": {
+      "level": "WARNING"
+    },
+    "watchfiles": {
+      "level": "WARNING"
+    }
+  },
+  "root": {
+    "level": "INFO",
+    "handlers": ["app_file", "stderr"]
+  }
+}

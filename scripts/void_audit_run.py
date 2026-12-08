@@ -716,7 +716,7 @@ def main(
     )
     args = parser.parse_args(argv)
     env = os.environ if environ is None else environ
-    correlation_id = uuid.uuid4().hex
+    correlation_id = str(uuid.uuid4())
     try:
         return _void(
             args.run_id,

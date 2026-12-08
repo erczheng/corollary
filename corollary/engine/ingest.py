@@ -555,7 +555,7 @@ class IngestService:
         #: credentials for exactly this case, and cannot repair a cut this
         #: pass makes: see :meth:`_rejection_values`.
         self._secrets: tuple[str, ...] = tuple(secrets)
-        self._new_correlation_id = correlation_id or (lambda: uuid4().hex)
+        self._new_correlation_id = correlation_id or (lambda: str(uuid4()))
 
         #: The vendor's page token, not a sort key. See the module docstring.
         self._cursor: str | None = None

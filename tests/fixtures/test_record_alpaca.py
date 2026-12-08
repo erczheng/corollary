@@ -394,6 +394,12 @@ PLACEHOLDER_IDENTIFIERS = frozenset(
         # helper, and one constant would let a broken scrub on one of them
         # pass on the strength of the other's.
         "TRADEUPDATESnotarealsecretTRADEUPDATE000",
+        # tests/test_logsetup.py: the app log's redacting formatter, caught by
+        # shape with no variable set, in every field kind a record carries.
+        # Distinct from the wire tests' key id for the reason every value here
+        # is distinct -- the formatter scrubs through ``corollary.wire``, and a
+        # shared constant would let one pass on the strength of the other.
+        "PKLOGSETUPLOGSETUP",
     }
 )
 

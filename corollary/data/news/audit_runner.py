@@ -477,6 +477,30 @@ def _is_data_fault(exc: BaseException) -> bool:
     )
 
 
+#: How shutdown's second cancel words its message (owner decision Q26):
+#: ``corollary.engine.scheduler`` sends it, and the lines below log it as
+#: ``cancel_message``. Defined here, not beside the sender, because the
+#: scheduler imports this module and not the other way round.
+_SHUTDOWN_CANCEL_PREFIX: Final = "shutdown grace expired; correlation_id "
+
+
+def shutdown_cancel_message(correlation_id: str) -> str:
+    """The message shutdown's second cancel carries, naming its correlation id."""
+    return f"{_SHUTDOWN_CANCEL_PREFIX}{correlation_id}"
+
+
+def shutdown_correlation_id(cancel_message: str | None) -> str | None:
+    """The correlation id in a :func:`shutdown_cancel_message`, else ``None``.
+
+    Logged as a field of its own beside ``cancel_message``: the log file
+    redacts a 32+ character run in free text, which a UUID is, so the id
+    would not survive inside the message (``corollary.logsetup``).
+    """
+    if cancel_message is None or not cancel_message.startswith(_SHUTDOWN_CANCEL_PREFIX):
+        return None
+    return cancel_message[len(_SHUTDOWN_CANCEL_PREFIX):] or None
+
+
 class WorkerAbandoned(asyncio.CancelledError):
     """A second cancellation stopped :func:`_on_worker` waiting for a live thread.
 
@@ -526,6 +550,7 @@ def _abandoned_worker_finished(abandoned: WorkerAbandoned, task: "asyncio.Future
             "error_type": None if exc is None else type(exc).__name__,
             "audit_run_id": abandoned.audit_run_id,
             "cancel_message": abandoned.cancel_message,
+            "shutdown_correlation_id": shutdown_correlation_id(abandoned.cancel_message),
             "correlation_id": abandoned.correlation_id,
             "at": datetime.now(timezone.utc).isoformat(),
         },
@@ -1881,6 +1906,7 @@ async def _open(
                     "error_type": type(exc).__name__,
                     # Shutdown's second cancel carries its correlation id (Q26).
                     "cancel_message": cancel_message,
+                    "shutdown_correlation_id": shutdown_correlation_id(cancel_message),
                     "correlation_id": correlation_id,
                 },
             )
@@ -1932,7 +1958,7 @@ async def _open(
 async def _run_locked(
     deps: SentimentAuditDeps, trigger: AuditTrigger, on_opened: OnOpened | None
 ) -> AuditRunResult:
-    correlation_id = uuid.uuid4().hex
+    correlation_id = str(uuid.uuid4())
     # No clock reading here: the run's ``started_at`` is read by ``_open_run``
     # under the write lock (R4, finding M1), so a void cannot commit between
     # the reading and the run's row.
@@ -2161,6 +2187,7 @@ def _log_abandoned(
             "trigger": trigger,
             "started_at": started_at.isoformat(),
             "cancel_message": exc.cancel_message,
+            "shutdown_correlation_id": shutdown_correlation_id(exc.cancel_message),
             "correlation_id": correlation_id,
             "at": datetime.now(timezone.utc).isoformat(),
         },
@@ -2219,6 +2246,7 @@ async def _record_failure(
                     # Shutdown's second cancel, landing here (audit L1), names
                     # its correlation id in this message.
                     "cancel_message": cancel_message,
+                    "shutdown_correlation_id": shutdown_correlation_id(cancel_message),
                     "correlation_id": correlation_id,
                     "at": datetime.now(timezone.utc).isoformat(),
                 },
