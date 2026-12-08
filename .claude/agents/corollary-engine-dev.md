@@ -174,14 +174,29 @@ agent's gate runs came back red, at about 3.5 min each, on failures a
 test that imports what you changed:
 
 ```
-git grep -l -e "corollary.engine.ledger" -e "from corollary.engine import ledger" -- tests/   # per changed module
-uv run python -m pytest <those files> <your new test files> -q -n 8
+git grep -lw <module name> -- 'tests/*.py'      # e.g. -lw ledger, once per changed module
+COROLLARY_TEST_WORKERS=8 uv run python scripts/run_tests.py <those files> <your new test files> -q
 ```
 
-`-n 8` spreads them across pytest-xdist workers. Fix anything red there,
-and re-run with `--lf` until it is green. Only then run the gate, once. If
-the gate is still red, fix with the failing tests alone (`--lf`), and gate
-again only when they pass.
+`git grep -w` on the bare module name catches every import form, including
+`from corollary.engine import grouping, ledger` and multi-line imports. It
+also matches a few files that only mention the name, and running those
+costs little. `run_tests.py` with files runs the same two lanes as the
+gate on just those files. The `serial` timing tests stay out of the
+parallel lane, where load makes them fail for reasons unrelated to your
+change. Do not use plain `pytest -n`, which would put them there.
+
+Fix anything red, and re-run the same command with `--lf` added until it
+is green. Only then run the gate, once. If the gate is still red:
+
+- **a test failed:** re-run that test with the same command and `--lf`,
+  fix it, and gate again when it passes;
+- **only mypy failed:** re-run `uv run python -m mypy corollary`, not the
+  suite. `--lf` with nothing failed re-runs everything;
+- **a `serial` test failed:** run it alone first. CLAUDE.md says a red
+  serial test is not real until it fails on its own. **Never widen a
+  timing bound to make it pass**; a time limit that a change broke is a
+  finding to report, not a number to edit.
 
 Then finish with one command, in the foreground with a 600000 ms timeout:
 
