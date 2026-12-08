@@ -116,6 +116,7 @@ from corollary.pricing.rates import RateProvenance, RiskFreeRateSource
 from corollary.ratelimit import FRED_HOST, HostRateLimiter
 from tests.data.providers.test_fred_provider import FAKE_KEY, fixture_body_text
 from tests.data.test_econ_first_prints import FakeVintages, not_posted
+from tests.data.macro.test_prices import FakeSource as FakeDailyBars
 from tests.engine.test_runtime import read_state, resume_engine
 from tests.data.seeds.test_nport_snapshot import FakeResolver, FakeSec, sec_provider
 from corollary.data.seeds import SpdrSeed, nport
@@ -1293,6 +1294,8 @@ _SHIPPED_NAMES = [
     "calendar_releases",
     "calendar_central_banks",
     "econ_first_prints",
+    # Step 8, U5: the composite's four price components, an hour after the close.
+    "composite_prices",
 ]
 
 
@@ -1385,6 +1388,8 @@ def test_the_shipped_job_set_is_the_probe_fred_and_the_news_jobs() -> None:
             *_CALENDAR_JOBS,
             # Decides from the stored attempts what is due (spec R8, U6e).
             "econ_first_prints",
+            # C13's history load: runs only when a component is behind.
+            "composite_prices",
         ):
             assert by_name[name].catch_up is None, name
     # The SPDR sector seed (unit 4SEC-B2): weekly, Monday 09:00 ET, plus a
@@ -1415,6 +1420,7 @@ def test_the_shipped_job_set_is_the_probe_fred_and_the_news_jobs() -> None:
         "calendar_releases": FRED_HOST,
         "calendar_central_banks": "local",
         "econ_first_prints": FRED_HOST,
+        "composite_prices": ALPACA_DATA_HOST,
     }
     for job in jobs:
         assert job.rule.strip(), job.name
@@ -2358,6 +2364,9 @@ async def test_the_shipped_context_jobs_never_move_the_halt_state(
         # central banks write through ``replace_window`` / the seed import.
         calendar_finnhub, dividends, releases = _calendar_fakes()
         vintages = _econ_vintages()
+        # Step 8's daily bars (U5), on the sip feed, deterministic: the
+        # composite's price body computes and writes rather than skipping.
+        daily_bars = FakeDailyBars()
         services = _news_services(
             db_engine,
             # A built seed: the audit skips on a missing one (fix B), and this
@@ -2375,6 +2384,7 @@ async def test_the_shipped_context_jobs_never_move_the_halt_state(
             dividends=dividends,
             fred_releases=releases,
             fred_vintages=vintages,
+            macro_prices=daily_bars,
         )
         assert isinstance(services.position_underlyings, HeldPositionUnderlyings)
         # The scheduler's own sleeper: the SPDR catch-up waits on the fake
@@ -2444,6 +2454,8 @@ async def test_the_shipped_context_jobs_never_move_the_halt_state(
     assert services.assets.current() is not None
     assert finnhub.company.calls and finnhub.market.calls and massive.calls
     assert status["news_prune"].runs + status["news_prune"].failures >= 1
+    # The daily-bars body really ran: the bars were asked for.
+    assert daily_bars.calls
     # The FRED body really ran: the recorded 2026-09-22 close is in use.
     assert rates.current().provenance is RateProvenance.FRED_DGS3MO
     assert rates.current().observation_date == date(2026, 9, 22)
@@ -2584,6 +2596,7 @@ async def test_shipped_context_jobs_hanging_past_the_watchdog_window_never_halt_
         dividends=dividends,
         fred_releases=releases,
         fred_vintages=_econ_vintages(),
+        macro_prices=FakeDailyBars(),
     )
     shipped = context_jobs(services, clock=clock, sleep=clock.sleep)
     assert set(_CALENDAR_JOBS) <= {job.name for job in shipped}
