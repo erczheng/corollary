@@ -325,7 +325,13 @@ def _unreviewed_reason(root: Path, entry: dict[str, Any]) -> str | None:
         return "the review block names no reviewed tree"
     if not isinstance(files, list) or not files or not all(isinstance(f, str) for f in files):
         return "the entry names no files"
-    touched = set(_git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "HEAD").split())
+    parents = _git(root, "rev-list", "--parents", "-n", "1", "HEAD").split()[1:]
+    if len(parents) > 1:
+        # diff-tree prints nothing for a merge, which would pass the
+        # files check below having compared nothing.
+        return "HEAD is a merge commit; a queue entry commits one unit, never a merge"
+    raw = _git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "-z", "HEAD")
+    touched = {path for path in raw.split("\0") if path}
     extra = sorted(touched - {normalize(f) for f in files})
     if extra:
         return f"the commit touches files outside the entry: {', '.join(extra)}"

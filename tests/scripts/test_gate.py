@@ -433,6 +433,31 @@ def test_a_commit_touching_a_file_outside_the_entry_is_logged_unreviewed(
     assert line["review"] is None and "corollary/other.py" in line["unreviewed_because"]
 
 
+def test_a_path_with_a_space_is_matched_whole(gate: ModuleType, repo: Path) -> None:
+    """Split on whitespace, ``a b.py`` became ``a`` and ``b.py``, neither in
+    the entry, so a correctly reviewed commit was logged unreviewed."""
+    (repo / "corollary" / "a b.py").write_text("z = 1\n", encoding="utf-8")
+    reviewed = gate.fingerprint(repo)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "feat(engine): spaced")
+    line = gate.record_commit(repo, {"files": ["corollary/a b.py"], "review": {"floor": "low", "tree": reviewed}})
+    assert line["review"] is not None, line["unreviewed_because"]
+
+
+def test_a_merge_commit_is_logged_unreviewed(gate: ModuleType, repo: Path) -> None:
+    """diff-tree prints nothing for a merge, so the files check would pass
+    having compared nothing."""
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    entry = _commit_unit(repo, gate)
+    _git(repo, "checkout", "-q", "-b", "side", base)
+    (repo / "corollary" / "side.py").write_text("s = 1\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "feat(engine): side")
+    _git(repo, "merge", "-q", "--no-ff", "--no-edit", "-")
+    line = gate.record_commit(repo, entry)
+    assert line["review"] is None and "merge commit" in line["unreviewed_because"]
+
+
 @pytest.mark.parametrize(
     ("review", "why"),
     [
@@ -453,7 +478,7 @@ def test_a_missing_or_unusable_review_block_is_logged_unreviewed(
 
 
 def test_a_subject_with_shell_and_json_metacharacters_round_trips(gate: ModuleType, repo: Path) -> None:
-    """The shell heredoc this replaces ran backticks as commands, expanded
+    r"""The shell heredoc this replaces ran backticks as commands, expanded
     ``$HOME`` and wrote ``\`` as invalid JSON."""
     (repo / "corollary" / "engine.py").write_text("x = 12\n", encoding="utf-8")
     reviewed = gate.fingerprint(repo)
