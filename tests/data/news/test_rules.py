@@ -1450,6 +1450,7 @@ def _timed(call: Any) -> float:
     return time.perf_counter() - started
 
 
+@pytest.mark.serial
 def test_audit3_m2_a_matched_full_length_headline_is_labelled_in_under_10ms_on_a_12000_ticker_book() -> None:
     """AUDIT3-M2: name lookup ran one regex per ticker, about 114 ms at 512
     characters on a 12,000-ticker book. Every article is labelled once it is

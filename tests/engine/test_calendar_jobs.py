@@ -1552,15 +1552,38 @@ def _is_import_or_interpreter(target: object) -> bool:
     return resolved.startswith(_INTERPRETER_ROOTS)
 
 
-class _ThreadSpy:
-    """Wraps blocking callables; records which thread each call ran on."""
+#: How long a spied call on a worker waits for the loop to run a callback.
+#: Not a measurement: a responsive loop runs it in microseconds, and a loop
+#: blocked waiting on this very worker never runs it at all, so this only
+#: bounds how long that deadlock takes to fail.
+_LOOP_PING_DEADLINE_S = 30.0
 
-    def __init__(self) -> None:
+
+class _ThreadSpy:
+    """Wraps blocking callables; records which thread each call ran on.
+
+    A call made off the loop also pings the loop and waits for the answer.
+    Running a body on a worker proves nothing if the loop then blocks on it
+    (``pool.submit(...).result()``, ``thread.join()``, a lock), because the
+    loop is stalled for the whole call either way. A loop blocked like that
+    cannot run the ping, so the call is recorded as unanswered.
+    """
+
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        self.loop = loop
+        self.loop_thread = threading.get_ident()
         self.calls: list[tuple[str, int]] = []
+        self.unanswered: list[str] = []
 
     def wrap(self, name: str, inner: Any) -> Any:
         def spied(*args: Any, **kwargs: Any) -> Any:
-            self.calls.append((name, threading.get_ident()))
+            thread = threading.get_ident()
+            self.calls.append((name, thread))
+            if thread != self.loop_thread:
+                answered = threading.Event()
+                self.loop.call_soon_threadsafe(answered.set)
+                if not answered.wait(_LOOP_PING_DEADLINE_S):
+                    self.unanswered.append(name)
             return inner(*args, **kwargs)
 
         return spied
@@ -1588,13 +1611,16 @@ async def test_each_shipped_calendar_body_blocks_only_off_the_event_loop(
     the real ones. Every session, mapper, file read and store write must run
     on a worker thread, because the loop is the one rule 9's heartbeat runs on.
 
-    Three checks, none of which reads a clock, so machine load cannot fail
+    Four checks, none of which reads a clock, so machine load cannot fail
     them and they need no serial lane:
 
     - every spied call (the named blocking functions) ran off the loop;
-    - every SQL statement the body executed ran off the loop (a SQLAlchemy
-      ``before_cursor_execute`` listener records the thread), which also
-      covers a session created on a worker and then queried on the loop;
+    - the loop stayed free while each of those calls ran on its worker: it
+      answered a ping the call sent it, so the body did not run on a worker
+      and then block the loop waiting for it;
+    - every SQL statement, commit and rollback the body executed ran off
+      the loop (SQLAlchemy listeners record the thread), which also covers
+      a session created on a worker and then queried on the loop;
     - no blocking I/O the test does *not* name -- a file opened, a socket,
       a sleep, a subprocess -- was raised on the loop thread (an audit hook).
 
@@ -1607,7 +1633,7 @@ async def test_each_shipped_calendar_body_blocks_only_off_the_event_loop(
     (``dividend_events``, ``release_events``) run on the loop by design: in
     memory, over one response, no I/O.
     """
-    spy = _ThreadSpy()
+    spy = _ThreadSpy(asyncio.get_running_loop())
     for attr in (
         "earnings_events",
         "ipo_events",
@@ -1634,25 +1660,41 @@ async def test_each_shipped_calendar_body_blocks_only_off_the_event_loop(
     )
     catch_up = _jobs(services)[name].catch_up
     assert catch_up is not None
-    loop_thread = threading.get_ident()
+    loop_thread = spy.loop_thread
 
     statements: list[tuple[int, str]] = []
 
     def record_statement(_conn: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
         statements.append((threading.get_ident(), statement.split(None, 1)[0]))
 
-    event.listen(db_engine, "before_cursor_execute", record_statement)
+    # A commit or rollback is a write to the file too, and it executes no
+    # statement, so before_cursor_execute never sees it.
+    def record_commit(_conn: Any) -> None:
+        statements.append((threading.get_ident(), "COMMIT"))
+
+    def record_rollback(_conn: Any) -> None:
+        statements.append((threading.get_ident(), "ROLLBACK"))
+
+    listeners = (
+        ("before_cursor_execute", record_statement),
+        ("commit", record_commit),
+        ("rollback", record_rollback),
+    )
+    for identifier, listener in listeners:
+        event.listen(db_engine, identifier, listener)
     try:
         with _LoopTripwire(loop_thread) as tripwire:
             outcome = await catch_up()
     finally:
-        event.remove(db_engine, "before_cursor_execute", record_statement)
+        for identifier, listener in listeners:
+            event.remove(db_engine, identifier, listener)
 
     assert outcome is None
     reached = {called for called, _ in spy.calls}
     assert _EXPECTED_BLOCKING[name] <= reached, reached
     on_loop = [called for called, thread in spy.calls if thread == loop_thread]
     assert on_loop == [], on_loop
+    assert spy.unanswered == [], f"{name} blocked the loop on a worker during: {spy.unanswered}"
     # Every body writes, so an empty list means the listener saw nothing.
     assert statements, f"{name} executed no SQL the listener saw"
     sql_on_loop = [verb for thread, verb in statements if thread == loop_thread]

@@ -54,6 +54,15 @@ PARALLEL_DESPITE_THE_CLOCK: dict[str, str] = {
         "a hang guard, not a measurement",
 }
 
+#: Same-module helpers that read a wall clock only as a hang guard, with
+#: seconds of slack. A test calling one is not counted as reading a clock
+#: for that call. Any other clock-reading helper counts against every test
+#: that calls it.
+HELPERS_DESPITE_THE_CLOCK: dict[str, str] = {
+    "api/test_sentiment_routes.py::_wait_for_run": "a 10 s hang guard on a background task",
+    "data/news/test_pollers.py::wait_for": "a 5 s hang guard on a worker thread",
+}
+
 #: ``serial`` tests that read no clock directly.
 SERIAL_FOR_ANOTHER_REASON: dict[str, str] = {
     "engine/test_tradeability_backfill.py::test_a_failure_inside_the_stage_never_moves_the_halt_state":
@@ -61,31 +70,65 @@ SERIAL_FOR_ANOTHER_REASON: dict[str, str] = {
 }
 
 
-def _test_functions() -> list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]]:
-    found = []
-    for path in sorted(TESTS.rglob("test_*.py")):
-        with warnings.catch_warnings():
-            # A test file's own invalid escapes are its business; pytest
-            # already reports them when it collects that file.
-            warnings.simplefilter("ignore", SyntaxWarning)
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        rel = path.relative_to(TESTS).as_posix()
-        for node in tree.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
-                found.append((f"{rel}::{node.name}", node))
-    return found
+def _parse(path: Path) -> ast.Module:
+    with warnings.catch_warnings():
+        # A test file's own invalid escapes are its business; pytest
+        # already reports them when it collects that file.
+        warnings.simplefilter("ignore", SyntaxWarning)
+        return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
 
-def _reads_a_clock(node: ast.AST) -> bool:
+def _calls_a_clock(node: ast.AST, helpers: set[str]) -> bool:
+    """A clock call in ``node``, or a call to one of ``helpers`` (which make one)."""
     for call in ast.walk(node):
+        if not isinstance(call, ast.Call):
+            continue
+        func = call.func
         if (
-            isinstance(call, ast.Call)
-            and isinstance(call.func, ast.Attribute)
-            and isinstance(call.func.value, ast.Name)
-            and (call.func.value.id, call.func.attr) in _CLOCKS
+            isinstance(func, ast.Attribute)
+            and isinstance(func.value, ast.Name)
+            and (func.value.id, func.attr) in _CLOCKS
         ):
             return True
+        if isinstance(func, ast.Name) and func.id in helpers:
+            return True
     return False
+
+
+def _clocked_helpers(rel: str, tree: ast.Module) -> set[str]:
+    """This module's non-test functions that read a clock, directly or
+    through each other, less the ones in :data:`HELPERS_DESPITE_THE_CLOCK`."""
+    helpers = {
+        node.name: node
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and not node.name.startswith("test_")
+        and f"{rel}::{node.name}" not in HELPERS_DESPITE_THE_CLOCK
+    }
+    clocked: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for name, node in helpers.items():
+            if name not in clocked and _calls_a_clock(node, clocked):
+                clocked.add(name)
+                changed = True
+    return clocked
+
+
+def _test_functions() -> list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, bool]]:
+    """Every module-level test: ``path::name``, its node, and whether it
+    reads a wall clock -- itself, or through a helper of its own module
+    (``_timed(...)``), which is how the 10 ms headline test went unseen."""
+    found = []
+    for path in sorted(TESTS.rglob("test_*.py")):
+        tree = _parse(path)
+        rel = path.relative_to(TESTS).as_posix()
+        clocked = _clocked_helpers(rel, tree)
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
+                found.append((f"{rel}::{node.name}", node, _calls_a_clock(node, clocked)))
+    return found
 
 
 def _is_serial(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -95,8 +138,8 @@ def _is_serial(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 def test_every_test_that_reads_a_wall_clock_is_serial_or_says_why_not() -> None:
     unplaced = [
         name
-        for name, node in _test_functions()
-        if _reads_a_clock(node) and not _is_serial(node) and name not in PARALLEL_DESPITE_THE_CLOCK
+        for name, node, clocked in _test_functions()
+        if clocked and not _is_serial(node) and name not in PARALLEL_DESPITE_THE_CLOCK
     ]
     assert unplaced == [], (
         "these read a wall clock: mark them @pytest.mark.serial if they assert an upper "
@@ -108,8 +151,8 @@ def test_every_test_that_reads_a_wall_clock_is_serial_or_says_why_not() -> None:
 def test_every_serial_test_reads_a_clock_or_says_why() -> None:
     unexplained = [
         name
-        for name, node in _test_functions()
-        if _is_serial(node) and not _reads_a_clock(node) and name not in SERIAL_FOR_ANOTHER_REASON
+        for name, node, clocked in _test_functions()
+        if _is_serial(node) and not clocked and name not in SERIAL_FOR_ANOTHER_REASON
     ]
     assert unexplained == [], (
         "these are serial but read no clock -- each costs wall clock on every run; "
@@ -118,10 +161,45 @@ def test_every_serial_test_reads_a_clock_or_says_why() -> None:
 
 
 def test_the_lists_name_only_tests_that_exist_and_agree_with_their_markers() -> None:
-    functions = dict(_test_functions())
+    functions = {name: node for name, node, _ in _test_functions()}
     for name in PARALLEL_DESPITE_THE_CLOCK:
         assert name in functions, f"stale entry: {name}"
         assert not _is_serial(functions[name]), f"listed as parallel but marked serial: {name}"
     for name in SERIAL_FOR_ANOTHER_REASON:
         assert name in functions, f"stale entry: {name}"
         assert _is_serial(functions[name]), f"listed as serial but not marked: {name}"
+    for key in HELPERS_DESPITE_THE_CLOCK:
+        rel, _, helper = key.partition("::")
+        tree = _parse(TESTS / rel)
+        nodes = {
+            node.name: node
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        assert helper in nodes, f"stale helper entry: {key}"
+        assert _calls_a_clock(nodes[helper], set()), f"listed helper reads no clock: {key}"
+
+
+def test_a_clock_read_through_a_module_helper_counts() -> None:
+    """``_timed`` reads the clock, ``_best`` calls ``_timed``, and the test
+    calls ``_best``: the test reads a clock, two helpers removed."""
+    tree = ast.parse(
+        "import time\n"
+        "def _timed(call):\n"
+        "    started = time.perf_counter()\n"
+        "    call()\n"
+        "    return time.perf_counter() - started\n"
+        "def _best(call):\n"
+        "    return min(_timed(call) for _ in range(3))\n"
+        "def _pure(x):\n"
+        "    return x + 1\n"
+        "def test_fast():\n"
+        "    assert _best(lambda: None) < 0.01\n"
+        "def test_pure():\n"
+        "    assert _pure(1) == 2\n"
+    )
+    clocked = _clocked_helpers("synthetic/test_x.py", tree)
+    assert clocked == {"_timed", "_best"}
+    tests = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name.startswith("test_")}
+    assert _calls_a_clock(tests["test_fast"], clocked)
+    assert not _calls_a_clock(tests["test_pure"], clocked)
