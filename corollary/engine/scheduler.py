@@ -163,6 +163,7 @@ from sqlalchemy.orm import Session
 from corollary.calendars import (
     NYSE_TZ,
     nyse_session_close,
+    nyse_next_open,
     nyse_session_containing,
     nyse_session_open,
 )
@@ -321,6 +322,7 @@ __all__ = [
     "SentimentAuditUnavailable",
     "TRADEABILITY_BACKFILL_BOUND",
     "TRADEABILITY_EVERY",
+    "AfterClose",
     "AlpacaContextSource",
     "AtTime",
     "CatchUpGate",
@@ -455,7 +457,9 @@ class Schedule(Protocol):
     def describe(self) -> str: ...
 
 
-#: Which calendar days an :class:`AtTime` job runs on.
+#: Which dates a schedule accepts. :class:`AtTime` asks it about the ET date
+#: the job runs on; :class:`AfterClose` asks it about the *session's* date,
+#: which is not the run date when the offset crosses midnight ET.
 DayRule = Callable[[date], bool]
 
 
@@ -565,6 +569,93 @@ class AtTime:
     def describe(self) -> str:
         name = getattr(self.days, "__name__", "selected days")
         return f"at {self.at.isoformat(timespec='minutes')} ET on {name}"
+
+
+#: The exclusive ceiling on :class:`AfterClose`'s offset. The slots stay in
+#: session order whatever the offset, because closes increase with the date
+#: and the offset is fixed. The ceiling is what bounds where the search
+#: starts: a close is on its own ET date, so under a day after it the slot
+#: is over by the end of the next ET date, and only yesterday's session can
+#: still be pending. (It does *not* keep a slot before the next session's
+#: close: a 23h offset puts 23 Dec 2026's slot at 20:00 UTC on 24 Dec, after
+#: that half-day's 18:00 UTC close. Nothing here relies on that.)
+_AFTER_CLOSE_MAX_OFFSET = timedelta(days=1)
+
+
+@dataclass(frozen=True, slots=True)
+class AfterClose:
+    """``offset`` after the close of each session ``days`` accepts (step 8, C13).
+
+    The close is the one :func:`corollary.calendars.nyse_session_close`
+    publishes for that date, so a half-day's 13:00 ET close with a 60-minute
+    offset runs at 14:00 ET, not 17:00. Only sessions have slots: a day with
+    no session -- a holiday, or a weekend under :func:`every_day` -- has
+    none, and ``days`` is never asked about it. Unlike :class:`AtTime`, the
+    offset is added to a UTC instant, so the slot follows the DST change
+    with the close and never meets the doubled or missing 02:00 ET hour.
+
+    ``days`` is read against the **session's** date, not the date the slot
+    lands on: "the close of a Friday session". With an offset that crosses
+    midnight ET, a Fridays-only job therefore runs early on Saturday ET.
+    The 60-minute offset never crosses midnight, so the two readings agree
+    for it.
+
+    ``offset`` must be in ``[0, 1 day)``. A slot may fall on the next ET date
+    (a late offset after a 16:00 close), so the search starts one day before
+    the asking instant's ET date. It then walks forward session by session
+    with no fixed horizon, so a sparse rule (Fridays only, across two Friday
+    holidays) still finds its next session; ``None`` means only that the
+    published calendar ran out first.
+    """
+
+    offset: timedelta
+    days: DayRule
+
+    def __post_init__(self) -> None:
+        if self.offset < timedelta(0):
+            raise ValueError(
+                f"AfterClose offset must not be negative, got {self.offset!r}"
+            )
+        if self.offset >= _AFTER_CLOSE_MAX_OFFSET:
+            raise ValueError(
+                f"AfterClose offset must be under {_AFTER_CLOSE_MAX_OFFSET!r}, "
+                f"got {self.offset!r}"
+            )
+
+    def next_run(self, after: datetime) -> datetime | None:
+        moment = _require_utc(after)
+        first_day = moment.astimezone(NYSE_TZ).date() - timedelta(days=1)
+        # Midnight ET at the start of a date: every session on or after that
+        # date opens at or after it.
+        cursor = datetime.combine(first_day, time(0), tzinfo=NYSE_TZ)
+        # Build (or read the cached) calendar *outside* the try below, so a
+        # build failure -- exchange_calendars and pandas raise ValueError
+        # subclasses of their own -- propagates and the runner retries,
+        # instead of being read as "the calendar has ended" and stopping the
+        # job for good.
+        nyse_session_close(first_day)
+        while True:
+            try:
+                opens = nyse_next_open(cursor)
+            except ValueError:
+                # nyse_next_open's one ValueError for an aware instant: no
+                # open within its search window, i.e. the published calendar
+                # has ended. This is the only way this loop answers None.
+                return None
+            day = opens.astimezone(NYSE_TZ).date()
+            closes = nyse_session_close(day)
+            if closes is not None and self.days(day):
+                candidate = closes + self.offset
+                if candidate > moment:
+                    return candidate
+            # Strictly forward by at least a day, so the loop ends at the
+            # calendar's last session.
+            next_day = day + timedelta(days=1)
+            cursor = datetime.combine(next_day, time(0), tzinfo=NYSE_TZ)
+
+    def describe(self) -> str:
+        name = getattr(self.days, "__name__", "selected days")
+        return f"{self.offset} after the NYSE close on {name}"
 
 
 #: Where :class:`EveryInterval`'s grid is anchored. Any fixed UTC instant on a
