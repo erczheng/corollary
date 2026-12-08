@@ -174,17 +174,22 @@ agent's gate runs came back red, at about 3.5 min each, on failures a
 test that imports what you changed:
 
 ```
-git grep -lw <module name> -- 'tests/*.py'      # e.g. -lw ledger, once per changed module
-COROLLARY_TEST_WORKERS=8 uv run python scripts/run_tests.py <those files> <your new test files> -q
+m=ledger   # once per changed module
+git grep -lE "corollary(\.[a-z_]+)*\.$m\b|from corollary[a-z_.]* import [^#]*\b$m\b|^\s+$m,\s*$" -- 'tests/*.py'
+COROLLARY_TEST_WORKERS=8 uv run python scripts/run_tests.py <those files> <your new test files> <the route tests for any API behaviour you changed> -q
 ```
 
-`git grep -w` on the bare module name catches every import form, including
-`from corollary.engine import grouping, ledger` and multi-line imports. It
-also matches a few files that only mention the name, and running those
-costs little. `run_tests.py` with files runs the same two lanes as the
-gate on just those files. The `serial` timing tests stay out of the
-parallel lane, where load makes them fail for reasons unrelated to your
-change. Do not use plain `pytest -n`, which would put them there.
+The pattern matches the dotted module path, `from corollary.engine import
+grouping, ledger`, and a name on its own line inside a multi-line import.
+A bare word grep would match every test that merely says "state" (67
+files, against 3 that import it). Tests that reach your module only
+through the API are not found by any grep, so name the route tests
+yourself. The gate catches what both miss. `run_tests.py` with files runs
+the same two lanes as the gate on just those files. The `serial` timing
+tests stay out of the parallel lane, where load makes them fail for
+reasons unrelated to your change. Do not use plain `pytest -n`, which
+would put them there. **Never run `run_tests.py` with an empty file
+list**: with no paths it runs the whole suite.
 
 Fix anything red, and re-run the same command with `--lf` added until it
 is green. Only then run the gate, once. If the gate is still red:

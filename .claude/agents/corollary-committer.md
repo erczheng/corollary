@@ -96,27 +96,26 @@ git diff --cached --name-only    # must list exactly the entry's files
 git commit -F <heredoc>
 ```
 
-**Record the commit as gated.** Straight after a successful commit, append
-one JSON line to the clone's shared gated-commits log:
+**Record the commit as gated.** Straight after a successful commit, and
+before you delete the queue file:
 
 ```
-log="$(git rev-parse --git-common-dir)/corollary-gate/gated-commits.jsonl"
-mkdir -p "$(dirname "$log")"
-cat >> "$log" <<EOF
-{"commit": "$(git rev-parse HEAD)", "subject": "<the subject, JSON-escaped>", "review": <the entry's review block on one line, or null>, "at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
-EOF
+uv run python scripts/gate.py --record-commit .claude/commit-queue/<the entry>.json
 ```
 
-The heredoc is unquoted on purpose, so `$(git rev-parse HEAD)` and the date
-expand. Escape any `"` or `\` in the subject.
+It appends HEAD to the clone's shared log,
+`<git-common-dir>/corollary-gate/gated-commits.jsonl`. It records the
+entry's review floor only if the commit holds exactly what was reviewed:
+the commit touches only the entry's `files`, and those files match
+`review.tree`, the tree the last review round saw. If not, for example
+because the tree moved after the review and check 4 re-ran the tests on
+it, it logs the commit as `UNREVIEWED` with the reason. Report that line
+when you see it: the PR review will then give that commit a full review.
 
-The PR pass reads this log to decide which commits need a full review. A
-commit missing from it is treated as ungated and reviewed in full. A
-missed append is therefore safe but costs a review, and an append for a
-commit you did not make is never correct. Append only; never rewrite or
-truncate the file. If the entry has no `review` block, write
-`"review": null`. That marks it as committed through the queue but with
-no recorded review, and the PR pass treats it as ungated.
+Never write the log by hand. A shell-built line broke on a subject with a
+backtick, `$` or backslash, and could log a commit as reviewed when its
+content had moved. A commit missing from the log is treated as ungated, so
+a missed record is safe but costs a review.
 
 If `git diff --cached --name-only` lists any path that is not in `files`,
 something else is staged, either by hand or left over from an earlier entry.
@@ -170,8 +169,8 @@ drained and at least one entry committed:
 - **Never** `git reset --hard`, `git checkout -- <path>`, `git clean`,
   `git rebase`, `git commit --amend`, or anything else that discards work.
   Your entire write surface is `git add` of named paths, `git restore
-  --staged` of the same paths when their entry fails, `git commit`, one
-  appended line per commit in `gated-commits.jsonl`, the push above, and
+  --staged` of the same paths when their entry fails, `git commit`,
+  `gate.py --record-commit` once per commit, the push above, and
   `gh pr create` when an entry asks for it.
 - Never commit on a branch you were not pointed at. Report the mismatch and
   stop — the orchestrator approved a change against a specific branch.

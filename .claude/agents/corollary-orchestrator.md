@@ -107,9 +107,16 @@ For each step in the approved spec's order of work:
        - `db/types.py` (`Money`), `db/seed.py`'s risk limits, `wire.py`
          (exact `Decimal` decoding), `instruments.py` (OCC parsing and
          adjusted roots);
-       - any sizing or multiplier logic, wherever it lives.
+       - any sizing or multiplier logic, wherever it lives;
+       - anything behind hard rules 1, 2 and 6: `api/deps.py` (which keeps
+         `submit_order` out of a route's reach), the backtest worker's
+         environment scrubbing (`backtest/`), `secret_env.py`, the redaction
+         in `logsetup.py` and `wire.py`, and the two vendor files that hold
+         credentials (`data/providers/alpaca.py`, `engine/execution/alpaca.py`).
 
-       When unsure whether a path belongs here, it does.
+       When unsure whether a path belongs here, it does. `risk_counted`
+       also turns off the reviewer's own raise for security paths, so this
+       list has to carry them.
      - **`medium`** for any other step under `corollary/`, and for a web
        step that touches what web-dev's `xhigh` list names: `lib/orders.ts`,
        the order tickets, `lib/settings.ts` limit validation. Add
@@ -157,7 +164,9 @@ For each step in the approved spec's order of work:
    fingerprint, then run the three gates again, in the foreground, in one
    message:
    - `pr-reviewer` in **delta mode**: `from: <reviewed tree>`,
-     `to: <new fingerprint>`, `files:` the step's file list, `findings:`
+     `to: <new fingerprint>`, `files:` the step's file list plus every file
+     the fix touched (a fix that adds a file outside the step must not
+     leave that file unreviewed), `findings:`
      the findings the fix answers, verbatim, plus the same `floor` and
      `risk_counted: true`. It reviews `git diff <from> <to> -- <files>`:
      whether each finding is fixed, and whether the fix added a bug of its
@@ -193,7 +202,7 @@ Write one JSON file per approved unit to `.claude/commit-queue/<timestamp>-<slug
     "pytest -m risk (collect only)": "723/7622 tests collected (6899 deselected) in 5.1s",
     "mypy corollary": "Success: no issues found in 124 source files"
   },
-  "review": {"floor": "medium", "passes": ["unit", "delta"]},
+  "review": {"floor": "medium", "tree": "<the reviewed tree of the last review round>", "passes": ["unit", "delta"]},
   "approved_by": "corollary-orchestrator",
   "approved_at": "2026-09-10T15:42:00Z"
 }
@@ -207,13 +216,20 @@ receipt when the tree is unchanged, and re-runs the checks when it is not.
 So `verified` is the record of what passed, and a wrong value in it cannot
 get a commit through.
 
-`review` records the pr-reviewer floor the unit was gated at, and which
-passes it got. After committing, the committer appends the commit's SHA
-with this block to `<git-common-dir>/corollary-gate/gated-commits.jsonl`.
-That file is shared by every worktree of this clone, so it outlives the
-session that queued the unit. It is how the PR pass below tells gated
-commits from ungated ones. Queue entries are deleted on commit, and commit
-messages carry no trailer.
+`review` records three things:
+- the pr-reviewer floor the unit was gated at;
+- `tree`, the reviewed tree of the **last** review round (the fingerprint
+  the final delta, or the unit pass, saw);
+- which passes the unit got.
+
+After committing, the committer runs `gate.py --record-commit`. That logs
+the commit as reviewed in `<git-common-dir>/corollary-gate/gated-commits.jsonl`
+only when the commit holds exactly the files at `tree`. An edit made after
+the last review round is logged as unreviewed, and the PR pass then
+reviews it in full. The log is shared by every worktree of this clone, so
+it outlives the session that queued the unit. Queue entries are deleted on
+commit and commit messages carry no trailer, so the log is how the PR pass
+tells gated commits from ungated ones.
 
 On a branch's **last** unit, add `"open_pr": {"title": "…", "body": "…"}`.
 The committer pushes the feature branch after every drain, but it opens a
@@ -241,19 +257,28 @@ number:
 1. Find the PR: `gh pr view --json number,state,headRefOid` on the current
    branch. You do not open PRs or push. If there is no open PR, say so in
    your report and skip this section.
-2. Find which commits were gated. Run `git fetch origin master`, then
-   list the branch's own commits with
-   `git log --no-merges --format=%H origin/master..HEAD`, and look each one
-   up in `$(git rev-parse --git-common-dir)/corollary-gate/gated-commits.jsonl`.
-   **A commit not in the log is ungated**, whoever made it: by hand,
-   another session, or a machine whose log you cannot see. Missing means
-   ungated, never "probably fine".
+2. Find which commits were gated. Take the commit list **from the PR
+   itself**, not from your local branch. A suggestion committed on GitHub,
+   or a push from another machine or worktree, is on the PR but may not be
+   in your HEAD.
+
+   ```
+   uv run python scripts/gate.py --gated $(gh pr view <n> --json commits --jq '.commits[].oid')
+   ```
+
+   It prints `gated <sha> <floor>` or `ungated <sha>` for each commit, and
+   then the highest gated floor. **A commit the log does not record as
+   reviewed is ungated**, whoever made it: by hand, another session, a
+   machine whose log you cannot see, or a commit whose content moved after
+   its review.
 
    Dispatch `pr-reviewer` with the PR number, `scope: interactions`,
-   `risk_counted: true`, `ungated:` the list of ungated SHAs (or `none`),
-   and a `floor`: the highest floor in the log among the gated commits,
-   raised to what step 3's list gives any ungated commit's paths. Pass
-   `skip: the nine hard rules and design tokens (already gated per step)`.
+   `risk_counted: true`, `gated:` the gated SHAs, and a `floor`. The floor
+   is the highest gated floor, raised to whatever the Gate step's floor list
+   (step 3 of the per-step loop) gives the paths of any commit not in
+   `gated`. Pass `skip: the nine hard rules and design tokens (already
+   gated per step)`. pr-reviewer gives every PR commit **not** in `gated` a
+   full review, so an omission costs a review and never skips one.
 
    The gated commits each passed a full review in their own gate, so for
    them this pass looks only for what no single unit could show: units
@@ -272,8 +297,7 @@ number:
    owner, not into a fix dispatch.
 4. Once the fix is committed and pushed, dispatch `pr-reviewer` on the
    same PR again, with the same `scope: interactions`, `risk_counted:
-   true` and floor, and `ungated` recomputed as in step 2 for the new
-   commits. It sees its earlier review and reviews only the new commits.
+   true` and floor, and `gated` recomputed as in step 2. It sees its earlier review and reviews only the new commits.
    Changes a merge from `master` brought in were reviewed on their own
    PRs, so it reviews each such merge's conflict resolution, plus any
    `master` code that newly calls or reads something the branch changed.

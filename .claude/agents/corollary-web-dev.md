@@ -216,7 +216,9 @@ COROLLARY_TEST_WORKERS=8 uv run python scripts/run_tests.py $(git grep -l -e typ
 ```
 
 The `git grep` finds them rather than a fixed list, so a new contract test
-is picked up without anyone editing this file.
+is picked up without anyone editing this file. If it ever prints nothing,
+stop: `run_tests.py` with no paths runs the whole backend suite, so an
+empty grep means the grep is wrong, not that there is nothing to run.
 
 Finish with `uv run python scripts/gate.py <every file you changed>` from
 the repo root. It runs `npm run typecheck` and `npm run test` in `web/` and
