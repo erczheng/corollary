@@ -1,0 +1,505 @@
+"""Run the gate's checks once per working tree, and leave a receipt.
+
+From the repo root::
+
+    uv run python scripts/gate.py                  # scope from the pending changes
+    uv run python scripts/gate.py FILE ...         # scope from these paths
+    uv run python scripts/gate.py --all            # both parts, whatever is pending
+    uv run python scripts/gate.py --check FILE ... # is the tree as it is now covered?
+    uv run python scripts/gate.py --force ...      # run even when a receipt covers it
+    uv run python scripts/gate.py --fingerprint    # print the tree fingerprint
+
+**What it runs.** Two parts, chosen from the paths in scope:
+
+- *backend* (``corollary/``, ``tests/``, ``scripts/``, ``pyproject.toml``,
+  ``uv.lock``, ``alembic.ini``, ``.env.example``, ``.python-version``): the
+  full suite through ``run_tests.py``'s two lanes, ``mypy corollary`` running
+  beside the parallel lane, and a collect-only check that ``-m risk`` still
+  selects tests. The full suite already runs every risk test, so running
+  ``-m risk`` again in the gate repeats ~1.5 min of work. What that second
+  run uniquely proved was that the marker selects something, and collecting
+  proves that in seconds.
+- *web* (``web/``): ``npm run typecheck`` and ``npm run test``, from ``web/``.
+
+Anything else (``docs/``, ``.claude/``, top-level Markdown) puts nothing in
+scope.
+
+**The receipt.** A green run writes ``<git-dir>/corollary-gate/<tree>.json``,
+keyed by a fingerprint of the *content* of the working tree: every tracked
+and untracked file that git does not ignore, hashed with ``git write-tree``
+against a throwaway index. Committing changes nothing it hashes, so a unit
+gated before an earlier unit was committed still matches. Any edit to a
+non-ignored file changes it. A later run against the same content finds the
+receipt and returns at once instead of running ~4 min of checks again. That
+is how the implementer's finishing run, the simplifier's baseline, the
+test-runner's gate and the committer's check collapse into one run per tree.
+
+Tests are not run again for a tree that already passed, so the receipt is
+worth exactly what the run behind it was. That is why only this script
+writes it, after the checks it names really ran. A receipt is per worktree,
+and is ignored when the Python version differs from the one that wrote it.
+Ignored files are not hashed: ``.venv`` and ``node_modules`` count only
+through ``uv.lock`` and ``web/package-lock.json``.
+
+**When the tree moves mid-run.** The fingerprint is taken before and after.
+If they differ, someone edited the tree while the checks ran, and the
+results describe no single tree. No receipt is written, and a run that was
+otherwise green exits 6.
+
+Exit codes: 0 green, or nothing in scope; 1 a check failed (``--check``:
+not covered); 4 usage error; 6 the tree changed during the run.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import io
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+from typing import Any, cast
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import run_tests  # noqa: E402  -- a sibling script, not a package
+
+BACKEND = "backend"
+WEB = "web"
+PARTS = (BACKEND, WEB)
+
+OK = 0
+FAILED = 1
+USAGE_ERROR = 4
+TREE_CHANGED = 6
+
+_BACKEND_PREFIXES = ("corollary/", "tests/", "scripts/")
+_BACKEND_FILES = {
+    "pyproject.toml",
+    "uv.lock",
+    "alembic.ini",
+    ".env.example",
+    ".python-version",
+}
+_WEB_PREFIX = "web/"
+
+#: Receipts older than this are deleted when a new one is written.
+_KEEP_DAYS = 14
+
+_PYTEST_SUMMARY = re.compile(r"^=+ .*\b(passed|failed|errors?|skipped|no tests ran)\b.* =+$")
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+# ----------------------------------------------------------------- scope
+
+
+def normalize(path: str) -> str:
+    """A path as git prints it: forward slashes, no leading ``./``."""
+    path = path.replace("\\", "/")
+    while path.startswith("./"):
+        path = path[2:]
+    return path
+
+
+def parts_for(paths: Iterable[str]) -> list[str]:
+    """Which parts of the gate these paths put in scope, in ``PARTS`` order."""
+    found: set[str] = set()
+    for raw in paths:
+        path = normalize(raw)
+        if path.startswith(_WEB_PREFIX):
+            found.add(WEB)
+        elif path.startswith(_BACKEND_PREFIXES) or path in _BACKEND_FILES:
+            found.add(BACKEND)
+    return [part for part in PARTS if part in found]
+
+
+def parse_porcelain(raw: str) -> list[str]:
+    """Paths from ``git status --porcelain -z``: both sides of a rename."""
+    paths: list[str] = []
+    fields = raw.split("\0")
+    i = 0
+    while i < len(fields):
+        entry = fields[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        status, path = entry[:2], entry[3:]
+        paths.append(path)
+        if "R" in status or "C" in status:
+            # The source path follows as its own field.
+            if i < len(fields) and fields[i]:
+                paths.append(fields[i])
+            i += 1
+    return paths
+
+
+# ----------------------------------------------------------------- git
+
+
+def _git(root: Path, *args: str, env: dict[str, str] | None = None) -> str:
+    result = subprocess.run(
+        ["git", *args],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
+    return result.stdout
+
+
+def repo_root(start: Path) -> Path:
+    return Path(_git(start, "rev-parse", "--show-toplevel").strip())
+
+
+def _git_path(root: Path, name: str) -> Path:
+    path = Path(_git(root, "rev-parse", "--git-path", name).strip())
+    return path if path.is_absolute() else root / path
+
+
+def pending_paths(root: Path) -> list[str]:
+    return parse_porcelain(_git(root, "status", "--porcelain", "-z", "-uall"))
+
+
+def fingerprint(root: Path) -> str:
+    """The tree id of the working tree's non-ignored content.
+
+    Built in a throwaway index so the real one is never written: other
+    agents share it, and staging is the committer's alone.
+
+    The throwaway index starts from HEAD's tree with no stat data, so
+    ``add -A`` re-hashes every file (~1 s here). It is never seeded with a
+    copy of the real index to reuse that index's stat cache. A copy carries
+    a new mtime of its own, and git trusts a cached entry whose file
+    timestamp is older than the index file. A file rewritten to the same
+    size within one Windows clock tick then looked unchanged, and the
+    fingerprint missed the edit (caught by
+    ``test_ignored_files_and_staging_do_not_move_it`` under load).
+    """
+    with tempfile.TemporaryDirectory(prefix="corollary-gate-") as scratch:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
+        has_head = subprocess.run(
+            ["git", "rev-parse", "--verify", "-q", "HEAD"], cwd=root, capture_output=True, check=False
+        ).returncode == 0
+        # read-tree first, so a tracked file matching an ignore pattern is
+        # still hashed; `add -A` alone would leave it out.
+        _git(root, "read-tree", "HEAD" if has_head else "--empty", env=env)
+        _git(root, "add", "-A", env=env)
+        return _git(root, "write-tree", env=env).strip()
+
+
+# ----------------------------------------------------------------- receipts
+
+
+def receipt_dir(root: Path) -> Path:
+    return _git_path(root, "corollary-gate")
+
+
+def load_receipt(root: Path, tree: str) -> dict[str, Any] | None:
+    try:
+        data = json.loads((receipt_dir(root) / f"{tree}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def uncovered(receipt: dict[str, Any] | None, parts: Sequence[str]) -> dict[str, str]:
+    """Each part the receipt does not prove green, with the reason."""
+    if receipt is None:
+        return {part: "no receipt for this tree" for part in parts}
+    if receipt.get("python") != platform.python_version():
+        return {part: f"receipt written under Python {receipt.get('python')}" for part in parts}
+    recorded = receipt.get("parts", {})
+    missing: dict[str, str] = {}
+    for part in parts:
+        entry = recorded.get(part)
+        if entry is None:
+            missing[part] = "not run against this tree"
+        elif entry.get("ok") is not True:
+            missing[part] = "last run against this tree was red"
+    return missing
+
+
+def write_receipt(root: Path, tree: str, results: dict[str, dict[str, Any]]) -> Path:
+    directory = receipt_dir(root)
+    directory.mkdir(parents=True, exist_ok=True)
+    receipt = load_receipt(root, tree) or {}
+    if receipt.get("python") != platform.python_version():
+        receipt = {}
+    receipt["tree"] = tree
+    receipt["python"] = platform.python_version()
+    receipt.setdefault("parts", {}).update(results)
+    path = directory / f"{tree}.json"
+    staging = path.with_suffix(".tmp")
+    staging.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    os.replace(staging, path)
+    _prune(directory, keep=path)
+    return path
+
+
+def _prune(directory: Path, *, keep: Path) -> None:
+    cutoff = time.time() - _KEEP_DAYS * 86400
+    for old in directory.glob("*.json"):
+        try:
+            if old != keep and old.stat().st_mtime < cutoff:
+                old.unlink()
+        except OSError:
+            pass
+
+
+# ----------------------------------------------------------------- running
+
+
+def _now() -> str:
+    return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _banner(text: str) -> None:
+    print(f"== gate: {text} ==", flush=True)
+
+
+def _stream(argv: Sequence[str], cwd: Path) -> tuple[int, str]:
+    """Run a command with its output passed straight through; keep the tail.
+
+    The bytes go to our stdout unchanged rather than being decoded and
+    re-encoded, so a child's encoding never becomes this script's error.
+    """
+    tail = bytearray()
+    try:
+        proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except OSError as exc:
+        message = f"could not start {argv[0]}: {exc}"
+        print(message, flush=True)
+        return 127, message
+    out = cast(io.BufferedReader, proc.stdout)
+    try:
+        while chunk := out.read1(65536):
+            _echo(chunk)
+            tail += chunk
+            del tail[:-65536]
+        return proc.wait(), _text(bytes(tail))
+    except KeyboardInterrupt:
+        proc.kill()
+        raise
+
+
+def _text(raw: bytes) -> str:
+    return _ANSI.sub("", raw.decode("utf-8", errors="replace"))
+
+
+def _echo(raw: bytes) -> None:
+    sys.stdout.buffer.write(raw)
+    sys.stdout.buffer.flush()
+
+
+def _last_line(text: str) -> str:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines[-1] if lines else ""
+
+
+def pytest_summary(text: str) -> str:
+    """The last pytest summary line (``==== 12 passed in 3.1s ====``)."""
+    for line in reversed(text.splitlines()):
+        if _PYTEST_SUMMARY.match(line.strip()):
+            return line.strip()
+    return _last_line(text)
+
+
+def _check(name: str, argv: Sequence[str], code: int, summary: str) -> dict[str, Any]:
+    return {"name": name, "command": " ".join(argv), "exit": code, "summary": summary}
+
+
+def run_backend(root: Path) -> dict[str, Any]:
+    """The full suite in two lanes, mypy beside the parallel lane, the risk collect."""
+    checks: list[dict[str, Any]] = []
+    python = sys.executable
+
+    risk = [python, "-m", "pytest", "-p", "no:xdist", "--collect-only", "-q", "-m", "risk"]
+    _banner("risk marker: collect only")
+    result = subprocess.run(risk, cwd=root, capture_output=True, check=False)
+    risk_raw = result.stdout + result.stderr
+    risk_text = _text(risk_raw)
+    collected = [line.strip() for line in risk_text.splitlines() if "collected" in line]
+    risk_line = collected[-1] if collected else _last_line(risk_text)
+    print(risk_line, flush=True)
+    # 5 is "no tests collected": a renamed or dropped marker. That is a
+    # finding, not a pass, and the full run cannot show it.
+    checks.append(_check("pytest -m risk (collect only)", risk, result.returncode, risk_line))
+    if result.returncode != OK:
+        _echo(risk_raw)
+
+    parallel_cmd, serial_cmd = run_tests.commands([], marker=None, workers=run_tests.workers())
+    mypy = [python, "-m", "mypy", "corollary"]
+    with tempfile.TemporaryFile() as mypy_out:
+        # mypy is one process and the suite's lanes are not timing-sensitive,
+        # so it costs the parallel lane little and saves its ~80 s outright.
+        # It is waited for before the serial lane, which must run alone.
+        _banner("mypy corollary: beside the parallel lane, output after it")
+        mypy_proc = subprocess.Popen(mypy, cwd=root, stdout=mypy_out, stderr=subprocess.STDOUT)
+        try:
+            _banner("pytest parallel lane")
+            parallel, parallel_text = _stream(parallel_cmd, root)
+            mypy_code = mypy_proc.wait()
+        except KeyboardInterrupt:
+            mypy_proc.kill()
+            raise
+        mypy_out.seek(0)
+        mypy_raw = mypy_out.read()
+    mypy_text = _text(mypy_raw)
+    checks.append(_check("pytest parallel lane", parallel_cmd, parallel, pytest_summary(parallel_text)))
+
+    if parallel in run_tests._STOP:
+        serial, serial_line = parallel, "not run: the parallel lane was stopped"
+    else:
+        _banner("pytest serial lane: one process")
+        serial, serial_text = _stream(serial_cmd, root)
+        serial_line = pytest_summary(serial_text)
+    checks.append(_check("pytest serial lane", serial_cmd, serial, serial_line))
+
+    _banner("mypy corollary output")
+    _echo(mypy_raw)
+    checks.append(_check("mypy corollary", mypy, mypy_code, _last_line(mypy_text)))
+
+    suite = run_tests.combine(parallel, serial)
+    ok = result.returncode == OK and suite == OK and mypy_code == OK
+    return {"ok": ok, "finished_at": _now(), "checks": checks}
+
+
+def run_web(root: Path) -> dict[str, Any]:
+    """``npm run typecheck`` and ``npm run test`` from ``web/``."""
+    npm = shutil.which("npm") or "npm"
+    web = root / "web"
+    checks: list[dict[str, Any]] = []
+    for name, args in (("npm run typecheck", ["run", "typecheck"]), ("npm run test", ["run", "test"])):
+        _banner(name)
+        code, text = _stream([npm, *args], web)
+        checks.append(_check(name, [npm, *args], code, web_summary(text, code)))
+    return {"ok": all(c["exit"] == OK for c in checks), "finished_at": _now(), "checks": checks}
+
+
+def web_summary(text: str, code: int) -> str:
+    """Vitest's ``Test Files`` / ``Tests`` counts, or tsc's last word.
+
+    npm echoes the script (``> tsc -b --noEmit``) before running it, and a
+    clean tsc prints nothing after that, so the echo is not a summary.
+    """
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    counts = [line for line in lines if line.startswith(("Test Files", "Tests "))]
+    if counts:
+        return "; ".join(counts[-2:])
+    output = [line for line in lines if not line.startswith(">")]
+    if output:
+        return output[-1]
+    return "no output (clean)" if code == OK else "no output"
+
+
+RUNNERS = {BACKEND: run_backend, WEB: run_web}
+
+
+def _describe(part: str, entry: dict[str, Any]) -> None:
+    for check in entry.get("checks", []):
+        print(f"   {part}: {check['name']}: exit {check['exit']}: {check['summary']}", flush=True)
+
+
+# ----------------------------------------------------------------- main
+
+
+def _parse(argv: Sequence[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="gate.py",
+        description="Run the gate's checks once per working tree, and leave a receipt.",
+    )
+    parser.add_argument("files", nargs="*", help="scope from these paths, not the pending changes")
+    parser.add_argument("--all", action="store_true", help="both parts, whatever the paths")
+    parser.add_argument("--check", action="store_true", help="report coverage; run nothing")
+    parser.add_argument("--force", action="store_true", help="run even when a receipt covers the tree")
+    parser.add_argument("--fingerprint", action="store_true", help="print the tree fingerprint")
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str]) -> int:
+    try:
+        args = _parse(argv)
+    except SystemExit as exc:
+        return OK if exc.code == 0 else USAGE_ERROR
+    if args.check and args.force:
+        print("gate: --check runs nothing, so --force means nothing with it", file=sys.stderr)
+        return USAGE_ERROR
+
+    root = repo_root(Path.cwd())
+    tree = fingerprint(root)
+    if args.fingerprint:
+        print(tree)
+        return OK
+
+    if args.all:
+        parts = list(PARTS)
+    else:
+        parts = parts_for(args.files if args.files else pending_paths(root))
+    source = "--all" if args.all else ("the paths given" if args.files else "the pending changes")
+    if not parts:
+        _banner(f"nothing in scope from {source}; tree {tree[:12]} -> exit 0")
+        return OK
+
+    receipt = load_receipt(root, tree)
+    missing = uncovered(receipt, parts)
+    covered = [part for part in parts if part not in missing]
+    for part in covered:
+        assert receipt is not None
+        entry = receipt["parts"][part]
+        _banner(f"{part}: already verified for tree {tree[:12]} at {entry.get('finished_at')}")
+        _describe(part, entry)
+
+    if args.check:
+        for part, reason in missing.items():
+            _banner(f"{part}: not covered: {reason}")
+        code = OK if not missing else FAILED
+        _banner(f"check: {', '.join(parts)} for tree {tree[:12]} -> exit {code}")
+        return code
+
+    to_run = parts if args.force else list(missing)
+    if not to_run:
+        _banner(f"{', '.join(parts)} covered by receipt {tree[:12]}; nothing run -> exit 0")
+        return OK
+
+    results: dict[str, dict[str, Any]] = {}
+    try:
+        for part in to_run:
+            results[part] = RUNNERS[part](root)
+    except KeyboardInterrupt:
+        _banner("interrupted; no receipt written -> exit 2")
+        return run_tests.INTERRUPTED
+
+    after = fingerprint(root)
+    green = all(entry["ok"] for entry in results.values())
+    for part, entry in results.items():
+        _banner(f"{part}: {'green' if entry['ok'] else 'RED'}")
+        _describe(part, entry)
+
+    if after != tree:
+        code = TREE_CHANGED if green else FAILED
+        _banner(
+            f"the tree changed during the run ({tree[:12]} -> {after[:12]}): "
+            f"these results describe no single tree, no receipt written -> exit {code}"
+        )
+        return code
+
+    path = write_receipt(root, tree, results)
+    code = OK if green else FAILED
+    _banner(f"{', '.join(parts)} for tree {tree[:12]}: receipt {path.name} -> exit {code}")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

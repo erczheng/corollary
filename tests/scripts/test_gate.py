@@ -1,0 +1,288 @@
+"""scripts/gate.py: one run of the gate per tree, and a receipt that proves it.
+
+The receipt lets later agents skip a run, so the failures that matter are the
+quiet ones: a fingerprint that misses an edit, a receipt that outlives the
+tree it describes, or a run over a moving tree that still leaves a receipt
+behind. Each test below pins one of those. The suites themselves are stubbed:
+what is under test is the bookkeeping, not pytest.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+
+
+@pytest.fixture()
+def gate(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    spec = importlib.util.spec_from_file_location("gate", SCRIPTS / "gate.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "gate", module)
+    spec.loader.exec_module(module)
+    yield module
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=gate", "-c", "user.email=gate@example.invalid", *args],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+
+@pytest.fixture()
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q")
+    (root / ".gitignore").write_text("ignored/\n", encoding="utf-8")
+    (root / "corollary").mkdir()
+    (root / "corollary" / "engine.py").write_text("x = 1\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "init")
+    monkeypatch.chdir(root)
+    return root
+
+
+# ------------------------------------------------------------------ scope
+
+
+@pytest.mark.parametrize(
+    ("paths", "parts"),
+    [
+        (["corollary/engine/ledger.py"], ["backend"]),
+        (["tests/test_x.py", "scripts/run_tests.py"], ["backend"]),
+        (["pyproject.toml"], ["backend"]),
+        (["uv.lock"], ["backend"]),
+        ([".env.example"], ["backend"]),
+        (["web/src/lib/orders.ts"], ["web"]),
+        (["web/src/App.tsx", "corollary/api/app.py"], ["backend", "web"]),
+        ([".\\corollary\\x.py"], ["backend"]),
+        (["docs/spec.md", ".claude/agents/x.md", "CLAUDE.md"], []),
+        ([], []),
+    ],
+)
+def test_paths_choose_the_parts(gate: ModuleType, paths: list[str], parts: list[str]) -> None:
+    assert gate.parts_for(paths) == parts
+
+
+def test_porcelain_parsing_keeps_both_sides_of_a_rename(gate: ModuleType) -> None:
+    raw = " M corollary/a.py\0R  web/new.ts\0corollary/old.py\0?? docs/n.md\0"
+    assert gate.parse_porcelain(raw) == ["corollary/a.py", "web/new.ts", "corollary/old.py", "docs/n.md"]
+
+
+# ------------------------------------------------------------- fingerprint
+
+
+def test_the_fingerprint_is_stable_and_leaves_the_real_index_alone(gate: ModuleType, repo: Path) -> None:
+    (repo / "corollary" / "engine.py").write_text("x = 2\n", encoding="utf-8")
+    index = repo / ".git" / "index"
+    before = index.read_bytes()
+    first = gate.fingerprint(repo)
+    assert gate.fingerprint(repo) == first
+    assert index.read_bytes() == before
+    assert _git(repo, "diff", "--cached", "--name-only") == ""
+
+
+def test_any_non_ignored_edit_moves_the_fingerprint(gate: ModuleType, repo: Path) -> None:
+    clean = gate.fingerprint(repo)
+    (repo / "corollary" / "engine.py").write_text("x = 2\n", encoding="utf-8")
+    edited = gate.fingerprint(repo)
+    (repo / "corollary" / "new.py").write_text("y = 1\n", encoding="utf-8")
+    untracked = gate.fingerprint(repo)
+    assert len({clean, edited, untracked}) == 3
+
+
+def test_a_same_size_edit_with_an_unchanged_mtime_still_moves_it(gate: ModuleType, repo: Path) -> None:
+    # What a rewrite inside one Windows clock tick looks like to git's stat
+    # cache. A fingerprint seeded from a copy of the real index trusted the
+    # cached entry here and hashed the old content.
+    engine = repo / "corollary" / "engine.py"
+    stat = engine.stat()
+    clean = gate.fingerprint(repo)
+    engine.write_bytes(engine.read_bytes().replace(b"1", b"2"))
+    os.utime(engine, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert engine.stat().st_size == stat.st_size
+    assert gate.fingerprint(repo) != clean
+
+
+def test_ignored_files_and_staging_do_not_move_it(gate: ModuleType, repo: Path) -> None:
+    (repo / "corollary" / "engine.py").write_text("x = 2\n", encoding="utf-8")
+    edited = gate.fingerprint(repo)
+    (repo / "ignored").mkdir()
+    (repo / "ignored" / "noise.txt").write_text("n\n", encoding="utf-8")
+    assert gate.fingerprint(repo) == edited
+    _git(repo, "add", "corollary/engine.py")
+    assert gate.fingerprint(repo) == edited
+
+
+def test_committing_a_unit_keeps_the_fingerprint_of_the_tree(gate: ModuleType, repo: Path) -> None:
+    # Two units gated together, then committed one at a time: the second
+    # unit's receipt must still describe the tree after the first commit.
+    (repo / "corollary" / "engine.py").write_text("x = 2\n", encoding="utf-8")
+    (repo / "corollary" / "other.py").write_text("z = 1\n", encoding="utf-8")
+    gated = gate.fingerprint(repo)
+    _git(repo, "add", "corollary/engine.py")
+    _git(repo, "commit", "-q", "-m", "first unit")
+    assert gate.fingerprint(repo) == gated
+
+
+# ---------------------------------------------------------------- receipts
+
+
+def _green(name: str = "suite") -> dict[str, Any]:
+    return {"ok": True, "finished_at": "2026-12-07T00:00:00Z", "checks": [
+        {"name": name, "command": name, "exit": 0, "summary": "1 passed"}
+    ]}
+
+
+def _red() -> dict[str, Any]:
+    return {"ok": False, "finished_at": "2026-12-07T00:00:00Z", "checks": [
+        {"name": "suite", "command": "suite", "exit": 1, "summary": "1 failed"}
+    ]}
+
+
+def test_a_receipt_covers_only_the_parts_it_proves_green(gate: ModuleType, repo: Path) -> None:
+    tree = gate.fingerprint(repo)
+    assert gate.uncovered(gate.load_receipt(repo, tree), ["backend"]) == {
+        "backend": "no receipt for this tree"
+    }
+    gate.write_receipt(repo, tree, {"backend": _green()})
+    receipt = gate.load_receipt(repo, tree)
+    assert gate.uncovered(receipt, ["backend"]) == {}
+    assert gate.uncovered(receipt, ["backend", "web"]) == {"web": "not run against this tree"}
+    gate.write_receipt(repo, tree, {"web": _red()})
+    receipt = gate.load_receipt(repo, tree)
+    assert gate.uncovered(receipt, ["backend", "web"]) == {"web": "last run against this tree was red"}
+
+
+def test_a_receipt_from_another_python_covers_nothing(gate: ModuleType, repo: Path) -> None:
+    tree = gate.fingerprint(repo)
+    path = gate.write_receipt(repo, tree, {"backend": _green()})
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["python"] = "3.12.0"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert "Python 3.12.0" in gate.uncovered(gate.load_receipt(repo, tree), ["backend"])["backend"]
+
+
+# -------------------------------------------------------------------- main
+
+
+@pytest.fixture()
+def runs(gate: ModuleType, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    calls: list[str] = []
+
+    def fake(part: str) -> Any:
+        def run(root: Path) -> dict[str, Any]:
+            calls.append(part)
+            return _green(part)
+
+        return run
+
+    monkeypatch.setattr(gate, "RUNNERS", {"backend": fake("backend"), "web": fake("web")})
+    return calls
+
+
+def test_a_green_run_leaves_a_receipt_and_the_next_run_is_skipped(
+    gate: ModuleType, repo: Path, runs: list[str]
+) -> None:
+    (repo / "corollary" / "engine.py").write_text("x = 2\n", encoding="utf-8")
+    assert gate.main([]) == gate.OK
+    assert runs == ["backend"]
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    assert runs == ["backend"]
+    assert gate.main(["--check", "corollary/engine.py"]) == gate.OK
+
+
+def test_force_runs_again_and_an_edit_means_a_new_run(
+    gate: ModuleType, repo: Path, runs: list[str]
+) -> None:
+    assert gate.main(["--all"]) == gate.OK
+    assert gate.main(["--all", "--force"]) == gate.OK
+    assert runs == ["backend", "web", "backend", "web"]
+    (repo / "web").mkdir()
+    (repo / "web" / "a.ts").write_text("export {}\n", encoding="utf-8")
+    assert gate.main(["--check", "web/a.ts"]) == gate.FAILED
+    assert gate.main(["web/a.ts"]) == gate.OK
+    assert runs[-1] == "web"
+
+
+def test_only_the_parts_a_receipt_lacks_are_run(
+    gate: ModuleType, repo: Path, runs: list[str]
+) -> None:
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    assert gate.main(["corollary/engine.py", "web/a.ts"]) == gate.OK
+    assert runs == ["backend", "web"]
+
+
+def test_a_red_run_is_recorded_red_and_not_skipped(
+    gate: ModuleType, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    def red(root: Path) -> dict[str, Any]:
+        calls.append("backend")
+        return _red()
+
+    monkeypatch.setattr(gate, "RUNNERS", {"backend": red, "web": red})
+    assert gate.main(["corollary/engine.py"]) == gate.FAILED
+    assert gate.main(["--check", "corollary/engine.py"]) == gate.FAILED
+    assert gate.main(["corollary/engine.py"]) == gate.FAILED
+    assert calls == ["backend", "backend"]
+
+
+def test_a_tree_that_moves_during_the_run_gets_no_receipt(
+    gate: ModuleType, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def edits_mid_run(root: Path) -> dict[str, Any]:
+        (root / "corollary" / "engine.py").write_text("x = 3\n", encoding="utf-8")
+        return _green()
+
+    tree = gate.fingerprint(repo)
+    monkeypatch.setattr(gate, "RUNNERS", {"backend": edits_mid_run, "web": edits_mid_run})
+    assert gate.main(["corollary/engine.py"]) == gate.TREE_CHANGED
+    assert gate.load_receipt(repo, tree) is None
+    assert gate.load_receipt(repo, gate.fingerprint(repo)) is None
+
+
+def test_nothing_in_scope_runs_nothing(gate: ModuleType, repo: Path, runs: list[str]) -> None:
+    assert gate.main([]) == gate.OK
+    assert gate.main(["docs/spec.md"]) == gate.OK
+    assert runs == []
+
+
+def test_check_and_force_together_is_a_usage_error(gate: ModuleType, repo: Path) -> None:
+    assert gate.main(["--check", "--force"]) == gate.USAGE_ERROR
+    assert gate.main(["--no-such-flag"]) == gate.USAGE_ERROR
+
+
+def test_the_web_summaries_are_counts_not_npms_echo(gate: ModuleType) -> None:
+    vitest = (
+        "> corollary-web@0.1.0 test\n> vitest run\n\n"
+        " Test Files  61 passed (61)\n      Tests  1204 passed (1204)\n"
+        "   Duration  29.02s (transform 24.81s)\n"
+    )
+    assert gate.web_summary(vitest, 0) == "Test Files  61 passed (61); Tests  1204 passed (1204)"
+    assert gate.web_summary("> corollary-web@0.1.0 typecheck\n> tsc -b --noEmit\n\n", 0) == "no output (clean)"
+    tsc_red = "> tsc -b --noEmit\n\nsrc/a.ts(1,7): error TS2322: nope\n"
+    assert gate.web_summary(tsc_red, 2) == "src/a.ts(1,7): error TS2322: nope"
+
+
+def test_the_pytest_summary_line_is_found_under_trailing_output(gate: ModuleType) -> None:
+    text = "....\n===== 7598 passed, 3 skipped in 170.2s (0:02:50) =====\n\n"
+    assert gate.pytest_summary(text) == "===== 7598 passed, 3 skipped in 170.2s (0:02:50) ====="
