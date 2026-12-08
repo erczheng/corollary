@@ -1475,9 +1475,14 @@ async def test_a_replan_the_socket_cannot_carry_is_recorded_and_the_tick_survive
         assert fields["error"] == "SocketClosed"
         assert fields["correlation_id"] == plans.equity.correlation_id
         # Counts, never keys: this symbol came from a browser, and neither is
-        # the vendor's close text interpolated here.
-        assert "ZZAA" not in repr(sorted(fields.items(), key=str))
-        assert "1011" not in repr(sorted(fields.items(), key=str))
+        # the vendor's close text interpolated here. The close text is matched
+        # by its words, not by the bare code: the record's own numbers
+        # (``created``, ``msecs``, ``relativeCreated``, the pid and thread id)
+        # contain the digits ``1011`` by chance often enough to fail a run.
+        rendered = repr(sorted(fields.items(), key=str))
+        assert "ZZAA" not in rendered
+        assert "sent 1011" not in rendered
+        assert "internal error" not in rendered
 
         replan = next(
             record
