@@ -492,7 +492,7 @@ def _source_audit(
 def read_sentiment_audit(
     session: SessionDep, scheduler: SchedulerStatusDep, now: AuditNowDep
 ) -> SentimentAuditStatus:
-    correlation_id = uuid.uuid4().hex
+    correlation_id = str(uuid.uuid4())
     accuracy_run = _latest_run(session, succeeded_only=True)
     last_run = _latest_run(session, succeeded_only=False)
     by_source = _accuracy_by_source(session, accuracy_run, correlation_id)
@@ -676,7 +676,7 @@ def _log_outcome(
 async def start_sentiment_audit(
     request: Request, background: BackgroundTasks, session: SessionDep, now: AuditNowDep
 ) -> SentimentAuditStarted:
-    correlation_id = uuid.uuid4().hex
+    correlation_id = str(uuid.uuid4())
     state = request.app.state
     services: ContextServices | None = getattr(state, "context_services", None)
     if services is None:

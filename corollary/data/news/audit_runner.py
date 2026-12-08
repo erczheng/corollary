@@ -1932,7 +1932,7 @@ async def _open(
 async def _run_locked(
     deps: SentimentAuditDeps, trigger: AuditTrigger, on_opened: OnOpened | None
 ) -> AuditRunResult:
-    correlation_id = uuid.uuid4().hex
+    correlation_id = str(uuid.uuid4())
     # No clock reading here: the run's ``started_at`` is read by ``_open_run``
     # under the write lock (R4, finding M1), so a void cannot commit between
     # the reading and the run's row.

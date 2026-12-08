@@ -19,6 +19,7 @@ import dataclasses
 import importlib.util
 import json
 import sys
+import uuid
 from collections.abc import Callable, Iterable
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -453,7 +454,9 @@ def test_an_unexpected_error_is_a_documented_exit_with_no_traceback(
     # The exit-8 line carries the drain's correlation id, so it can be matched
     # to the backfill lines the drain wrote before it failed.
     correlation_id = refusal["inputs"]["correlation_id"]
-    assert isinstance(correlation_id, str) and len(correlation_id) == 32
+    # A canonical hyphenated UUID, which the log file keeps verbatim.
+    assert isinstance(correlation_id, str)
+    assert str(uuid.UUID(correlation_id)) == correlation_id
 
 
 def test_an_error_before_the_drain_starts_is_exit_8_too(

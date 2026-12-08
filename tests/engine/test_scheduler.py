@@ -26,6 +26,7 @@ import inspect
 import json
 import logging
 import threading
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import date, datetime, time, timedelta, timezone
@@ -1104,7 +1105,8 @@ async def test_aclose_cancels_a_held_sentiment_audit_again_once_its_grace_has_pa
     assert "Q26" in getattr(expired, "rule")
     assert datetime.fromisoformat(getattr(expired, "at")).tzinfo is not None
     correlation_id = getattr(expired, "correlation_id")
-    assert len(correlation_id) == 32
+    # A canonical hyphenated UUID, which the log file keeps verbatim.
+    assert str(uuid.UUID(correlation_id)) == correlation_id
     # The runner's own line names the run, and carries shutdown's id.
     (abandoned,) = _events(caplog, "sentiment_audit_run_abandoned")
     assert (getattr(abandoned, "stage"), getattr(abandoned, "step")) == ("plan", "_first_plan")

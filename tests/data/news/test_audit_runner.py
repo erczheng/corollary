@@ -22,6 +22,7 @@ import inspect
 import json
 import logging
 import threading
+import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
@@ -1333,7 +1334,9 @@ def test_a_second_cancellation_abandons_the_step_and_leaves_the_row_running(
     assert getattr(line, "trigger") == "scheduled"
     assert getattr(line, "cancel_message") == "shutdown-cid"
     assert "Q26" in getattr(line, "rule")
-    assert len(getattr(line, "correlation_id")) == 32
+    # A canonical hyphenated UUID, which the log file keeps verbatim.
+    correlation_id = getattr(line, "correlation_id")
+    assert str(uuid.UUID(correlation_id)) == correlation_id
     # Audit L3: the step is in the words, and they do not promise ``running``
     # unconditionally -- an abandoned close may still commit ``succeeded``.
     assert "_write_outcomes" in line.getMessage()

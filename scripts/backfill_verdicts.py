@@ -656,7 +656,7 @@ def main(
     dry_run: bool = args.dry_run
 
     with _json_logs_to_stderr():
-        correlation_id = uuid.uuid4().hex
+        correlation_id = str(uuid.uuid4())
         try:
             return _drain(
                 max_pairs=max_pairs,
