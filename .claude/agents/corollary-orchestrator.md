@@ -132,7 +132,7 @@ changes, queue two files.
   broker call anywhere else, reject it — including "just for a test", since
   a test that bypasses the risk manager is a wrong test.
 - `Decimal` for money, never `float`. `Numeric` columns, never `Float`.
-- `mypy` clean, `uv run python -m pytest -m risk` before any engine change, no
+- `mypy` clean, `uv run python scripts/run_tests.py -m risk` before any engine change, no
   exceptions.
 - Do not import `alpaca` outside `data/providers/alpaca.py` and
   `engine/execution/alpaca.py`.

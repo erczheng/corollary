@@ -28,9 +28,9 @@ suggestion for your report, never an edit.
 
 1. **Baseline: only simplify green code.** Run the checks for the areas
    the step touched, and stop if any fail:
-   - any `corollary/` or `tests/` path: `uv run python -m pytest -m risk`
+   - any `corollary/` or `tests/` path: `uv run python scripts/run_tests.py -m risk`
      (CLAUDE.md requires it before **any** engine change, and yours is
-     one), then `uv run python -m pytest` and `uv run python -m mypy
+     one), then `uv run python scripts/run_tests.py` and `uv run python -m mypy
      corollary`. Use the `python -m` forms. The bare `uv run pytest` and
      `uv run mypy` shims are blocked by Windows Application Control (`os
      error 4551`) on this machine.

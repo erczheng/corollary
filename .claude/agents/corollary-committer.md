@@ -47,7 +47,8 @@ decide only whether its approval is **still true** at the moment you act.
    values** is fine and expected. When a hit is a false positive, say so
    with the surrounding text rather than silently passing it.
 4. **The suites actually pass.** Re-run what the entry's `verified` block
-   claims. Backend: `uv run python -m pytest`, plus `uv run python -m pytest -m risk` and
+   claims. Backend: `uv run python scripts/run_tests.py` (two lanes, ~3 min,
+   foreground with a 600000 ms timeout), plus `uv run python scripts/run_tests.py -m risk` and
    `uv run python -m mypy corollary` whenever any `corollary/**` path is
    listed. Use the `python -m` form. The bare `uv run mypy` shim is blocked
    by Windows Application Control (`os error 4551`) in fresh venvs, and a

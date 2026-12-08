@@ -18,19 +18,27 @@ if you were not told.
 **Backend, when any `corollary/` or `tests/` path changed:**
 
 ```
-uv run python -m pytest
-uv run python -m pytest -m risk
+uv run python scripts/run_tests.py
+uv run python scripts/run_tests.py -m risk
 uv run python -m mypy corollary
 ```
 
-Always the `python -m` form. The generated `pytest.exe` and `mypy.exe`
+`scripts/run_tests.py` runs the suite in two lanes: parallel, then the
+`serial` tests alone. It takes ~3 min where a serial run took ~16, so run it
+in the foreground with a 600000 ms timeout. Do not background it behind a
+`sleep` loop. Report **both** pytest summary lines plus the final
+`== run_tests: … -> exit N ==` line. A serial-lane failure while another
+suite was running on the machine may be load: rerun that test id alone with
+`uv run python -m pytest <id>` and report both results.
+
+Always the `python -m` form, never the bare `pytest` shim. The generated `pytest.exe` and `mypy.exe`
 shims are blocked by Windows Application Control (`os error 4551`). For
 mypy that has held in fresh worktrees since 2026-11-11, even where an
 older venv's shim still launches. A 4551 from a bare shim is the policy
 block, not a failing suite. mypy is built from its sdist (`compiled: no`),
 so a full run takes roughly 80s. Let it finish.
 
-`uv run python -m pytest -m risk` runs before **any** engine change, no exceptions.
+`uv run python scripts/run_tests.py -m risk` runs before **any** engine change, no exceptions.
 The marker is registered in `pyproject.toml` under `--strict-markers`; if it
 collects zero tests, that is a finding, not a pass.
 

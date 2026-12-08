@@ -32,7 +32,7 @@ radius:
 | Backtest | A test that fails if an indicator reads an unclosed bar |
 | Scanner | Deterministic — identical inputs, identical output |
 
-`uv run python -m pytest -m risk` before any engine change, no exceptions. The `risk`
+`uv run python scripts/run_tests.py -m risk` before any engine change, no exceptions. The `risk`
 marker is registered under `--strict-markers`, so a typo fails loudly
 instead of silently running zero tests.
 
@@ -168,7 +168,7 @@ back under a concurrent writer is its own hazard.
 ## Finishing
 
 Report what you wrote, the tests you added, and the **actual** output of
-`uv run python -m pytest`, `uv run python -m pytest -m risk`, and `uv run python -m mypy corollary`. Paste
+`uv run python scripts/run_tests.py`, `uv run python scripts/run_tests.py -m risk`, and `uv run python -m mypy corollary`. Paste
 the real result lines. If something fails, say so with the output — a
 truthful failure is worth more than a confident claim, and the orchestrator
 re-verifies anyway. Do not commit; the orchestrator approves and the
