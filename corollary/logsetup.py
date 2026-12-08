@@ -41,10 +41,12 @@ scrubber would change -- goes through :func:`corollary.wire.operator_text`:
    echoed on its own goes too;
 2. the paper account-number shape;
 3. :data:`QUERY_SECRET_SHAPES` -- the value of a credential-named URL query
-   parameter (``?api_key=...``, ``&token=...``), which catches a FRED- or
-   Finnhub-style key of ~20 lowercase characters that no credential shape is
-   short enough for and that, rotated or from another machine, has no literal
-   to match;
+   parameter (``?api_key=...``, ``&token=...``, ``&amp;``- or
+   percent-encoded), a quoted body or repr field (``"api_key": "..."``), a
+   credential header (``X-Finnhub-Token: ...``) or a ``Bearer`` token, which
+   catches a FRED- or Finnhub-style key of ~20 lowercase characters that no
+   credential shape is short enough for and that, rotated or from another
+   machine, has no literal to match;
 4. :data:`corollary.wire.CREDENTIAL_SHAPES`.
 
 That scrubber collapses whitespace, so a traceback is scrubbed **line by
@@ -57,8 +59,11 @@ this; no producer here writes one.
 UUID, every sha256 digest and every long snake_case name. So, matched against
 the **whole** value, and by the **name** of the field it sits under:
 
-* any extra or mapping key ending ``_id`` or ``_ids``, at any depth, its list
-  and tuple elements included: a canonical UUID (lowercase 8-4-4-4-12 hex) or
+* the id fields that carry minted or Alpaca-issued UUIDs -- every key ending
+  ``correlation_id`` or ``correlation_ids``, and the named few in
+  :data:`UUID_ID_FIELDS` (``order_id``, ``activity_id``, ...), at any depth,
+  their list and tuple elements included; not any ``*_id``, since a vendor
+  key can be a UUID: a canonical UUID (lowercase 8-4-4-4-12 hex) or
   Alpaca's ``<17 digits>::<uuid>`` activity id, either with a
   ``#replan-<n>`` suffix (:data:`ID_VALUE`). A notification's ``String(32)``
   id is ``uuid4().hex``, so its log lines write it through
@@ -155,6 +160,7 @@ __all__ = [
     "RedactingJsonFormatter",
     "SHA256_HEX",
     "SNAKE_CASE_NAME",
+    "UUID_ID_FIELDS",
 ]
 
 #: The repository root: this file is ``<repo>/corollary/logsetup.py``.
@@ -246,16 +252,89 @@ _QUERY_SECRET_NAMES: Final[tuple[str, ...]] = (
     "sig",
 )
 
-#: The **value** of a credential-named URL query parameter. One pattern per
-#: name, because the name is a fixed-width lookbehind -- so the scrubber
-#: replaces only the value and ``&api_key=<redacted>`` stays readable. The
-#: name must follow ``?`` or ``&``: prose that says ``cache key=AAPL`` is not
-#: a query string. The value class is a superset of the 32-run class in
+#: The request headers that carry a credential, lowercase: Alpaca's pair,
+#: Finnhub's, OpenFIGI's and the common ``x-api-key``. ``Authorization`` is
+#: not here: its value starts with a scheme word, and ``Bearer`` is its own
+#: shape below.
+_HEADER_SECRET_NAMES: Final[tuple[str, ...]] = (
+    "apca-api-key-id",
+    "apca-api-secret-key",
+    "x-finnhub-token",
+    "x-openfigi-apikey",
+    "x-api-key",
+)
+
+#: A credential value's characters: a superset of the 32-run class in
 #: ``CREDENTIAL_SHAPES``, so no run can straddle the end of a redacted value,
-#: and it excludes ``<``, so an earlier ``<redacted>`` is never matched again.
+#: and without ``<``, so an earlier ``<redacted>`` is never matched again.
+_SECRET_VALUE: Final = r"[A-Za-z0-9._~+/=%-]+"
+
+
+def _after_any(last: str, prefixes: Sequence[str], value: str = _SECRET_VALUE) -> str:
+    """A pattern for ``value`` right after any of ``prefixes`` (regex source),
+    each of which ends in the character class ``last``.
+
+    One fixed-width lookbehind per prefix, so only the value is replaced and
+    ``&api_key=<redacted>`` stays readable. ``last`` is tested first: a scan
+    tries the pattern at every position, and one character rejects nearly all
+    of them before dozens of lookbehinds would.
+    """
+    alternatives = "|".join(f"(?<={prefix})" for prefix in prefixes)
+    return f"(?<={last})(?:{alternatives}){value}"
+
+
+def _spellings(name: str) -> tuple[str, ...]:
+    """``name`` as regex source, and with its ``_`` or ``-`` percent-encoded."""
+    encoded = name.replace("_", "%5F").replace("-", "%2D")
+    return tuple(dict.fromkeys(re.escape(each) for each in (name, encoded)))
+
+
+#: The value of a credential-named parameter or field, in each form a URL,
+#: a request body or a header dump writes it, case-insensitively:
+#:
+#: * a query parameter after ``?``, ``&`` or ``;`` -- ``;`` also covers an
+#:   HTML-escaped ``&amp;`` -- and, URL-encoded inside another URL's query,
+#:   after ``%3F`` or ``%26`` and before ``%3D``; the name may itself have its
+#:   ``_`` or ``-`` encoded. Never after a space: prose that says
+#:   ``cache key=AAPL`` is not a query string;
+#: * a quoted key in JSON or a Python repr, ``"api_key": "..."`` or
+#:   ``'X-Finnhub-Token':'...'``, query names and header names alike;
+#: * a header line, ``X-Finnhub-Token: ...``, header names only;
+#: * a ``Bearer`` token of 8 or more characters, whatever the header or text
+#:   around it -- the length so that "bearer of bad news" is prose.
+#:
+#: Over-redaction is the accepted cost: ``"key": "AAPL"`` in a logged body
+#: reads ``<redacted>``.
 QUERY_SECRET_SHAPES: Final[tuple[re.Pattern[str], ...]] = tuple(
-    re.compile(rf"(?<=[?&]{re.escape(name)}=)[A-Za-z0-9._~+/=%-]+", re.IGNORECASE)
-    for name in _QUERY_SECRET_NAMES
+    re.compile(source, re.IGNORECASE)
+    for source in (
+        _after_any(
+            "=",
+            [
+                f"[?&;]{spelling}="
+                for name in _QUERY_SECRET_NAMES
+                for spelling in _spellings(name)
+            ]
+        ),
+        _after_any(
+            "D",
+            [
+                f"(?:%3F|%26){spelling}%3D"
+                for name in _QUERY_SECRET_NAMES
+                for spelling in _spellings(name)
+            ]
+        ),
+        _after_any(
+            "[\"']",
+            [
+                f"[\"']{re.escape(name)}[\"']:{space}[\"']"
+                for name in (*_QUERY_SECRET_NAMES, *_HEADER_SECRET_NAMES)
+                for space in ("", " ")
+            ]
+        ),
+        _after_any(" ", [f"{re.escape(name)}: " for name in _HEADER_SECRET_NAMES]),
+        _after_any(" ", ["bearer "], value=r"[A-Za-z0-9._~+/=%-]{8,}"),
+    )
 )
 
 #: Every attribute a bare ``LogRecord`` carries, plus the two ``Formatter``
@@ -324,18 +403,41 @@ _OTHER_SHAPES: Final[tuple[re.Pattern[str], ...]] = tuple(
 _HOLD: Final = "\ue000"
 
 
+#: The id fields whose values are UUIDs this codebase mints or Alpaca issues:
+#: the order, its client id, the activity, the logical position and the ledger
+#: group (both an mleg order id), and the notification (hyphenated by
+#: :func:`corollary.engine.runtime.notification_log_id`). Each also as a list.
+#: Any key **ending** ``correlation_id`` or ``correlation_ids`` joins them.
+#: Deliberately a list rather than "any ``*_id``": some vendors issue API keys
+#: as UUIDs, and a UUID under ``vendor_id`` is a credential until shown not to
+#: be. A field added here is a producer that mints UUIDs, and nothing else.
+UUID_ID_FIELDS: Final = frozenset(
+    name + suffix
+    for name in (
+        "order_id",
+        "client_order_id",
+        "activity_id",
+        "position_id",
+        "group_id",
+        "notification_id",
+    )
+    for suffix in ("", "s")
+)
+
+
 def _value_shapes(key: object) -> tuple[re.Pattern[str], ...]:
     """The shapes a value under extra name or mapping key ``key`` may take.
 
-    By name, at any depth, and inherited by list and tuple elements: any key
-    ending ``_id`` or ``_ids`` takes :data:`ID_VALUE`; ``fingerprint`` only
-    :data:`SHA256_HEX`. A non-string key takes none.
+    By name, at any depth, and inherited by list and tuple elements: a key in
+    :data:`UUID_ID_FIELDS` or ending ``correlation_id``/``correlation_ids``
+    takes :data:`ID_VALUE`; ``fingerprint`` only :data:`SHA256_HEX`. Any
+    other key, and a non-string one, takes none.
     """
     if not isinstance(key, str):
         return ()
     if key == "fingerprint":
         return (SHA256_HEX,)
-    if key.endswith(("_id", "_ids")):
+    if key in UUID_ID_FIELDS or key.endswith(("correlation_id", "correlation_ids")):
         return (ID_VALUE,)
     return ()
 
@@ -576,6 +678,12 @@ def _fallback_line(record: logging.LogRecord, failure: BaseException) -> str:
     instant, two fields a logger call cannot put a secret into (and which are
     scrubbed anyway, or replaced by :data:`UNAVAILABLE` if even that fails),
     and the failure's *type* -- never its message, which can quote the args.
+
+    And, so that a broken line still says which decision it belonged to (rule
+    8), the call site's ``event`` (as ``original_event``), ``rule`` and
+    ``correlation_id`` when each is a string, through the same exempt scrub
+    ``_render`` gives them; each on its own, and left out if it fails. Never
+    ``inputs`` or any other extra, which carry the values.
     """
     try:
         created = float(record.created)
@@ -594,7 +702,23 @@ def _fallback_line(record: logging.LogRecord, failure: BaseException) -> str:
             fields[key] = UNAVAILABLE
     fields["event"] = "log_format_failed"
     fields["error_type"] = type(failure).__name__
+    for name, attribute, shapes in _FALLBACK_CONTEXT:
+        try:
+            value = record.__dict__.get(attribute)
+            if isinstance(value, str):
+                fields[name] = _scrub_exempt(value, secrets, shapes)
+        except Exception:
+            pass
     return json.dumps(fields)
+
+
+#: What :func:`_fallback_line` keeps of the call site's extras: written name,
+#: record attribute, and the shapes ``_render`` exempts it under.
+_FALLBACK_CONTEXT: Final = (
+    ("original_event", "event", (SNAKE_CASE_NAME,)),
+    ("rule", "rule", (SNAKE_CASE_NAME,)),
+    ("correlation_id", "correlation_id", (ID_VALUE,)),
+)
 
 
 # --------------------------------------------------------------------------
@@ -623,7 +747,7 @@ def _report_write_failure() -> None:
         pass
 
 
-def _marker(event: str, message: str, **fields: object) -> str:
+def _marker(event: str, message: str, *, ts: str | None = None, **fields: object) -> str:
     """A line the handler writes about itself, shaped like a formatted record.
 
     Built here rather than through the formatter, because it is written on
@@ -633,7 +757,7 @@ def _marker(event: str, message: str, **fields: object) -> str:
     """
     return json.dumps(
         {
-            "ts": _utc_timestamp(time.time()),
+            "ts": ts if ts is not None else _utc_timestamp(time.time()),
             "level": "WARNING",
             "logger": __name__,
             "message": message,
@@ -731,6 +855,11 @@ class AppLogFileHandler(logging.handlers.RotatingFileHandler):
         #: The size the live file must reach before a failed rollover is
         #: tried again; ``None`` until one fails, and again after a success.
         self._retry_at: int | None = None
+        #: The record ``format`` last rendered, and its line: the stdlib's
+        #: ``shouldRollover`` formats a record to measure it and ``emit``
+        #: formats it again, and each pass is a full redaction. One record,
+        #: dropped when ``emit`` returns.
+        self._formatted: tuple[logging.LogRecord, str] | None = None
         base = Path(fallbackDir) if fallbackDir is not None else DEFAULT_FALLBACK_DIR
         self._fallback_dir = base / _destination_key(self.baseFilename)
         self._fallback_path = self._fallback_dir / f"app.{os.getpid()}.log"
@@ -766,11 +895,23 @@ class AppLogFileHandler(logging.handlers.RotatingFileHandler):
         return self._fallback_path
 
     def emit(self, record: logging.LogRecord) -> None:
-        if self._degraded_since is not None:
-            if self.clock() < self._next_attempt or not self._recover():
-                self._hold(self._line(record))
-                return
-        super().emit(record)
+        try:
+            if self._degraded_since is not None:
+                if self.clock() < self._next_attempt or not self._recover():
+                    self._hold(self._line(record))
+                    return
+            super().emit(record)
+        finally:
+            self._formatted = None
+
+    def format(self, record: logging.LogRecord) -> str:
+        """Formatted once per record, however many times it is asked for."""
+        done = self._formatted
+        if done is not None and done[0] is record:
+            return done[1]
+        line = super().format(record)
+        self._formatted = (record, line)
+        return line
 
     def handleError(self, record: logging.LogRecord) -> None:
         """A write that failed with ``OSError`` degrades; anything else is reported.
@@ -806,6 +947,7 @@ class AppLogFileHandler(logging.handlers.RotatingFileHandler):
                 "app_log_unwritable",
                 "the app log could not be written; records are held here and go "
                 "back into it when it can be",
+                ts=self._degraded_since,
                 path=self.baseFilename,
                 error_type=self._failure_type,
             )

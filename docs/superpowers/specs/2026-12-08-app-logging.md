@@ -109,13 +109,36 @@ Interactive opt-in: append `--log-config corollary/logconfig.json` to either
   `corollary/api/app.py`); it moves to a module `logsetup` can import
   without importing `corollary.api`, and `app.py` keeps re-exporting it. A
   test pins that every credential-named key in `.env.example` is in it.
-- Additionally, URL query-parameter values for credential-ish names
-  (`api_key`, `apikey`, `token`, `key`, `secret`, `access_token`, ...,
-  case-insensitive) are redacted, passed to the wire redactor as an extra
-  pattern. Reason: a Finnhub/FRED-style key is ~20-32 lowercase characters,
-  which `CREDENTIAL_SHAPES` does not catch below 32, and a key that is not
-  this process's current value (rotated, another machine) has no literal to
-  match.
+- Additionally, the values of credential-ish names (`api_key`, `apikey`,
+  `token`, `key`, `secret`, `access_token`, ..., case-insensitive) are
+  redacted, passed to the wire redactor as extra patterns. Reason: a
+  Finnhub/FRED-style key is ~20-32 lowercase characters, which
+  `CREDENTIAL_SHAPES` does not catch below 32, and a key that is not this
+  process's current value (rotated, another machine) has no literal to
+  match. Five patterns, one per form, case-insensitive:
+  - a query parameter after `?`, `&` or `;` (`;` also covers an HTML-escaped
+    `&amp;api_key=`), the name optionally with its `_`/`-` percent-encoded
+    (`api%5Fkey=`);
+  - the same URL-encoded inside another URL's query, after `%3F` or `%26`
+    and before `%3D`;
+  - a quoted key in a JSON body or a Python repr, `"api_key": "..."` or
+    `'X-Finnhub-Token':'...'`, for those names and the credential header
+    names (`APCA-API-KEY-ID`, `APCA-API-SECRET-KEY`, `X-Finnhub-Token`,
+    `X-OPENFIGI-APIKEY`, `x-api-key`);
+  - a header line, `X-Finnhub-Token: ...`, header names only;
+  - a `Bearer` token of 8+ characters (Massive's `Authorization`), the
+    length so that "the bearer of bad news" is prose.
+
+  Never after a space or at the start of text, so `cache key=AAPL` and
+  `key: AAPL` are prose. Over-redaction is the accepted cost: `"key":
+  "AAPL"` in a logged body reads `<redacted>`. Each pattern tests one
+  character before its lookbehinds, so the five together cost less than
+  the sixteen single-name patterns they replaced (1 MB: ~0.3 s, was ~0.56 s).
+  **Not caught, accepted** (each needs a rotated or foreign key *and* a
+  producer that writes it this way, and none does): a form body or bare
+  string that starts with `api_key=` (no separator before it), double
+  encoding (`api_key%253D`), an unquoted `api_key: value` outside a header
+  line, and a credential header not in the list.
 - **Exceptions: type name plus a scrubbed traceback**, scrubbed line by line
   so it stays readable (`exc_type`, `exc_traceback` as a list of lines).
   Chosen over type-only because the job post-mortems this unit exists for
@@ -125,6 +148,11 @@ Interactive opt-in: append `--log-config corollary/logconfig.json` to either
   raises, anything) must not crash the app or leak raw text: it is replaced
   by a minimal line (`ts`, `level`, `logger`, `event: "log_format_failed"`,
   the failure's type name) and nothing from the record's message or args.
+  So that the broken line still says which decision it belonged to (rule
+  8), it also carries the call site's `event` (as `original_event`), `rule`
+  and `correlation_id` when each is a string, through the same exempt scrub
+  as a normal line, each in its own `try` and left out if it fails. Never
+  `inputs` or any other extra.
 - The handler's `handleError` is overridden: the stdlib default prints the
   raw record's message and args to stderr.
 - **Whitespace in secret values.** The wire scrubber collapses the text's
@@ -139,8 +167,17 @@ Interactive opt-in: append `--log-config corollary/logconfig.json` to either
   and every long `event` read `<redacted>`. Each pattern is matched against
   the **whole** value (`fullmatch`), and chosen by the **name** of the field
   the value sits under:
-  - any extra or mapping key ending `_id` or `_ids`, at any depth, list and
-    tuple elements included (a set's take none): a canonical UUID,
+  - the id fields that carry a UUID this codebase mints or Alpaca issues,
+    at any depth, list and tuple elements included (a set's take none):
+    every key ending `correlation_id` or `correlation_ids`, and exactly
+    `order_id`, `client_order_id`, `activity_id`, `position_id`, `group_id`
+    (both an mleg order id) and `notification_id`, each also plural
+    (`UUID_ID_FIELDS`). **Not any `*_id`**: some vendors issue API keys as
+    UUIDs, so a rotated one logged as `vendor_id` would have been written
+    verbatim, a residual beside the one D3 already closed. `vendor_id`,
+    `article_id`, `series_id`, `audit_run_id` and the rest carry ints or
+    short strings, which no shape touches anyway. A new producer that logs a
+    UUID under a new name adds it here, and only then. The shape: a canonical UUID,
     `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
     (lowercase, as `str(uuid4())` and Alpaca write it), or Alpaca's
     activity form `[0-9]{17}::<that UUID>`, either with an optional
@@ -195,7 +232,11 @@ Interactive opt-in: append `--log-config corollary/logconfig.json` to either
   `sys.excepthook` or `threading.excepthook` is installed. An uncaught
   exception in a non-asyncio thread, and anything `sys.excepthook` prints,
   go to raw stderr, which is `DEVNULL` under the launchers, so they are not
-  captured anywhere.
+  captured anywhere. **Python warnings likewise**: nothing calls
+  `logging.captureWarnings(True)` (it must be called from code, not from
+  `dictConfig`, so it would be the launcher's), and uvicorn does not, so
+  `warnings.warn` output -- `RuntimeWarning: coroutine ... was never
+  awaited` among it -- goes to raw stderr too.
 
 ### D4. Launchers
 
@@ -258,7 +299,8 @@ owner's answer: it must fix itself, with no notification.
   formatter, and in a `wire.vendor_detail` unit test; a whitespace-only
   secret blanks nothing.
 - The exemptions: a canonical UUID, the activity form and a `#replan-N`
-  suffix, in any `*_id` field (`previous_correlation_id`, `other_id`, ...),
+  suffix, in every UUID id field (`previous_correlation_id`,
+  `shutdown_correlation_id`, `position_id`, ...),
   nested in `inputs`, and in `*_ids` lists and tuples, are written
   verbatim; a set is not. A notification id logs hyphenated and reads back
   to the stored hex (64 freshly minted ones); its bare `uuid4().hex` is
@@ -294,8 +336,17 @@ owner's answer: it must fix itself, with no notification.
 - Every route path on `dev_app`, as `route=`, renders verbatim.
 - Format failure: bad `%` args and a raising `__str__` produce the fallback
   line, with neither the raw message nor the secret in it, and no exception
-  escapes.
+  escapes. It keeps `event` (as `original_event`), `rule` and
+  `correlation_id`, scrubbed, and never `inputs`.
+- A UUID under an id field that mints none (`vendor_id`, `other_id`,
+  `api_key_id`, ...) is redacted, at the top level and nested.
+- A rotated key short of every shape is redacted in each written form:
+  `&amp;`, `;`, an encoded name, a URL encoded inside another, a JSON body
+  (spaced and compact), a repr of headers, a header line, `Bearer`; prose
+  naming `key`, `token` or `bearer` is left alone.
 - `handleError` writes nothing containing the record.
+- The file handler formats each record once, though the stdlib size test
+  measures it first.
 - Rotation and a failed rollover keep writing, without eating a backup;
   after a failure the next attempt waits until the file has grown by
   `retryBytes` more (never one attempt per record), and once released the

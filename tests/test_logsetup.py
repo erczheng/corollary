@@ -297,6 +297,52 @@ def test_each_credential_query_name_is_redacted_case_insensitively(name: str) ->
     assert "symbol=AAPL" in line["message"]
 
 
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("https://x.test/y?series_id=A&amp;api_key={k}", "&amp;api_key="),
+        ("https://x.test/y?a=1;token={k}", ";token="),
+        ("https://x.test/y?api%5Fkey={k}", "?api%5Fkey="),
+        ("https://x.test/r?next=https%3A%2F%2Fy%2Fz%3Fapi_key%3D{k}", "%3Fapi_key%3D"),
+        ("https://x.test/r?next=https%3A%2F%2Fy%3Fa%3D1%26token%3D{k}", "%26token%3D"),
+        ('{{"api_key": "{k}", "symbol": "AAPL"}}', '"api_key": "'),
+        ('{{"token":"{k}"}}', '"token":"'),
+        ("{{'X-Finnhub-Token': '{k}'}}", "'X-Finnhub-Token': '"),
+        ("{{'APCA-API-SECRET-KEY': '{k}'}}", "'APCA-API-SECRET-KEY': '"),
+        ("X-Finnhub-Token: {k}", "X-Finnhub-Token: "),
+        ("Authorization: Bearer {k}", "Bearer "),
+        ("{{'Authorization': 'Bearer {k}'}}", "Bearer "),
+    ],
+    ids=[
+        "html_escaped_amp", "semicolon", "encoded_name", "nested_encoded_question",
+        "nested_encoded_amp", "json_body", "json_compact", "header_repr",
+        "alpaca_header_repr", "header_line", "bearer", "bearer_in_repr",
+    ],
+)
+def test_a_credential_value_in_every_written_form_is_redacted(text: str, kept: str) -> None:
+    """A key short of every credential shape and set in no variable, in each
+    form a URL, a body or a header dump writes it: only the value goes."""
+    rendered = text.format(k=ROTATED_KEY)
+    line = json.loads(RedactingJsonFormatter().format(_record(msg=rendered)))
+    assert ROTATED_KEY not in line["message"]
+    assert f"{kept}{REDACTED}" in line["message"]
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "cache key: AAPL missed",
+        "the bearer of bad news",
+        "Basic plan, 200 req/min",
+        'quote "AAPL" key=AAPL',
+        "token count 12; key AAPL",
+    ],
+)
+def test_prose_that_names_a_credential_is_left_alone(prose: str) -> None:
+    line = json.loads(RedactingJsonFormatter().format(_record(msg=prose)))
+    assert line["message"] == prose
+
+
 def test_key_equals_outside_a_query_string_is_left_alone() -> None:
     """The query shape needs ``?`` or ``&`` before the name, so prose that
     happens to say ``key=`` stays readable."""
@@ -487,7 +533,9 @@ _ID_FIELDS = [
     "client_order_id",
     "activity_id",
     "notification_id",
-    "other_id",
+    "position_id",
+    "group_id",
+    "shutdown_correlation_id",
 ]
 
 
@@ -505,8 +553,8 @@ def _exc_info(message: str) -> Any:
 @pytest.mark.parametrize("field", _ID_FIELDS)
 @pytest.mark.parametrize("value", [CANONICAL_UUID, ALPACA_ACTIVITY_ID, REPLAN_ID])
 def test_an_id_in_any_field_named_like_one_is_kept_verbatim(field: str, value: str) -> None:
-    """By field name: any key ending ``_id``. A canonical UUID, Alpaca's
-    activity form, and a re-plan suffix on either."""
+    """By field name: the UUID id fields and any ``*correlation_id``. A
+    canonical UUID, Alpaca's activity form, and a re-plan suffix on either."""
     line = json.loads(_rendered(**{field: value}))
     assert line[field] == value
 
@@ -556,6 +604,18 @@ def test_a_notification_id_logs_hyphenated_and_reads_back_to_the_row() -> None:
         assert logged != REDACTED
         assert uuid.UUID(logged).hex == each
     assert notification_log_id("ghost") == "ghost"
+
+
+@pytest.mark.parametrize(
+    "field", ["vendor_id", "other_id", "api_key_id", "article_id", "audit_run_id", "series_ids"]
+)
+def test_a_uuid_under_an_id_field_that_mints_none_is_redacted(field: str) -> None:
+    """Not any ``*_id``: some vendors issue API keys as UUIDs, and one under
+    ``vendor_id`` that the environment does not hold (rotated, or another
+    machine's) would otherwise reach the file verbatim."""
+    line = json.loads(_rendered(**{field: FAKE_UUID_SECRET}, inputs={field: [FAKE_UUID_SECRET]}))
+    assert line[field] == REDACTED
+    assert line["inputs"] == {field: [REDACTED]}
 
 
 def test_a_fingerprint_is_kept_only_as_64_lowercase_hex_under_its_own_key() -> None:
@@ -936,6 +996,45 @@ def test_a_record_that_cannot_format_becomes_the_fallback_line(
     assert line["logger"] == "corollary.tests.logsetup"
 
 
+def test_a_fallback_line_still_names_its_event_rule_and_correlation_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rejection whose message is broken still says which rejection, which
+    rule and which decision (rule 8), scrubbed as ``_render`` would. Never
+    the message, its args, or ``inputs``."""
+    monkeypatch.setenv("FRED_API_KEY", FAKE_FRED_KEY)
+    record = _record(
+        msg="distinctive-message %s for %s",
+        args=(FAKE_FRED_KEY,),
+        event="order_rejected",
+        rule="max_daily_loss_pct",
+        correlation_id=CANONICAL_UUID,
+        inputs={"symbol": "distinctive-input", "key": FAKE_FRED_KEY},
+    )
+    rendered = RedactingJsonFormatter().format(record)
+    assert "distinctive-" not in rendered and FAKE_FRED_KEY not in rendered
+    line = json.loads(rendered)
+    assert line["event"] == "log_format_failed" and line["error_type"] == "TypeError"
+    assert line["original_event"] == "order_rejected"
+    assert line["rule"] == "max_daily_loss_pct"
+    assert line["correlation_id"] == CANONICAL_UUID
+    assert "inputs" not in line
+
+
+def test_a_fallback_lines_context_is_scrubbed_and_never_raises() -> None:
+    record = _record(
+        msg="%d",
+        args=("x",),
+        event=FRED_SHAPED_KEY,
+        rule=_Exploding(),
+        correlation_id=f"{CANONICAL_UUID} {FRED_SHAPED_KEY}",
+    )
+    line = json.loads(RedactingJsonFormatter().format(record))
+    assert FRED_SHAPED_KEY not in json.dumps(line)
+    assert REDACTED in line["original_event"] and REDACTED in line["correlation_id"]
+    assert "rule" not in line  # not a string: left out
+
+
 def test_even_a_record_with_broken_core_fields_formats_without_raising() -> None:
     record = _record(msg="distinctive-message %d", args=(FAKE_FRED_KEY,))
     record.created = "not-a-time"  # type: ignore[assignment]
@@ -1256,6 +1355,32 @@ def test_rotation_keeps_the_backups_it_is_configured_for(log_file: Path) -> None
     messages = _all_messages(log_file)
     assert messages == sorted(messages)
     assert messages[-1] == "record 29"
+
+
+def test_a_record_is_redacted_once_even_when_the_size_test_measures_it(
+    log_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stdlib's ``shouldRollover`` formats the record to measure it, then
+    ``emit`` formats it again; on the event loop that was two full redactions
+    per record. The handler reuses the first, and holds it no longer."""
+    built = AppLogFileHandler(str(log_file))
+    built.setFormatter(RedactingJsonFormatter())
+    calls: list[str] = []
+    real = RedactingJsonFormatter.format
+
+    def counting(self: RedactingJsonFormatter, record: logging.LogRecord) -> str:
+        calls.append(record.getMessage())
+        return real(self, record)
+
+    monkeypatch.setattr(RedactingJsonFormatter, "format", counting)
+    try:
+        for message in ("first", "second", "third"):  # the first finds an empty file
+            built.handle(_record(msg=message))
+        assert calls == ["first", "second", "third"]
+        assert built._formatted is None
+    finally:
+        built.close()
+    assert [line["message"] for line in _lines(log_file)] == ["first", "second", "third"]
 
 
 def test_a_failed_rollover_keeps_appending_and_its_retries_eat_no_backup(
