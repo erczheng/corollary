@@ -20,10 +20,13 @@ grows until the server is restarted (see the failed-rollover paragraph
 below). Every line carries a UTC ``ts``, so "today" is a filter.
 
 A destination that cannot be written -- ``logs`` a regular file, a read-only
-``app.log``, one another process holds exclusively -- never stops the server
-starting: the handler creates the directory best-effort and opens the file
-lazily, so the failure is per record, through ``handleError``, and the stderr
-handler keeps working beside it.
+``app.log``, one another process holds exclusively, a full disk -- never stops
+the server starting (the directory is created best-effort, the file opened
+lazily) and **never loses a record silently**: the handler holds records in a
+fallback file outside the repository, or in memory, and writes them back into
+``app.log`` by itself once it can -- within the run, or at the next start.
+See :class:`AppLogFileHandler`. Nobody is notified, by design: the remedy is
+the handler's own, and the outage is written into ``app.log`` itself.
 
 **Redaction (rule 6) is the wire scrubber, not a second one.** Every string
 that reaches a line -- the rendered message, every key and value anywhere in
@@ -111,16 +114,22 @@ vendor file (the ``alpaca`` SDK): uvicorn imports this before the app.
 ``tests/test_secret_env.py`` pins that in a fresh interpreter.
 """
 
+import hashlib
+import io
 import json
 import logging
 import logging.handlers
 import math
 import os
 import re
+import shutil
 import sys
+import tempfile
 import time
 import traceback
+from collections import deque
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from datetime import date, datetime, timezone
 from datetime import time as clock_time
 from decimal import Decimal
@@ -133,7 +142,11 @@ from corollary.wire import CREDENTIAL_SHAPES, operator_text, secret_literals, ve
 __all__ = [
     "AppLogFileHandler",
     "BACKUP_COUNT",
+    "BUFFER_MAX_BYTES",
+    "DEFAULT_FALLBACK_DIR",
     "DEFAULT_LOG_FILE",
+    "FALLBACK_MAX_BYTES",
+    "RECOVERY_RETRY_SECONDS",
     "ID_VALUE",
     "MAX_BYTES",
     "QUERY_SECRET_SHAPES",
@@ -161,6 +174,42 @@ BACKUP_COUNT: Final = 5
 #: the next attempt. Growth rather than time, because the size is already
 #: read on every record and a test can drive it without a clock.
 ROLLOVER_RETRY_BYTES: Final = 1024 * 1024
+
+
+def _default_fallback_dir() -> Path:
+    """Outside the repository, so whatever broke ``logs/`` does not break it too.
+
+    ``%LOCALAPPDATA%\\Corollary\\log-fallback`` on Windows, else
+    ``~/.local/state/corollary/log-fallback``; the temp directory if even the
+    home directory cannot be found. Never raises: this runs at import, and
+    uvicorn imports this module before the app.
+    """
+    try:
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            return Path(local) / "Corollary" / "log-fallback"
+        return Path.home() / ".local" / "state" / "corollary" / "log-fallback"
+    except Exception:
+        return Path(tempfile.gettempdir()) / "corollary-log-fallback"
+
+
+#: Where :class:`AppLogFileHandler` keeps records while its own file cannot be
+#: written. Read at construction, so a test can move it. Each primary log
+#: gets its own subdirectory (a hash of its path), so a worktree's -- or a
+#: test's -- held records only ever merge back into the log they were meant
+#: for; each process its own file in it, so a merge never races a writer.
+DEFAULT_FALLBACK_DIR: Final = _default_fallback_dir()
+
+#: While degraded, how often the handler tries its own file again. Checked
+#: on the next record, never by a timer: nothing runs while nothing logs.
+RECOVERY_RETRY_SECONDS: Final = 30.0
+
+#: The bound on one process's fallback file -- the same total the rotated
+#: primary keeps -- and on the in-memory buffer that holds records when the
+#: fallback cannot be written either (a full disk takes both). Past the
+#: buffer's bound the oldest held record is dropped, and counted.
+FALLBACK_MAX_BYTES: Final = MAX_BYTES * (BACKUP_COUNT + 1)
+BUFFER_MAX_BYTES: Final = 16 * 1024 * 1024
 
 #: The bound on any one string in a line, applied *after* redaction (the
 #: scrubber's own ordering). Wide enough for the longest prose a call site
@@ -574,8 +623,37 @@ def _report_write_failure() -> None:
         pass
 
 
+def _marker(event: str, message: str, **fields: object) -> str:
+    """A line the handler writes about itself, shaped like a formatted record.
+
+    Built here rather than through the formatter, because it is written on
+    the paths where formatting or writing has just failed. Its fields are
+    fixed by this module: an event name, counts, instants, exception *type*
+    names and file paths -- nothing a logger call supplied.
+    """
+    return json.dumps(
+        {
+            "ts": _utc_timestamp(time.time()),
+            "level": "WARNING",
+            "logger": __name__,
+            "message": message,
+            "event": event,
+            **fields,
+        }
+    )
+
+
+def _destination_key(path: str) -> str:
+    """The fallback subdirectory for one primary log: a hash of its path."""
+    try:
+        resolved = str(Path(path).resolve())
+    except Exception:
+        resolved = str(path)
+    return hashlib.sha256(os.path.normcase(resolved).encode("utf-8")).hexdigest()[:16]
+
+
 class AppLogFileHandler(logging.handlers.RotatingFileHandler):
-    """``logs/app.log``, size-rotated, and robust to a rollover that cannot happen.
+    """``logs/app.log``, size-rotated, and self-healing when it cannot be written.
 
     Given no ``filename`` -- as ``logconfig.json`` builds it -- it writes to
     :data:`DEFAULT_LOG_FILE`, read at construction so a test can move it.
@@ -586,9 +664,36 @@ class AppLogFileHandler(logging.handlers.RotatingFileHandler):
     uvicorn then never starts -- and under the unattended launchers a log
     file nobody can write must not be the reason the server is down. The
     directory is created best-effort, and the file is opened lazily
-    (``delay=True``), so a ``logs`` that is a regular file, a read-only
-    ``app.log``, or one another process holds exclusively fails **per
-    record**, inside ``emit``, through :meth:`handleError`.
+    (``delay=True``).
+
+    **A record that cannot be written is held, not lost, and goes back into
+    the log on its own.** The first ``OSError`` writing the live file (a
+    held, read-only or vanished file, a ``logs`` that is a regular file, a
+    full disk) puts the handler in a *degraded* state:
+
+    * The record, and every one after it, goes to this process's fallback
+      file under :data:`DEFAULT_FALLBACK_DIR` (outside the repository, keyed
+      by the primary's path), headed by an ``app_log_unwritable`` line. If
+      that cannot be written either, records wait in memory, up to
+      :data:`BUFFER_MAX_BYTES`; past that the oldest is dropped and counted.
+      Held records are already formatted, so already redacted (rule 6).
+    * Every :data:`RECOVERY_RETRY_SECONDS`, on the next record, it tries its
+      own file again -- recreating the directory if it went -- and, when that
+      works, copies the fallback file and then the buffer into it, in order,
+      ends with an ``app_log_recovered`` line counting what was held and what
+      was dropped, deletes the fallback file, and carries on. ``app.log`` is
+      then whole again, with the outage written into it.
+    * A process that ends while degraded leaves its fallback file behind. The
+      next handler for the same log to open it successfully merges any such
+      file first, under an ``app_log_recovered_from_earlier_run`` line, so a
+      full day spent degraded reaches ``app.log`` at the next start. A file
+      another live process still holds is skipped: Windows refuses to rename
+      it, and its own process will merge it.
+
+    Nothing here reports to a human, by design: stderr under the launchers is
+    ``DEVNULL``, and the remedy is the handler's own. A line that fails to
+    copy back stays in the fallback file and is copied again later, so a
+    failure mid-merge can duplicate lines; it never loses them.
 
     **A failed rollover backs off.** The next attempt waits until the live
     file has grown by ``retryBytes`` (:data:`ROLLOVER_RETRY_BYTES`) past where
@@ -603,6 +708,10 @@ class AppLogFileHandler(logging.handlers.RotatingFileHandler):
         backupCount: int = BACKUP_COUNT,
         encoding: str = "utf-8",
         retryBytes: int = ROLLOVER_RETRY_BYTES,
+        fallbackDir: str | os.PathLike[str] | None = None,
+        recoverySeconds: float = RECOVERY_RETRY_SECONDS,
+        fallbackMaxBytes: int = FALLBACK_MAX_BYTES,
+        bufferMaxBytes: int = BUFFER_MAX_BYTES,
     ) -> None:
         path = Path(filename) if filename is not None else DEFAULT_LOG_FILE
         try:
@@ -622,6 +731,245 @@ class AppLogFileHandler(logging.handlers.RotatingFileHandler):
         #: The size the live file must reach before a failed rollover is
         #: tried again; ``None`` until one fails, and again after a success.
         self._retry_at: int | None = None
+        base = Path(fallbackDir) if fallbackDir is not None else DEFAULT_FALLBACK_DIR
+        self._fallback_dir = base / _destination_key(self.baseFilename)
+        self._fallback_path = self._fallback_dir / f"app.{os.getpid()}.log"
+        self.recoverySeconds = recoverySeconds
+        self.fallbackMaxBytes = fallbackMaxBytes
+        self.bufferMaxBytes = bufferMaxBytes
+        #: The monotonic clock the recovery interval is judged by; a test
+        #: replaces it.
+        self.clock = time.monotonic
+        #: UTC timestamp of the first failure while degraded, else ``None``.
+        self._degraded_since: str | None = None
+        self._failure_type: str | None = None
+        self._next_attempt = 0.0
+        self._fallback_stream: TextIO | None = None
+        self._fallback_bytes = 0
+        self._buffer: deque[str] = deque()
+        self._buffer_bytes = 0
+        self._held = 0
+        self._dropped = 0
+        #: Whether earlier runs' fallback files have been merged yet.
+        self._swept = False
+
+    # ------------------------------------------------------------ degraded
+
+    @property
+    def degraded(self) -> bool:
+        """Whether records are being held rather than written to the live file."""
+        return self._degraded_since is not None
+
+    @property
+    def fallback_path(self) -> Path:
+        """This process's fallback file (it exists only while records are held)."""
+        return self._fallback_path
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if self._degraded_since is not None:
+            if self.clock() < self._next_attempt or not self._recover():
+                self._hold(self._line(record))
+                return
+        super().emit(record)
+
+    def handleError(self, record: logging.LogRecord) -> None:
+        """A write that failed with ``OSError`` degrades; anything else is reported.
+
+        Called by ``emit`` inside its ``except``, so the failure is
+        ``sys.exc_info()``.
+        """
+        failure = sys.exc_info()[1]
+        if isinstance(failure, OSError):
+            try:
+                self._degrade(failure)
+                self._hold(self._line(record))
+                return
+            except Exception:
+                pass
+        _report_write_failure()
+
+    def _line(self, record: logging.LogRecord) -> str:
+        try:
+            return self.format(record) + self.terminator
+        except Exception as failure:
+            return _fallback_line(record, failure) + self.terminator
+
+    def _degrade(self, failure: BaseException) -> None:
+        self._close_quietly("stream")
+        self._next_attempt = self.clock() + self.recoverySeconds
+        if self._degraded_since is not None:
+            return
+        self._degraded_since = _utc_timestamp(time.time())
+        self._failure_type = type(failure).__name__
+        self._hold(
+            _marker(
+                "app_log_unwritable",
+                "the app log could not be written; records are held here and go "
+                "back into it when it can be",
+                path=self.baseFilename,
+                error_type=self._failure_type,
+            )
+            + self.terminator,
+            count=False,
+        )
+
+    def _hold(self, line: str, *, count: bool = True) -> None:
+        """Keep ``line`` for the live file: the fallback file, else memory.
+        ``count`` is False for the handler's own marker line."""
+        if count:
+            self._held += 1
+        if not self._write_fallback(line):
+            self._buffer.append(line)
+            self._buffer_bytes += len(line)
+            while self._buffer_bytes > self.bufferMaxBytes and len(self._buffer) > 1:
+                self._buffer_bytes -= len(self._buffer.popleft())
+                self._dropped += 1
+
+    def _write_fallback(self, line: str) -> bool:
+        """Append ``line`` to the fallback file, after anything buffered.
+
+        Buffered lines are always newer than everything already in the file
+        (they were buffered because the file could not be written), so they
+        go first and the file stays in order.
+        """
+        chunk = "".join(self._buffer) + line
+        if self._fallback_bytes + len(chunk) > self.fallbackMaxBytes:
+            return False
+        try:
+            if self._fallback_stream is None:
+                self._fallback_dir.mkdir(parents=True, exist_ok=True)
+                self._fallback_stream = open(  # noqa: SIM115 -- held open while degraded
+                    self._fallback_path, "a", encoding=self.encoding
+                )
+                self._fallback_bytes = self._fallback_stream.tell()
+            self._fallback_stream.write(chunk)
+            self._fallback_stream.flush()
+        except OSError:
+            self._close_quietly("_fallback_stream")
+            return False
+        self._fallback_bytes += len(chunk)
+        self._buffer.clear()
+        self._buffer_bytes = 0
+        return True
+
+    def _recover(self) -> bool:
+        """Try the live file; on success write everything held into it."""
+        self._next_attempt = self.clock() + self.recoverySeconds
+        try:
+            Path(self.baseFilename).parent.mkdir(parents=True, exist_ok=True)
+            if self.stream is None:
+                self.stream = self._open()
+            self._close_quietly("_fallback_stream")
+            if self._fallback_path.exists():
+                with open(self._fallback_path, encoding=self.encoding) as held:
+                    shutil.copyfileobj(held, self.stream)
+            self.stream.write("".join(self._buffer))
+            self.stream.write(
+                _marker(
+                    "app_log_recovered",
+                    "the app log can be written again; the records held while it "
+                    "could not are above, in order",
+                    unwritable_since=self._degraded_since,
+                    error_type=self._failure_type,
+                    records_held=self._held,
+                    records_dropped=self._dropped,
+                )
+                + self.terminator
+            )
+            self.stream.flush()
+        except OSError:
+            self._close_quietly("stream")
+            return False
+        self._forget(self._fallback_path)
+        self._degraded_since = None
+        self._failure_type = None
+        self._fallback_bytes = 0
+        self._buffer.clear()
+        self._buffer_bytes = 0
+        self._held = 0
+        self._dropped = 0
+        return True
+
+    def _open(self) -> io.TextIOWrapper:
+        """The live file, after merging earlier runs' held records into it, once."""
+        stream = super()._open()
+        if not self._swept:
+            self._swept = True
+            self._merge_earlier_runs(stream)
+        return stream
+
+    def _merge_earlier_runs(self, stream: io.TextIOWrapper) -> None:
+        """Copy fallback files left by processes that ended while degraded.
+
+        Each is claimed by renaming it first; a file another live process
+        holds cannot be renamed on Windows and is skipped -- that process
+        merges its own. A ``.merging`` file is one a run claimed and did not
+        finish copying, and is copied again. An ``OSError`` writing ``stream``
+        propagates: the live file is failing, which ``emit`` handles.
+        """
+        try:
+            candidates = sorted(self._fallback_dir.glob("app.*.log*"))
+        except OSError:
+            return
+        for path in candidates:
+            if path == self._fallback_path and self._degraded_since is not None:
+                continue  # this process's own, merged by _recover
+            if path.name.endswith(".merging"):
+                claimed = path
+            elif path.name.endswith(".log"):
+                claimed = path.with_name(path.name + ".merging")
+                try:
+                    os.replace(path, claimed)
+                except OSError:
+                    continue
+            else:
+                continue
+            try:
+                with open(claimed, encoding=self.encoding) as held:
+                    shutil.copyfileobj(held, stream)
+            except UnicodeDecodeError:
+                # Not this module's writing: set aside, never re-copied.
+                with suppress(OSError):
+                    os.replace(claimed, claimed.with_name(claimed.name + ".unreadable"))
+                continue
+            stream.write(
+                _marker(
+                    "app_log_recovered_from_earlier_run",
+                    "records an earlier process held while the app log could not be "
+                    "written are above",
+                    source=claimed.name,
+                )
+                + self.terminator
+            )
+            stream.flush()
+            self._forget(claimed)
+
+    def _forget(self, path: Path) -> None:
+        """Delete a merged fallback file; empty it if it cannot be deleted."""
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            with suppress(OSError):
+                path.write_text("", encoding=self.encoding)
+
+    def _close_quietly(self, attribute: str) -> None:
+        stream = getattr(self, attribute)
+        setattr(self, attribute, None)
+        if stream is not None:
+            with suppress(Exception):
+                stream.close()
+
+    def close(self) -> None:
+        """Close both files. A fallback file still holding records is kept,
+        for the next run to merge."""
+        self.acquire()
+        try:
+            self._close_quietly("_fallback_stream")
+        finally:
+            self.release()
+        super().close()
+
+    # ------------------------------------------------------------ rotation
 
     def shouldRollover(self, record: logging.LogRecord) -> int:
         """The stdlib's size test, unless a failed rollover is backing off."""
@@ -680,9 +1028,6 @@ class AppLogFileHandler(logging.handlers.RotatingFileHandler):
         )
         for index in range(gap - 1, 0, -1):
             os.replace(self._slot(index), self._slot(index + 1))
-
-    def handleError(self, record: logging.LogRecord) -> None:
-        _report_write_failure()
 
 
 class RedactedStderrHandler(logging.StreamHandler[TextIO]):

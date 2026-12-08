@@ -105,6 +105,14 @@ def _no_ambient_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def fallback_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Where held records go: never the real ``%LOCALAPPDATA%``."""
+    target = tmp_path / "fallback"
+    monkeypatch.setattr(logsetup, "DEFAULT_FALLBACK_DIR", target)
+    return target
+
+
 @pytest.fixture
 def log_file(tmp_path: Path) -> Path:
     return tmp_path / "logs" / "app.log"
@@ -957,21 +965,27 @@ def test_handle_error_writes_nothing_from_the_record(
     )
     try:
         record = _record(msg="distinctive-message %s", args=(FAKE_FRED_KEY,))
+        # Not an OSError: the file handler holds a record only when the
+        # *write* failed (see the self-healing tests below).
         try:
-            raise OSError(f"disk full while writing {FAKE_FRED_KEY}")
-        except OSError:
+            raise ValueError(f"disk full while writing {FAKE_FRED_KEY}")
+        except ValueError:
             built.handleError(record)
     finally:
         built.close()
     err = capsys.readouterr().err
     assert FAKE_FRED_KEY not in err and "distinctive-message" not in err
     assert "disk full" not in err
-    assert json.loads(err) == {"event": "log_write_failed", "error_type": "OSError"}
+    assert json.loads(err) == {"event": "log_write_failed", "error_type": "ValueError"}
 
 
-def test_a_failing_write_reaches_handle_error_and_nothing_escapes(
-    handler: AppLogFileHandler, logger: logging.Logger, capsys: pytest.CaptureFixture[str]
+def test_a_failing_write_holds_the_record_redacted_and_nothing_escapes(
+    handler: AppLogFileHandler,
+    logger: logging.Logger,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("FRED_API_KEY", FAKE_FRED_KEY)
     class BrokenStream(io.StringIO):
         def write(self, text: str) -> int:
             raise OSError("the disk went away")
@@ -979,10 +993,203 @@ def test_a_failing_write_reaches_handle_error_and_nothing_escapes(
     if handler.stream is not None:  # opened lazily: delay=True
         handler.stream.close()
     handler.stream = BrokenStream()  # type: ignore[assignment]
-    logger.info("distinctive-message %s", "argument-text")
-    err = capsys.readouterr().err
-    assert "distinctive-message" not in err and "argument-text" not in err
-    assert json.loads(err)["error_type"] == "OSError"
+    logger.info("distinctive-message %s", FAKE_FRED_KEY)
+    # Nothing on stderr, nothing raised: the record is held, redacted.
+    assert capsys.readouterr().err == ""
+    assert handler.degraded
+    held = _lines(handler.fallback_path)
+    assert [line["event"] for line in held[:1]] == ["app_log_unwritable"]
+    assert held[0]["error_type"] == "OSError"
+    assert held[1]["message"] == f"distinctive-message {REDACTED}"
+    assert FAKE_FRED_KEY not in _raw(handler.fallback_path)
+
+
+# ------------------------------------------------------------ self-healing
+
+
+class _Clock:
+    """The handler's monotonic clock, moved by hand."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _healing(
+    log_file: Path, fallback: Path, **kwargs: Any
+) -> tuple[AppLogFileHandler, _Clock, logging.Logger]:
+    built = AppLogFileHandler(log_file, fallbackDir=fallback, recoverySeconds=30.0, **kwargs)
+    built.setFormatter(RedactingJsonFormatter())
+    clock = _Clock()
+    built.clock = clock
+    return built, clock, _detached("corollary.tests.healing", built)
+
+
+def _block(path: Path) -> Path:
+    """Put a regular file where ``path``'s directory should be."""
+    path.parent.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.write_text("not a directory", encoding="utf-8")
+    return path.parent
+
+
+def _shape(lines: list[dict[str, Any]]) -> list[str]:
+    """Each line as its event if it is the handler's own, else its message."""
+    return [str(line.get("event") or line["message"]) for line in lines]
+
+
+def _held_files(fallback: Path) -> list[Path]:
+    return sorted(fallback.rglob("app.*.log*")) if fallback.is_dir() else []
+
+
+def test_an_unwritable_log_holds_its_records_and_heals_itself_in_order(
+    log_file: Path, fallback_dir: Path
+) -> None:
+    blocker = _block(log_file)
+    built, clock, log = _healing(log_file, fallback_dir)
+    try:
+        log.info("one")
+        log.info("two")
+        assert built.degraded and not log_file.exists()
+        blocker.unlink()  # whatever broke it is gone
+        clock.now += 29
+        log.info("three")  # inside the interval: not tried yet, still held
+        assert built.degraded and not log_file.exists()
+        clock.now += 2
+        log.info("four")  # tried, works: everything held goes in first
+        assert not built.degraded
+    finally:
+        built.close()
+    lines = _lines(log_file)
+    assert _shape(lines) == [
+        "app_log_unwritable", "one", "two", "three", "app_log_recovered", "four",
+    ]
+    recovered = lines[4]
+    assert recovered["records_held"] == 3 and recovered["records_dropped"] == 0
+    assert recovered["error_type"] == lines[0]["error_type"]
+    assert recovered["unwritable_since"] == lines[0]["ts"]
+    assert _held_files(fallback_dir) == []
+
+
+def test_the_live_file_is_tried_at_most_once_per_interval(
+    log_file: Path, fallback_dir: Path
+) -> None:
+    log_file.mkdir(parents=True)  # the directory exists; the file cannot be opened
+    built, clock, log = _healing(log_file, fallback_dir)
+    opens = 0
+    real_open = built._open
+
+    def counting_open() -> Any:
+        nonlocal opens
+        opens += 1
+        return real_open()
+
+    built._open = counting_open  # type: ignore[method-assign]
+    try:
+        for i in range(50):
+            log.info("record %d", i)
+        assert opens == 1  # the failure itself; no retry per record
+        clock.now += 31
+        log.info("after the interval")
+        assert opens == 2
+    finally:
+        built.close()
+    assert len(_lines(next(iter(_held_files(fallback_dir))))) == 52  # marker + 51
+
+
+def test_when_the_fallback_fails_too_records_wait_in_memory_and_still_heal(
+    log_file: Path, fallback_dir: Path
+) -> None:
+    blocker = _block(log_file)
+    fallback_dir.parent.mkdir(parents=True, exist_ok=True)
+    fallback_dir.write_text("not a directory either", encoding="utf-8")
+    built, clock, log = _healing(log_file, fallback_dir)
+    try:
+        log.info("one")
+        log.info("two")
+        assert built.degraded and not log_file.exists()
+        blocker.unlink()
+        clock.now += 31
+        log.info("three")
+    finally:
+        built.close()
+    lines = _lines(log_file)
+    assert _shape(lines) == ["app_log_unwritable", "one", "two", "app_log_recovered", "three"]
+    assert lines[3]["records_held"] == 2 and lines[3]["records_dropped"] == 0
+
+
+def test_past_the_memory_bound_the_oldest_held_records_are_dropped_and_counted(
+    log_file: Path, fallback_dir: Path
+) -> None:
+    blocker = _block(log_file)
+    fallback_dir.parent.mkdir(parents=True, exist_ok=True)
+    fallback_dir.write_text("not a directory either", encoding="utf-8")
+    built, clock, log = _healing(log_file, fallback_dir, bufferMaxBytes=2000)
+    try:
+        for i in range(40):
+            log.info("record %02d", i)
+        blocker.unlink()
+        clock.now += 31
+        log.info("after")
+    finally:
+        built.close()
+    lines = _lines(log_file)
+    recovered = next(line for line in lines if line.get("event") == "app_log_recovered")
+    kept = [line["message"] for line in lines if "event" not in line and line["message"] != "after"]
+    assert recovered["records_held"] == 40
+    # The newest are kept, contiguous, ending with the last one held.
+    assert 0 < len(kept) < 40
+    assert kept == [f"record {i:02d}" for i in range(40 - len(kept), 40)]
+    # Every held line that did not survive is counted, the marker (oldest) included.
+    marker_kept = "app_log_unwritable" in _shape(lines)
+    assert recovered["records_dropped"] + len(kept) + marker_kept == 41
+    assert lines[-1]["message"] == "after"
+
+
+def test_a_fallback_left_by_an_earlier_run_is_merged_at_the_next_start(
+    log_file: Path, fallback_dir: Path
+) -> None:
+    blocker = _block(log_file)
+    earlier, _, log = _healing(log_file, fallback_dir)
+    log.info("held by the earlier run")
+    earlier.close()  # the process ends while degraded: its file stays
+    [left] = _held_files(fallback_dir)
+    left.rename(left.with_name("app.99999999.log"))  # another, ended, process
+    blocker.unlink()
+
+    later, _, log = _healing(log_file, fallback_dir)
+    try:
+        log.info("after the restart")
+    finally:
+        later.close()
+    assert _shape(_lines(log_file)) == [
+        "app_log_unwritable",
+        "held by the earlier run",
+        "app_log_recovered_from_earlier_run",
+        "after the restart",
+    ]
+    assert _held_files(fallback_dir) == []
+
+
+def test_held_records_only_merge_back_into_the_log_they_were_meant_for(
+    tmp_path: Path, log_file: Path, fallback_dir: Path
+) -> None:
+    other = tmp_path / "elsewhere" / "logs" / "app.log"
+    blocker = _block(other)
+    theirs, _, log = _healing(other, fallback_dir)
+    log.info("someone else's record")
+    theirs.close()
+    [left] = _held_files(fallback_dir)
+
+    ours, _, log = _healing(log_file, fallback_dir)
+    try:
+        log.info("ours")
+    finally:
+        ours.close()
+    assert _shape(_lines(log_file)) == ["ours"]
+    assert left.exists()
+    blocker.unlink()
 
 
 # ---------------------------------------------------------------- rotation
@@ -1342,6 +1549,7 @@ from pathlib import Path
 import corollary.logsetup as logsetup
 
 logsetup.DEFAULT_LOG_FILE = Path(sys.argv[2])
+logsetup.DEFAULT_FALLBACK_DIR = Path(sys.argv[3])
 with open(sys.argv[1], encoding="utf-8") as config:
     logging.config.dictConfig(json.load(config))
 probe = logging.getLogger("corollary.probe")
@@ -1351,9 +1559,14 @@ print(json.dumps({"configured": True}))
 """
 
 
-def _run_bad_destination_probe(target: Path) -> tuple[list[dict[str, Any]], str]:
+def _run_bad_destination_probe(
+    target: Path, fallback: Path
+) -> tuple[list[dict[str, Any]], str]:
     result = subprocess.run(
-        [sys.executable, "-c", _BAD_DESTINATION_PROBE, str(LOG_CONFIG), str(target)],
+        [
+            sys.executable, "-c", _BAD_DESTINATION_PROBE,
+            str(LOG_CONFIG), str(target), str(fallback),
+        ],
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
@@ -1366,32 +1579,51 @@ def _run_bad_destination_probe(target: Path) -> tuple[list[dict[str, Any]], str]
     return [json.loads(line) for line in result.stderr.splitlines()], result.stderr
 
 
-def _assert_failed_per_record(on_stderr: list[dict[str, Any]], raw: str) -> None:
-    """Each of the two records failed on its own, through ``handleError``, and
-    named neither message; the stderr handler kept working beside it."""
-    failures = [line for line in on_stderr if line.get("event") == "log_write_failed"]
-    assert len(failures) == 2
-    assert all(set(line) == {"event", "error_type"} for line in failures)
+def _assert_held_not_lost(on_stderr: list[dict[str, Any]], raw: str, fallback: Path) -> None:
+    """Neither record was lost or reported: both were held, through the
+    shipped config, and the stderr handler kept working beside them."""
+    assert [line for line in on_stderr if line.get("event") == "log_write_failed"] == []
     assert "first record" not in raw
     assert [line["message"] for line in on_stderr if "message" in line] == ["second record"]
+    [held] = _held_files(fallback)
+    assert _shape(_lines(held)) == ["app_log_unwritable", "first record", "second record"]
 
 
-def test_a_read_only_log_file_does_not_stop_dictconfig(tmp_path: Path) -> None:
+def _assert_healed_at_the_next_start(target: Path, fallback: Path) -> None:
+    """Whatever broke the log is fixed; the next start writes the held
+    records into it first, then its own, and leaves nothing held."""
+    on_stderr, _ = _run_bad_destination_probe(target, fallback)
+    assert [line["message"] for line in on_stderr if "message" in line] == ["second record"]
+    assert _shape(_lines(target)) == [
+        "app_log_unwritable",
+        "first record",
+        "second record",
+        "app_log_recovered_from_earlier_run",
+        "first record",
+        "second record",
+    ]
+    assert _held_files(fallback) == []
+
+
+def test_a_read_only_log_file_holds_its_records_and_heals_at_the_next_start(
+    tmp_path: Path, fallback_dir: Path
+) -> None:
     target = tmp_path / "logs" / "app.log"
     target.parent.mkdir()
     target.write_text("", encoding="utf-8")
     os.chmod(target, stat.S_IREAD)
     try:
-        on_stderr, raw = _run_bad_destination_probe(target)
+        on_stderr, raw = _run_bad_destination_probe(target, fallback_dir)
     finally:
         os.chmod(target, stat.S_IREAD | stat.S_IWRITE)
-    _assert_failed_per_record(on_stderr, raw)
+    _assert_held_not_lost(on_stderr, raw, fallback_dir)
     assert target.read_text(encoding="utf-8") == ""
+    _assert_healed_at_the_next_start(target, fallback_dir)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows share modes")
-def test_a_log_file_held_exclusively_by_another_handle_does_not_stop_dictconfig(
-    tmp_path: Path,
+def test_a_log_file_held_exclusively_holds_its_records_and_heals_at_the_next_start(
+    tmp_path: Path, fallback_dir: Path
 ) -> None:
     """A handle opened with share mode 0 -- what an editor or a scanner that
     locks the file does -- makes every other open fail with a sharing
@@ -1420,19 +1652,24 @@ def test_a_log_file_held_exclusively_by_another_handle_does_not_stop_dictconfig(
     try:
         with pytest.raises(PermissionError):
             open(target, "a", encoding="utf-8").close()
-        on_stderr, raw = _run_bad_destination_probe(target)
+        on_stderr, raw = _run_bad_destination_probe(target, fallback_dir)
     finally:
         kernel32.CloseHandle(handle)
-    _assert_failed_per_record(on_stderr, raw)
+    _assert_held_not_lost(on_stderr, raw, fallback_dir)
     assert target.read_text(encoding="utf-8") == ""
+    _assert_healed_at_the_next_start(target, fallback_dir)
 
 
-def test_a_logs_path_that_is_a_regular_file_does_not_stop_dictconfig(tmp_path: Path) -> None:
+def test_a_logs_path_that_is_a_regular_file_holds_its_records_and_heals_at_the_next_start(
+    tmp_path: Path, fallback_dir: Path
+) -> None:
     blocker = tmp_path / "logs"
     blocker.write_text("not a directory", encoding="utf-8")
-    on_stderr, raw = _run_bad_destination_probe(blocker / "app.log")
-    _assert_failed_per_record(on_stderr, raw)
+    on_stderr, raw = _run_bad_destination_probe(blocker / "app.log", fallback_dir)
+    _assert_held_not_lost(on_stderr, raw, fallback_dir)
     assert blocker.read_text(encoding="utf-8") == "not a directory"
+    blocker.unlink()
+    _assert_healed_at_the_next_start(blocker / "app.log", fallback_dir)
 
 
 def test_importing_the_api_and_building_an_app_adds_no_root_handler() -> None:
