@@ -15,7 +15,9 @@ What one refresh does
 1. Counts each series' stored ``fred_observation`` rows **with a value**
    (``"."`` rows are not values, and 301 values are what 252 raw
    ``volatility`` values need). Fewer than :data:`FRED_MACRO_HISTORY_THRESHOLD`
-   asks FRED for :data:`FRED_MACRO_HISTORY_LIMIT`, otherwise
+   asks FRED for :data:`FRED_MACRO_HISTORY_LIMIT`, and so does a newest
+   stored row too far behind *L* for ten observations to reach back over the
+   missed sessions and the recheck window (:func:`_fetch_limit`); otherwise
    :data:`FRED_MACRO_RECENT_LIMIT`. FRED's response ``count`` is the series'
    total on FRED's side and is never read.
 2. Fetches **both** series before writing anything. A fetch failure --
@@ -195,8 +197,10 @@ class ComponentRecomputed:
 
     component: ComponentKey
     series_id: str
-    #: The sessions computed, inclusive; both ``None`` when there were none
-    #: (a newest stored row already after *L*).
+    #: The sessions computed, inclusive; both ``None`` when there were none:
+    #: the component's newest stored row is more than ``RECHECK_SESSIONS``
+    #: sessions after *L*, so its recheck floor is after *L*. A newest row
+    #: after *L* but within that many sessions still computes floor..*L*.
     first_session: date | None
     last_session: date | None
     #: Rows upserted.
@@ -282,10 +286,47 @@ def _newest_row(session: Session, series_id: str) -> date | None:
     ).first()
 
 
-def _count_stored_values(session_factory: Callable[[], Session]) -> dict[str, int]:
-    """Runs in ``to_thread``."""
+def _depth_inputs(
+    session_factory: Callable[[], Session],
+) -> dict[str, tuple[int, date | None]]:
+    """Each series' stored values and newest row date (gaps included). Runs in ``to_thread``."""
     with session_factory() as session:
-        return {series_id: _stored_values(session, series_id) for series_id in FRED_MACRO_SERIES}
+        return {
+            series_id: (_stored_values(session, series_id), _newest_row(session, series_id))
+            for series_id in FRED_MACRO_SERIES
+        }
+
+
+def _fetch_limit(stored_values: int, newest_row: date | None, latest: date) -> int:
+    """The ``limit`` to ask FRED for one series: C5's depth, and the reach-back.
+
+    :data:`FRED_MACRO_HISTORY_LIMIT` when the series holds fewer than
+    :data:`FRED_MACRO_HISTORY_THRESHOLD` stored values (C5).
+
+    Also :data:`FRED_MACRO_HISTORY_LIMIT` when the NYSE sessions after the
+    newest stored row (any row, ``"."`` gaps included) through *L*, plus
+    :data:`~corollary.data.macro.store.RECHECK_SESSIONS`, exceed
+    :data:`FRED_MACRO_RECENT_LIMIT`. C5's count alone says ten for any full
+    table, but after more than a few sessions of downtime the newest ten
+    observations cannot reach back over the sessions the recompute covers --
+    the recheck floor through *L*. Those sessions would log ``NoValue`` and,
+    once they fell behind the recheck floor, freeze as permanent holes, since
+    the store refuses a write older than that floor. The recheck window is
+    the margin: it also absorbs observations FRED dates on days the NYSE did
+    not trade, which take a slot without covering a session.
+
+    Otherwise :data:`FRED_MACRO_RECENT_LIMIT`.
+    """
+    if stored_values < FRED_MACRO_HISTORY_THRESHOLD or newest_row is None:
+        return FRED_MACRO_HISTORY_LIMIT
+    missed = (
+        len(nyse_sessions_between(newest_row + timedelta(days=1), latest))
+        if newest_row < latest
+        else 0
+    )
+    if missed + RECHECK_SESSIONS > FRED_MACRO_RECENT_LIMIT:
+        return FRED_MACRO_HISTORY_LIMIT
+    return FRED_MACRO_RECENT_LIMIT
 
 
 def _read_observations(session: Session, series_id: str) -> list[Observation]:
@@ -436,14 +477,11 @@ async def refresh_fred_macro(
     at = at.astimezone(timezone.utc)
     latest = latest_completed_session(at)
 
-    stored = await asyncio.to_thread(_count_stored_values, session_factory)
+    depth = await asyncio.to_thread(_depth_inputs, session_factory)
+    stored = {series_id: values for series_id, (values, _) in depth.items()}
     limits = {
-        series_id: (
-            FRED_MACRO_HISTORY_LIMIT
-            if stored[series_id] < FRED_MACRO_HISTORY_THRESHOLD
-            else FRED_MACRO_RECENT_LIMIT
-        )
-        for series_id in FRED_MACRO_SERIES
+        series_id: _fetch_limit(values, newest_row, latest)
+        for series_id, (values, newest_row) in depth.items()
     }
     fetched: dict[str, list[FredObservation]] = {}
     for series_id in FRED_MACRO_SERIES:
@@ -513,7 +551,9 @@ def _catch_up_skip_reason(
             series_id: (_newest_row(session, series_id), _stored_values(session, series_id))
             for series_id in FRED_MACRO_SERIES
         }
-    threshold = dgs3mo_catch_up_threshold(now.astimezone(NYSE_TZ).date())
+    threshold = dgs3mo_catch_up_threshold(
+        now.astimezone(NYSE_TZ).date(), sessions=FRED_MACRO_STALE_AFTER_SESSIONS
+    )
     if threshold is None:
         return None
     for newest, values in state.values():

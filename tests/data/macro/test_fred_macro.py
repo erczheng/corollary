@@ -24,7 +24,7 @@ import logging
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from pathlib import Path
 from typing import Any
@@ -47,6 +47,7 @@ from corollary.data.macro.fred_macro import (
     FRED_MACRO_HISTORY_LIMIT,
     FRED_MACRO_HISTORY_THRESHOLD,
     FRED_MACRO_RECENT_LIMIT,
+    FRED_MACRO_STALE_AFTER_SESSIONS,
     JUNK_SERIES,
     VIX_SERIES,
     FredMacroRefreshed,
@@ -54,7 +55,11 @@ from corollary.data.macro.fred_macro import (
     latest_completed_session,
     refresh_fred_macro,
 )
-from corollary.data.macro.risk_free import NotRefreshed, store_observations
+from corollary.data.macro.risk_free import (
+    NotRefreshed,
+    dgs3mo_catch_up_threshold,
+    store_observations,
+)
 from corollary.data.macro.store import RECHECK_SESSIONS
 from corollary.data.providers.fred import FredError, FredObservation, parse_observations
 from corollary.db.models import Base, CompositeComponentValue, FredObservationRecord
@@ -336,6 +341,53 @@ async def test_nothing_after_the_latest_completed_session_is_written(
     assert _observations(sessions)[(VIX_SERIES, monday)] == Decimal("20")
 
 
+def _extended(through: date) -> dict[str, list[FredObservation]]:
+    """:func:`_histories` plus a print for every session after Thanksgiving through ``through``."""
+    histories = _histories()
+    later = nyse_sessions_between(THANKSGIVING + timedelta(days=1), through)
+    for series_id, value in ((VIX_SERIES, Decimal("20")), (JUNK_SERIES, Decimal("3.70"))):
+        histories[series_id][:0] = [FredObservation(series_id, d, value) for d in reversed(later)]
+    return histories
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("newest", "computed"),
+    [
+        # 2026-12-01's floor, five sessions back, is 2026-11-23: on or before L,
+        # so the floor through L is still computed although the newest row is
+        # after L.
+        (date(2026, 12, 1), (date(2026, 11, 23), L)),
+        # 2026-12-04's floor is 2026-11-27, after L: nothing to compute.
+        (date(2026, 12, 4), (None, None)),
+    ],
+)
+async def test_sessions_are_empty_only_when_the_newest_row_is_past_the_recheck_window_of_l(
+    sessions: Callable[[], Session],
+    newest: date,
+    computed: tuple[date | None, date | None],
+) -> None:
+    """``first_session``/``last_session`` are ``None`` only when the floor is after L."""
+    assert _floor(newest) == (computed[0] or date(2026, 11, 27))
+    fred = FakeFred(_extended(newest))
+    await refresh_fred_macro(fred=fred, session_factory=sessions, now=_clock(_after_close(newest)))
+    before = _components(sessions)
+    assert _dates(before, ComponentKey.VOLATILITY)[-1] == newest
+
+    # A clock behind the table (L = 2026-11-25), as after a clock correction.
+    result = await refresh_fred_macro(fred=fred, session_factory=sessions, now=_clock(NOW))
+
+    assert isinstance(result, FredMacroRefreshed)
+    for outcome in result.components:
+        assert (outcome.first_session, outcome.last_session) == computed
+        if computed[0] is None:
+            assert outcome.written == 0 and outcome.no_value == ()
+        else:
+            assert outcome.written == len(nyse_sessions_between(computed[0], L))
+    if computed[0] is None:
+        assert _components(sessions) == before
+
+
 # --------------------------------------------------------------------------
 # Absences are logged, never written
 # --------------------------------------------------------------------------
@@ -483,6 +535,63 @@ async def test_depth_counts_stored_values_and_switches_at_the_threshold(
     assert [s.stored_values_before for s in result.series] == [threshold - 1, threshold]
 
 
+def _after_close(day: date) -> datetime:
+    """22:00 UTC on ``day``: after a November close, so ``day`` is L."""
+    return datetime.combine(day, time(22, 0), tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("missed", "expected_limit"),
+    [
+        (1, FRED_MACRO_RECENT_LIMIT),
+        # The boundary: 5 + RECHECK_SESSIONS == FRED_MACRO_RECENT_LIMIT is not
+        # *more* than ten, so ten observations still serve.
+        (FRED_MACRO_RECENT_LIMIT - RECHECK_SESSIONS, FRED_MACRO_RECENT_LIMIT),
+        (FRED_MACRO_RECENT_LIMIT - RECHECK_SESSIONS + 1, FRED_MACRO_HISTORY_LIMIT),
+        # Past ten missed sessions, ``limit=10`` could not even reach them all:
+        # the old rule left permanent holes here.
+        (12, FRED_MACRO_HISTORY_LIMIT),
+    ],
+)
+@pytest.mark.asyncio
+async def test_depth_reaches_back_over_missed_sessions_and_backfills_every_one(
+    sessions: Callable[[], Session], missed: int, expected_limit: int
+) -> None:
+    """A full table whose newest row is ``missed`` sessions before L.
+
+    C5's 320-value test alone would ask for ten. The depth also asks for the
+    history when the sessions after the newest row through L, plus the
+    recheck window, are more than ten observations can cover.
+    """
+    assert RECHECK_SESSIONS == 5 and FRED_MACRO_RECENT_LIMIT == 10
+    through_l = nyse_sessions_between(L - timedelta(days=40), L)
+    newest = through_l[-(missed + 1)]
+    gap = list(through_l[-missed:])
+    full = _histories()
+    earlier = {s: [o for o in h if o.date <= newest] for s, h in full.items()}
+    fred = FakeFred(earlier)
+    await refresh_fred_macro(fred=fred, session_factory=sessions, now=_clock(_after_close(newest)))
+    assert len(fred.calls) == 2
+    assert not any(day in gap for _, day in _observations(sessions))
+
+    fred.histories = full
+    result = await refresh_fred_macro(fred=fred, session_factory=sessions, now=_clock(NOW))
+
+    assert isinstance(result, FredMacroRefreshed)
+    assert fred.calls[2:] == [(VIX_SERIES, expected_limit), (JUNK_SERIES, expected_limit)]
+    assert [s.limit for s in result.series] == [expected_limit, expected_limit]
+    assert all(s.stored_values_before >= FRED_MACRO_HISTORY_THRESHOLD for s in result.series)
+    stored = _observations(sessions)
+    rows = _components(sessions)
+    for series_id in SERIES:
+        assert all((series_id, day) in stored for day in gap)
+    for outcome in result.components:
+        assert outcome.no_value == ()
+        assert (outcome.first_session, outcome.last_session) == (_floor(newest), L)
+        for day in nyse_sessions_between(_floor(newest), L):
+            assert rows[(outcome.component.value, day)][3] == NOW, (outcome.component, day)
+
+
 # --------------------------------------------------------------------------
 # Catch-up at start
 # --------------------------------------------------------------------------
@@ -524,7 +633,42 @@ async def test_catch_up_refreshes_a_stale_newest_row(sessions: Callable[[], Sess
         now=_clock(datetime(2026, 12, 7, 16, 15, tzinfo=UTC)),
     )
     assert isinstance(result, FredMacroRefreshed)
-    assert fred.calls[2:] == [(VIX_SERIES, 10), (JUNK_SERIES, 10)]
+    # L is Friday 2026-12-04, six sessions after the newest row (Thanksgiving):
+    # six plus the recheck window is more than ten observations cover, so the
+    # catch-up asks for the history although each series holds 400 values.
+    assert fred.calls[2:] == [(VIX_SERIES, 400), (JUNK_SERIES, 400)]
+
+
+@pytest.mark.asyncio
+async def test_catch_up_staleness_follows_its_own_constant(
+    sessions: Callable[[], Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FRED_MACRO_STALE_AFTER_SESSIONS sets the threshold, not DGS3MO's constant."""
+    assert dgs3mo_catch_up_threshold(date(2026, 11, 30)) == L
+    assert dgs3mo_catch_up_threshold(date(2026, 11, 30), sessions=1) == HALF_DAY
+
+    fred = FakeFred()
+    await refresh_fred_macro(fred=fred, session_factory=sessions, now=_clock(NOW))
+    # 11:15 ET Monday 2026-11-30; the newest row is Thanksgiving, 2026-11-26.
+    monday = _clock(datetime(2026, 11, 30, 16, 15, tzinfo=UTC))
+    assert FRED_MACRO_STALE_AFTER_SESSIONS == 2
+    skipped = await catch_up_fred_macro(fred=fred, session_factory=sessions, now=monday)
+    assert isinstance(skipped, NotRefreshed) and len(fred.calls) == 2
+
+    # One session back is the half-day, after Thanksgiving: now stale.
+    monkeypatch.setattr(fred_macro, "FRED_MACRO_STALE_AFTER_SESSIONS", 1)
+    refreshed = await catch_up_fred_macro(fred=fred, session_factory=sessions, now=monday)
+    assert isinstance(refreshed, FredMacroRefreshed) and len(fred.calls) == 4
+
+    # Ten sessions back from 2026-12-07 is 2026-11-20: current again.
+    monkeypatch.setattr(fred_macro, "FRED_MACRO_STALE_AFTER_SESSIONS", 10)
+    skipped = await catch_up_fred_macro(
+        fred=fred,
+        session_factory=sessions,
+        now=_clock(datetime(2026, 12, 7, 16, 15, tzinfo=UTC)),
+    )
+    assert isinstance(skipped, NotRefreshed) and len(fred.calls) == 4
+    assert "2026-11-20" in skipped.reason and "10 sessions back" in skipped.reason
 
 
 @pytest.mark.asyncio

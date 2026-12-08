@@ -246,14 +246,18 @@ def _store_and_read(
         return latest_dgs3mo_rate(session)
 
 
-def dgs3mo_catch_up_threshold(today: date) -> date | None:
+def dgs3mo_catch_up_threshold(
+    today: date, *, sessions: int = DGS3MO_STALE_AFTER_SESSIONS
+) -> date | None:
     """The oldest newest-row date that still counts as current on ``today`` (ET).
 
-    The :data:`DGS3MO_STALE_AFTER_SESSIONS`-th NYSE session strictly before
-    ``today``, per :mod:`corollary.calendars` -- sessions, not calendar days,
-    so a weekend or a holiday does not make Monday's table look stale.
-    ``None`` when the calendar cannot answer that far back; the catch-up then
-    fetches rather than guessing.
+    The ``sessions``-th NYSE session strictly before ``today`` -- by default
+    :data:`DGS3MO_STALE_AFTER_SESSIONS` -- per :mod:`corollary.calendars`:
+    sessions, not calendar days, so a weekend or a holiday does not make
+    Monday's table look stale. ``None`` when the calendar cannot answer that
+    far back; the catch-up then fetches rather than guessing. Another FRED
+    job passes its own ``sessions`` (``fred_macro``'s
+    ``FRED_MACRO_STALE_AFTER_SESSIONS``), so its constant is the one in force.
     """
     found = 0
     day = today
@@ -261,7 +265,7 @@ def dgs3mo_catch_up_threshold(today: date) -> date | None:
         day -= timedelta(days=1)
         if nyse_session_close(day) is not None:
             found += 1
-            if found == DGS3MO_STALE_AFTER_SESSIONS:
+            if found == sessions:
                 return day
     return None
 
