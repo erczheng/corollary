@@ -77,7 +77,7 @@ from corollary.engine.scheduler import (
     on_weekdays,
     trading_days,
 )
-from corollary.data.macro.risk_free import store_observations
+from corollary.data.macro.risk_free import NotRefreshed, store_observations
 from corollary.data.calendar_dividends import CashDividendRead
 from corollary.db.models import CalendarEvent, EconReleaseFetch
 from sqlalchemy import select
@@ -1278,6 +1278,7 @@ async def test_only_the_shipped_sentiment_audit_job_has_a_shutdown_grace(
 _SHIPPED_NAMES = [
     "calendar_probe",
     "fred_dgs3mo",
+    "fred_macro",
     "news_watch_tier",
     "news_alpaca",
     "news_finnhub_market",
@@ -1333,7 +1334,7 @@ def test_the_shipped_job_set_carries_the_five_calendar_jobs_at_their_cadences() 
 
 
 def test_the_shipped_job_set_is_the_probe_fred_and_the_news_jobs() -> None:
-    """Step 2 shipped the no-op; step 3 FRED ``DGS3MO``; step 4 the news jobs.
+    """Step 2 shipped the no-op; step 3 FRED ``DGS3MO``; step 4 the news jobs; step 8 ``fred_macro``.
 
     Every job ships whether or not its vendor is configured -- without one
     its body returns ``JobSkipped`` -- so the isolation tests below always
@@ -1349,6 +1350,11 @@ def test_the_shipped_job_set_is_the_probe_fred_and_the_news_jobs() -> None:
     assert fred.catch_up is not None
     assert fred.inputs["host"] == FRED_HOST
     assert fred.inputs["series_id"] == "DGS3MO"
+    # Step 8's VIX and junk (U4): C13's 11:15 ET row, catching up at start.
+    macro = by_name["fred_macro"]
+    assert macro.schedule == AtTime(time(11, 15), trading_days)
+    assert macro.catch_up is not None
+    assert macro.inputs["host"] == FRED_HOST
 
     assert isinstance(by_name["news_watch_tier"].schedule, WatchTierCadence)
     assert by_name["news_alpaca"].schedule == TwoRate(
@@ -1374,7 +1380,7 @@ def test_the_shipped_job_set_is_the_probe_fred_and_the_news_jobs() -> None:
     # request up to an hour after a restart). Every other waits for its slot.
     assert by_name["asset_directory"].catch_up is not None
     assert by_name["news_watch_tier"].catch_up is not None
-    for name in _SHIPPED_NAMES[2:]:
+    for name in _SHIPPED_NAMES[3:]:
         if name not in (
             "asset_directory",
             "news_watch_tier",
@@ -1398,7 +1404,7 @@ def test_the_shipped_job_set_is_the_probe_fred_and_the_news_jobs() -> None:
         2026, 10, 5, 13, 0, tzinfo=UTC
     )
 
-    hosts = {name: by_name[name].inputs.get("host") for name in _SHIPPED_NAMES[2:]}
+    hosts = {name: by_name[name].inputs.get("host") for name in _SHIPPED_NAMES[3:]}
     assert hosts == {
         "news_watch_tier": FINNHUB_HOST,
         "news_alpaca": ALPACA_DATA_HOST,
@@ -2003,12 +2009,12 @@ async def test_without_a_fred_key_the_shipped_fred_job_never_reports_a_success(
 
 class _CountingFred:
     def __init__(self) -> None:
-        self.calls = 0
+        self.asked: list[str] = []
 
     async def observations(
         self, series_id: str, *, limit: int = 10
     ) -> list[FredObservation]:
-        self.calls += 1
+        self.asked.append(series_id)
         return []
 
 
@@ -2016,7 +2022,7 @@ class _CountingFred:
 async def test_a_catch_up_on_a_current_table_is_skipped_not_counted_a_success(
     db_engine: Engine,
 ) -> None:
-    """Case B: the table already holds a current row, so boot fetches nothing.
+    """Case B: the table already holds a current row, so boot fetches no DGS3MO.
 
     The catch-up reads the scheduler's own clock, so "current" is judged
     against Wed 25 Nov here: two sessions back is Mon 23 Nov, and the stored
@@ -2046,13 +2052,170 @@ async def test_a_catch_up_on_a_current_table_is_skipped_not_counted_a_success(
     )
     await run_until_parked(scheduler, clock)
 
-    assert fred.calls == 0
+    # ``fred_macro``'s catch-up shares this FRED and, on its own empty
+    # tables, does ask (for VIXCLS and BAMLH0A0HYM2); DGS3MO is never asked.
+    assert "DGS3MO" not in fred.asked
     status = scheduler.status()["fred_dgs3mo"]
     assert status.last_success is None
     assert status.runs == 0
     assert status.skips == 1
     assert status.last_skip_reason is not None
     assert "2026-11-24" in status.last_skip_reason
+
+
+# --------------------------------------------------------------------------
+# fred_macro: VIX and junk at 11:15 ET on trading days (step 8, U4 / C13)
+# --------------------------------------------------------------------------
+
+
+def _fred_macro_job(services: ContextServices, clock: Callable[[], datetime]) -> ScheduledJob:
+    return _jobs_by_name(services, clock)["fred_macro"]
+
+
+def test_fred_macro_ships_at_1115_et_on_trading_days() -> None:
+    """C13's row: 11:15 ET, NYSE trading days, with a start-up catch-up.
+
+    Thanksgiving (Thu 26 Nov) has no slot and the weekend has none; the
+    half-day Friday does, since 11:15 is inside its session and a slot is a
+    trading-day wall-clock time, not an in-session one.
+    """
+    job = _fred_macro_job(
+        ContextServices(funds=(), session_factory=lambda: None),  # type: ignore[arg-type, return-value]
+        lambda: WED_1500_ET,
+    )
+    assert scheduler_module.FRED_MACRO_AT == time(11, 15)
+    assert job.schedule == AtTime(time(11, 15), trading_days)
+    assert job.catch_up is not None
+    assert job.inputs == {
+        "host": FRED_HOST,
+        "endpoint": "/fred/series/observations",
+        "series_ids": "VIXCLS,BAMLH0A0HYM2",
+    }
+    assert job.rule.strip()
+    # An ordinary Tuesday before its slot: the same day, 11:15 EST = 16:15 UTC.
+    assert job.schedule.next_run(datetime(2026, 11, 24, 14, 0, tzinfo=UTC)) == datetime(
+        2026, 11, 24, 16, 15, tzinfo=UTC
+    )
+    # Wednesday past the slot: Thanksgiving is skipped, Friday's half-day is next.
+    assert job.schedule.next_run(WED_1500_ET) == datetime(2026, 11, 27, 16, 15, tzinfo=UTC)
+    # Friday past the slot: the weekend is skipped, Monday is next.
+    assert job.schedule.next_run(HALF_DAY_CLOSE) == datetime(2026, 11, 30, 16, 15, tzinfo=UTC)
+    # Summer time: 11:15 EDT is 15:15 UTC.
+    assert job.schedule.next_run(datetime(2026, 9, 29, 12, 0, tzinfo=UTC)) == datetime(
+        2026, 9, 29, 15, 15, tzinfo=UTC
+    )
+
+
+@pytest.mark.asyncio
+async def test_without_fred_the_fred_macro_bodies_skip_with_the_reason(
+    db_engine: Engine,
+) -> None:
+    """``fred=None``: the run and the catch-up both skip, naming the key; nothing is asked."""
+    services = ContextServices(funds=(), session_factory=lambda: Session(db_engine), fred=None)
+    job = _fred_macro_job(services, lambda: WED_1500_ET)
+    assert job.catch_up is not None
+    for body in (job.run, job.catch_up):
+        outcome = await body()
+        assert isinstance(outcome, JobSkipped)
+        assert "FRED_API_KEY" in outcome.reason
+
+
+class _RaisingFred:
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    async def observations(
+        self, series_id: str, *, limit: int = 10
+    ) -> list[FredObservation]:
+        self.asked.append(series_id)
+        raise RuntimeError("FRED said no to api_key=sekrit-value")
+
+
+@pytest.mark.asyncio
+async def test_a_fred_macro_failure_is_logged_with_its_rule_and_the_next_slot_comes_round(
+    db_engine: Engine, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A raise propagates out of the body; the scheduler logs it, nothing halts or notifies.
+
+    From Friday 27 Nov 07:00 ET to Monday 30 Nov 12:00 ET on an empty table:
+    the catch-up refetches (fewer than 320 values) and fails, then the
+    Friday and Monday 11:15 slots each fail -- the weekend has none.
+    """
+    fred = _RaisingFred()
+    services = ContextServices(funds=(), session_factory=lambda: Session(db_engine), fred=fred)
+    clock = FakeClock(
+        datetime(2026, 11, 27, 12, 0, tzinfo=UTC),
+        stop_at=datetime(2026, 11, 30, 17, 0, tzinfo=UTC),
+        wait_for_threads=True,
+    )
+    job = _fred_macro_job(services, clock)
+    scheduler = Scheduler(
+        [job], secrets=lambda: ("sekrit-value",), clock=clock, sleep=clock.sleep
+    )
+    with caplog.at_level(logging.DEBUG, logger=scheduler_module.__name__):
+        await run_until_parked(scheduler, clock)
+
+    status = scheduler.status()["fred_macro"]
+    assert (status.runs, status.failures, status.skips) == (0, 3, 0)
+    assert status.last_error_type == "RuntimeError"
+    failures = [
+        r for r in caplog.records if getattr(r, "event", None) == "context_job_failed"
+    ]
+    assert [(getattr(r, "phase"), getattr(r, "scheduled_for")) for r in failures] == [
+        ("catch_up", None),
+        ("scheduled", "2026-11-27T16:15:00+00:00"),
+        ("scheduled", "2026-11-30T16:15:00+00:00"),
+    ]
+    for record in failures:
+        assert getattr(record, "job") == "fred_macro"
+        assert getattr(record, "rule") == job.rule
+        assert getattr(record, "inputs") == dict(job.inputs)
+        assert getattr(record, "error_type") == "RuntimeError"
+    assert "sekrit-value" not in caplog.text
+    # Each attempt asked FRED for VIX first and stopped at the raise.
+    assert fred.asked == ["VIXCLS"] * 3
+
+
+@pytest.mark.asyncio
+async def test_the_fred_macro_bodies_run_on_the_schedulers_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The catch-up delegates to ``catch_up_fred_macro``, the run to ``refresh_fred_macro``.
+
+    Both are handed the scheduler's clock: the catch-up judges "more than two
+    sessions old" on it (C13), and the run's latest completed session -- the
+    newest session written -- is read off it, so neither consults the wall
+    clock under a test.
+    """
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_refresh(**kwargs: Any) -> Any:
+        calls.append(("refresh", kwargs))
+        return NotRefreshed(reason="refresh stand-in")
+
+    async def fake_catch_up(**kwargs: Any) -> Any:
+        calls.append(("catch_up", kwargs))
+        return NotRefreshed(reason="catch-up stand-in")
+
+    monkeypatch.setattr(scheduler_module, "refresh_fred_macro", fake_refresh)
+    monkeypatch.setattr(scheduler_module, "catch_up_fred_macro", fake_catch_up)
+    fred = _RaisingFred()
+
+    def session_factory() -> Session:
+        raise AssertionError("the stand-ins never open a session")
+
+    def clock() -> datetime:
+        return WED_1500_ET
+
+    services = ContextServices(funds=(), session_factory=session_factory, fred=fred)
+    job = _fred_macro_job(services, clock)
+    assert job.catch_up is not None
+    assert await job.catch_up() == JobSkipped("catch-up stand-in")
+    assert await job.run() == JobSkipped("refresh stand-in")
+    assert calls == [
+        ("catch_up", {"fred": fred, "session_factory": session_factory, "now": clock}),
+        ("refresh", {"fred": fred, "session_factory": session_factory, "now": clock}),
+    ]
 
 
 # --------------------------------------------------------------------------

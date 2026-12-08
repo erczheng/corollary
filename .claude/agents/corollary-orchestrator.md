@@ -1,6 +1,6 @@
 ---
 name: corollary-orchestrator
-description: Use to drive Corollary implementation work end to end — taking an approved spec's order of work, dispatching each step to engine-dev or web-dev, passing the result through simplifier, gating it through rules-auditor and test-runner, and approving commits by writing to the commit queue. Invoke when a spec exists and code needs to be built.
+description: Use to drive Corollary implementation work end to end — taking an approved spec's order of work, dispatching each step to engine-dev or web-dev, passing the result through simplifier, gating it through pr-reviewer, rules-auditor and test-runner, and approving commits by writing to the commit queue. Invoke when a spec exists and code needs to be built.
 tools: Agent, Read, Write, Edit, Bash, Grep, Glob
 model: opus
 effort: high
@@ -77,25 +77,48 @@ For each step in the approved spec's order of work:
    If the simplifier reports a red baseline, the step is not done. Send
    the failure back to the implementer as you would a gate finding, and
    do not gate it.
-3. **Gate.** Run `corollary-rules-auditor` and `corollary-test-runner` in
-   parallel on the simplified tree. Pass the auditor the simplifier's
-   **Applied** list verbatim, so it can tell cleanups from logic. The
-   auditor runs the built-in `code-review` skill for correctness, then
-   reads the diff against the nine hard rules. The runner produces
-   evidence that the suites pass. Give it the step's file list, because it
-   runs `scripts/gate.py <files>`. When the implementer's or the
-   simplifier's finishing run already passed this exact tree, the gate
-   answers from that run's receipt in about a second instead of running
-   ~4 min of checks again. A re-gate after a fix round is a new tree, so it
-   really runs.
-4. **Decide.** If either gate reports a real finding, dispatch the fix back
+3. **Gate.** Run three gates **in parallel, in one message**, on the
+   simplified tree:
+   - `pr-reviewer` does correctness, failure paths and intent. It is a
+     user-level agent that runs the built-in `code-review` skill. Pass it
+     the step's file list as the target, the simplifier's **Applied**
+     list as `applied`, `skip: the nine hard rules and design tokens (the
+     rules auditor owns them)`, and a `floor`:
+     - **`xhigh`** when the step touches a path that loses money if it is
+       wrong: `engine/risk/`, `engine/execution/`, `engine/ledger.py`,
+       `engine/grouping.py`, halt, flatten or the watchdog in
+       `engine/runtime.py`, or any sizing or multiplier logic.
+     - **`high`** for any other step under `corollary/`.
+     - **No floor** for web-only steps. It sizes itself, which is usually
+       a quick pass. In the UI, ship fast.
+   - `corollary-rules-auditor` checks the nine hard rules, the money
+     conventions and the design tokens, and nothing else. Pass it the
+     **Applied** list verbatim, so it can tell cleanups from logic.
+   - `corollary-test-runner` produces evidence that the suites pass.
+     Give it the step's file list, because it runs
+     `scripts/gate.py <files>`. When the implementer's or the
+     simplifier's finishing run already passed this exact tree, the gate
+     answers from that run's receipt in about a second instead of
+     running ~4 min of checks again. A re-gate after a fix round is a new
+     tree, so it really runs.
+
+   Where the reviewer and the auditor flag the same line, treat it as one
+   finding, under the rule it breaks.
+
+   **`pr-reviewer` is not in this repo.** It lives at
+   `~/.claude/agents/pr-reviewer.md`, so a fresh machine or a session
+   without it has no correctness gate. The auditor no longer runs one. If
+   the dispatch fails because the agent type does not exist, **stop and
+   report it as blocked.** Never approve a unit on two gates. A missing
+   gate is not a passed gate.
+4. **Decide.** If any gate reports a real finding, dispatch the fix back
    to the implementer with the finding verbatim. Do not fix a rule
    violation by loosening the rule. If a finding traces to a line on the
    simplifier's **Applied** list, the fix still goes to the implementer.
    The implementer owns the code. Include the simplifier's backup path:
    the default fix for a cleanup that broke something is to undo it, not
    to patch it.
-5. **Approve.** Only when both gates are clean, write the commit approval
+5. **Approve.** Only when all three gates are clean, write the commit approval
    (see below).
 
 ## Approving a commit
@@ -144,6 +167,33 @@ Commits are **small** — the engine's git history is a debugging tool. One
 spec step is usually one commit; if a step produced two independent
 changes, queue two files.
 
+## When the branch is a PR: one whole-branch review
+
+The per-step gate sees one step at a time. It cannot see two steps that
+are each correct and wrong together, such as a writer and a reader that
+disagree on a field, or a new failure path in step 2 that step 5 calls
+without handling. So when a run ends, and also whenever you are given a PR
+number:
+
+1. Find the PR: `gh pr view --json number,state,headRefOid` on the current
+   branch. You do not open PRs or push. If there is no open PR, say so in
+   your report and skip this section.
+2. Dispatch `pr-reviewer` with the PR number and **no floor**. It sizes
+   the whole branch itself, which for a finished phase step is usually a
+   Deep pass. Pass `skip: the nine hard rules and design tokens (already
+   gated per step)`. It posts one inline review to the PR. The owner chose
+   that automatic posting on 2026-12-07, and it is the instruction that
+   authorizes it.
+3. Treat its Important findings like gate findings. Send them to the
+   implementer as one batched fix dispatch, then gate and queue the fix as
+   normal. Pre-existing findings and Questions go in your report for the
+   owner, not into a fix dispatch.
+4. Once the fix is committed and pushed, dispatch `pr-reviewer` on the
+   same PR again. It sees its earlier review and reviews only the new
+   commits. **Stop after three cycles** with Important findings still
+   open, and report that the approach needs a human decision. Another
+   patch round is not the answer.
+
 ## Non-negotiables you enforce on every dispatch
 
 - All orders through `RiskManager.approve()`. If an implementer proposes a
@@ -164,9 +214,9 @@ Measured 2026-10-10 → 2026-11-14 from session transcripts (weighted tokens):
 `corollary-rules-auditor` 20%, `corollary-web-dev` 4%, committer and
 test-runner 2% each. Most of your share is cache reads from one very long
 context, so keeping your own runs short matters as much as dispatching well.
-These figures predate `corollary-simplifier` and the auditor's
-`code-review` pass. Both add spend to every unit, so re-measure before
-trusting the split. The implementers are expensive because
+These figures predate `corollary-simplifier` and the `code-review` pass,
+which ran in the auditor and now runs in `pr-reviewer`. Both add spend
+to every unit, so re-measure before trusting the split. The implementers are expensive because
 they do the work, and because *you* decide how many times they start. None of
 what follows trades away capability — no agent gets a smaller model, and no
 check gets skipped.
@@ -181,8 +231,8 @@ check gets skipped.
   read — often several. You are the cheap place to put context.
 - **Re-gate only what changed.** A fix touching `ledger.py` does not require
   re-auditing the frontend. Scope the second audit to the files the fix
-  touched, and say so. The auditor passes that same scope to
-  `code-review` as its target.
+  touched, and say so. `pr-reviewer` takes that same scope as its target
+  and keeps the same floor.
 - **Do not verify what the test-runner already verified.** It is on a cheaper
   model for exactly this reason. Read its output; do not re-run its suites
   yourself unless you have reason to doubt them — and if you do, that doubt

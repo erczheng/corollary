@@ -313,5 +313,13 @@ async def _fetch_once_at_start(
     assert registry.rates.current().provenance is RateProvenance.FRED_DGS3MO
     assert registry.rates.current().observation_date == date(2026, 9, 22)
     with Session(db_engine) as session:
-        stored = list(session.scalars(select(FredObservationRecord)))
+        # DGS3MO's rows only: ``fred_macro``'s catch-up (step 8, U4) shares
+        # this FRED and table, and stores its own VIXCLS and junk rows too.
+        stored = list(
+            session.scalars(
+                select(FredObservationRecord).where(
+                    FredObservationRecord.series_id == "DGS3MO"
+                )
+            )
+        )
     assert len(stored) == 10
