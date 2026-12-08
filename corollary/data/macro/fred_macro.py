@@ -15,7 +15,9 @@ What one refresh does
 1. Counts each series' stored ``fred_observation`` rows **with a value**
    (``"."`` rows are not values, and 301 values are what 252 raw
    ``volatility`` values need). Fewer than :data:`FRED_MACRO_HISTORY_THRESHOLD`
-   asks FRED for :data:`FRED_MACRO_HISTORY_LIMIT`, otherwise
+   asks FRED for :data:`FRED_MACRO_HISTORY_LIMIT`, and so does a newest
+   stored row too far behind *L* for ten observations to reach back over the
+   missed sessions and the recheck window (:func:`_fetch_limit`); otherwise
    :data:`FRED_MACRO_RECENT_LIMIT`. FRED's response ``count`` is the series'
    total on FRED's side and is never read.
 2. Fetches **both** series before writing anything. A fetch failure --
@@ -56,12 +58,29 @@ Absences
 --------
 
 A session whose computation returns :class:`~corollary.data.macro.components.NoValue`
-writes no row and logs a WARNING (rule 8) with the rule, the component, the
-series, the session and the time of the run. Junk posting after the 11:15
-slot is the ordinary case: the previous session's junk is absent then, and
-that is a logged ``NoValue``, not an error. If the session already has a
-stored row it is **left** -- no delete path exists -- and the log says so
-(``stored_row_kept``).
+writes no row and is logged as ``fred_macro_no_value`` (rule 8: never silent)
+with the rule, the component, the series, the session, the time of the run,
+``not_yet_due`` and ``reason``. The level depends on whether the value is due
+yet (owner decision, 2026-12-07):
+
+* **INFO, ``not_yet_due=True``** -- the session is *L*, the rule is an
+  absence (``no_observation_on_session``, or ``missing_observation`` for a
+  ``"."``), and no component row is stored for it yet. FRED posts a session's
+  values the next morning, so the value is not yet published; ``reason`` and
+  the message say so. At 11:15 ET on day D, *L* is the previous NYSE session,
+  so junk posting late (at 11:28, say) is INFO there; at the after-close run
+  on D, *L* is D, so D's absence is INFO.
+* **WARNING, ``not_yet_due=False``, ``reason`` null** -- everything else: an
+  absence for any session older than *L* (the previous NYSE session still
+  missing at D's after-close run is genuinely late); any other rule on *L*
+  (``insufficient_history``, ``non_positive_mean``), which is not a posting
+  delay; and any absence on *L* where a row is already stored. A stored row
+  proves FRED published the value, so "not yet published" would be false:
+  the absence is a **withdrawal**, the kept row still carries the withdrawn
+  figure, and that is something to see.
+
+If the session already has a stored row it is **left** -- no delete path
+exists -- and the log says so (``stored_row_kept``).
 
 Rule 9 does not reach here
 --------------------------
@@ -87,6 +106,7 @@ from corollary.calendars import NYSE_TZ, nyse_session_close, nyse_sessions_betwe
 from corollary.data.macro.components import (
     ComponentKey,
     NoValue,
+    NoValueRule,
     Observation,
     RawValue,
     junk_bond,
@@ -195,8 +215,10 @@ class ComponentRecomputed:
 
     component: ComponentKey
     series_id: str
-    #: The sessions computed, inclusive; both ``None`` when there were none
-    #: (a newest stored row already after *L*).
+    #: The sessions computed, inclusive; both ``None`` when there were none:
+    #: the component's newest stored row is more than ``RECHECK_SESSIONS``
+    #: sessions after *L*, so its recheck floor is after *L*. A newest row
+    #: after *L* but within that many sessions still computes floor..*L*.
     first_session: date | None
     last_session: date | None
     #: Rows upserted.
@@ -282,10 +304,47 @@ def _newest_row(session: Session, series_id: str) -> date | None:
     ).first()
 
 
-def _count_stored_values(session_factory: Callable[[], Session]) -> dict[str, int]:
-    """Runs in ``to_thread``."""
+def _depth_inputs(
+    session_factory: Callable[[], Session],
+) -> dict[str, tuple[int, date | None]]:
+    """Each series' stored values and newest row date (gaps included). Runs in ``to_thread``."""
     with session_factory() as session:
-        return {series_id: _stored_values(session, series_id) for series_id in FRED_MACRO_SERIES}
+        return {
+            series_id: (_stored_values(session, series_id), _newest_row(session, series_id))
+            for series_id in FRED_MACRO_SERIES
+        }
+
+
+def _fetch_limit(stored_values: int, newest_row: date | None, latest: date) -> int:
+    """The ``limit`` to ask FRED for one series: C5's depth, and the reach-back.
+
+    :data:`FRED_MACRO_HISTORY_LIMIT` when the series holds fewer than
+    :data:`FRED_MACRO_HISTORY_THRESHOLD` stored values (C5).
+
+    Also :data:`FRED_MACRO_HISTORY_LIMIT` when the NYSE sessions after the
+    newest stored row (any row, ``"."`` gaps included) through *L*, plus
+    :data:`~corollary.data.macro.store.RECHECK_SESSIONS`, exceed
+    :data:`FRED_MACRO_RECENT_LIMIT`. C5's count alone says ten for any full
+    table, but after more than a few sessions of downtime the newest ten
+    observations cannot reach back over the sessions the recompute covers --
+    the recheck floor through *L*. Those sessions would log ``NoValue`` and,
+    once they fell behind the recheck floor, freeze as permanent holes, since
+    the store refuses a write older than that floor. The recheck window is
+    the margin: it also absorbs observations FRED dates on days the NYSE did
+    not trade, which take a slot without covering a session.
+
+    Otherwise :data:`FRED_MACRO_RECENT_LIMIT`.
+    """
+    if stored_values < FRED_MACRO_HISTORY_THRESHOLD or newest_row is None:
+        return FRED_MACRO_HISTORY_LIMIT
+    missed = (
+        len(nyse_sessions_between(newest_row + timedelta(days=1), latest))
+        if newest_row < latest
+        else 0
+    )
+    if missed + RECHECK_SESSIONS > FRED_MACRO_RECENT_LIMIT:
+        return FRED_MACRO_HISTORY_LIMIT
+    return FRED_MACRO_RECENT_LIMIT
 
 
 def _read_observations(session: Session, series_id: str) -> list[Observation]:
@@ -319,6 +378,41 @@ def _stored_component_dates(
 # --------------------------------------------------------------------------
 
 
+#: The ``NoValue`` rules that mean "FRED has not published this yet": no
+#: observation dated the session, or a ``"."`` for it. Owner decision
+#: 2026-12-07: a missing value for the latest completed session *L* is not yet
+#: due, because FRED posts a session's values the next morning, and logs at
+#: INFO. Only these two rules qualify, only on *L*, and only while no
+#: component row is stored for *L* (see :func:`_not_yet_due`). Any other rule on *L*
+#: (``INSUFFICIENT_HISTORY``, ``NON_POSITIVE_MEAN``) is not a posting delay and
+#: stays at WARNING, as does an absence for any session older than *L*.
+_NOT_YET_DUE_RULES: Final = frozenset(
+    {NoValueRule.NO_OBSERVATION_ON_SESSION, NoValueRule.MISSING_OBSERVATION}
+)
+
+#: The ``reason`` an INFO (not yet due) record carries, and its message.
+_NOT_YET_PUBLISHED: Final = (
+    "not yet published: FRED posts a session's values the next morning"
+)
+
+
+def _not_yet_due(
+    day: date, absent: NoValue, latest: date, stored_row_kept: bool
+) -> bool:
+    """Whether ``absent`` is FRED not having posted *L* yet: see :data:`_NOT_YET_DUE_RULES`.
+
+    A session that already has a stored component row is never "not yet due",
+    even on *L* with an absence rule. That row could only have been computed
+    from a value FRED published, so "not yet published" would be false: the
+    ``"."`` (or the vanished observation) is FRED **withdrawing** a value, and
+    the kept row still carries the withdrawn figure. That is something to see,
+    so it stays at WARNING.
+    """
+    if stored_row_kept:
+        return False
+    return day == latest and absent.rule in _NOT_YET_DUE_RULES
+
+
 def _log_no_value(
     component: ComponentKey,
     series_id: str,
@@ -326,13 +420,17 @@ def _log_no_value(
     absent: NoValue,
     at: datetime,
     stored_row_kept: bool,
+    not_yet_due: bool,
 ) -> None:
-    logger.warning(
-        "%s has no value for %s (%s): %s%s",
+    """Rule 8: every absence is logged; INFO if not yet due, WARNING otherwise."""
+    logger.log(
+        logging.INFO if not_yet_due else logging.WARNING,
+        "%s has no value for %s (%s): %s%s%s",
         component.value,
         day.isoformat(),
         absent.rule.value,
         absent.detail,
+        f"; {_NOT_YET_PUBLISHED}" if not_yet_due else "",
         "; the stored row is kept" if stored_row_kept else "; no row written",
         extra={
             "event": "fred_macro_no_value",
@@ -343,6 +441,8 @@ def _log_no_value(
             "session": day.isoformat(),
             "at": at.isoformat(),
             "stored_row_kept": stored_row_kept,
+            "not_yet_due": not_yet_due,
+            "reason": _NOT_YET_PUBLISHED if not_yet_due else None,
         },
     )
 
@@ -370,7 +470,16 @@ def _store_and_recompute(
                 result = compute(observations, day)
                 if isinstance(result, NoValue):
                     absent.append(day)
-                    _log_no_value(component, series_id, day, result, at, day in already)
+                    kept = day in already
+                    _log_no_value(
+                        component,
+                        series_id,
+                        day,
+                        result,
+                        at,
+                        stored_row_kept=kept,
+                        not_yet_due=_not_yet_due(day, result, latest, kept),
+                    )
                     continue
                 rows.append(
                     ComponentRow(
@@ -436,14 +545,11 @@ async def refresh_fred_macro(
     at = at.astimezone(timezone.utc)
     latest = latest_completed_session(at)
 
-    stored = await asyncio.to_thread(_count_stored_values, session_factory)
+    depth = await asyncio.to_thread(_depth_inputs, session_factory)
+    stored = {series_id: values for series_id, (values, _) in depth.items()}
     limits = {
-        series_id: (
-            FRED_MACRO_HISTORY_LIMIT
-            if stored[series_id] < FRED_MACRO_HISTORY_THRESHOLD
-            else FRED_MACRO_RECENT_LIMIT
-        )
-        for series_id in FRED_MACRO_SERIES
+        series_id: _fetch_limit(values, newest_row, latest)
+        for series_id, (values, newest_row) in depth.items()
     }
     fetched: dict[str, list[FredObservation]] = {}
     for series_id in FRED_MACRO_SERIES:
@@ -513,7 +619,9 @@ def _catch_up_skip_reason(
             series_id: (_newest_row(session, series_id), _stored_values(session, series_id))
             for series_id in FRED_MACRO_SERIES
         }
-    threshold = dgs3mo_catch_up_threshold(now.astimezone(NYSE_TZ).date())
+    threshold = dgs3mo_catch_up_threshold(
+        now.astimezone(NYSE_TZ).date(), sessions=FRED_MACRO_STALE_AFTER_SESSIONS
+    )
     if threshold is None:
         return None
     for newest, values in state.values():

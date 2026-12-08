@@ -214,6 +214,7 @@ from corollary.data.macro.composite import AS_OF_DELAY, expected_as_of
 from corollary.data.macro.fred_macro import (
     FRED_MACRO_SERIES,
     FredMacroRefreshed,
+    catch_up_fred_macro,
     refresh_fred_macro,
 )
 from corollary.data.macro.prices import (
@@ -2521,6 +2522,47 @@ async def _fred_dgs3mo_catch_up(
             fred=services.fred,
             session_factory=services.session_factory,
             rates=services.rates,
+            now=clock,
+        )
+    )
+
+
+#: ``fred_macro``'s slot (spec C13, unit U4): VIX and junk. U0 measured the
+#: postings: ``VIXCLS`` at 09:37-09:38 ET; ``BAMLH0A0HYM2`` at 10:20-10:28 ET
+#: on four of five full sessions, but 11:28 ET once and 12:46 ET on the
+#: Nov 27 half-day. So 11:15 usually finds the previous session's junk and
+#: sometimes does not -- an absent junk value is a logged ``NoValue``, and
+#: U5's after-close refetch is what picks a late posting up the same day.
+#: That refetch is load-bearing, not a nicety.
+FRED_MACRO_AT = time(11, 15)
+
+
+async def _fred_macro_refresh(
+    services: ContextServices, clock: UtcClock
+) -> JobSkipped | None:
+    """The daily ``fred_macro`` body. Always fetches (C13).
+
+    Handed the scheduler's clock, unlike ``fred_dgs3mo``'s: here ``now``
+    decides the latest completed session, i.e. the newest session written,
+    and that must be read off the clock the slot ran on.
+    """
+    return _skipped(
+        await refresh_fred_macro(
+            fred=services.fred,
+            session_factory=services.session_factory,
+            now=clock,
+        )
+    )
+
+
+async def _fred_macro_catch_up(
+    services: ContextServices, clock: UtcClock
+) -> JobSkipped | None:
+    """The start-up ``fred_macro`` catch-up; C13's staleness test runs on ``clock``."""
+    return _skipped(
+        await catch_up_fred_macro(
+            fred=services.fred,
+            session_factory=services.session_factory,
             now=clock,
         )
     )
@@ -5364,6 +5406,23 @@ def context_jobs(
                 "host": FRED_HOST,
                 "endpoint": "/fred/series/observations",
                 "series_id": DGS3MO_SERIES,
+            },
+        ),
+        ScheduledJob(
+            name="fred_macro",
+            schedule=AtTime(FRED_MACRO_AT, trading_days),
+            run=functools.partial(_fred_macro_refresh, services, clock),
+            catch_up=functools.partial(_fred_macro_catch_up, services, clock),
+            rule=(
+                "the composite's volatility and junk_bond components from FRED "
+                "VIXCLS and BAMLH0A0HYM2 (step 8, C5/C13); when this fails the "
+                "stored component rows stay as they were and the next slot "
+                "refetches"
+            ),
+            inputs={
+                "host": FRED_HOST,
+                "endpoint": "/fred/series/observations",
+                "series_ids": ",".join(FRED_MACRO_SERIES),
             },
         ),
         *_news_jobs(services, clock),

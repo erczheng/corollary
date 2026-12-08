@@ -24,7 +24,7 @@ import logging
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from pathlib import Path
 from typing import Any
@@ -33,7 +33,7 @@ import pytest
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from corollary.calendars import nyse_sessions_between
+from corollary.calendars import nyse_session_close, nyse_sessions_between
 from corollary.data.macro import fred_macro
 from corollary.data.macro.components import (
     PRECISION,
@@ -47,6 +47,7 @@ from corollary.data.macro.fred_macro import (
     FRED_MACRO_HISTORY_LIMIT,
     FRED_MACRO_HISTORY_THRESHOLD,
     FRED_MACRO_RECENT_LIMIT,
+    FRED_MACRO_STALE_AFTER_SESSIONS,
     JUNK_SERIES,
     VIX_SERIES,
     FredMacroRefreshed,
@@ -54,7 +55,11 @@ from corollary.data.macro.fred_macro import (
     latest_completed_session,
     refresh_fred_macro,
 )
-from corollary.data.macro.risk_free import NotRefreshed, store_observations
+from corollary.data.macro.risk_free import (
+    NotRefreshed,
+    dgs3mo_catch_up_threshold,
+    store_observations,
+)
 from corollary.data.macro.store import RECHECK_SESSIONS
 from corollary.data.providers.fred import FredError, FredObservation, parse_observations
 from corollary.db.models import Base, CompositeComponentValue, FredObservationRecord
@@ -187,6 +192,43 @@ def _seed(sessions: Callable[[], Session], observations: Sequence[FredObservatio
 
 def _no_value_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
     return [r for r in caplog.records if getattr(r, "event", None) == "fred_macro_no_value"]
+
+
+def _no_value_for(caplog: pytest.LogCaptureFixture, day: date) -> logging.LogRecord:
+    [record] = [r for r in _no_value_records(caplog) if r.session == day.isoformat()]  # type: ignore[attr-defined]
+    return record
+
+
+#: The reason text an INFO ("not yet due") record carries, in its message and
+#: its ``reason`` field (owner decision 2026-12-07).
+NOT_YET_PUBLISHED = "not yet published"
+NEXT_MORNING = "FRED posts a session's values the next morning"
+
+
+def _assert_not_yet_due(record: logging.LogRecord) -> None:
+    assert record.levelno == logging.INFO
+    assert record.not_yet_due is True  # type: ignore[attr-defined]
+    assert NOT_YET_PUBLISHED in record.reason  # type: ignore[attr-defined]
+    assert NEXT_MORNING in record.reason  # type: ignore[attr-defined]
+    assert NOT_YET_PUBLISHED in record.getMessage()
+
+
+def _assert_late(record: logging.LogRecord) -> None:
+    assert record.levelno == logging.WARNING
+    assert record.not_yet_due is False  # type: ignore[attr-defined]
+    assert record.reason is None  # type: ignore[attr-defined]
+    assert NOT_YET_PUBLISHED not in record.getMessage()
+
+
+def _prepended(
+    history: list[FredObservation], series_id: str, days: Sequence[date]
+) -> list[FredObservation]:
+    """``history`` with a synthetic observation for each of ``days`` on top, newest first."""
+    extra = [
+        FredObservation(series_id, day, _synthetic_value(series_id, i))
+        for i, day in enumerate(days)
+    ]
+    return sorted(history + extra, key=lambda o: o.date, reverse=True)
 
 
 def _floor(newest: date) -> date:
@@ -336,18 +378,65 @@ async def test_nothing_after_the_latest_completed_session_is_written(
     assert _observations(sessions)[(VIX_SERIES, monday)] == Decimal("20")
 
 
+def _extended(through: date) -> dict[str, list[FredObservation]]:
+    """:func:`_histories` plus a print for every session after Thanksgiving through ``through``."""
+    histories = _histories()
+    later = nyse_sessions_between(THANKSGIVING + timedelta(days=1), through)
+    for series_id, value in ((VIX_SERIES, Decimal("20")), (JUNK_SERIES, Decimal("3.70"))):
+        histories[series_id][:0] = [FredObservation(series_id, d, value) for d in reversed(later)]
+    return histories
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("newest", "computed"),
+    [
+        # 2026-12-01's floor, five sessions back, is 2026-11-23: on or before L,
+        # so the floor through L is still computed although the newest row is
+        # after L.
+        (date(2026, 12, 1), (date(2026, 11, 23), L)),
+        # 2026-12-04's floor is 2026-11-27, after L: nothing to compute.
+        (date(2026, 12, 4), (None, None)),
+    ],
+)
+async def test_sessions_are_empty_only_when_the_newest_row_is_past_the_recheck_window_of_l(
+    sessions: Callable[[], Session],
+    newest: date,
+    computed: tuple[date | None, date | None],
+) -> None:
+    """``first_session``/``last_session`` are ``None`` only when the floor is after L."""
+    assert _floor(newest) == (computed[0] or date(2026, 11, 27))
+    fred = FakeFred(_extended(newest))
+    await refresh_fred_macro(fred=fred, session_factory=sessions, now=_clock(_after_close(newest)))
+    before = _components(sessions)
+    assert _dates(before, ComponentKey.VOLATILITY)[-1] == newest
+
+    # A clock behind the table (L = 2026-11-25), as after a clock correction.
+    result = await refresh_fred_macro(fred=fred, session_factory=sessions, now=_clock(NOW))
+
+    assert isinstance(result, FredMacroRefreshed)
+    for outcome in result.components:
+        assert (outcome.first_session, outcome.last_session) == computed
+        if computed[0] is None:
+            assert outcome.written == 0 and outcome.no_value == ()
+        else:
+            assert outcome.written == len(nyse_sessions_between(computed[0], L))
+    if computed[0] is None:
+        assert _components(sessions) == before
+
+
 # --------------------------------------------------------------------------
 # Absences are logged, never written
 # --------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_junk_not_yet_posted_for_l_is_a_logged_no_value_and_volatility_still_writes(
+async def test_junk_not_yet_posted_for_l_logs_at_info_and_volatility_still_writes(
     sessions: Callable[[], Session], caplog: pytest.LogCaptureFixture
 ) -> None:
     histories = _histories()
     histories[JUNK_SERIES] = _without(histories[JUNK_SERIES], L)
-    caplog.set_level(logging.WARNING, logger=fred_macro.__name__)
+    caplog.set_level(logging.INFO, logger=fred_macro.__name__)
 
     result = await refresh_fred_macro(
         fred=FakeFred(histories), session_factory=sessions, now=_clock(NOW)
@@ -358,7 +447,10 @@ async def test_junk_not_yet_posted_for_l_is_a_logged_no_value_and_volatility_sti
     assert (ComponentKey.JUNK_BOND.value, L) not in rows
     assert len(_dates(rows, ComponentKey.JUNK_BOND)) == WINDOW_SESSIONS
     [record] = _no_value_records(caplog)
-    assert record.levelno == logging.WARNING
+    # 11:15 ET on D: L is the previous NYSE session, whose junk FRED posts
+    # the next morning, so its absence is not yet due -- INFO, still logged
+    # (owner, 2026-12-07).
+    _assert_not_yet_due(record)
     assert record.rule == NoValueRule.NO_OBSERVATION_ON_SESSION.value  # type: ignore[attr-defined]
     assert record.series_id == JUNK_SERIES  # type: ignore[attr-defined]
     assert record.component == ComponentKey.JUNK_BOND.value  # type: ignore[attr-defined]
@@ -379,7 +471,7 @@ async def test_a_retracted_value_for_l_logs_missing_observation_and_keeps_the_st
 
     histories = _histories()
     histories[JUNK_SERIES] = _blanked(histories[JUNK_SERIES], L)
-    caplog.set_level(logging.WARNING, logger=fred_macro.__name__)
+    caplog.set_level(logging.INFO, logger=fred_macro.__name__)
     await refresh_fred_macro(
         fred=FakeFred(histories),
         session_factory=sessions,
@@ -390,9 +482,174 @@ async def test_a_retracted_value_for_l_logs_missing_observation_and_keeps_the_st
     [record] = _no_value_records(caplog)
     assert record.rule == NoValueRule.MISSING_OBSERVATION.value  # type: ignore[attr-defined]
     assert record.session == L.isoformat()  # type: ignore[attr-defined]
+    # The stored row proves FRED published L's value, so "not yet published"
+    # would be false: a withdrawal is WARNING, even on L.
+    _assert_late(record)
     # No delete path exists; the stored row stays and the log says so.
     assert record.stored_row_kept is True  # type: ignore[attr-defined]
     assert _components(sessions)[(ComponentKey.JUNK_BOND.value, L)] == kept
+
+
+#: Monday 2026-11-30, a full session: its close, and 17:00 ET after it.
+MONDAY = date(2026, 11, 30)
+MONDAY_CLOSE = datetime(2026, 11, 30, 21, 0, tzinfo=UTC)
+MONDAY_AFTER_CLOSE = datetime(2026, 11, 30, 22, 0, tzinfo=UTC)
+#: The half-day's 13:00 ET close.
+HALF_DAY_CLOSE = datetime(2026, 11, 27, 18, 0, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_after_close_todays_absence_is_info_and_the_previous_sessions_is_warning(
+    sessions: Callable[[], Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    # The after-close run on D sees L = D. D's junk is not yet due; the
+    # previous NYSE session's junk still missing then is genuinely late
+    # (owner, 2026-12-07).
+    histories = _histories()
+    histories[VIX_SERIES] = _prepended(histories[VIX_SERIES], VIX_SERIES, (HALF_DAY, MONDAY))
+    caplog.set_level(logging.INFO, logger=fred_macro.__name__)
+
+    result = await refresh_fred_macro(
+        fred=FakeFred(histories), session_factory=sessions, now=_clock(MONDAY_AFTER_CLOSE)
+    )
+
+    assert isinstance(result, FredMacroRefreshed)
+    assert result.latest_completed_session == MONDAY
+    assert [r.session for r in _no_value_records(caplog)] == [  # type: ignore[attr-defined]
+        HALF_DAY.isoformat(),
+        MONDAY.isoformat(),
+    ]
+    today = _no_value_for(caplog, MONDAY)
+    _assert_not_yet_due(today)
+    assert today.rule == NoValueRule.NO_OBSERVATION_ON_SESSION.value  # type: ignore[attr-defined]
+    assert today.series_id == JUNK_SERIES  # type: ignore[attr-defined]
+    assert today.at == MONDAY_AFTER_CLOSE.isoformat()  # type: ignore[attr-defined]
+    previous = _no_value_for(caplog, HALF_DAY)
+    _assert_late(previous)
+    assert previous.rule == NoValueRule.NO_OBSERVATION_ON_SESSION.value  # type: ignore[attr-defined]
+    assert previous.series_id == JUNK_SERIES  # type: ignore[attr-defined]
+    assert previous.at == MONDAY_AFTER_CLOSE.isoformat()  # type: ignore[attr-defined]
+    rows = _components(sessions)
+    assert (ComponentKey.VOLATILITY.value, MONDAY) in rows
+    assert (ComponentKey.JUNK_BOND.value, MONDAY) not in rows
+
+
+@pytest.mark.asyncio
+async def test_a_dot_for_l_is_info_and_a_dot_for_an_older_session_is_warning(
+    sessions: Callable[[], Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    older = date(2026, 11, 24)
+    histories = _histories()
+    histories[JUNK_SERIES] = _blanked(_blanked(histories[JUNK_SERIES], L), older)
+    caplog.set_level(logging.INFO, logger=fred_macro.__name__)
+
+    await refresh_fred_macro(fred=FakeFred(histories), session_factory=sessions, now=_clock(NOW))
+
+    assert len(_no_value_records(caplog)) == 2
+    at_l = _no_value_for(caplog, L)
+    assert at_l.rule == NoValueRule.MISSING_OBSERVATION.value  # type: ignore[attr-defined]
+    _assert_not_yet_due(at_l)
+    # No row was ever stored for L, so nothing contradicts "not yet published".
+    assert at_l.stored_row_kept is False  # type: ignore[attr-defined]
+    at_older = _no_value_for(caplog, older)
+    assert at_older.rule == NoValueRule.MISSING_OBSERVATION.value  # type: ignore[attr-defined]
+    _assert_late(at_older)
+
+
+@pytest.mark.parametrize(
+    ("day", "close", "previous"),
+    [
+        pytest.param(MONDAY, MONDAY_CLOSE, HALF_DAY, id="full-session"),
+        pytest.param(HALF_DAY, HALF_DAY_CLOSE, L, id="half-day"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("offset", "after_close"),
+    [
+        pytest.param(timedelta(microseconds=-1), False, id="one-instant-before-close"),
+        pytest.param(timedelta(0), True, id="at-close"),
+        pytest.param(timedelta(hours=1), True, id="after-close"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_whether_todays_absence_is_computed_turns_on_the_calendar_close(
+    sessions: Callable[[], Session],
+    caplog: pytest.LogCaptureFixture,
+    day: date,
+    close: datetime,
+    previous: date,
+    offset: timedelta,
+    after_close: bool,
+) -> None:
+    # The calendar's close, not an hour written here: the half-day's is 13:00 ET.
+    assert nyse_session_close(day) == close
+    instant = close + offset
+    histories = _histories()
+    for series_id in SERIES:
+        # Every session through ``day`` present, except junk on ``day`` itself.
+        through = day if series_id == VIX_SERIES else previous
+        extra = tuple(d for d in (HALF_DAY, MONDAY) if d <= through)
+        histories[series_id] = _prepended(histories[series_id], series_id, extra)
+    caplog.set_level(logging.INFO, logger=fred_macro.__name__)
+
+    result = await refresh_fred_macro(
+        fred=FakeFred(histories), session_factory=sessions, now=_clock(instant)
+    )
+
+    assert isinstance(result, FredMacroRefreshed)
+    expected_latest = day if after_close else previous
+    assert latest_completed_session(instant) == expected_latest
+    assert result.latest_completed_session == expected_latest
+    for outcome in result.components:
+        assert outcome.last_session == expected_latest
+    records = _no_value_records(caplog)
+    if after_close:
+        [record] = records
+        assert record.session == day.isoformat()  # type: ignore[attr-defined]
+        assert record.series_id == JUNK_SERIES  # type: ignore[attr-defined]
+        _assert_not_yet_due(record)
+    else:
+        # Today is not computed before its close: nothing about it is logged.
+        assert records == []
+
+
+@pytest.mark.asyncio
+async def test_insufficient_history_on_l_is_not_a_posting_delay_and_stays_warning(
+    sessions: Callable[[], Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    histories = _histories()
+    histories[VIX_SERIES] = histories[VIX_SERIES][: VOLATILITY_OBSERVATIONS - 20]
+    caplog.set_level(logging.INFO, logger=fred_macro.__name__)
+
+    await refresh_fred_macro(fred=FakeFred(histories), session_factory=sessions, now=_clock(NOW))
+
+    at_l = _no_value_for(caplog, L)
+    assert at_l.rule == NoValueRule.INSUFFICIENT_HISTORY.value  # type: ignore[attr-defined]
+    assert at_l.series_id == VIX_SERIES  # type: ignore[attr-defined]
+    _assert_late(at_l)
+    # No session of a short history is "not yet due", L included.
+    assert all(r.levelno == logging.WARNING for r in _no_value_records(caplog))
+
+
+@pytest.mark.asyncio
+async def test_a_non_positive_mean_on_l_is_not_a_posting_delay_and_stays_warning(
+    sessions: Callable[[], Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    # A VIX history of zeros: every 50-value mean is 0, so every session --
+    # L included -- is NON_POSITIVE_MEAN, a data fault rather than FRED
+    # running late.
+    histories = _histories()
+    histories[VIX_SERIES] = [replace(o, value=Decimal(0)) for o in histories[VIX_SERIES]]
+    caplog.set_level(logging.INFO, logger=fred_macro.__name__)
+
+    await refresh_fred_macro(fred=FakeFred(histories), session_factory=sessions, now=_clock(NOW))
+
+    at_l = _no_value_for(caplog, L)
+    assert at_l.rule == NoValueRule.NON_POSITIVE_MEAN.value  # type: ignore[attr-defined]
+    assert at_l.series_id == VIX_SERIES  # type: ignore[attr-defined]
+    _assert_late(at_l)
+    assert all(r.levelno == logging.WARNING for r in _no_value_records(caplog))
+    assert _dates(_components(sessions), ComponentKey.VOLATILITY) == []
 
 
 # --------------------------------------------------------------------------
@@ -483,6 +740,63 @@ async def test_depth_counts_stored_values_and_switches_at_the_threshold(
     assert [s.stored_values_before for s in result.series] == [threshold - 1, threshold]
 
 
+def _after_close(day: date) -> datetime:
+    """22:00 UTC on ``day``: after a November close, so ``day`` is L."""
+    return datetime.combine(day, time(22, 0), tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("missed", "expected_limit"),
+    [
+        (1, FRED_MACRO_RECENT_LIMIT),
+        # The boundary: 5 + RECHECK_SESSIONS == FRED_MACRO_RECENT_LIMIT is not
+        # *more* than ten, so ten observations still serve.
+        (FRED_MACRO_RECENT_LIMIT - RECHECK_SESSIONS, FRED_MACRO_RECENT_LIMIT),
+        (FRED_MACRO_RECENT_LIMIT - RECHECK_SESSIONS + 1, FRED_MACRO_HISTORY_LIMIT),
+        # Past ten missed sessions, ``limit=10`` could not even reach them all:
+        # the old rule left permanent holes here.
+        (12, FRED_MACRO_HISTORY_LIMIT),
+    ],
+)
+@pytest.mark.asyncio
+async def test_depth_reaches_back_over_missed_sessions_and_backfills_every_one(
+    sessions: Callable[[], Session], missed: int, expected_limit: int
+) -> None:
+    """A full table whose newest row is ``missed`` sessions before L.
+
+    C5's 320-value test alone would ask for ten. The depth also asks for the
+    history when the sessions after the newest row through L, plus the
+    recheck window, are more than ten observations can cover.
+    """
+    assert RECHECK_SESSIONS == 5 and FRED_MACRO_RECENT_LIMIT == 10
+    through_l = nyse_sessions_between(L - timedelta(days=40), L)
+    newest = through_l[-(missed + 1)]
+    gap = list(through_l[-missed:])
+    full = _histories()
+    earlier = {s: [o for o in h if o.date <= newest] for s, h in full.items()}
+    fred = FakeFred(earlier)
+    await refresh_fred_macro(fred=fred, session_factory=sessions, now=_clock(_after_close(newest)))
+    assert len(fred.calls) == 2
+    assert not any(day in gap for _, day in _observations(sessions))
+
+    fred.histories = full
+    result = await refresh_fred_macro(fred=fred, session_factory=sessions, now=_clock(NOW))
+
+    assert isinstance(result, FredMacroRefreshed)
+    assert fred.calls[2:] == [(VIX_SERIES, expected_limit), (JUNK_SERIES, expected_limit)]
+    assert [s.limit for s in result.series] == [expected_limit, expected_limit]
+    assert all(s.stored_values_before >= FRED_MACRO_HISTORY_THRESHOLD for s in result.series)
+    stored = _observations(sessions)
+    rows = _components(sessions)
+    for series_id in SERIES:
+        assert all((series_id, day) in stored for day in gap)
+    for outcome in result.components:
+        assert outcome.no_value == ()
+        assert (outcome.first_session, outcome.last_session) == (_floor(newest), L)
+        for day in nyse_sessions_between(_floor(newest), L):
+            assert rows[(outcome.component.value, day)][3] == NOW, (outcome.component, day)
+
+
 # --------------------------------------------------------------------------
 # Catch-up at start
 # --------------------------------------------------------------------------
@@ -524,7 +838,42 @@ async def test_catch_up_refreshes_a_stale_newest_row(sessions: Callable[[], Sess
         now=_clock(datetime(2026, 12, 7, 16, 15, tzinfo=UTC)),
     )
     assert isinstance(result, FredMacroRefreshed)
-    assert fred.calls[2:] == [(VIX_SERIES, 10), (JUNK_SERIES, 10)]
+    # L is Friday 2026-12-04, six sessions after the newest row (Thanksgiving):
+    # six plus the recheck window is more than ten observations cover, so the
+    # catch-up asks for the history although each series holds 400 values.
+    assert fred.calls[2:] == [(VIX_SERIES, 400), (JUNK_SERIES, 400)]
+
+
+@pytest.mark.asyncio
+async def test_catch_up_staleness_follows_its_own_constant(
+    sessions: Callable[[], Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FRED_MACRO_STALE_AFTER_SESSIONS sets the threshold, not DGS3MO's constant."""
+    assert dgs3mo_catch_up_threshold(date(2026, 11, 30)) == L
+    assert dgs3mo_catch_up_threshold(date(2026, 11, 30), sessions=1) == HALF_DAY
+
+    fred = FakeFred()
+    await refresh_fred_macro(fred=fred, session_factory=sessions, now=_clock(NOW))
+    # 11:15 ET Monday 2026-11-30; the newest row is Thanksgiving, 2026-11-26.
+    monday = _clock(datetime(2026, 11, 30, 16, 15, tzinfo=UTC))
+    assert FRED_MACRO_STALE_AFTER_SESSIONS == 2
+    skipped = await catch_up_fred_macro(fred=fred, session_factory=sessions, now=monday)
+    assert isinstance(skipped, NotRefreshed) and len(fred.calls) == 2
+
+    # One session back is the half-day, after Thanksgiving: now stale.
+    monkeypatch.setattr(fred_macro, "FRED_MACRO_STALE_AFTER_SESSIONS", 1)
+    refreshed = await catch_up_fred_macro(fred=fred, session_factory=sessions, now=monday)
+    assert isinstance(refreshed, FredMacroRefreshed) and len(fred.calls) == 4
+
+    # Ten sessions back from 2026-12-07 is 2026-11-20: current again.
+    monkeypatch.setattr(fred_macro, "FRED_MACRO_STALE_AFTER_SESSIONS", 10)
+    skipped = await catch_up_fred_macro(
+        fred=fred,
+        session_factory=sessions,
+        now=_clock(datetime(2026, 12, 7, 16, 15, tzinfo=UTC)),
+    )
+    assert isinstance(skipped, NotRefreshed) and len(fred.calls) == 4
+    assert "2026-11-20" in skipped.reason and "10 sessions back" in skipped.reason
 
 
 @pytest.mark.asyncio

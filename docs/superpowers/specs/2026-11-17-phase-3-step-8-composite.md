@@ -1681,8 +1681,96 @@ is option (b), with the provisional marker (Q28, C8).
 - *Done when:* U3's tests pass, and `uv run alembic heads` shows one head.
 
 **U4. The FRED macro job.**
-- *Status:* not started. ~~Blocked on Q27.~~ Released 2026-11-17, to follow
-  U10 (Q27).
+- *Status:* ~~not started.~~ ~~Blocked on Q27.~~ Released 2026-11-17, to
+  follow U10 (Q27). **Built 2026-12-07 on `phase3-step8-u4-fred`; not yet
+  merged.** Four code commits: `f538c96` (the module), `8ef9c38` (the
+  depth fix), `08f349e` (the job), and `6f60e70` (not-yet-due at INFO). The
+  *live* Done-when, the 11:15 ET run on a trading day, is **pending**; it
+  can only happen after merge.
+  - *The fetch U5 calls,* pushed first and fixed since:
+    `refresh_fred_macro(*, fred, session_factory, now=_utc_now) ->
+    FredMacroRefreshed | NotRefreshed`. `catch_up_fred_macro` has the same
+    signature and decides from the rows whether to call it. `NotRefreshed`
+    is `risk_free`'s, so the scheduler's `_skipped` maps it to `JobSkipped`.
+  - *Evidence, 2026-12-07, at `08f349e`:*
+    - `uv run python -m pytest -p no:time_machine`: 7620 passed.
+    - `-m risk -p no:time_machine`: 723 passed, 6897 deselected.
+    - `tests/data/macro`: 236 passed. `tests/engine` and
+      `tests/api/test_risk_free_rate_wiring.py`: 979 passed.
+    - `uv run python -m mypy corollary`: no issues in 125 source files
+      (`compiled: no`).
+    - `tests/data/macro/test_fred_macro.py`, on the recorded `p8_*` tails:
+      - a first run fetches `limit=400` for both series, stores both
+        histories (Thanksgiving's row included), and writes
+        `WINDOW_SESSIONS + 1` rows a component, all NYSE sessions, none after the
+        latest completed session.
+      - a second run fetches `limit=10` and rewrites only the recheck window.
+      - Thanksgiving never reaches `upsert_values`.
+      - junk absent for the session logs `NoValue`'s rule, series, session
+        and time. A `"."` logs `MISSING_OBSERVATION`.
+      - a failure on the second fetch leaves both tables as they were.
+      - `FredError` propagates. `fred=None` skips with no request.
+      - depth counts stored rows, never FRED's `count`.
+    - The two `risk`-marked isolation tests run the shipped `fred_macro`
+      bodies through `context_jobs` and were not edited.
+  - *Departures:*
+    - **The first load writes 253 sessions, not 252.** That is
+      `load_start(L)` through L, so U2's `previous` window (C9) is complete
+      on the first day.
+    - **Depth also goes to `limit=400` after downtime.** That happens when
+      the sessions missed since a series' newest stored row, plus
+      `RECHECK_SESSIONS`, exceed ten. Under C5 as written, a laptop off for
+      more than five sessions left holes that froze once they fell behind the
+      recheck floor. At exactly five missed, the floor session is not
+      refetched. That leaves no hole, but one revision could be missed.
+    - **The 320 threshold counts stored non-NULL rows.** A `"."` row is not
+      a value, and 301 values are what `volatility` needs.
+    - **Both series are fetched before anything is written.**
+    - **A recheck session that now yields `NoValue` keeps its stored row**
+      and logs `stored_row_kept`. The store has no delete path.
+    - **Both job bodies take the scheduler's clock.** `now` decides the
+      latest completed session, so a fake clock must govern it.
+    - **The 252-session test history is synthetic.** The recorded `p8_*`
+      fixtures hold ten observations each. The test history's newest ten are
+      those recordings, and the older 390 come from a fixed formula.
+  - *Owner decision, 2026-12-07: a FRED value not yet due logs at INFO.*
+    FRED posts a session's values the next morning. So a `NoValue` for the
+    latest completed session *L*, judged by `now`, is not yet due. It logs
+    at INFO with `not_yet_due=True` and a `reason` saying it is not yet
+    published, so it is still never silent (rule 8). An absence for any
+    older session stays at WARNING.
+    - At 11:15 ET on day *D*, *L* is the previous NYSE session, so a late
+      junk value logs at INFO there.
+    - At U5's after-close run, *L* is *D*. *D*'s own absence is INFO. The
+      previous session still missing then is a WARNING, because it is
+      genuinely late.
+    - Landed as `6f60e70`, after two fix rounds through both gates.
+  - *Departures from that decision:* two refinements, both erring toward
+    WARNING.
+    - **Only the absence rules count as not yet due.** Those are
+      `NO_OBSERVATION_ON_SESSION` and `MISSING_OBSERVATION`.
+      `INSUFFICIENT_HISTORY` or `NON_POSITIVE_MEAN` on *L* is not a posting
+      delay and stays at WARNING.
+    - **A session that already holds a stored row is never not yet due.**
+      The row proves FRED published the value, so a withdrawal (a `"."` on
+      *L*) stays at WARNING.
+  - *Evidence, 2026-12-08, for that change:*
+    - `uv run python -m pytest -p no:time_machine`: 7630 passed.
+    - `-m risk -p no:time_machine`: 723 passed, 6907 deselected.
+    - `tests/data/macro`: 246 passed.
+    - `uv run python -m mypy corollary`: no issues in 125 source files.
+    - New tests cover both levels, the 11:15 and after-close cases, and a
+      `"."` on *L* against one on an older session. They also cover a
+      withdrawal, `INSUFFICIENT_HISTORY` and `NON_POSITIVE_MEAN` on *L*.
+      The close boundary is tested on a full session and on the 2026-11-27
+      half-day: 1 µs before the close, at it, and an hour after.
+  - *Open, for the owner:* **INFO records are not emitted in the running
+    app.** Nothing under `corollary/` gives the `corollary` loggers a handler
+    or an INFO level, so they inherit the root's WARNING and INFO is
+    dropped. As shipped, "never silent" holds for a not-yet-due absence only
+    in the tests. This predates U4 and affects every INFO log, for example
+    in `ledger.py` and `grouping.py`. The fix belongs in logging
+    configuration at the launcher, not in this unit.
 - *Depends on:* U0 (the `fred` check), U1, U3.
 - *What it does:* C5. `fred_macro.py` fetches through `ObservationSource`,
   stores through `risk_free.store_observations`, and recomputes `volatility`
