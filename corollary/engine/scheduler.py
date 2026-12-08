@@ -5241,7 +5241,7 @@ async def _composite_prices(services: ContextServices, clock: UtcClock) -> JobSk
     slot, and both the prices part's ``latest_completed`` and its ``now``
     come from that one reading.
     """
-    run_id = uuid.uuid4().hex
+    run_id = str(uuid.uuid4())
     now = _require_utc(clock())
     failures: list[tuple[str, Exception]] = []
     prices: PricesRunReport | JobSkipped | None = None
@@ -5318,7 +5318,7 @@ async def _composite_prices_catch_up(
             f"the four price components are current through {latest.isoformat()} "
             f"(newest rows: {stored})"
         )
-    run_id = uuid.uuid4().hex
+    run_id = str(uuid.uuid4())
     try:
         prices = await _composite_prices_part(services, now, run_id)
     except Exception as exc:

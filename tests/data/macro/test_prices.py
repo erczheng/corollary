@@ -17,6 +17,7 @@ from bisect import bisect_left, bisect_right
 import asyncio
 import json
 import logging
+import uuid
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
@@ -937,9 +938,9 @@ async def test_a_run_without_a_correlation_id_generates_one_and_uses_it_througho
     ids = {getattr(r, "correlation_id", None) for r in caplog.records if r.name == prices.__name__}
     assert len(ids) == 1, ids
     (run_id,) = ids
-    # The siblings' format: uuid.uuid4().hex.
-    assert isinstance(run_id, str) and len(run_id) == 32
-    int(run_id, 16)
+    # Hyphenated, as the app log keeps it: bare 32 hex reads <redacted>.
+    assert isinstance(run_id, str)
+    assert str(uuid.UUID(run_id)) == run_id
     if report is not None:
         assert report.correlation_id == run_id
 
