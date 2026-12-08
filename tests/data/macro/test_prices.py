@@ -624,6 +624,54 @@ async def test_one_names_corrupt_bars_are_rejected_and_every_component_still_wri
 
 
 @pytest.mark.asyncio
+async def test_a_gaps_record_with_only_ineligible_names_is_info(
+    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger=prices.__name__)
+    # NEW lists inside the latest strength window: ineligible for an expected
+    # reason, with every bar since its listing present. That is not a fault.
+    source = FakeSource(listings={"NEW": _before(LATEST, 250)})
+    await _run(source, factory, seed=_seed_of(["AAA", "BBB", "NEW"]))
+
+    [record] = _records(caplog, rule=GAPS_RULE)
+    counts = getattr(record, "counts")
+    assert counts == {
+        "no_bars": 0,
+        "missing_sessions": 0,
+        "rejected_bars": 0,
+        "strength_ineligible": 1,
+    }
+    # Still emitted (rule 8), just not as a warning.
+    assert record.levelno == logging.INFO
+
+
+def _corrupt_bbb() -> list[Bar]:
+    span = [d for d in CALENDAR if d <= LATEST]
+    corrupt = [_bar("BBB", day, "split") for day in span]
+    corrupt.insert(len(corrupt) // 2, corrupt[len(corrupt) // 2])
+    return corrupt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["no_bars", "missing_sessions", "rejected_bars"])
+async def test_a_gaps_record_with_a_real_gap_is_a_warning(
+    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture, kind: str
+) -> None:
+    caplog.set_level(logging.INFO, logger=prices.__name__)
+    if kind == "no_bars":
+        source = FakeSource(empty={"BBB"})
+    elif kind == "missing_sessions":
+        source = FakeSource(missing={("AAA", "split", _before(LATEST, 2))})
+    else:
+        source = FakeSource(prebuilt={("BBB", "split"): _corrupt_bbb()})
+    await _run(source, factory)
+
+    [record] = _records(caplog, rule=GAPS_RULE)
+    assert getattr(record, "counts")[kind] >= 1
+    assert record.levelno == logging.WARNING
+
+
+@pytest.mark.asyncio
 async def test_a_wrong_type_from_u1_still_fails_the_run(
     factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -690,10 +738,13 @@ async def test_a_450_name_universe_goes_out_in_three_batches_and_adjustments_are
     names = [f"S{i:03d}" for i in range(450)]
     # Only a handful of names carry bars, to keep the test fast; the rest are gaps.
     source = FakeSource(empty=set(names[5:]))
-    await _run(source, factory, seed=_seed_of(names))
+    report = await _run(source, factory, seed=_seed_of(names))
 
     universe = source.universe_calls()
     assert [len(c.symbols) for c in universe] == [200, 200, 50]
+    # ``_fetch`` calls, not HTTP requests: each call may page.
+    assert report.fetch_calls == len(source.calls) == 5
+    assert not hasattr(report, "requests")
     assert all(len(c.symbols) <= UNIVERSE_BATCH for c in universe)
     assert sorted(s for c in universe for s in c.symbols) == names
     assert {c.adjustment for c in universe} == {"split"}
@@ -709,8 +760,8 @@ async def test_a_450_name_universe_goes_out_in_three_batches_and_adjustments_are
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failing", ["split_spy", "all", "universe_batch_2"])
-async def test_a_fetch_failure_raises_logs_its_rule_and_writes_nothing(
+@pytest.mark.parametrize("failing", ["split_spy", "all"])
+async def test_a_spy_or_tlt_fetch_failure_raises_logs_its_rule_and_writes_nothing(
     factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture, failing: str
 ) -> None:
     caplog.set_level(logging.INFO, logger=prices.__name__)
@@ -721,9 +772,7 @@ async def test_a_fetch_failure_raises_logs_its_rule_and_writes_nothing(
     def fail_on(call: Call) -> bool:
         if failing == "split_spy":
             return call.symbols == ("SPY",)
-        if failing == "all":
-            return call.adjustment == "all"
-        return "SPY" not in call.symbols and call.symbols[0] == names[200]
+        return call.adjustment == "all"
 
     source = FakeSource(empty=set(names[5:]), fail_on=fail_on)
     with pytest.raises(ConnectionError):
@@ -733,6 +782,89 @@ async def test_a_fetch_failure_raises_logs_its_rule_and_writes_nothing(
     assert len(failed) == 1
     assert getattr(failed[0], "error") == "ConnectionError"
     assert "synthetic outage" not in failed[0].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_a_universe_fetch_failure_still_writes_momentum_and_safe_haven_then_raises(
+    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    # Owner, 2026-12-08: momentum and safe_haven need only SPY and TLT, so a
+    # failed universe request skips strength and breadth for the run alone.
+    caplog.set_level(logging.INFO, logger=prices.__name__)
+    names = [f"S{i:03d}" for i in range(250)]
+
+    def fail_on(call: Call) -> bool:
+        return "SPY" not in call.symbols and call.symbols[0] == names[200]
+
+    source = FakeSource(empty=set(names[5:]), fail_on=fail_on)
+    with pytest.raises(ConnectionError):
+        await _run(source, factory, seed=_seed_of(names), correlation_id="run-u")
+
+    expected = list(_ending(LATEST, HISTORY_LOAD))
+    assert _dates(factory, M) == expected
+    assert _dates(factory, SH) == expected
+    assert _dates(factory, ST) == []
+    assert _dates(factory, BR) == []
+
+    [failed] = _records(caplog, rule=FETCH_RULE)
+    assert failed.levelno == logging.ERROR
+    assert getattr(failed, "error") == "ConnectionError"
+    assert getattr(failed, "first_symbol") == names[200]
+    assert getattr(failed, "correlation_id") == "run-u"
+    assert getattr(failed, "at") == NOW.isoformat()
+    assert getattr(failed, "skipped_components") == ["strength", "breadth"]
+    assert getattr(failed, "will_write_components") == ["momentum", "safe_haven"]
+    assert "synthetic outage" not in failed.getMessage()
+    assert "nothing was written" not in failed.getMessage()
+    # No gaps record: the universe was not computed, so it has no gaps to report.
+    assert _records(caplog, rule=GAPS_RULE) == []
+
+
+@pytest.mark.asyncio
+async def test_a_write_failure_after_a_universe_failure_chains_to_it(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If momentum and safe_haven then fail to land, the write's error is what
+    raises, and the universe failure that started it stays on the chain."""
+    names = [f"S{i:03d}" for i in range(250)]
+
+    def fail_on(call: Call) -> bool:
+        return "SPY" not in call.symbols and call.symbols[0] == names[200]
+
+    def locked(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(prices, "_write", locked)
+    source = FakeSource(empty=set(names[5:]), fail_on=fail_on)
+    with pytest.raises(RuntimeError) as raised:
+        await _run(source, factory, seed=_seed_of(names))
+    assert isinstance(raised.value.__cause__, ConnectionError)
+    assert _dates(factory, M) == []
+    assert _dates(factory, SH) == []
+
+
+@pytest.mark.asyncio
+async def test_a_universe_fetch_failure_leaves_strength_and_breadth_rows_untouched(
+    factory: sessionmaker[Session],
+) -> None:
+    names = [f"S{i:03d}" for i in range(250)]
+    await _run(FakeSource(empty=set(names[5:])), factory, seed=_seed_of(names))
+    before = _snapshot(factory)
+
+    def fail_on(call: Call) -> bool:
+        return "SPY" not in call.symbols and call.symbols[0] == names[200]
+
+    source = FakeSource(empty=set(names[5:]), fail_on=fail_on)
+    with pytest.raises(ConnectionError):
+        await _run(source, factory, now=LATER, seed=_seed_of(names))
+    after = _snapshot(factory)
+    assert set(after) == set(before)
+    for (session, component), (value, computed_at) in after.items():
+        if component in (ST.value, BR.value):
+            assert (value, computed_at) == before[(session, component)]
+    # The recheck rewrote momentum and safe_haven at the second run's time.
+    rewritten = {key[1] for key, (_value, at) in after.items() if at != before[key][1]}
+    assert rewritten == {M.value, SH.value}
 
 
 # --- One correlation id a run ------------------------------------------------------------

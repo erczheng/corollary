@@ -8,8 +8,12 @@ the ``composite_prices`` context job calls after the close:
 2. Decide, per component, which sessions to compute (C1, below).
 3. Fetch every bar the computation needs -- SPY ``split``, SPY and TLT
    ``all``, and the seed universe ``split`` in batches of
-   :data:`UNIVERSE_BATCH` -- **before anything is written**. A fetch failure
-   is logged with :data:`FETCH_RULE` and raises; earlier rows are untouched.
+   :data:`UNIVERSE_BATCH` -- **before anything is written**. A SPY or TLT
+   fetch failure is logged with :data:`FETCH_RULE` and raises; earlier rows
+   are untouched. A universe fetch failure is logged with :data:`FETCH_RULE`
+   too, but momentum and safe_haven -- which read only SPY and TLT -- are
+   still computed and written; strength and breadth are skipped for the run,
+   and the run then re-raises the failure (owner, 2026-12-08).
 4. Map the bars to U1's inputs and compute the four raws.
 5. Upsert them in one transaction through :func:`store.upsert_values`.
 
@@ -60,7 +64,10 @@ Rule 8
   It writes no row.
 * Per-name gaps in the universe are logged **once a run**, with
   :data:`GAPS_RULE`: counts, and a sample of at most :data:`GAP_SAMPLE`
-  symbols per kind, never a line per name. A name whose bars U1 refuses as
+  symbols per kind, never a line per name. The record is WARNING when
+  ``no_bars``, ``missing_sessions`` or ``rejected_bars`` is non-zero, and
+  INFO when only ``strength_ineligible`` is: names listed under 252
+  sessions are ineligible on every run, for an expected reason. A name whose bars U1 refuses as
   corrupt is one of those kinds (``rejected_bars``): it is computed as having
   no bars, and never stops the run for the other names or components.
 
@@ -190,13 +197,18 @@ NO_SEED_RULE: Final = "composite_universe_no_seed"
 NO_VALUE_EVENT: Final = "composite_no_value"
 #: The once-a-run record of per-name gaps in the universe's bars.
 GAPS_RULE: Final = "composite_universe_gaps"
-#: A bar request failed; the run raised and wrote nothing.
+#: A bar request failed. SPY or TLT: the run raised and wrote nothing. The
+#: universe: momentum and safe_haven were written, strength and breadth
+#: skipped, and the run raised.
 FETCH_RULE: Final = "composite_prices_fetch"
 #: ``latest_completed`` is after C14's expected session for ``now``: it has not
 #: closed (+ 60 minutes) yet. The run raised before any request and wrote nothing.
 LATEST_NOT_CLOSED_RULE: Final = "composite_prices_latest_not_closed"
 
 _UNIVERSE_COMPONENTS: Final = (ComponentKey.STRENGTH, ComponentKey.BREADTH)
+_SPY_TLT_COMPONENTS: Final = (ComponentKey.MOMENTUM, ComponentKey.SAFE_HAVEN)
+#: The gap kinds that are a fault in the feed's bars; ``strength_ineligible`` is not.
+_FAULT_GAPS: Final = ("no_bars", "missing_sessions", "rejected_bars")
 _STOCK: Final = "SPY"
 _BOND: Final = "TLT"
 
@@ -284,7 +296,9 @@ class PricesRunReport:
     ``missing_sessions``, ``rejected_bars``, ``strength_ineligible`` -- to its
     count and sample;
     empty when the universe was not fetched. ``correlation_id`` is the one
-    every log record of the run carries.
+    every log record of the run carries. ``fetch_calls`` counts completed
+    ``stock_bars`` calls, **not HTTP requests**: the provider pages each
+    call at 10,000 bars, so a history-load universe batch is several.
     """
 
     feed: str
@@ -295,7 +309,7 @@ class PricesRunReport:
     universe_size: int
     strength_ineligible: int | None
     gaps: Mapping[str, NameGaps]
-    requests: int
+    fetch_calls: int
 
     def outcome(self, component: ComponentKey) -> ComponentOutcome:
         for outcome in self.outcomes:
@@ -432,7 +446,9 @@ class _Fetched:
     spy_all: Sequence[Bar]
     tlt_all: Sequence[Bar]
     universe: Mapping[str, Sequence[Bar]]
-    requests: int
+    fetch_calls: int
+    #: The universe fetch's failure, already logged; ``None`` when it succeeded.
+    universe_error: Exception | None = None
 
 
 async def _fetch(
@@ -444,6 +460,7 @@ async def _fetch(
     adjustment: BarAdjustment,
     now: datetime,
     correlation_id: str,
+    universe: bool = False,
 ) -> Mapping[str, Sequence[Bar]]:
     try:
         return await source.stock_bars(
@@ -455,13 +472,24 @@ async def _fetch(
             adjustment=adjustment,
         )
     except Exception as exc:
+        if universe:
+            consequence = (
+                "strength and breadth are skipped this run; momentum and safe_haven are "
+                "still computed and written"
+            )
+            written = [c.value for c in _SPY_TLT_COMPONENTS]
+            skipped = [c.value for c in _UNIVERSE_COMPONENTS]
+        else:
+            consequence = "nothing was written"
+            written = []
+            skipped = [c.value for c in PRICE_COMPONENTS]
         # The exception's type only: its text could carry a request URL.
         logger.error(
-            "composite prices: a %s bar request for %d symbol(s) failed (%s); "
-            "nothing was written",
+            "composite prices: a %s bar request for %d symbol(s) failed (%s); %s",
             adjustment,
             len(symbols),
             type(exc).__name__,
+            consequence,
             extra={
                 "event": "composite_prices_fetch_failed",
                 "rule": FETCH_RULE,
@@ -472,6 +500,9 @@ async def _fetch(
                 "start": start.isoformat(),
                 "end": end.isoformat(),
                 "error": type(exc).__name__,
+                # Intent, not outcome: this is logged before the write.
+                "will_write_components": written,
+                "skipped_components": skipped,
                 "at": now.isoformat(),
             },
         )
@@ -486,7 +517,13 @@ async def _fetch_all(
     now: datetime,
     correlation_id: str,
 ) -> _Fetched:
-    requests = 0
+    """Every bar the plan needs. SPY or TLT failing raises; the universe failing does not.
+
+    A universe batch that raises is already logged by :func:`_fetch`; it is
+    returned as ``universe_error`` with no universe bars, so the caller can
+    write momentum and safe_haven before re-raising it.
+    """
+    fetch_calls = 0
     spy_split: Sequence[Bar] = ()
     spy_all: Sequence[Bar] = ()
     tlt_all: Sequence[Bar] = ()
@@ -506,7 +543,7 @@ async def _fetch_all(
             now=now,
             correlation_id=correlation_id,
         )
-        requests += 1
+        fetch_calls += 1
         spy_split = found.get(_STOCK, ())
 
     haven_sessions = plan.sessions[ComponentKey.SAFE_HAVEN]
@@ -521,7 +558,7 @@ async def _fetch_all(
             now=now,
             correlation_id=correlation_id,
         )
-        requests += 1
+        fetch_calls += 1
         spy_all = found.get(_STOCK, ())
         tlt_all = found.get(_BOND, ())
 
@@ -542,19 +579,24 @@ async def _fetch_all(
         start = min(starts)
         for i in range(0, len(plan.universe), UNIVERSE_BATCH):
             batch = plan.universe[i : i + UNIVERSE_BATCH]
-            found = await _fetch(
-                source,
-                batch,
-                start=start,
-                end=close,
-                adjustment="split",
-                now=now,
-                correlation_id=correlation_id,
-            )
-            requests += 1
+            try:
+                found = await _fetch(
+                    source,
+                    batch,
+                    start=start,
+                    end=close,
+                    adjustment="split",
+                    now=now,
+                    correlation_id=correlation_id,
+                    universe=True,
+                )
+            except Exception as exc:
+                # Logged by _fetch. Exception only: a cancellation still propagates.
+                return _Fetched(spy_split, spy_all, tlt_all, {}, fetch_calls, exc)
+            fetch_calls += 1
             wanted = set(batch)
             universe.update((s, bars) for s, bars in found.items() if s in wanted)
-    return _Fetched(spy_split, spy_all, tlt_all, universe, requests)
+    return _Fetched(spy_split, spy_all, tlt_all, universe, fetch_calls)
 
 
 # --- Computing (runs in a worker thread) ---------------------------------------------
@@ -743,7 +785,11 @@ def _compute(
         gaps = _universe_gaps(universe, plan, ineligible, rejected)
         rejected_sample = gaps["rejected_bars"].sample
         if any(g.count for g in gaps.values()):
-            logger.warning(
+            # Only a fault in the bars warns: strength_ineligible is non-zero on
+            # every run (names listed under 252 sessions), for an expected reason.
+            faulty = any(gaps[kind].count for kind in _FAULT_GAPS)
+            logger.log(
+                logging.WARNING if faulty else logging.INFO,
                 "composite universe gaps over %d names: %s",
                 len(universe),
                 ", ".join(f"{kind}={g.count}" for kind, g in gaps.items()),
@@ -851,8 +897,12 @@ async def run_composite_prices(
     ``correlation_id`` goes on every log record and the report; ``None``
     generates one (``uuid4().hex``).
 
-    Raises, with nothing written, on a fetch failure (logged with
-    :data:`FETCH_RULE`) and on corrupt bars. Returns a
+    Raises, with nothing written, on a SPY or TLT fetch failure (logged with
+    :data:`FETCH_RULE`) and on corrupt SPY or TLT bars. On a universe fetch
+    failure (also logged with :data:`FETCH_RULE`) momentum and safe_haven
+    are computed and written first, strength and breadth are skipped, and
+    then the failure is re-raised, so the job still records the run as
+    failed (owner, 2026-12-08). Returns a
     :class:`PricesRunReport`; a skipped component is in the report, not an
     exception.
     """
@@ -930,16 +980,41 @@ async def run_composite_prices(
         skipped=MappingProxyType(skipped),
     )
     fetched = await _fetch_all(source, plan, close=close, now=now, correlation_id=run_id)
-    computed = await asyncio.to_thread(
-        _compute,
-        plan,
-        fetched,
-        latest_completed=latest_completed,
-        now=now,
-        source_label=source_label,
-        correlation_id=run_id,
-    )
-    await asyncio.to_thread(_write, session_factory, computed.rows, newest)
+    if fetched.universe_error is not None:
+        reason = (
+            f"a universe bar request failed ({type(fetched.universe_error).__name__}); "
+            f"skipped this run, logged with {FETCH_RULE}"
+        )
+        plan = _Plan(
+            sessions=MappingProxyType(
+                {c: () if c in _UNIVERSE_COMPONENTS else s for c, s in plan.sessions.items()}
+            ),
+            universe=plan.universe,
+            universe_as_of=plan.universe_as_of,
+            skipped=MappingProxyType(
+                {**plan.skipped, **{c: reason for c in _UNIVERSE_COMPONENTS}}
+            ),
+        )
+    try:
+        computed = await asyncio.to_thread(
+            _compute,
+            plan,
+            fetched,
+            latest_completed=latest_completed,
+            now=now,
+            source_label=source_label,
+            correlation_id=run_id,
+        )
+        await asyncio.to_thread(_write, session_factory, computed.rows, newest)
+    except Exception as exc:
+        if fetched.universe_error is None:
+            raise
+        # Keep the universe failure on the record: momentum and safe_haven
+        # did not land either, and the chain says why the run began failing.
+        raise exc from fetched.universe_error
+    if fetched.universe_error is not None:
+        # Momentum and safe_haven are stored; the run still failed.
+        raise fetched.universe_error
     return PricesRunReport(
         feed=feed,
         latest_completed=latest_completed,
@@ -949,5 +1024,5 @@ async def run_composite_prices(
         universe_size=len(universe),
         strength_ineligible=computed.strength_ineligible,
         gaps=computed.gaps,
-        requests=fetched.requests,
+        fetch_calls=fetched.fetch_calls,
     )

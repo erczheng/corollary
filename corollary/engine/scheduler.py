@@ -5220,7 +5220,7 @@ def _log_composite_summary(
             ),
             "universe_size": None if report is None else report.universe_size,
             "strength_ineligible": None if report is None else report.strength_ineligible,
-            "requests": None if report is None else report.requests,
+            "fetch_calls": None if report is None else report.fetch_calls,
             "fred": fred_words,
             "at": at.isoformat(),
         },

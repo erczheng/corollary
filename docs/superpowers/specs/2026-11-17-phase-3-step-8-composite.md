@@ -2016,9 +2016,16 @@ is option (b), with the provisional marker (Q28, C8).
       components on every run for about a year. A `TypeError` still fails
       the run (a code fault, not one name's data), and SPY and TLT still
       raise: a single-series component has nothing honest to compute
-      around a corrupt series. A failed universe *fetch* still writes
+      around a corrupt series. ~~A failed universe *fetch* still writes
       nothing, as tested: it is transient, and the next run's recheck
-      refills every component from its own newest row.
+      refills every component from its own newest row.~~ *Reversed by the
+      owner 2026-12-08:* a failed universe fetch no longer stops momentum
+      and safe_haven, which read only SPY and TLT. They are computed and
+      written; strength and breadth are skipped for that run, the failure
+      is logged with `composite_prices_fetch` (inputs, error type, the
+      components written and skipped, the time), and the run then re-raises
+      it, so the job still records a failed prices part. A SPY or TLT fetch
+      failure still writes nothing.
   - *Known limitations, accepted:*
     - ~~The provider decodes each bars page on the event loop (existing
       provider code).~~ *Fixed 2026-12-08 (PR #42 review):* the provider's

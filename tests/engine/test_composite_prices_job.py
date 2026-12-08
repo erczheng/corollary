@@ -240,6 +240,28 @@ async def test_a_prices_failure_still_calls_fred_then_raises_logged_without_its_
 
 
 @pytest.mark.asyncio
+async def test_a_universe_failure_writes_momentum_and_safe_haven_and_still_fails_the_job(
+    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    # Owner, 2026-12-08: the SPY/TLT components land; the job still fails.
+    caplog.set_level(logging.INFO)
+    source = FakeSource(fail_on=lambda call: "SPY" not in call.symbols)
+    job = _job(_services(factory, source=source, fred=FakeFred()), Clock(SLOT))
+
+    with pytest.raises(ConnectionError):
+        await job.run()
+
+    newest = _newest(factory)
+    assert newest[M] == LATEST and newest[ComponentKey.SAFE_HAVEN] == LATEST
+    assert ComponentKey.STRENGTH not in newest and ComponentKey.BREADTH not in newest
+    failed = _records(caplog, event="composite_prices_part_failed")
+    assert [getattr(r, "part") for r in failed] == ["prices"]
+    [summary] = _records(caplog, event="composite_prices_ran")
+    assert summary.levelno == logging.ERROR
+    assert getattr(summary, "failed_parts") == ["prices"]
+
+
+@pytest.mark.asyncio
 async def test_a_fred_failure_still_writes_the_prices_then_raises_logged_without_its_text(
     factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -354,6 +376,9 @@ async def test_the_summary_line_reports_the_ineligible_names_under_one_correlati
         "safe_haven": HISTORY_LOAD,
     }
     assert getattr(record, "fred") == "refreshed"
+    # SPY split, SPY/TLT all, one universe batch: ``_fetch`` calls, not pages.
+    assert getattr(record, "fetch_calls") == 3
+    assert not hasattr(record, "requests")
     run_id = getattr(record, "correlation_id")
     gaps = _records(caplog, event="composite_universe_gaps")
     assert len(gaps) == 1 and getattr(gaps[0], "correlation_id") == run_id
