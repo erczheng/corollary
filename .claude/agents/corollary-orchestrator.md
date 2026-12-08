@@ -263,11 +263,18 @@ number:
    in your HEAD.
 
    ```
-   uv run python scripts/gate.py --gated $(gh pr view <n> --json commits --jq '.commits[].oid')
+   git fetch origin pull/<n>/head
+   uv run python scripts/gate.py --gated $(gh api repos/{owner}/{repo}/pulls/<n>/commits --paginate --jq '.[].sha')
    ```
 
-   It prints `gated <sha> <floor>` or `ungated <sha>` for each commit, and
-   then the highest gated floor. **A commit the log does not record as
+   The fetch matters: the commits this step exists for, such as a
+   suggestion committed on GitHub or another machine's push, are often not
+   in your clone, and you need them locally to read their paths. Use the
+   REST list with `--paginate`, not `gh pr view --json commits`, which stops
+   at 100 commits. `--gated` prints `gated <sha> <floor>` or `ungated <sha>`
+   for each commit, and then the highest gated floor. Read each ungated
+   commit's paths with `git show --name-only --format= <sha>`. **If a
+   commit's paths cannot be read, take its floor as `high`.** **A commit the log does not record as
    reviewed is ungated**, whoever made it: by hand, another session, a
    machine whose log you cannot see, or a commit whose content moved after
    its review.
