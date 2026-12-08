@@ -56,9 +56,6 @@ PARALLEL_DESPITE_THE_CLOCK: dict[str, str] = {
 
 #: ``serial`` tests that read no clock directly.
 SERIAL_FOR_ANOTHER_REASON: dict[str, str] = {
-    "engine/test_calendar_jobs.py::test_each_shipped_calendar_body_blocks_only_off_the_event_loop":
-        "measures event-loop stall (< 0.15 s) through a helper; failed under load in "
-        "two committer gates in November 2026 and passed on rerun both times",
     "engine/test_tradeability_backfill.py::test_a_failure_inside_the_stage_never_moves_the_halt_state":
         "its 5 s wait for the stage timed out with two parallel suites running (2026-12-07)",
 }
