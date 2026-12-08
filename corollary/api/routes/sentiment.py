@@ -154,6 +154,7 @@ from corollary.data.news.audit_runner import (
     OnOpened,
     WatchUniverseUnavailable,
     WorkerAbandoned,
+    shutdown_correlation_id,
 )
 from corollary.db.models import (
     SENTIMENT_SOURCES,
@@ -610,6 +611,7 @@ def _log_outcome(
                     "abandoned": True,
                     "step": stopped.step,
                     "cancel_message": stopped.cancel_message,
+                    "shutdown_correlation_id": shutdown_correlation_id(stopped.cancel_message),
                     "correlation_id": correlation_id,
                     "at": datetime.now(timezone.utc).isoformat(),
                 },
@@ -626,6 +628,9 @@ def _log_outcome(
                 "abandoned": False,
                 "step": None,
                 "cancel_message": cancels[-1] if cancels else None,
+                "shutdown_correlation_id": shutdown_correlation_id(
+                    cancels[-1] if cancels else None
+                ),
                 "correlation_id": correlation_id,
                 "at": datetime.now(timezone.utc).isoformat(),
             },

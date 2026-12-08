@@ -235,6 +235,7 @@ from corollary.data.news.audit_runner import (
     backfill_verdicts,
     load_verdicts_needed,
     run_sentiment_audit,
+    shutdown_cancel_message,
     try_run_lock,
 )
 from corollary.data.news.pollers import (
@@ -1140,7 +1141,7 @@ async def await_cancelled_audit(
                 "correlation_id": correlation_id,
             },
         )
-        task.cancel(f"shutdown grace expired; correlation_id {correlation_id}")
+        task.cancel(shutdown_cancel_message(correlation_id))
     await asyncio.gather(task, return_exceptions=True)
 
 
