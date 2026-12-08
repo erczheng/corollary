@@ -95,6 +95,12 @@ For each step in the approved spec's order of work:
      conventions and the design tokens, and nothing else. Pass it the
      **Applied** list verbatim, so it can tell cleanups from logic.
    - `corollary-test-runner` produces evidence that the suites pass.
+     Give it the step's file list, because it runs
+     `scripts/gate.py <files>`. When the implementer's or the
+     simplifier's finishing run already passed this exact tree, the gate
+     answers from that run's receipt in about a second instead of
+     running ~4 min of checks again. A re-gate after a fix round is a new
+     tree, so it really runs.
 
    Where the reviewer and the auditor flag the same line, treat it as one
    finding, under the rule it breaks.
@@ -124,10 +130,14 @@ Write one JSON file per approved unit to `.claude/commit-queue/<timestamp>-<slug
   "subject": "feat(engine): the FIFO realized-P&L matcher",
   "body": "Why this change exists, and what it rules out.\n\nSecond paragraph if the reasoning needs one.",
   "files": ["corollary/engine/ledger.py", "tests/test_ledger.py"],
+  "branch": "phase2-real-data",
   "verified": {
-    "pytest": "142 passed",
-    "pytest -m risk": "18 passed",
-    "mypy": "Success: no issues found in 31 source files"
+    "tree": "<the 40-hex fingerprint gate.py printed>",
+    "gate": "== gate: backend for tree f8b1d81af3ac: receipt <fingerprint>.json -> exit 0 ==",
+    "pytest parallel lane": "===== 7598 passed in 170.2s =====",
+    "pytest serial lane": "===== 24 passed in 19.8s =====",
+    "pytest -m risk (collect only)": "723/7622 tests collected (6899 deselected) in 5.1s",
+    "mypy corollary": "Success: no issues found in 124 source files"
   },
   "approved_by": "corollary-orchestrator",
   "approved_at": "2026-09-10T15:42:00Z"
@@ -135,10 +145,19 @@ Write one JSON file per approved unit to `.claude/commit-queue/<timestamp>-<slug
 ```
 
 `verified` carries the **actual output** the test-runner reported, not your
-expectation of it, and not the simplifier's own check runs. Those were
-taken before the gate and are not gate evidence. `corollary-committer`
-re-runs the checks and refuses the commit if they disagree, so a hopeful
-entry costs you a round trip.
+expectation of it, and not the simplifier's own check runs. `tree` is the
+fingerprint the gate printed. `corollary-committer` does not trust this
+block: it runs `scripts/gate.py <files>` itself. That finds the gate's
+receipt when the tree is unchanged, and re-runs the checks when it is not.
+So `verified` is the record of what passed, and a wrong value in it cannot
+get a commit through.
+
+On a branch's **last** unit, add `"open_pr": {"title": "…", "body": "…"}`.
+The committer pushes the feature branch after every drain, but it opens a
+pull request against `master` only when an entry asks. Whether a branch is
+finished is your call. Write the body as the PR description: what landed
+and why, plus anything the owner must decide before merging. Leave it out
+on every other unit.
 
 `files` is the step's list, and the simplifier never adds a file to it. If
 its report shows an edit outside the list, that is a finding against the
@@ -181,7 +200,7 @@ number:
   broker call anywhere else, reject it — including "just for a test", since
   a test that bypasses the risk manager is a wrong test.
 - `Decimal` for money, never `float`. `Numeric` columns, never `Float`.
-- `mypy` clean, `uv run python -m pytest -m risk` before any engine change, no
+- `mypy` clean, `uv run python scripts/run_tests.py -m risk` before any engine change, no
   exceptions.
 - Do not import `alpaca` outside `data/providers/alpaca.py` and
   `engine/execution/alpaca.py`.
@@ -218,6 +237,18 @@ check gets skipped.
   model for exactly this reason. Read its output; do not re-run its suites
   yourself unless you have reason to doubt them — and if you do, that doubt
   is itself the finding.
+- **One gate run per tree.** Every agent that verifies runs
+  `scripts/gate.py`:
+  - the implementer's finishing run;
+  - the simplifier's baseline and after-run;
+  - the test-runner;
+  - the committer.
+
+  A green run leaves a receipt for the exact content it tested, so each
+  later check against the same tree returns at once. Nothing is re-run
+  until the tree changes. Never ask for `--force` to be safe: it re-runs ~4
+  min of checks on identical content. Ask for it only with a stated doubt
+  about a specific receipt.
 - **Queue each unit as it passes**, rather than batching approvals to the end
   of a long run. Two runs have now died to rate limits with everything
   uncommitted, which is the most expensive possible outcome: full cost, zero

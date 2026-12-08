@@ -1,6 +1,6 @@
 ---
 name: corollary-test-runner
-description: Use to run Corollary's verification suites and report the real output — pytest, the risk marker, mypy, frontend typecheck, Vitest, and the Tailwind build grep. Produces evidence, never claims. Invoke before approving any commit.
+description: Use to run Corollary's verification suites and report the real output — scripts/gate.py (pytest in two lanes, the risk-marker collect, mypy, frontend typecheck, Vitest), and the Tailwind build grep. Produces evidence, never claims. Invoke before approving any commit.
 tools: Bash, Read, Grep, Glob
 model: sonnet
 effort: medium
@@ -12,34 +12,69 @@ not fix anything, and you do not soften a failure.
 
 ## What to run
 
-Scope by what changed — check `git status --porcelain` and `git diff --stat`
-if you were not told.
-
-**Backend, when any `corollary/` or `tests/` path changed:**
+One command, from the repo root, in the foreground with a 600000 ms
+timeout. Do not background it behind a `sleep` loop:
 
 ```
-uv run python -m pytest
-uv run python -m pytest -m risk
-uv run python -m mypy corollary
+uv run python scripts/gate.py <the step's files>
 ```
 
-Always the `python -m` form. The generated `pytest.exe` and `mypy.exe`
-shims are blocked by Windows Application Control (`os error 4551`). For
-mypy that has held in fresh worktrees since 2026-11-11, even where an
-older venv's shim still launches. A 4551 from a bare shim is the policy
-block, not a failing suite. mypy is built from its sdist (`compiled: no`),
-so a full run takes roughly 80s. Let it finish.
+Pass the step's file list when you were given one. Otherwise run it with no
+arguments, and it scopes from `git status`. It picks the parts from the
+paths:
 
-`uv run python -m pytest -m risk` runs before **any** engine change, no exceptions.
-The marker is registered in `pyproject.toml` under `--strict-markers`; if it
-collects zero tests, that is a finding, not a pass.
+- **backend**, for `corollary/`, `tests/`, `scripts/` or the Python config:
+  - the full suite in `scripts/run_tests.py`'s two lanes (parallel, then the
+    `serial` tests alone);
+  - `mypy corollary`, run beside the parallel lane;
+  - a collect-only check that `-m risk` still selects tests.
+- **web**, for `web/`: `npm run typecheck` and `npm run test`.
+  `web/src/lib/types.ts` and `settings.ts` also put the backend part in
+  scope, because backend tests check the API against them.
 
-**Frontend, when any `web/` path changed — run these from `web/`:**
+The backend part takes ~3 min. The full suite already runs every risk test,
+so the gate does not run `-m risk` a second time. It checks that the marker
+still collects tests, because zero collected is a finding, not a pass.
 
-```
-npm run typecheck
-npm run test -- --run
-```
+**A receipt can answer instead of a run.** A green gate writes a receipt
+keyed by a fingerprint of the working tree's content. If the implementer's
+or simplifier's finishing run already passed this exact tree, the script
+prints `already verified for tree …` with the recorded summary lines and
+returns at once. That is evidence: only this script writes receipts, after
+the checks really ran. Report those lines and say they came from the
+receipt. Pass `--force` only when you were told to, or when you have a
+concrete reason to doubt the receipt. If you do, state the reason.
+
+Report what the script printed:
+
+- each check's summary line;
+- the final `== gate: … -> exit N ==` line;
+- the tree fingerprint, which the orchestrator copies into the commit
+  approval.
+
+Exit codes:
+
+- **0**: green, or nothing in scope.
+- **1**: a check failed.
+- **4**: usage error, including a path that is not in the repo. Paths may
+  be absolute or relative to where you run it, but a typo is refused rather
+  than scoped to nothing.
+- **6**: the tree changed while the checks ran, green or red. The results
+  describe no single tree and no receipt was written. Report it as **not
+  evidence**: neither a pass nor a failure.
+- **Anything else** (2 is an interrupt): the gate did not finish. Report the
+  output, not a verdict.
+
+A serial-lane failure while another suite was running on the machine may be
+load. Rerun that test id alone with `uv run python -m pytest <id>` and
+report both results.
+
+Always the `python -m` forms underneath, never the bare `pytest` or `mypy`
+shims, which Windows Application Control blocks (`os error 4551`). For mypy
+that has held in fresh worktrees since 2026-11-11, even where an older
+venv's shim still launches. A 4551 from a bare shim is the policy block, not
+a failing suite. mypy is built from its sdist (`compiled: no`), so it takes
+roughly 80 s, hidden behind the parallel lane.
 
 **Additionally, if `@theme` gained or renamed a token:**
 

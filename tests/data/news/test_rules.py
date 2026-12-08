@@ -460,6 +460,7 @@ def test_same_headline_same_labels_and_the_book_order_does_not_matter() -> None:
     assert [label.rule_id for label in once.labels] == ["earnings_beat", "buyback", "guidance_raised"]
 
 
+@pytest.mark.serial
 def test_a_headline_over_the_cap_is_not_matched_and_says_so() -> None:
     """A 50,000-character headline is no headline. It is not cut down and
     labelled -- a veto past the cut would be invisible -- but returned empty
@@ -484,6 +485,7 @@ def test_the_cap_permits_a_headline_at_exactly_the_cap_and_refuses_one_over_it()
     assert result_of(over).truncated is True
 
 
+@pytest.mark.serial
 def test_whitespace_runs_are_collapsed_before_matching() -> None:
     """AUDIT-M-A: nothing upstream collapses inner whitespace, so the labeller
     does. The phrase in the reasoning is the collapsed text."""
@@ -522,6 +524,7 @@ def _pathological_inputs() -> dict[str, str]:
     }
 
 
+@pytest.mark.serial
 @pytest.mark.parametrize("name", sorted(_pathological_inputs()))
 def test_every_regex_is_bounded_on_raw_pathological_input(name: str) -> None:
     """AUDIT-M-A: the labeller normalises first, but every shape, veto and
@@ -543,6 +546,7 @@ def test_every_regex_is_bounded_on_raw_pathological_input(name: str) -> None:
     assert time.perf_counter() - started < 0.5
 
 
+@pytest.mark.serial
 def test_a_headline_just_under_the_cap_made_of_every_trigger_is_labelled_in_bounded_time() -> None:
     text = (_TRIGGERS * 3)[: MAX_HEADLINE_CHARS - 1]
     started = time.perf_counter()
@@ -1446,6 +1450,7 @@ def _timed(call: Any) -> float:
     return time.perf_counter() - started
 
 
+@pytest.mark.serial
 def test_audit3_m2_a_matched_full_length_headline_is_labelled_in_under_10ms_on_a_12000_ticker_book() -> None:
     """AUDIT3-M2: name lookup ran one regex per ticker, about 114 ms at 512
     characters on a 12,000-ticker book. Every article is labelled once it is

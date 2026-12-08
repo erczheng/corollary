@@ -1,0 +1,188 @@
+"""Run the test suite in two lanes: everything parallel, then the serial tests alone.
+
+From the repo root::
+
+    uv run python scripts/run_tests.py              # the whole suite
+    uv run python scripts/run_tests.py -m risk      # the risk tests, both lanes
+    uv run python scripts/run_tests.py tests/api -x # any other pytest arguments
+
+**Lane 1** runs every test *not* marked ``serial`` across pytest-xdist
+workers (``-n auto``; 20 on the dev machine). **Lane 2** then runs the
+``serial`` tests in one process with xdist switched off, after lane 1 has
+exited, so nothing in this run competes with them for the CPU. On 2026-12-07
+the serial suite took ~15.7 min and the two lanes ~4 min, with all 7,585
+tests passing.
+
+``serial`` means the test asserts an upper bound on real elapsed time (a
+regex finishing in 0.5 s, an event loop never stalling 0.15 s), or it failed
+under parallel load. Those tests are measuring the machine as much as the
+code, and under 20 workers the machine is the variable. Which tests need the
+marker is pinned by ``tests/test_serial_lane.py``.
+
+Lane 2 still runs when lane 1 fails, so one run reports every failure. It is
+skipped only when lane 1 was interrupted or could not run at all (pytest
+exits 2, 3 or 4). Each lane prints its own pytest summary line, and the last
+line of output combines them::
+
+    == run_tests: parallel lane exit 0, serial lane exit 0 -> exit 0 ==
+
+A plain ``uv run python -m pytest`` is unchanged: no ``-n`` in addopts, so it
+runs every test in one process. Forgetting this script is slow, never
+incomplete.
+
+What this cannot shield the serial lane from is *another* run. Two agents
+gating two worktrees at once still load the machine for each other, and a
+serial test can fail from that. Rerun a red serial test on its own before
+calling it real.
+
+``sys.executable -m pytest``, never the ``pytest`` console script: the
+generated ``.exe`` shim is blocked on this machine (``os error 4551``).
+``COROLLARY_TEST_WORKERS`` overrides the worker count (``auto``,
+``logical``, or a positive integer).
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from collections.abc import Sequence
+
+#: pytest's own exit codes (``pytest.ExitCode``), written out so this script
+#: needs nothing imported to report on a run that could not start.
+OK = 0
+TESTS_FAILED = 1
+INTERRUPTED = 2
+INTERNAL_ERROR = 3
+USAGE_ERROR = 4
+NO_TESTS = 5
+
+#: Lane 1 exiting with one of these means lane 2 would add nothing: the run
+#: was stopped, or pytest could not run it.
+_STOP = {INTERRUPTED, INTERNAL_ERROR, USAGE_ERROR}
+
+#: Options this script sets itself. Passed through, they would reach pytest
+#: twice. ``-p`` is refused only when it names xdist -- switching it off in
+#: the lane that exists to use it -- and passes through otherwise.
+_OWNED = ("-n", "--numprocesses", "--dist", "--maxprocesses")
+
+
+def split_marker(argv: Sequence[str]) -> tuple[str | None, list[str]]:
+    """Lift ``-m EXPR`` out of the arguments; refuse the options the lanes own."""
+    marker: str | None = None
+    rest: list[str] = []
+    args = list(argv)
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "-m" or (arg.startswith("-m") and not arg.startswith("--")):
+            if arg == "-m":
+                if i + 1 >= len(args):
+                    raise ValueError("-m needs a marker expression")
+                value = args[i + 1]
+                i += 2
+            else:
+                value = arg[2:]
+                i += 1
+            if marker is not None:
+                # pytest would keep the last; neither lane would mean what
+                # the caller typed.
+                raise ValueError("give -m once; combine expressions with 'and' / 'or'")
+            marker = value
+            continue
+        for owned in _OWNED:
+            if arg == owned or arg.startswith(owned + "=") or (
+                len(owned) == 2 and arg.startswith(owned) and not arg.startswith("--")
+            ):
+                raise ValueError(f"{arg!r} is set by run_tests.py; run pytest directly to choose it")
+        if arg.startswith("-p") and not arg.startswith("--"):
+            plugin = arg[2:] or (args[i + 1] if i + 1 < len(args) else "")
+            if "xdist" in plugin:
+                raise ValueError(f"-p {plugin} is set by run_tests.py; run pytest directly to choose it")
+        rest.append(arg)
+        i += 1
+    return marker, rest
+
+
+def lane_markers(marker: str | None) -> tuple[str, str]:
+    """The ``-m`` expression of each lane, narrowed by the caller's own."""
+    if marker is None:
+        return "not serial", "serial"
+    # Parenthesised so the caller's "a or b" is not rebound by our "and".
+    return f"({marker}) and not serial", f"({marker}) and serial"
+
+
+def workers() -> str:
+    """The parallel lane's ``-n`` value, from ``COROLLARY_TEST_WORKERS``."""
+    value = os.environ.get("COROLLARY_TEST_WORKERS", "auto")
+    if value in ("auto", "logical"):
+        return value
+    if value.isdigit() and int(value) > 0:
+        return value
+    raise ValueError(
+        f"COROLLARY_TEST_WORKERS={value!r}: expected auto, logical or a positive integer"
+    )
+
+
+def commands(rest: Sequence[str], *, marker: str | None, workers: str) -> tuple[list[str], list[str]]:
+    """The two pytest command lines, parallel lane first."""
+    parallel_marker, serial_marker = lane_markers(marker)
+    pytest = [sys.executable, "-m", "pytest"]
+    return (
+        [*pytest, "-n", workers, "-m", parallel_marker, *rest],
+        [*pytest, "-p", "no:xdist", "-m", serial_marker, *rest],
+    )
+
+
+def combine(parallel: int, serial: int) -> int:
+    """One exit code for the run.
+
+    "No tests collected" (5) in one lane is ordinary -- ``tests/api`` holds
+    no serial tests -- so it defers to the other lane. Only a run where
+    neither lane collected anything reports 5.
+    """
+    codes = [code for code in (parallel, serial) if code != NO_TESTS]
+    if not codes:
+        return NO_TESTS
+    if all(code == OK for code in codes):
+        return OK
+    if TESTS_FAILED in codes:
+        return TESTS_FAILED
+    return max(codes)
+
+
+def _banner(text: str) -> None:
+    print(f"== run_tests: {text} ==", flush=True)
+
+
+def _run(argv: list[str]) -> int:
+    try:
+        return subprocess.run(argv, check=False).returncode
+    except KeyboardInterrupt:
+        return INTERRUPTED
+
+
+def main(argv: Sequence[str]) -> int:
+    try:
+        marker, rest = split_marker(argv)
+        count = workers()
+    except ValueError as exc:
+        print(f"run_tests: {exc}", file=sys.stderr)
+        return USAGE_ERROR
+    parallel_cmd, serial_cmd = commands(rest, marker=marker, workers=count)
+
+    _banner(f"parallel lane: -n {count} -m {lane_markers(marker)[0]!r}")
+    parallel = _run(parallel_cmd)
+    if parallel in _STOP:
+        _banner(f"parallel lane exit {parallel}; serial lane not run -> exit {parallel}")
+        return parallel
+
+    _banner(f"serial lane: one process -m {lane_markers(marker)[1]!r}")
+    serial = _run(serial_cmd)
+    result = combine(parallel, serial)
+    _banner(f"parallel lane exit {parallel}, serial lane exit {serial} -> exit {result}")
+    return result
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

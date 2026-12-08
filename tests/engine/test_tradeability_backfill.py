@@ -442,6 +442,7 @@ def _blocking(
     return entered, release
 
 
+@pytest.mark.serial
 @pytest.mark.risk
 @pytest.mark.asyncio
 @pytest.mark.parametrize("where", ["refresh", "backfill"])
