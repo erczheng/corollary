@@ -31,10 +31,16 @@ The orchestrator writes one JSON file per approved unit of work:
     "pytest -m risk (collect only)": "723/7622 tests collected (6899 deselected) in 5.1s",
     "mypy corollary": "Success: no issues found in 124 source files"
   },
+  "review": {"floor": "medium", "passes": ["unit", "delta"]},
   "approved_by": "corollary-orchestrator",
   "approved_at": "2026-09-10T15:42:00Z"
 }
 ```
+
+`review` is the pr-reviewer floor the unit was gated at, and the passes it
+got. The committer copies it into the shared gated-commits log with the
+new commit's SHA, so a PR review later knows the commit was already
+reviewed and at what depth.
 
 `verified` holds the **actual output** `corollary-test-runner` reported from
 `scripts/gate.py`, not the orchestrator's expectation of it. `tree` is the
@@ -104,7 +110,10 @@ Never `reset --hard`, `checkout -- <path>`, `clean`, `rebase`, or
 
 - `git add` of named paths;
 - `git restore --staged` of those paths, when their entry does not commit;
-- `git commit`;
+- `git commit`, then one appended line in
+  `<git-common-dir>/corollary-gate/gated-commits.jsonl` with the commit's
+  SHA and the entry's `review` block. A later PR review relies on that line
+  to know the commit was gated;
 - `git push origin <feature-branch>`;
 - `gh pr create`, when an entry asks for it.
 
