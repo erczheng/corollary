@@ -717,6 +717,35 @@ def test_the_servers_output_is_never_written_to_disk(
         assert seen["creationflags"] == subprocess.CREATE_NEW_PROCESS_GROUP
 
 
+def test_the_servers_records_go_to_the_redacted_app_log(
+    ws: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rule 6 and rule 8 together: the raw streams stay on ``DEVNULL`` (above),
+    and the app's records reach ``logs/app.log`` through
+    ``corollary.logsetup``'s redacting formatter, via ``--log-config``. The
+    path is absolute from the repo, so the launcher's cwd cannot move it."""
+    seen: dict[str, Any] = {}
+
+    class FakePopen:
+        pid = 1
+
+        def __init__(self, command: list[str], **kwargs: Any) -> None:
+            seen.update(kwargs, command=command)
+
+    monkeypatch.setattr(ws.subprocess, "Popen", FakePopen)
+    ws.UvicornServer.launch()
+    command: list[str] = seen["command"]
+    assert command.count("--log-config") == 1
+    assert command[command.index("--log-config") + 1] == str(ws.LOG_CONFIG)
+    assert ws.LOG_CONFIG == ws.REPO_ROOT / "corollary" / "logconfig.json"
+    assert ws.LOG_CONFIG.is_file()
+    assert "--no-access-log" in command
+    assert '"--log-config", str(LOG_CONFIG)' in _source()
+    doc = ws.__doc__
+    assert doc is not None
+    assert "logs/app.log" in doc and "corollary.logsetup" in doc and "DEVNULL" in doc
+
+
 def test_the_scripts_own_log_appends_to_its_own_file(
     ws: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

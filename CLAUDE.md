@@ -37,6 +37,7 @@ uv run alembic upgrade head       # migrations — wired, 0020 is head
 uv run python -m corollary.engine    # start engine
 uv run python -m uvicorn corollary.api:dev_app --reload --env-file .env  # start API for editing — no sockets
 uv run python -m uvicorn corollary.api:app --env-file .env             # start API for real — opens the vendor sockets
+#   either one: append `--log-config corollary/logconfig.json` to keep the app's records — see below
 uv run python scripts/weekly_audit.py  # unattended weekly audit: starts corollary.api:headless_app (no sockets, Discord on), waits for the Saturday run, stops it
 uv run python scripts/weekday_session.py  # unattended trading day: runs corollary.api:headless_app until the later of the calendar close + 30 min and 18:05 ET (R8), keeping the machine awake only meanwhile; holds port 8000 -- see its docstring to stop it
 uv run python -m mypy corollary  # type check, must be clean — NOT `uv run mypy`, see below
@@ -82,6 +83,20 @@ needs a broker returns a 503 naming `ALPACA_PAPER_API_KEY` and
 `ALPACA_PAPER_SECRET_KEY`. That is the app behaving correctly and is easy to
 misread as a credentials problem: the keys are in `.env`, the server just was
 not given them. Load the file at the launcher, never inside `create_app()`.
+
+**App records are kept only with `--log-config corollary/logconfig.json`.**
+Nothing under `corollary/` configures logging, so without it every `.info(`
+is dropped. With it they land in `logs/app.log` — JSON lines, UTC `ts`, INFO
+and up, rotated at 10 MB to `app.log.1`–`.5` — redacted by
+`corollary/logsetup.py` (rule 6). Both unattended launchers pass it; their
+raw stdout/stderr stay on `DEVNULL`. Like `.env`, it is the launcher's job,
+never `create_app()`'s. **The ~60 MB bound holds for single-process runs
+only**, such as the launchers. Under `--reload` the reloader parent holds
+`app.log` open all session and Windows refuses the rename, so the live file
+grows past 10 MB until the server restarts: nothing is lost, but the bound
+is. Not captured either way: uncaught exceptions in non-asyncio threads and
+`sys.excepthook` output, which go to raw stderr (`DEVNULL` under the
+launchers).
 
 **Two entry points, and `--reload` must use the streamless one.**
 `corollary.api:app` opens the three vendor sockets in session;
@@ -223,6 +238,8 @@ corollary/
 │   └── routes/              # account, activity, engine, markets, positions, settings, ws
 ├── db/                      # models, session, Money type, seed, Alembic migrations
 ├── wire.py                  # vendor-neutral decode: exact Decimal, aware UTC, error redaction
+├── secret_env.py            # SECRET_ENV_VARS: the one list of credential-valued env vars
+├── logsetup.py              # redacting JSON formatter + rotating logs/app.log; wired by logconfig.json
 ├── sockets.py               # vendor-neutral websocket transport, codec, backoff
 ├── ratelimit.py             # the two Alpaca request buckets (data and trading)
 ├── instruments.py           # OCC symbol parsing, adjusted-root detection

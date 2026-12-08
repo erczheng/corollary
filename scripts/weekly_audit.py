@@ -75,14 +75,28 @@ UTC). They carry what this script decided and the ``audit_run`` fields it read
 -- never a response body, never an exception message, so nothing
 vendor-shaped or secret can reach them.
 
-**The server's own output goes to** ``DEVNULL`` **and is never written to
-disk** (rule 6: "no keys ... in log output"). Its stderr carries tracebacks
-that ``logging.lastResort`` renders raw, chained ``__cause__`` included, which
-bypass :func:`corollary.wire.vendor_detail`; an httpx transport error can name
-a URL such as FRED's with ``api_key=`` in its query string. Scrubbing was
-rejected because ``corollary.wire`` has no pattern that removes a short
-query-string secret (``api_key=SECRET123``) or a ~20-character Finnhub token
-without knowing the value -- and this script never knows the values.
+**The server's own records go to** ``logs/app.log``, redacted: the launch
+passes ``--log-config corollary/logconfig.json``, so every record -- the
+audit's own, the context jobs', uvicorn's startup -- is written by
+``corollary.logsetup`` as one JSON object per line (UTC, INFO and above,
+rotated at 10 MB to ``app.log.1`` .. ``.5``). That formatter scrubs in the
+server's process, which does know the values: the credential variables'
+current values literally, the credential shapes, and the value of any
+credential-named URL query parameter (FRED's ``api_key=``), tracebacks
+included, line by line. This script still never knows the values.
+
+**The server's raw stdout and stderr go to** ``DEVNULL`` **and are never
+written to disk** (rule 6: "no keys ... in log output"). What reaches them
+is written outside that formatter -- uvicorn's own prints, and the raw
+traceback, chained ``__cause__`` included, of a start-up that dies before or
+while the log config loads -- so it bypasses
+:func:`corollary.wire.vendor_detail`, and an httpx transport error can name a
+URL with ``api_key=`` in its query string. **So two things are not captured
+anywhere**: an uncaught exception in a non-asyncio thread
+(``threading.excepthook``) and anything ``sys.excepthook`` prints both go to
+that stderr. No excepthook is installed; ``corollary.logsetup`` records the
+limit. A ``logs/app.log`` that cannot be written does not stop the server:
+each record fails on its own.
 
 **Known limits, accepted:**
 
@@ -130,6 +144,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 LOG_DIR = REPO_ROOT / "logs"
 LOG_FILE = LOG_DIR / "weekly-audit.log"
 ENV_FILE = REPO_ROOT / ".env"
+#: The app's logging config, handed to uvicorn: records to ``logs/app.log``.
+LOG_CONFIG = REPO_ROOT / "corollary" / "logconfig.json"
 
 HOST = "127.0.0.1"
 PORT = 8000
@@ -534,6 +550,9 @@ class UvicornServer:
             sys.executable, "-m", "uvicorn", "corollary.api:headless_app",
             "--host", HOST, "--port", str(PORT),
             "--env-file", str(ENV_FILE),
+            # The app's own records: to logs/app.log, redacted by
+            # corollary.logsetup. See the module docstring.
+            "--log-config", str(LOG_CONFIG),
             "--no-access-log",
         ]
         # A process group of its own on Windows, so CTRL_BREAK_EVENT reaches
@@ -543,7 +562,8 @@ class UvicornServer:
             command,
             cwd=REPO_ROOT,
             stdin=subprocess.DEVNULL,
-            # Rule 6: never to disk. Its tracebacks are unscrubbed -- see the
+            # Rule 6: the raw streams never reach disk -- only the records
+            # --log-config routes through the redacting formatter do. See the
             # module docstring.
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

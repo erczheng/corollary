@@ -144,10 +144,20 @@ worst case is a duplicated catch-up call. Stop this runner first, as above.
 Logs go to ``logs/weekday-session.log``, appended (one JSON object per line,
 UTC), carrying only this script's own decisions, instants, codes and
 exception *type names* -- never a response body, never an exception message.
-**The server's own output goes to** ``DEVNULL`` **and is never written to
-disk** (rule 6: "no keys ... in log output"), for the reason
-``scripts/weekly_audit.py`` gives: its tracebacks render unscrubbed, and an
-httpx transport error can name a URL with a key in its query string.
+**The server's own records go to** ``logs/app.log`` (``--log-config
+corollary/logconfig.json``): one JSON object per line, UTC, INFO and above,
+rotated at 10 MB to ``app.log.1`` .. ``.5``, every string in them redacted by
+``corollary.logsetup`` -- the credential values in the environment, the
+credential shapes, and any credential-named URL query value -- tracebacks
+included, line by line. **Its raw stdout and stderr still go to**
+``DEVNULL`` **and are never written to disk** (rule 6: "no keys ... in log
+output"): whatever uvicorn prints outside logging is unscrubbed, for the
+reason ``scripts/weekly_audit.py`` gives. **So two things are not captured
+anywhere**: an uncaught exception in a non-asyncio thread
+(``threading.excepthook``) and anything ``sys.excepthook`` prints both go to
+that stderr. No excepthook is installed; ``corollary.logsetup`` records the
+limit. A ``logs/app.log`` that cannot be written does not stop the server:
+each record fails on its own.
 
 **Known limits, accepted:**
 
@@ -194,6 +204,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 LOG_DIR = REPO_ROOT / "logs"
 LOG_FILE = LOG_DIR / "weekday-session.log"
 ENV_FILE = REPO_ROOT / ".env"
+#: The app's logging config, handed to uvicorn: records to ``logs/app.log``.
+LOG_CONFIG = REPO_ROOT / "corollary" / "logconfig.json"
 
 HOST = "127.0.0.1"
 PORT = 8000
@@ -570,6 +582,9 @@ class UvicornServer:
             sys.executable, "-m", "uvicorn", "corollary.api:headless_app",
             "--host", HOST, "--port", str(PORT),
             "--env-file", str(ENV_FILE),
+            # The app's own records: to logs/app.log, redacted by
+            # corollary.logsetup. See the module docstring.
+            "--log-config", str(LOG_CONFIG),
             "--no-access-log",
         ]
         # A process group of its own on Windows, so CTRL_BREAK_EVENT reaches
@@ -579,7 +594,8 @@ class UvicornServer:
             command,
             cwd=REPO_ROOT,
             stdin=subprocess.DEVNULL,
-            # Rule 6: never to disk. Its tracebacks are unscrubbed -- see the
+            # Rule 6: the raw streams never reach disk -- only the records
+            # --log-config routes through the redacting formatter do. See the
             # module docstring.
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

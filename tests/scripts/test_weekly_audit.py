@@ -5,9 +5,10 @@ the slot and today's close); that a trading day before its close launches
 nothing, leaving port 8000 to the owner's ``:app``; whether the status
 satisfies the wait, and when it shows the slot passed with no run (exit 4);
 the already-running branch; a missing ``.env`` failing fast without being
-read; the server's output going to ``DEVNULL`` (rule 6 -- its tracebacks are
-unscrubbed); the script's own log appending; and that the log carries
-exception *types*, never messages or bodies.
+read; the server's raw output going to ``DEVNULL`` (rule 6 -- whatever it
+prints outside logging is unscrubbed) while its records go to the redacted
+``logs/app.log`` through ``--log-config``; the script's own log appending;
+and that the log carries exception *types*, never messages or bodies.
 """
 
 from __future__ import annotations
@@ -495,11 +496,12 @@ def test_the_launch_command_reads_no_env_file_itself(wa: ModuleType) -> None:
 def test_the_servers_output_is_never_written_to_disk(
     wa: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Rule 6. The server's stderr carries tracebacks ``logging.lastResort``
-    renders unscrubbed -- chained causes included, and an httpx transport
-    error can name a URL with ``api_key=`` in it. ``corollary.wire`` has no
-    pattern scrubber that removes a short query-string secret, so the output
-    goes to ``DEVNULL`` rather than to a file."""
+    """Rule 6. Whatever the server writes to its raw streams bypasses the
+    redacting formatter -- uvicorn's own prints, and the traceback of a
+    start-up that dies before the log config loads, chained causes included,
+    where an httpx transport error can name a URL with ``api_key=`` in it.
+    So the raw streams go to ``DEVNULL`` rather than to a file; the app's
+    *records* reach ``logs/app.log`` redacted (next test)."""
     seen: dict[str, Any] = {}
 
     class FakePopen:
@@ -514,6 +516,33 @@ def test_the_servers_output_is_never_written_to_disk(
     assert seen["stdin"] is subprocess.DEVNULL
     source = SCRIPT.read_text(encoding="utf-8")
     assert "SERVER_LOG_FILE" not in source and "weekly-audit-server.log" not in source
+
+
+def test_the_servers_records_go_to_the_redacted_app_log(
+    wa: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--log-config`` routes the app's records through ``corollary.logsetup``
+    to ``logs/app.log``. The path is absolute from the repo, so the
+    launcher's cwd cannot move it; ``--no-access-log`` stays."""
+    seen: dict[str, Any] = {}
+
+    class FakePopen:
+        def __init__(self, command: list[str], **kwargs: Any) -> None:
+            seen.update(kwargs, command=command)
+
+    monkeypatch.setattr(wa.subprocess, "Popen", FakePopen)
+    wa.UvicornServer.launch()
+    command: list[str] = seen["command"]
+    assert command[1:4] == ["-m", "uvicorn", "corollary.api:headless_app"]
+    assert command.count("--log-config") == 1
+    assert command[command.index("--log-config") + 1] == str(wa.LOG_CONFIG)
+    assert wa.LOG_CONFIG == wa.REPO_ROOT / "corollary" / "logconfig.json"
+    assert wa.LOG_CONFIG.is_file()
+    assert "--no-access-log" in command
+    assert '"--log-config", str(LOG_CONFIG)' in SCRIPT.read_text(encoding="utf-8")
+    doc = wa.__doc__
+    assert doc is not None
+    assert "logs/app.log" in doc and "corollary.logsetup" in doc and "DEVNULL" in doc
 
 
 def test_the_scripts_own_log_appends(
