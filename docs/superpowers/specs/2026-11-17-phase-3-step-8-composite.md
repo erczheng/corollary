@@ -1799,8 +1799,14 @@ is option (b), with the provisional marker (Q28, C8).
 **U5. The composite prices job and the history load.**
 - *Status:* ~~not started.~~ ~~Blocked on Q27.~~ Released 2026-11-17, to follow
   U10 (Q27). **Built 2026-12-07** on `phase3-step8-u5-prices`, stacked on
-  U4's fetch (`f538c96`, `phase3-step8-u4-fred`); not yet merged. **Merges
-  after U4 (#38).**
+  U4's fetch (`f538c96`, `phase3-step8-u4-fred`); not yet merged. ~~Merges
+  after U4 (#38).~~ *Amended 2026-12-08:* U4 merged in #38. U4's final head
+  (`a1e8801`, with the not-yet-due INFO fix of #41) is merged into this
+  branch, so both jobs ship together. **Merges after #41.**
+  - *Evidence on the merged tree, 2026-12-08:* `uv run python -m pytest`:
+    7723 passed. `-m risk`: 723 passed. `mypy corollary`: no issues in 126
+    source files. Both `risk` isolation tests run `fred_macro` and
+    `composite_prices` together without naming either.
   - *Evidence, 2026-12-07:*
     - `uv run python -m pytest`: 7702 passed.
     - `-m risk`: 723 passed.
@@ -1862,8 +1868,17 @@ is option (b), with the provisional marker (Q28, C8).
       written.
     - `RECHECK_SESSIONS = 5` (owner, 2026-12-07). *Not verified* item 6 is
       re-probed on Dec 7 and 8 and may tune that one constant in `store.py`.
+    - When the FRED part of `composite_prices` fails, the scheduler's
+      failure record names the job's `host` input, `data.alpaca.markets`.
+      The job's own `composite_prices_part_failed` record names the part
+      (`fred_macro`), and the job's `also` input names the FRED endpoint.
+    - Both jobs can call FRED at once only if `fred_macro`'s start-up
+      catch-up is still running at the close + 60 slot. SQLite's write lock
+      puts the two writes in order. The cost is duplicate requests.
   - *Pending (live, after merge):* the first live run's 253 sessions and its
-    ineligible count; the next trading day's 17:00 ET run.
+    ineligible count; the next trading day's 17:00 ET run. The run's
+    `composite_prices_ran` summary, which carries the ineligible count, is
+    INFO, so the live check needs INFO logging at the launcher.
 - *Depends on:* U0 (`bars-*`), U1, U3. Runs in parallel with U4 and U6.
 - *What it does:* C3, C13.
   - `prices.py`: fetches SPY `split`, SPY and TLT `all`, and the seed
