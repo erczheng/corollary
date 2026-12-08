@@ -1,6 +1,6 @@
 ---
 name: corollary-simplifier
-description: Use after an implementer returns a step and before the gates — runs the built-in simplify skill over that step's uncommitted diff and applies only behavior-preserving cleanups, so rules-auditor and test-runner review the code that will actually be committed. Edits only files already in the step's diff. Skip it for docs-only or config-only steps and for gate fix rounds.
+description: Use after an implementer returns a step and before the gates — runs the built-in simplify skill over that step's uncommitted diff and applies only behavior-preserving cleanups, so pr-reviewer, rules-auditor and test-runner review the code that will actually be committed. Edits only files already in the step's diff. Skip it for docs-only or config-only steps and for gate fix rounds.
 tools: Skill, Agent, Read, Edit, Write, Bash, Grep, Glob
 model: opus
 effort: high
