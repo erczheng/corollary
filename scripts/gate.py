@@ -20,6 +20,8 @@ From the repo root::
   run uniquely proved was that the marker selects something, and collecting
   proves that in seconds.
 - *web* (``web/``): ``npm run typecheck`` and ``npm run test``, from ``web/``.
+  ``web/src/lib/types.ts`` and ``web/src/lib/settings.ts`` also put the
+  backend part in scope, because backend tests read them.
 
 Anything else (``docs/``, ``.claude/``, top-level Markdown) puts nothing in
 scope.
@@ -43,11 +45,20 @@ through ``uv.lock`` and ``web/package-lock.json``.
 
 **When the tree moves mid-run.** The fingerprint is taken before and after.
 If they differ, someone edited the tree while the checks ran, and the
-results describe no single tree. No receipt is written, and a run that was
-otherwise green exits 6.
+results describe no single tree. No receipt is written, and the run exits 6
+whether its checks were green or red: a red result over a moving tree says
+nothing about the tree now on disk.
+
+**Paths.** ``FILE`` arguments are taken relative to the current directory,
+so absolute paths work. A path outside the repo, or one neither on disk nor
+known to git, is a usage error rather than "nothing in scope". A
+``web/`` file the backend suite also reads (``types.ts``, ``settings.ts``)
+puts both parts in scope.
 
 Exit codes: 0 green, or nothing in scope; 1 a check failed (``--check``:
-not covered); 4 usage error; 6 the tree changed during the run.
+not covered); 2 interrupted (Ctrl+C), no receipt; 4 usage error; 6 the tree
+changed during the run. Any other non-zero exit is a crash in the gate
+itself, and is not a verdict on the tree.
 """
 
 from __future__ import annotations
@@ -90,6 +101,16 @@ _BACKEND_FILES = {
 }
 _WEB_PREFIX = "web/"
 
+#: Files under ``web/`` that the backend suite reads, so an edit to one
+#: needs both parts. ``tests/api/test_schema_contract.py`` checks the API's
+#: response models field by field against ``types.ts`` and its settings
+#: ranges against ``settings.ts``; ``tests/db/test_calendar_event.py`` pins
+#: ``types.ts``'s ``CalendarEventType`` spellings.
+_WEB_FILES_THE_BACKEND_READS = {
+    "web/src/lib/types.ts",
+    "web/src/lib/settings.ts",
+}
+
 #: Receipts older than this are deleted when a new one is written.
 _KEEP_DAYS = 14
 
@@ -113,7 +134,9 @@ def parts_for(paths: Iterable[str]) -> list[str]:
     found: set[str] = set()
     for raw in paths:
         path = normalize(raw)
-        if path.startswith(_WEB_PREFIX):
+        if path in _WEB_FILES_THE_BACKEND_READS:
+            found.update((WEB, BACKEND))
+        elif path.startswith(_WEB_PREFIX):
             found.add(WEB)
         elif path.startswith(_BACKEND_PREFIXES) or path in _BACKEND_FILES:
             found.add(BACKEND)
@@ -168,8 +191,63 @@ def _git_path(root: Path, name: str) -> Path:
     return path if path.is_absolute() else root / path
 
 
+def _has_head(root: Path) -> bool:
+    """False in a repo with no commits yet."""
+    probe = ["git", "rev-parse", "--verify", "-q", "HEAD"]
+    return subprocess.run(probe, cwd=root, capture_output=True, check=False).returncode == 0
+
+
 def pending_paths(root: Path) -> list[str]:
-    return parse_porcelain(_git(root, "status", "--porcelain", "-z", "-uall"))
+    # --no-optional-locks: a plain status refreshes the shared index and
+    # takes index.lock to do it, which can fail a committer's `git add`
+    # running at the same moment.
+    return parse_porcelain(_git(root, "--no-optional-locks", "status", "--porcelain", "-z", "-uall"))
+
+
+def resolve_paths(root: Path, cwd: Path, files: Sequence[str]) -> tuple[list[str], list[str]]:
+    """``files`` as repo-relative paths, and the ones that name nothing here.
+
+    A path is taken relative to ``cwd``, as a shell would, so an absolute
+    path, or one given from inside ``web/``, scopes the same as the
+    repo-relative spelling. One outside the repo, or one that is neither on
+    disk nor known to git (a typo), is refused: scoped as given, it would
+    match no part and the gate would exit 0 having run nothing.
+    """
+    top = root.resolve()
+    resolved: list[str] = []
+    unknown: list[str] = []
+    missing: list[tuple[str, str]] = []
+    for raw in files:
+        candidate = Path(raw)
+        if not candidate.is_absolute():
+            candidate = cwd / candidate
+        candidate = Path(os.path.normpath(candidate))
+        try:
+            rel = candidate.resolve().relative_to(top).as_posix()
+        except ValueError:
+            unknown.append(raw)
+            continue
+        if rel in ("", "."):
+            unknown.append(f"{raw} (the repo root: use --all)")
+            continue
+        if candidate.is_dir():
+            resolved.append(rel + "/")
+        elif candidate.exists():
+            resolved.append(rel)
+        else:
+            missing.append((raw, rel))
+    if missing:
+        known = set(_git(root, "ls-files", "-z").split("\0"))
+        if _has_head(root):
+            known.update(_git(root, "ls-tree", "-r", "-z", "--name-only", "HEAD").split("\0"))
+        for raw, rel in missing:
+            # A deletion is a real change: the file is gone from disk but
+            # still in the index or in HEAD.
+            if rel in known:
+                resolved.append(rel)
+            else:
+                unknown.append(raw)
+    return resolved, unknown
 
 
 def fingerprint(root: Path) -> str:
@@ -189,12 +267,9 @@ def fingerprint(root: Path) -> str:
     """
     with tempfile.TemporaryDirectory(prefix="corollary-gate-") as scratch:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
-        has_head = subprocess.run(
-            ["git", "rev-parse", "--verify", "-q", "HEAD"], cwd=root, capture_output=True, check=False
-        ).returncode == 0
         # read-tree first, so a tracked file matching an ignore pattern is
         # still hashed; `add -A` alone would leave it out.
-        _git(root, "read-tree", "HEAD" if has_head else "--empty", env=env)
+        _git(root, "read-tree", "HEAD" if _has_head(root) else "--empty", env=env)
         _git(root, "add", "-A", env=env)
         return _git(root, "write-tree", env=env).strip()
 
@@ -445,8 +520,17 @@ def main(argv: Sequence[str]) -> int:
 
     if args.all:
         parts = list(PARTS)
+    elif args.files:
+        paths, unknown = resolve_paths(root, Path.cwd(), args.files)
+        if unknown:
+            print(
+                "gate: not a path in this repo, on disk or in git: " + ", ".join(unknown),
+                file=sys.stderr,
+            )
+            return USAGE_ERROR
+        parts = parts_for(paths)
     else:
-        parts = parts_for(args.files if args.files else pending_paths(root))
+        parts = parts_for(pending_paths(root))
     source = "--all" if args.all else ("the paths given" if args.files else "the pending changes")
     if not parts:
         _banner(f"nothing in scope from {source}; tree {tree[:12]} -> exit 0")
@@ -488,12 +572,13 @@ def main(argv: Sequence[str]) -> int:
         _describe(part, entry)
 
     if after != tree:
-        code = TREE_CHANGED if green else FAILED
+        # Red or green, these results describe no single tree, so they say
+        # nothing about the one now on disk: run again, do not reject on them.
         _banner(
             f"the tree changed during the run ({tree[:12]} -> {after[:12]}): "
-            f"these results describe no single tree, no receipt written -> exit {code}"
+            f"these results describe no single tree, no receipt written -> exit {TREE_CHANGED}"
         )
-        return code
+        return TREE_CHANGED
 
     path = write_receipt(root, tree, results)
     code = OK if green else FAILED

@@ -9,11 +9,14 @@ what is under test is the bookkeeping, not pytest.
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
@@ -225,6 +228,8 @@ def test_force_runs_again_and_an_edit_means_a_new_run(
 def test_only_the_parts_a_receipt_lacks_are_run(
     gate: ModuleType, repo: Path, runs: list[str]
 ) -> None:
+    (repo / "web").mkdir()
+    (repo / "web" / "a.ts").write_text("export {}\n", encoding="utf-8")
     assert gate.main(["corollary/engine.py"]) == gate.OK
     assert gate.main(["corollary/engine.py", "web/a.ts"]) == gate.OK
     assert runs == ["backend", "web"]
@@ -260,10 +265,98 @@ def test_a_tree_that_moves_during_the_run_gets_no_receipt(
     assert gate.load_receipt(repo, gate.fingerprint(repo)) is None
 
 
+def test_a_red_run_over_a_moving_tree_is_tree_changed_not_failed(
+    gate: ModuleType, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exit 1 makes the committer reject the entry. A red result over a
+    tree that moved describes no tree, so it must not reject the one now
+    on disk: it is "run again", the same as a green one."""
+
+    def edits_and_fails(root: Path) -> dict[str, Any]:
+        (root / "corollary" / "engine.py").write_text("x = 4\n", encoding="utf-8")
+        return _red()
+
+    monkeypatch.setattr(gate, "RUNNERS", {"backend": edits_and_fails, "web": edits_and_fails})
+    assert gate.main(["corollary/engine.py"]) == gate.TREE_CHANGED
+
+
 def test_nothing_in_scope_runs_nothing(gate: ModuleType, repo: Path, runs: list[str]) -> None:
+    (repo / "docs").mkdir()
+    (repo / "docs" / "spec.md").write_text("# spec\n", encoding="utf-8")
     assert gate.main([]) == gate.OK
     assert gate.main(["docs/spec.md"]) == gate.OK
     assert runs == []
+
+
+def test_an_absolute_path_or_one_from_a_subdirectory_scopes_like_the_relative_one(
+    gate: ModuleType, repo: Path, runs: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Agents are told to use absolute paths. Scoped as given, one matched
+    no part, and the gate exited 0 having run nothing."""
+    (repo / "web").mkdir()
+    (repo / "web" / "a.ts").write_text("export {}\n", encoding="utf-8")
+    assert gate.main(["--check", str(repo / "corollary" / "engine.py")]) == gate.FAILED
+    assert gate.main([str(repo / "corollary" / "engine.py")]) == gate.OK
+    assert runs == ["backend"]
+    monkeypatch.chdir(repo / "web")
+    assert gate.main(["a.ts"]) == gate.OK
+    assert runs == ["backend", "web"]
+    assert gate.main(["../corollary"]) == gate.OK  # a directory, covered already
+    assert runs == ["backend", "web"]
+
+
+def test_a_typo_a_path_outside_the_repo_or_the_root_is_a_usage_error(
+    gate: ModuleType, repo: Path, tmp_path: Path, runs: list[str]
+) -> None:
+    assert gate.main(["corollary/engin.py"]) == gate.USAGE_ERROR
+    assert gate.main(["--check", "corollary/engin.py"]) == gate.USAGE_ERROR
+    assert gate.main([str(tmp_path / "elsewhere.py")]) == gate.USAGE_ERROR
+    assert gate.main(["."]) == gate.USAGE_ERROR
+    assert runs == []
+
+
+def test_a_deleted_tracked_file_is_still_in_scope(
+    gate: ModuleType, repo: Path, runs: list[str]
+) -> None:
+    (repo / "corollary" / "engine.py").unlink()
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    assert runs == ["backend"]
+
+
+@pytest.mark.parametrize("path", ["web/src/lib/types.ts", "web/src/lib/settings.ts"])
+def test_a_web_file_the_backend_suite_reads_scopes_both_parts(gate: ModuleType, path: str) -> None:
+    assert gate.parts_for([path]) == ["backend", "web"]
+
+
+def test_the_web_files_the_backend_reads_are_listed(gate: ModuleType) -> None:
+    """Every ``web/`` file a backend test opens must put the backend in
+    scope, or a web-only change to it is signed off without the backend
+    test that checks it. A new one fails here until it is listed."""
+    tests = Path(__file__).resolve().parents[1]
+    repo_root = tests.parent
+    by_name: dict[str, list[str]] = {}
+    for source in (repo_root / "web" / "src").rglob("*.ts*"):
+        by_name.setdefault(source.name, []).append(source.relative_to(repo_root).as_posix())
+    read: set[str] = set()
+    for path in tests.rglob("*.py"):
+        if path == Path(__file__).resolve():
+            continue  # this file's scope fixtures name web files it never opens
+        with warnings.catch_warnings():
+            # A test file's own invalid escapes are pytest's to report.
+            warnings.simplefilter("ignore", SyntaxWarning)
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+                continue
+            literal = node.value
+            if not re.fullmatch(r"[\w./-]+\.tsx?", literal):
+                continue  # docstrings and prose never match the whole literal
+            if literal.startswith("web/"):
+                read.add(literal)
+            else:
+                read.update(by_name.get(literal.rsplit("/", 1)[-1], []))
+    assert read, "the scan found no web file at all; it is looking in the wrong place"
+    assert read <= gate._WEB_FILES_THE_BACKEND_READS, read - gate._WEB_FILES_THE_BACKEND_READS
 
 
 def test_check_and_force_together_is_a_usage_error(gate: ModuleType, repo: Path) -> None:
