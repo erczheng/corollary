@@ -38,6 +38,10 @@ dev = [
     # responses into tests/fixtures/<vendor>/. Nothing under corollary/ reads
     # .env directly; the process environment is the engine's input.
     "python-dotenv>=1.0",
+    # The parallel lane of scripts/run_tests.py. addopts carries no -n, so a
+    # plain `python -m pytest` still runs everything in one process:
+    # forgetting the runner is slow, never incomplete.
+    "pytest-xdist>=3.8.0",
 ]
 
 [tool.uv]
@@ -58,6 +62,7 @@ packages = ["corollary"]
 addopts = "--strict-markers"
 markers = [
     "risk: money-safety tests — rule 9's dead-man's switch today, RiskManager's limits when it lands. Run before any change to the engine.",
+    "serial: asserts an upper bound on real elapsed time, or failed under parallel load — scripts/run_tests.py runs these alone, after the parallel lane. tests/test_serial_lane.py says which tests need it.",
 ]
 # Strict, not auto: an async test without @pytest.mark.asyncio should fail
 # loudly rather than be silently collected and skipped. Same reasoning as

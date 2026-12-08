@@ -1533,6 +1533,7 @@ _EXPECTED_BLOCKING = {
 }
 
 
+@pytest.mark.serial
 @pytest.mark.risk
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", CALENDAR_JOBS)

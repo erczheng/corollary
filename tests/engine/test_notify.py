@@ -237,6 +237,7 @@ def _everything_logged(caplog: pytest.LogCaptureFixture) -> str:
 # --------------------------------------------------------------------------
 
 
+@pytest.mark.serial
 @pytest.mark.asyncio
 async def test_emit_returns_without_awaiting_discord(db_engine: Engine) -> None:
     hung = Hung()
@@ -257,6 +258,7 @@ async def test_emit_returns_without_awaiting_discord(db_engine: Engine) -> None:
         await discord.aclose()
 
 
+@pytest.mark.serial
 @pytest.mark.asyncio
 async def test_a_hung_webhook_does_not_delay_a_halt(db_engine: Engine) -> None:
     hung = Hung()
