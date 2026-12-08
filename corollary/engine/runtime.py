@@ -223,6 +223,7 @@ __all__ = [
     "StreamPlans",
     "Watchdog",
     "data_plan",
+    "notification_log_id",
     "stream_budget_for_plan",
 ]
 
@@ -755,6 +756,23 @@ class Notification:
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
 
+def notification_log_id(notification_id: str) -> str:
+    """``notification_id`` as a log line writes it: a canonical, hyphenated UUID.
+
+    The id is ``uuid4().hex`` because its column is ``String(32)``, and 32
+    unhyphenated lowercase hex is also exactly a FRED key's shape, so the log
+    formatter redacts it (``corollary.logsetup``). Hyphenated, it is the
+    canonical UUID every ``*_id`` field may hold, and it still reads back to
+    the row: ``uuid.UUID(logged).hex`` is the stored id. A value that is not a
+    UUID -- a test's ``"ghost"`` -- is returned unchanged, for the formatter
+    to judge like any other.
+    """
+    try:
+        return str(uuid.UUID(hex=notification_id))
+    except ValueError:
+        return notification_id
+
+
 @dataclass(frozen=True, slots=True)
 class OperatorNotice:
     """A record of something the owner did, for the bell and Discord.
@@ -830,7 +848,7 @@ class LoggingNotifier:
             extra={
                 "event": "engine_notification",
                 "notification_event": notification.event,
-                "notification_id": notification.id,
+                "notification_id": notification_log_id(notification.id),
                 "severity": notification.severity,
                 "account": notification.account,
                 "channels": list(notification.channels),
@@ -3190,7 +3208,7 @@ class EngineRuntime:
             extra={
                 "event": "operator_notice",
                 "notification_event": notice.event,
-                "notification_id": notification.id,
+                "notification_id": notification_log_id(notification.id),
                 "channels": list(channels),
                 "at": notice.at.isoformat(),
                 "correlation_id": notice.correlation_id,
@@ -3214,7 +3232,7 @@ class EngineRuntime:
                     ),
                     "error_type": type(exc).__name__,
                     "notification_event": notice.event,
-                    "notification_id": notification.id,
+                    "notification_id": notification_log_id(notification.id),
                     "at": notice.at.isoformat(),
                     "correlation_id": notice.correlation_id,
                 },
@@ -3300,7 +3318,7 @@ class EngineRuntime:
                     ),
                     "error_type": type(exc).__name__,
                     "notification_event": HALT_EVENT,
-                    "notification_id": notification.id,
+                    "notification_id": notification_log_id(notification.id),
                     "at": at.isoformat(),
                     "correlation_id": correlation_id,
                 },

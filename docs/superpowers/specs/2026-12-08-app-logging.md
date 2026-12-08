@@ -149,9 +149,6 @@ Interactive opt-in: append `--log-config corollary/logconfig.json` to either
     the counter bound is a tightening, it counts re-plans). This covers
     `previous_correlation_id`, `activity_ids` lists and `activity_id` /
     `order_id` nested in `inputs`;
-  - `notification_id`, exactly that key: also `uuid4().hex`, constrained to
-    uuid4's layout, `[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}`. The ids
-    stay `uuid4().hex` because the column is `String(32)`;
   - `fingerprint`, exactly that key: 64 lowercase hex, a sha256 digest
     (`ingest._fingerprint`);
   - the top-level `event` and `rule` values, and every extra name and
@@ -175,21 +172,20 @@ Interactive opt-in: append `--log-config corollary/logconfig.json` to either
   exempt shape is written whole only if the literal pass (`vendor_detail`
   over `wire.secret_literals`, the same expansion `operator_text` uses)
   leaves it unchanged. If it holds a current secret, it gets the full scrub.
-  Anything else in those fields gets the full scrub too: unhyphenated hex
-  outside `notification_id`, an uppercase UUID, a key. So does every other
+  Anything else in those fields gets the full scrub too: unhyphenated hex,
+  an uppercase UUID, a key. So does every other
   field, e.g. a UUID under `detail`, `id` or `symbol`. Correlation-id
   producers were moved from `uuid4().hex` to `str(uuid4())` so the general
-  id rule never has to cover unhyphenated hex; `notification.id`, a 32-wide
-  DB key and never a correlation id, is unchanged and takes the one keyed
-  exception above.
+  id rule never has to cover unhyphenated hex. `notification.id` stays
+  `uuid4().hex`, because its column is `String(32)`, and its log lines write
+  it through `runtime.notification_log_id`, hyphenated; `uuid.UUID(logged).hex`
+  is the stored id.
 
-  **Accepted residual, `notification_id` only.** A FRED key is 32 lowercase
-  hex, and one in 64 random ones also fits uuid4's layout. Such a key, set
-  in no variable of this process (rotated, another machine), logged under
-  exactly `notification_id`, would be written. Nothing writes a credential
-  there -- the value is always `Notification.id` -- and one the environment
-  holds is still caught by the literal pass. The rule-6 test for that place
-  uses a 32-hex key outside the layout, and says so.
+  *Decided 2026-12-08 (owner: "whatever makes the most sense").* An earlier
+  draft let exactly `notification_id` take `uuid4().hex` in uuid4's layout.
+  A FRED key is 32 lowercase hex and one in 64 random ones fits that layout,
+  so a rotated key logged there would have been written. Hyphenating at the
+  call sites removes that residual, so no field takes unhyphenated hex.
 - **Mapping keys that collide once scrubbed** (two secrets both reading
   `<redacted>`, or `7` beside `"7"`) keep every value: a later one is
   prefixed `extra_` until free, the top level's own mechanism.
@@ -227,8 +223,9 @@ deliberately.
 - The exemptions: a canonical UUID, the activity form and a `#replan-N`
   suffix, in any `*_id` field (`previous_correlation_id`, `other_id`, ...),
   nested in `inputs`, and in `*_ids` lists and tuples, are written
-  verbatim; a set is not. `uuid4().hex` under `notification_id` only (64
-  freshly minted ones too), a sha256 under `fingerprint` only. A long
+  verbatim; a set is not. A notification id logs hyphenated and reads back
+  to the stored hex (64 freshly minted ones); its bare `uuid4().hex` is
+  redacted under every key. A sha256 under `fingerprint` only. A long
   snake_case `event`, `rule`, extra name and nested key, and every refusal
   enum value as `rule`. Near misses get the full scrub (unhyphenated hex,
   uppercase, a suffix, a malformed or 10-digit re-plan counter, 16 or 18
@@ -251,8 +248,7 @@ deliberately.
   name, the message, a traceback, a stack), a key-shaped value is still
   redacted: a 20-character lowercase key and a 20-character snake_case key,
   both set as credential env vars (literal pass), a 32-hex FRED-shaped key
-  set nowhere (shape; under `notification_id` one outside uuid4's layout,
-  see the residual above), an `sk-ant-` key and a `PK...` key id. An exempt
+  set nowhere (shape), an `sk-ant-` key and a `PK...` key id. An exempt
   shape that **is** a current credential -- a UUID in each id field, the
   activity and re-plan forms, a uuid4 hex, a sha256, a snake_case `event`,
   `rule` and free-text name -- is redacted.

@@ -15,8 +15,8 @@ What is pinned, against the rule 6 list in
   message nor the secret, and nothing escapes;
 * the field-scoped exemptions keep their values verbatim -- an id under any
   ``*_id``/``*_ids`` key at any depth and in lists and tuples (a UUID,
-  Alpaca's activity form, a ``#replan-N`` suffix), ``uuid4().hex`` under
-  ``notification_id``, a sha256 under ``fingerprint``, snake_case in
+  Alpaca's activity form, a ``#replan-N`` suffix), a sha256 under
+  ``fingerprint``, snake_case in
   ``event``, ``rule`` and key names with every segment under 20, and a long
   snake_case name in free text -- and in every one of those places a
   key-shaped value (a 20-character key in env, a 32-hex FRED-shaped key in
@@ -64,6 +64,7 @@ import httpx
 import pytest
 
 from corollary import logsetup
+from corollary.engine.runtime import notification_log_id
 from corollary.logsetup import (
     AppLogFileHandler,
     RedactedStderrHandler,
@@ -454,15 +455,14 @@ ALPACA_ACTIVITY_ID = f"20260910131125217::{CANONICAL_UUID}"
 #: What ``AlpacaProvider`` mints for a re-planned stream subscription.
 REPLAN_ID = f"{CANONICAL_UUID}#replan-1"
 #: ``uuid.uuid4().hex``, as ``Notification.id`` is minted: version nibble ``4``
-#: at index 12, variant ``8``-``b`` at index 16.
+#: at index 12, variant ``8``-``b`` at index 16. Exactly a FRED key's shape too.
 NOTIFICATION_HEX = "5f2c8e1a9b3d4c7e8f0a1b2c3d4e5f60"
 #: ``hashlib.sha256(...).hexdigest()``, as a refusal's ``fingerprint`` is.
 FINGERPRINT = hashlib.sha256(b"ledger\nunknown_intent\nactivity").hexdigest()
 #: A snake_case name past the 32-character run.
 LONG_EVENT = "sentiment_audit_shutdown_grace_expired"
 #: 32 lowercase hex: a FRED key's shape, and set in no variable. No underscore
-#: and no hyphen, so no exemption below admits it -- not even
-#: ``notification_id``'s, because index 12 is ``b``, not the ``4`` a uuid4 has.
+#: and no hyphen, so no exemption below admits it.
 FRED_SHAPED_KEY = "deadbeef" * 4
 #: 20 lowercase characters **with** underscores: it passes the snake_case
 #: exemption, so only the literal pass stands between it and the file.
@@ -529,18 +529,25 @@ def test_ids_are_kept_at_any_depth_and_in_lists_and_tuples() -> None:
     }
 
 
-def test_a_notification_id_takes_uuid4_hex_and_no_other_field_does() -> None:
-    """``Notification.id`` is ``uuid.uuid4().hex`` for a ``String(32)`` column.
-    Only the exact key ``notification_id`` takes 32 hex, and only in uuid4's
-    layout; anywhere else it gets the full scrub."""
-    minted = [uuid.uuid4().hex for _ in range(64)]
-    line = json.loads(_rendered(notification_id=NOTIFICATION_HEX, inputs={"notification_id": minted[0]}))
-    assert line["notification_id"] == NOTIFICATION_HEX
-    assert line["inputs"] == {"notification_id": minted[0]}
-    for each in minted:
-        assert json.loads(_rendered(notification_id=each))["notification_id"] == each
-    for field in ("order_id", "notification_ids", "correlation_id", "detail"):
+def test_unhyphenated_hex_is_redacted_in_every_field_notification_id_included() -> None:
+    """``Notification.id`` is ``uuid.uuid4().hex`` for a ``String(32)`` column,
+    which is exactly a FRED key's shape, so no field takes it -- not even
+    ``notification_id``. Call sites log the hyphenated form instead."""
+    for field in ("notification_id", "order_id", "notification_ids", "correlation_id", "detail"):
         assert json.loads(_rendered(**{field: NOTIFICATION_HEX}))[field] == REDACTED
+    line = json.loads(_rendered(inputs={"notification_id": uuid.uuid4().hex}))
+    assert line["inputs"] == {"notification_id": REDACTED}
+
+
+def test_a_notification_id_logs_hyphenated_and_reads_back_to_the_row() -> None:
+    """``notification_log_id`` writes the canonical UUID, which the id rule
+    keeps verbatim and which converts back to the stored hex."""
+    minted = [uuid.uuid4().hex for _ in range(64)]
+    for each in minted:
+        logged = json.loads(_rendered(notification_id=notification_log_id(each)))["notification_id"]
+        assert logged != REDACTED
+        assert uuid.UUID(logged).hex == each
+    assert notification_log_id("ghost") == "ghost"
 
 
 def test_a_fingerprint_is_kept_only_as_64_lowercase_hex_under_its_own_key() -> None:
@@ -816,10 +823,6 @@ def test_a_key_shaped_value_in_an_exempt_place_is_still_redacted(
             id="activity_form",
         ),
         pytest.param("correlation_id", f"{FAKE_UUID_SECRET}#replan-1", FAKE_UUID_SECRET, id="replan"),
-        pytest.param(
-            "notification_id", FAKE_UUID_SECRET.replace("-", ""),
-            FAKE_UUID_SECRET.replace("-", ""), id="notification_hex",
-        ),
         pytest.param("fingerprint", FINGERPRINT, FINGERPRINT, id="fingerprint"),
         pytest.param("event", f"{FAKE_SNAKE_KEY}_and_more_words", FAKE_SNAKE_KEY, id="event"),
         pytest.param("rule", f"{FAKE_SNAKE_KEY}_and_more_words", FAKE_SNAKE_KEY, id="rule"),

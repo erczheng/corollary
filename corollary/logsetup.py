@@ -57,9 +57,11 @@ the **whole** value, and by the **name** of the field it sits under:
 * any extra or mapping key ending ``_id`` or ``_ids``, at any depth, its list
   and tuple elements included: a canonical UUID (lowercase 8-4-4-4-12 hex) or
   Alpaca's ``<17 digits>::<uuid>`` activity id, either with a
-  ``#replan-<n>`` suffix (:data:`ID_VALUE`). ``notification_id`` -- exactly
-  that key -- also takes ``uuid4().hex`` (:data:`UUID4_HEX`), which is what a
-  notification's ``String(32)`` id is;
+  ``#replan-<n>`` suffix (:data:`ID_VALUE`). A notification's ``String(32)``
+  id is ``uuid4().hex``, so its log lines write it through
+  :func:`corollary.engine.runtime.notification_log_id`, hyphenated: there is
+  no unhyphenated-hex exemption anywhere, because a FRED key is 32 lowercase
+  hex;
 * ``fingerprint`` -- exactly that key -- 64 lowercase hex, a sha256 digest
   (:data:`SHA256_HEX`);
 * the top-level ``event`` and ``rule`` values, and every extra name and
@@ -76,7 +78,7 @@ the **whole** value, and by the **name** of the field it sits under:
 
 An exempt-shaped value that holds a current secret literal gets the full
 scrub, so the literal pass applies everywhere. Anything else in those fields
--- unhyphenated hex outside ``notification_id``, an uppercase UUID, a key --
+-- unhyphenated hex, an uppercase UUID, a key --
 gets the full scrub too, and nothing outside them is exempt: a UUID under
 ``detail``, ``id`` or ``symbol`` still reads ``<redacted>``.
 
@@ -140,7 +142,6 @@ __all__ = [
     "RedactingJsonFormatter",
     "SHA256_HEX",
     "SNAKE_CASE_NAME",
-    "UUID4_HEX",
 ]
 
 #: The repository root: this file is ``<repo>/corollary/logsetup.py``.
@@ -241,12 +242,6 @@ _UUID: Final = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 #: with the ``#replan-N`` suffix ``AlpacaProvider`` mints for a re-planned
 #: subscription. The counter is bounded at nine digits: it counts re-plans.
 ID_VALUE: Final = re.compile(rf"(?:[0-9]{{17}}::)?{_UUID}(?:#replan-[0-9]{{1,9}})?")
-#: ``uuid.uuid4().hex``, which is what ``Notification.id`` is (a ``String(32)``
-#: column): 32 lowercase hex with uuid4's version nibble ``4`` at index 12 and
-#: its variant ``8``-``b`` at index 16. **Only** under the exact key
-#: ``notification_id``. A FRED key is also 32 lowercase hex, and the layout is
-#: what keeps 63 in 64 of those out -- see the spec's D3 for the one in 64.
-UUID4_HEX: Final = re.compile(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
 #: A sha256 ``hexdigest()``: a refusal's ``fingerprint``. **Only** under the
 #: exact key ``fingerprint``.
 SHA256_HEX: Final = re.compile(r"[0-9a-f]{64}")
@@ -284,16 +279,13 @@ def _value_shapes(key: object) -> tuple[re.Pattern[str], ...]:
     """The shapes a value under extra name or mapping key ``key`` may take.
 
     By name, at any depth, and inherited by list and tuple elements: any key
-    ending ``_id`` or ``_ids`` takes :data:`ID_VALUE`; ``notification_id``
-    also :data:`UUID4_HEX`; ``fingerprint`` only :data:`SHA256_HEX`. A
-    non-string key takes none.
+    ending ``_id`` or ``_ids`` takes :data:`ID_VALUE`; ``fingerprint`` only
+    :data:`SHA256_HEX`. A non-string key takes none.
     """
     if not isinstance(key, str):
         return ()
     if key == "fingerprint":
         return (SHA256_HEX,)
-    if key == "notification_id":
-        return (ID_VALUE, UUID4_HEX)
     if key.endswith(("_id", "_ids")):
         return (ID_VALUE,)
     return ()
