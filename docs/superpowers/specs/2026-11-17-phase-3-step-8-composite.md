@@ -12,6 +12,8 @@ the rest of step 8 after it. Q28 takes option (b), with a *provisional*
 marker added. Nothing is blocked on a question.
 *Amended 2026-11-30:* **in implementation.** The spec, U10, U1, U2 and U3 are
 merged, and U0 is in progress. See *Where it stands* directly below.
+*Amended 2026-12-08:* U0 is **done**, U4 is merged and ran live, and U5 is
+in review (#42).
 **Parent spec:** `2026-09-23-phase-3-context-design.md`. This spec carries its
 step 8: decision 5 (the composite), decision 16 (the real halt), decision 19's
 FRED client, owner decision Q2 (the seven proxies), and the PRD §8.3 and §8.5
@@ -27,11 +29,11 @@ job.
 
 ---
 
-## Where it stands — 2026-12-07, 16:00 ET
+## Where it stands — 2026-12-08, 15:30 ET
 
 *A snapshot, rewritten in place each time it is updated. Each unit's own
 **Status** under *Order of work* holds the detail and the evidence.* `master`
-is at `9053403` (#36).
+is at `a9bdbf2` (#43).
 
 | Unit | State | Where |
 |---|---|---|
@@ -40,13 +42,18 @@ is at `9053403` (#36).
 | U1 components | **Merged** 2026-11-23 | #29 |
 | U2 composite | **Merged** 2026-11-24 | #30 |
 | U3 store, migration 0021 | **Merged** 2026-11-29 (22:03 ET) | #31 |
-| U0 probes | **Script merged** (#32). Tasks 1 and 3 done and recorded; **task 2 lost** (fired at 14:37 ET into the Weekday Session, every attempt refused). Items 3 and 6 move to Dec 7–8 | #32 |
-| U4 FRED job | **Started 2026-12-07.** Items 8 and 9 are in | `phase3-step8-u4-fred` |
-| U5 prices job | **Started 2026-12-07**, alongside U4, **merged only after U4 and rebased onto it** (owner, 2026-12-07). Builds with `RECHECK_SESSIONS = 5`; item 6 (Dec 7 `bars-close` against Dec 8 `bars-morning`) may tune it | `phase3-step8-u5-prices` |
-| U6 put/call job | Not started. **Waits on item 3's overnight half**, now Dec 7 `chain-eth` against Dec 8 `chain-preopen` (tasks 4–6) | — |
+| U0 probes | **Done 2026-12-08.** Every scheduled task ran and is recorded; task 2's lost run was replaced by tasks 4–6. Item 3: **no pre-open catch-up** for put/call. Item 6: `RECHECK_SESSIONS` stays 5 | #32, this PR |
+| U4 FRED job | **Merged** 2026-12-07 (#38, INFO follow-up #41). **First live run Tue 12-08 at 11:15 ET:** 253 `volatility` rows through Dec 7 and 252 `junk_bond` through Dec 4. Dec 7's junk had not posted by 11:15 | #38, #41 |
+| U5 prices job | **Built; draft PR #42, awaiting owner review.** Merges after U4 (done). Builds with `RECHECK_SESSIONS = 5`, which item 6 keeps. Its after-close job re-fetches FRED, which is what picks up a late junk value the same day | #42 |
+| U6 put/call job | Not started. **Unblocked 2026-12-08:** item 3 is answered, so U6 has **no pre-open catch-up** (C4) | — |
 | U7 routes | **Merged** 2026-11-30 (#33–#36). Live check waits on U4–U6 writing rows | #36 |
 | U8 News gauge, U9 Market Pulse | Not started. Follow U7 | — |
 | U11 doc amendments | Not started. Last | — |
+
+*Not a step 8 unit, but it changes where U4–U6 leave a record:* draft PR #44
+gives the app a durable, redacted log (`logs/app.log`). Until it merges, the
+Weekday Session discards every INFO and WARNING these jobs write, and the
+only trace of a run is the rows it stored.
 
 **U0's runs.** Task 2 was meant for 08:00 on Tue 12-01 and fired at 14:37 ET,
 most likely because the machine was asleep at 08:00 (the task is
@@ -61,16 +68,17 @@ request, not a guarantee.** Read the log's timestamp, never the schedule.
 | 1 | Mon 11-30 18:10 | `chain-close` `bars-close` `fred` `sectors` | **Done** (18:11–18:13). Items 1, 2, 5, 7, 10, 11 re-read on a full session; 3's close half; 8 |
 | 2 | Tue 12-01 08:00 | `chain-preopen` `bars-morning` | **Lost.** Fired at 14:37 ET; every attempt refused (port 8000). Items 3 and 6 unanswered |
 | 3 | Dec 1–4, 18:15 | `fred` | **Done** (Dec 3 at 19:51). Item 8's samples |
-| 4 | Mon 12-07 18:10 | `chain-eth` `fred` `bars-close` | Scheduled. Item 4, item 3's close half, and **item 6's evening fetch** (`bars-close` added 2026-12-07) |
-| 5, 6 | Tue 12-08 07:15, 07:50 | `chain-preopen` (5 also `bars-morning`) | Scheduled. Item 3's overnight half and C4's GTH question; **5 also answers item 6** |
+| 4 | Mon 12-07 18:10 | `chain-eth` `fred` `bars-close` | **Done** (18:11–18:13). Items 1, 2, 4, 5, 7, 8, 9, 10 re-read; item 3's close half; **item 6's evening fetch** |
+| 5 | Tue 12-08 07:15 | `chain-preopen` `bars-morning` | **Done** (07:15–07:17). **Item 3 answered** (unsafe), **item 6 answered** |
+| 6 | Tue 12-08 07:50 | `chain-preopen` | **Done** (07:50). Item 3 again, after GTH opened: same verdict, 0 contracts dated today |
 
 The tasks write logs to the worktree's
 `.claude/scratch/phase3_step8_probe/runs/`. No session watches that folder,
 because the background watcher was stopped for low memory on 2026-11-30. So
 **each batch's results go into this spec when someone processes them**, not
-on their own. **U0's *Done when* is met after tasks 4 and 5 are recorded**
+on their own. ~~**U0's *Done when* is met after tasks 4 and 5 are recorded**
 (items 3 and 6, in place of the lost task 2), apart from item 4's
-follow-up. Delete
+follow-up.~~ **Met 2026-12-08:** tasks 4–6 are recorded below. Delete
 the tasks after 2026-12-08, and keep the worktree until then.
 
 ---
@@ -448,11 +456,12 @@ on the hour of the read. Items 1, 3, 6 and 8 still need the scheduled runs
 (U0, *Run schedule*). Fixtures: `tests/fixtures/{alpaca,fred}/p8_*_20261127*`,
 plus the FRED and sectors fixtures.
 
-1. **The SPY chain at the close.** The whole-chain snapshot's size and page
+1. ~~**The SPY chain at the close.** The whole-chain snapshot's size and page
    count (the parent guessed ~9 pages), and whether at 17:00 ET every
    contract that traded that day carries a `dailyBar` dated that day,
    16:00–16:15 trades included. *Changes:* the put/call slot (C4) and the
-   budget row.
+   budget row.~~ **Answered for 18:10 ET (2026-12-08, struck); 17:00 ET is
+   an inference** (below).
    *Partly answered (2026-11-29, Nov 27 read two days late):*
    - The chain is **12,288 contracts in 13 pages** of 1,000, not ~9, so the
      budget row is ~13 a day. That is still far under `_MAX_PAGES = 50`.
@@ -486,6 +495,11 @@ plus the FRED and sectors fixtures.
    - Not read: **17:00 ET itself.** The Weekday Session holds port 8000 until
      18:05, so the probe cannot run at 17:00. If U6's slot is earlier than
      18:10, that slot is still an inference from this read.
+   *Re-read Mon 12-07 at 18:10 ET (`chain-eth`), after GTH go-live:* 12,838
+     contracts in 13 pages; 5,843 dated the session; put/call **1.2669**
+     filtered (1.2457 unfiltered). 300 of 300 dated `dailyBar`s equal the
+     historical bar, 0 of 200 undated traded anyway, and `dailyBar.v` equals
+     the minute sum on all 50 curb-traded contracts. Nothing changes.
 2. ~~**What `prevDailyBar` is.** Is it the contract's previous *traded*
    session, or the previous calendar session? *Changes:* nothing in the
    design, which reads `dailyBar` only. It is recorded because the
@@ -498,9 +512,10 @@ plus the FRED and sectors fixtures.
    - missing on 342.
 
    Nothing in the design changes. *Confirmed on Nov 30:* of 6,139, 4,428 on
-   Nov 27, **1,305 older**, 406 missing.
-3. **Whether a contract that expired today is still in the chain snapshot
-   after the close, and still there before the next open.** SPY lists daily
+   Nov 27, **1,305 older**, 406 missing. *And on Dec 7:* of 5,843, 4,628 on
+   Dec 4, 871 older, 344 missing.
+3. ~~**Whether a contract that expired today is still in the chain snapshot
+   after the close, and still there before the next open.**~~ SPY lists daily
    expiries, so 0DTE contracts carry much of the day's volume. *Changes:* if
    they remain until the next open, a start-up catch-up before the open may
    record a missed session's put/call (C4). If they vanish at the close or
@@ -513,9 +528,22 @@ plus the FRED and sectors fixtures.
    were still listed**, 416 of them dated the session, and they carried
    **70.2% of the session's volume**. So 0DTE is most of the ratio, and a
    catch-up that loses them loses most of the session.
-   *Overnight half: not answered.* Tue 12-01's `chain-preopen` was lost (see
+   ~~*Overnight half: not answered.* Tue 12-01's `chain-preopen` was lost (see
    *U0's runs*). It moves to Mon 12-07's `chain-eth` (which `evening_chain`
-   reads when no `chain-close` ran) against Tue 12-08's tasks 5 and 6.
+   reads when no `chain-close` ran) against Tue 12-08's tasks 5 and 6.~~
+   **Answered (2026-12-08): they are gone overnight, so a missed session is
+   a gap and there is no pre-open catch-up.**
+   - *Close half again, Mon 12-07 at 18:10 ET:* 346 contracts expiring that
+     day still listed, 229 dated the session, carrying **69.5%** of its
+     volume. Put/call 1.2669 over 5,843 contracts.
+   - *Tue 12-08 at 07:15 and again at 07:50 ET:* **0 of the 346 still
+     listed.** The same chain then gives Dec 7 a put/call of **1.1193** over
+     5,614 contracts, and 229 contracts' Dec 7 `dailyBar` volume differs from
+     the evening. The probe's verdict at both times: unsafe.
+   - So a morning read of a missed session would leave out most of its
+     volume and print a different ratio with nothing to show it. That is
+     the series C4's rejected "re-derive from `prevDailyBar`" warned of, now
+     measured. C4's catch-up is therefore **not built** (C4, U6).
 4. **Whether extended-hours option trades (from Dec 4) count in
    `dailyBar.v`.** *Changes:* nothing in the code. If they do, the put/call
    row's description gains a dated note that the series includes GTH volume
@@ -541,6 +569,15 @@ plus the FRED and sectors fixtures.
    - **For the owner:** the dated note this item calls for should be dated
      **no later than 2026-11-27**, not Dec 4. Dec 7's run re-checks this
      after the official go-live.
+   *Re-checked Mon 12-07, after go-live:* GTH volume is inside `dailyBar.v`
+     on **46 of 50** sampled contracts that traded before the open (4 had no
+     pre-open volume; the other 18 sampled were dated earlier or had no
+     volume). Curb volume is inside on all 50. 18 sampled contracts traded
+     only before the open, and **0** of them have a historical bar on the
+     session. Nothing changes: the finding of Nov 27 holds after go-live.
+     *Tue 12-08 at 07:50 ET,* after GTH opened, **0** contracts carried a
+     `dailyBar` dated that day, which settles C4's GTH note: a pre-open
+     trade does not re-date `dailyBar` before the regular open.
 5. ~~**That a daily bar's close excludes extended hours,** as the FAQ table
    says. U0 compares SPY's daily close with its last regular-session minute
    bar on one day. *Changes:* if it does not hold, momentum, strength and
@@ -549,7 +586,8 @@ plus the FRED and sectors fixtures.
    price.** It is not the last minute's close, and it is not an
    extended-hours trade. *Confirmed on Nov 30, a full session:* daily close
    732.92, last regular minute 732.12, and Arca's closing print (`6`,
-   4,380,376 shares) at 16:00:00.26 ET.
+   4,380,376 shares) at 16:00:00.26 ET. *Again on Dec 7:* daily close 721.14,
+   last regular minute 721.05.
    - SPY's Nov 27 daily close was **728.32**. The last regular minute
      (12:59) closed at 728.72, and no minute closed at 728.32.
    - The trades show where 728.32 came from. At **13:00:00.18 ET, NYSE
@@ -561,7 +599,7 @@ plus the FRED and sectors fixtures.
      figure. The daily bar stays. **For the owner:** the item's premise
      ("close = last regular minute") was wrong, but its intent ("no
      extended-hours price") holds.
-6. **How much a provisional 17:00 ET daily bar moves by the next day.** U0
+6. ~~**How much a provisional 17:00 ET daily bar moves by the next day.**~~ U0
    fetches the universe at 17:00 and again the next morning, and reports the
    largest change in close, in volume share, and in each raw value. *Changes:*
    `RECHECK_SESSIONS` (C1), if a value still moves after five sessions.
@@ -570,6 +608,24 @@ plus the FRED and sectors fixtures.
    `bars-close` (added to task 4) against Tue 12-08 `bars-morning` (task 5,
    07:15). **U5 builds with `RECHECK_SESSIONS = 5`** (owner, 2026-12-07) and
    tunes the constant only if this answer says a value still moves.
+   **Answered (2026-12-08): closes are final by the evening; volumes are
+   not. `RECHECK_SESSIONS` stays 5.** Mon 12-07's `bars-close` (18:11 ET)
+   against Tue 12-08's `bars-morning` (07:15 ET), the whole universe:
+   - **0 closes moved.** Momentum, strength and safe haven read closes
+     only, and none of their raw values changed.
+   - **Every volume moved: 500 bars.** The largest change was EQT, 9,858,852
+     in the evening and 8,395,002 by morning, **−14.8%**. The largest change
+     in any name's share of the day's total volume was 0.12 percentage
+     points (NVDA).
+   - **Breadth moved**, because it weights by volume: Dec 7's raw value
+     went from −0.4324557691 to −0.4346450024 (499 members both times).
+     Nothing else moved.
+   - What this does and does not show. It measures one night. It shows a
+     value written at the close is revised by the next morning, which the
+     next run's recheck rewrites (C1). It does not show anything still
+     moving after five sessions, which is the only finding that would
+     change the constant. So the constant stays, and breadth's evening
+     value should be read as provisional for a day.
 7. ~~**The real symbol cap on `/v2/stocks/bars`.** U0 tries 200 and 503.
    *Changes:* only the batch size.~~
    **Answered (2026-11-29): no cap was reached at 499.**
@@ -580,9 +636,13 @@ plus the FRED and sectors fixtures.
      would only save a few of the ~27 history-load requests.
    - *Confirmed on Nov 30:* all **501** in one request (2,102 characters)
      answered 200 with all 501 back.
-8. **FRED's posting times**, beyond the one sample above. *Changes:* the
+   - *Dec 7:* the 501-name request answered 200 with **499** back, and the
+     200-name one with 199. Two names had no bar for that range, not a cap:
+     neither request paginated or failed.
+8. ~~**FRED's posting times**, beyond the one sample above. *Changes:* the
    11:15 ET slot, if junk often posts later. The close-hour refetch bounds the
-   damage either way.
+   damage either way.~~ **Answered (2026-12-08, eight samples): the slot
+   stays, and the refetch is load-bearing.**
    *Partly answered (2026-11-29):* the probe reads FRED's own `last_updated`,
    so each run records the series' real posting time.
    - First sample, **Fri Nov 27 (a half-day):** `VIXCLS` was updated at
@@ -606,6 +666,8 @@ plus the FRED and sectors fixtures.
    | Wed 12-02 | Tue 12-01 | 12-02 09:38 | 12-02 10:20 |
    | Thu 12-03 | Wed 12-02 | 12-03 09:38 | 12-03 10:28 |
    | Fri 12-04 | Thu 12-03 | 12-04 09:37 | 12-04 10:21 |
+| Mon 12-07 | Fri 12-04 | 12-07 09:38 | 12-07 10:15 |
+| Tue 12-08 | Mon 12-07 | by 11:15 | **not by 11:15** (U4's live run) |
 
    - **VIX posts at 09:37–09:38 ET**, every time.
    - **Junk posts at 10:20–10:28 ET, once at 11:28.** So the 11:15 slot
@@ -613,6 +675,11 @@ plus the FRED and sectors fixtures.
      catches the fifth. With the half-day's 12:46, that is two late samples
      out of six. The slot stays; the refetch is load-bearing, not a
      nicety.
+   - *Dec 7–8 (task 4 and U4's first live run):* Dec 4's junk posted at
+     10:15. Dec 7's had **not** posted when U4 ran at 11:15 on Dec 8, so
+     that is three late samples out of eight. The conclusion is unchanged,
+     and it makes U5's after-close refetch (#42) the thing that fills that
+     day's junk before the next morning.
    - Each series is one session behind at any read on the next day before
      it posts. Nov 27's half-day value posted on Mon 11-30, not over the
      weekend.
@@ -639,6 +706,8 @@ plus the FRED and sectors fixtures.
     - All four bars components computed for every recheck session.
     - *Re-read on Nov 30:* the seed reads **501** names now. 496 full, 5
       short, the same 2 under 253 bars, none empty, in **28 requests**.
+    - *Dec 7:* 494 full, **7 short**, the same 2 under 253 bars, none empty,
+      28 requests.
 11. ~~**Whether all eleven sector-fund snapshots come back on `iex`.** The
     parent's probe saw lists come back short. *Changes:* nothing. Pulse ranks
     whatever returns and says how many (C11).~~
@@ -788,8 +857,12 @@ the mean, not a sign error.
   minutes late, so this is the earliest slot that holds the whole session.
 - **Written once** per session. A session with no snapshot taken in time is
   a **gap**: the forming count does not include it, and nothing invents it.
-- **A start-up catch-up before the open is allowed only if U0 proves it
-  safe** (*Not verified* 3). If the session that just closed has no row, no
+- ~~**A start-up catch-up before the open is allowed only if U0 proves it
+  safe** (*Not verified* 3).~~ **No catch-up (U0, 2026-12-08).** Every
+  contract expiring on the session was gone from the chain by 07:15 the next
+  morning, and the ratio read then differs (1.1193 against the evening's
+  1.2669 for Dec 7). A session with no snapshot by the next open is a gap.
+  The original condition, kept for the record: If the session that just closed has no row, no
   later session has opened, and U0 showed expired contracts stay listed
   until the next open, the catch-up reads it. Otherwise it records the gap
   and logs why.
@@ -810,6 +883,9 @@ the mean, not a sign error.
   `chain-preopen`'s count of contracts dated today before the open tests this
   directly on Dec 1 and Dec 8. Item 3's overnight answer still decides the
   catch-up.
+  *Settled 2026-12-08:* at 07:50 ET on Dec 8, after GTH opened, 0 contracts
+  carried a `dailyBar` dated that day, so the GTH hazard is moot. Item 3's
+  overnight answer (unsafe) removes the catch-up anyway.
 - **Forming** for its first 60 sessions (parent decision 5). That is about
   three months at one session a day, longer for every gap.
 
@@ -1033,7 +1109,7 @@ carry-forward), and pruning the store is Phase 6's question.
 |---|---|---|---|
 | `fred_macro` | 11:15 ET, NYSE trading days | if either series' newest stored row is more than two sessions old, or has fewer than 320 observations | `fred_observation`; `volatility` and `junk_bond` raws |
 | `composite_prices` | calendar close + 60 min, trading days | if any of its four components' newest row is older than the latest completed session | `momentum`, `strength`, `breadth`, `safe_haven`; also calls `fred_macro`'s fetch |
-| `composite_put_call` | calendar close + 60 min, trading days | only under C4's pre-open condition | `put_call` |
+| `composite_put_call` | calendar close + 60 min, trading days | ~~only under C4's pre-open condition~~ none (C4, 2026-12-08) | `put_call` |
 
 - **A new schedule type,** `AfterClose(offset, days)`: the calendar's close
   for the day plus `offset`, so a half-day runs at 14:00. Added to
@@ -1343,7 +1419,9 @@ wrong number originates. Everything else gets the standard coverage.
 - **No seed:** strength and breadth are skipped with the reason, and the
   other two price components still write.
 - **Put/call:** a session with no snapshot by the next open is a gap, never
-  a row. The pre-open catch-up is exercised only in the form U0 allows.
+  a row. ~~The pre-open catch-up is exercised only in the form U0 allows.~~
+  There is no pre-open catch-up (C4, U0 item 3): a start-up after a missed
+  evening records the gap and writes nothing.
 - **`AfterClose`:** a full day gives 17:00 ET, a half-day 14:00 ET, and a
   holiday no slot, on both sides of the DST change.
 - **The history computation runs in `to_thread`:** a test asserts the event
@@ -1476,8 +1554,15 @@ is option (b), with the provisional marker (Q28, C8).
   lifts the Dec 4 gate; a lost bars batch marks every bars RESULT line
   INCOMPLETE. The eth fallback and the redaction order were each reverted
   once, and each one's test failed.
-  *Done when* is not met until the runs below are made and their `RESULT`
-  lines are struck into *Not verified*.
+  ~~*Done when* is not met until the runs below are made and their `RESULT`
+  lines are struck into *Not verified*.~~
+  **Done 2026-12-08.** Tasks 4 (Mon 12-07 18:11), 5 (Tue 12-08 07:15) and 6
+  (07:50) ran with exit 0 and no vendor error, and their `RESULT` lines are
+  in *Not verified*: item 3 answered (no catch-up), item 6 answered
+  (`RECHECK_SESSIONS` stays 5), items 1, 2, 4, 5, 7, 8, 9 and 10 re-read.
+  Items 1 and 8 are struck through as answered for the hours the probe can
+  run; item 1's 17:00 ET read stays an inference, as recorded there. The
+  `\Corollary\U0\` tasks are deleted after this records them.
 - *Run schedule (2026-11-29).* **The weekday runner holds port 8000 from
   08:30 to 18:05 ET on every trading day** (`scripts/weekday_session.py`,
   Task Scheduler *Weekday Session*), and the probe refuses while anything
@@ -1746,8 +1831,14 @@ is option (b), with the provisional marker (Q28, C8).
 
 **U4. The FRED macro job.**
 - *Status:* ~~not started.~~ ~~Blocked on Q27.~~ Released 2026-11-17, to
-  follow U10 (Q27). **Built 2026-12-07 on `phase3-step8-u4-fred`; not yet
-  merged.** Four code commits: `f538c96` (the module), `8ef9c38` (the
+  follow U10 (Q27). ~~**Built 2026-12-07 on `phase3-step8-u4-fred`; not yet
+  merged.**~~ **Merged 2026-12-07 (#38), INFO follow-up merged 2026-12-08
+  (#41).** *Live, Tue 12-08:* the 11:15 ET run wrote 253 `volatility` rows
+  (2025-12-04 to 2026-12-07) and 252 `junk_bond` rows (to 2026-12-04), all
+  `computed_at` 16:15 UTC. Dec 7's junk had not posted on FRED by then
+  (*Not verified* 8), which is the not-yet-due case, logged at INFO. The
+  live Done-when is met for the 11:15 run; the after-close refetch is U5's
+  (#42). Four code commits: `f538c96` (the module), `8ef9c38` (the
   depth fix), `08f349e` (the job), and `6f60e70` (not-yet-due at INFO). The
   *live* Done-when, the 11:15 ET run on a trading day, is **pending**; it
   can only happen after merge.
@@ -1896,13 +1987,17 @@ is option (b), with the provisional marker (Q28, C8).
 
 **U6. The put/call job.**
 - *Status:* not started. ~~Blocked on Q27.~~ Released 2026-11-17, to follow
-  U10 (Q27).
+  U10 (Q27). *Unblocked 2026-12-08:* U0 answered item 3, so the form of the
+  catch-up is settled: there is none.
 - *Depends on:* U0 (`chain-*`), U1, U3, and U5's `AfterClose` and
   `macro_prices`. If U5 has not merged, U6 adds those two itself and U5
   rebases.
 - *What it does:* C4. `put_call.py` reads the whole SPY chain after the
-  close and writes `put_call` for the session. A pre-open catch-up is
-  included only in the form U0 confirmed.
+  close and writes `put_call` for the session. ~~A pre-open catch-up is
+  included only in the form U0 confirmed.~~ **No pre-open catch-up:** U0
+  found the session's expiring contracts delisted overnight (*Not verified*
+  3), so a session with no snapshot by the next open is a gap, logged as
+  one.
 - *Rule 9:* a context job. Pagination runs in the provider, and the
   summation runs in `to_thread`.
 - *Rule 8:* zero call volume, an empty chain, or a snapshot taken after the
