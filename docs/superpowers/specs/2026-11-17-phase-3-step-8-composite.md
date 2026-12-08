@@ -42,7 +42,7 @@ is at `a9bdbf2` (#43).
 | U1 components | **Merged** 2026-11-23 | #29 |
 | U2 composite | **Merged** 2026-11-24 | #30 |
 | U3 store, migration 0021 | **Merged** 2026-11-29 (22:03 ET) | #31 |
-| U0 probes | **Done 2026-12-08.** Every scheduled task ran and is recorded; task 2's lost run was replaced by tasks 4–6. Item 3: **no pre-open catch-up** for put/call. Item 6: `RECHECK_SESSIONS` stays 5 | #32, this PR |
+| U0 probes | **Done 2026-12-08, apart from items 1 and 8.** Tasks 1–6 ran and are recorded. Item 3: **no pre-open catch-up** for put/call. Item 6: `RECHECK_SESSIONS` stays 5. Item 8 waits on task 7 (`fred`, Dec 8 and 9 at 18:15 ET); item 1's 17:00 read waits on U6's first live run | #32, #46 |
 | U4 FRED job | **Merged** 2026-12-07 (#38, INFO follow-up #41). **First live run Tue 12-08 at 11:15 ET:** 253 `volatility` rows through Dec 7 and 252 `junk_bond` through Dec 4. Dec 7's junk had not posted by 11:15 | #38, #41 |
 | U5 prices job | **Built; draft PR #42, awaiting owner review.** Merges after U4 (done). Builds with `RECHECK_SESSIONS = 5`, which item 6 keeps. Its after-close job re-fetches FRED, which is what picks up a late junk value the same day | #42 |
 | U6 put/call job | Not started. **Unblocked 2026-12-08:** item 3 is answered, so U6 has **no pre-open catch-up** (C4) | — |
@@ -456,12 +456,22 @@ on the hour of the read. Items 1, 3, 6 and 8 still need the scheduled runs
 (U0, *Run schedule*). Fixtures: `tests/fixtures/{alpaca,fred}/p8_*_20261127*`,
 plus the FRED and sectors fixtures.
 
-1. ~~**The SPY chain at the close.** The whole-chain snapshot's size and page
+1. **The SPY chain at the close.** The whole-chain snapshot's size and page
    count (the parent guessed ~9 pages), and whether at 17:00 ET every
    contract that traded that day carries a `dailyBar` dated that day,
    16:00–16:15 trades included. *Changes:* the put/call slot (C4) and the
-   budget row.~~ **Answered for 18:10 ET (2026-12-08, struck); 17:00 ET is
-   an inference** (below).
+   budget row.
+   **Open for 17:00 ET only (reopened 2026-12-08, owner).** Everything but
+   the hour is answered below, at 18:10 ET. ~~Answered for 18:10 ET
+   (2026-12-08, struck); 17:00 ET is an inference.~~ The probe cannot read
+   17:00 itself: it refuses while the Weekday Session answers on port 8000
+   (Alpaca's 200 a minute is per account), and the owner kept the session
+   running (2026-11-29). So **U6's first live run closes this item**: on
+   that day the probe's evening `chain-eth` (after 18:05 ET) reads the same
+   session, and U6's 17:00 row must equal it, value and `members` both. If
+   it does, 17:00 holds the whole session. If not, U6's slot moves later
+   and the item records by how much the 17:00 read was short (U6, *Done
+   when*).
    *Partly answered (2026-11-29, Nov 27 read two days late):*
    - The chain is **12,288 contracts in 13 pages** of 1,000, not ~9, so the
      budget row is ~13 a day. That is still far under `_MAX_PAGES = 50`.
@@ -639,10 +649,18 @@ plus the FRED and sectors fixtures.
    - *Dec 7:* the 501-name request answered 200 with **499** back, and the
      200-name one with 199. Two names had no bar for that range, not a cap:
      neither request paginated or failed.
-8. ~~**FRED's posting times**, beyond the one sample above. *Changes:* the
+8. **FRED's posting times**, beyond the one sample above. *Changes:* the
    11:15 ET slot, if junk often posts later. The close-hour refetch bounds the
-   damage either way.~~ **Answered (2026-12-08, eight samples): the slot
-   stays, and the refetch is load-bearing.**
+   damage either way.
+   **Open (reopened 2026-12-08, owner).** ~~Answered (2026-12-08, eight
+   samples): the slot stays, and the refetch is load-bearing.~~ The Dec 8
+   sample is a miss with no time: U4's 11:15 run found Dec 7's junk absent,
+   but nothing read when it did post. Task 7 (`fred` at 18:15 ET on Dec 8
+   and Dec 9) reads FRED's `last_updated` for Dec 7's and Dec 8's values.
+   With those, the junk record is eight full-session times plus the
+   half-day, and the item is decided on that: the slot stays at 11:15 if
+   late posts stay the exception, and moves to the latest time that catches
+   most of them if not.
    *Partly answered (2026-11-29):* the probe reads FRED's own `last_updated`,
    so each run records the series' real posting time.
    - First sample, **Fri Nov 27 (a half-day):** `VIXCLS` was updated at
@@ -667,7 +685,8 @@ plus the FRED and sectors fixtures.
    | Thu 12-03 | Wed 12-02 | 12-03 09:38 | 12-03 10:28 |
    | Fri 12-04 | Thu 12-03 | 12-04 09:37 | 12-04 10:21 |
 | Mon 12-07 | Fri 12-04 | 12-07 09:38 | 12-07 10:15 |
-| Tue 12-08 | Mon 12-07 | by 11:15 | **not by 11:15** (U4's live run) |
+| Tue 12-08 | Mon 12-07 | by 11:15 | **not by 11:15** (U4's live run); the time comes from task 7 on Dec 8 |
+| Wed 12-09 | Tue 12-08 | task 7 on Dec 9 | task 7 on Dec 9 |
 
    - **VIX posts at 09:37–09:38 ET**, every time.
    - **Junk posts at 10:20–10:28 ET, once at 11:28.** So the 11:15 slot
@@ -677,9 +696,9 @@ plus the FRED and sectors fixtures.
      nicety.
    - *Dec 7–8 (task 4 and U4's first live run):* Dec 4's junk posted at
      10:15. Dec 7's had **not** posted when U4 ran at 11:15 on Dec 8, so
-     that is three late samples out of eight. The conclusion is unchanged,
-     and it makes U5's after-close refetch (#42) the thing that fills that
-     day's junk before the next morning.
+     that is three late samples out of eight, one of them with no time
+     yet. U5's after-close refetch (#42) is what fills such a day's junk
+     before the next morning.
    - Each series is one session behind at any read on the next day before
      it posts. Nov 27's half-day value posted on Mon 11-30, not over the
      weekend.
@@ -1556,13 +1575,15 @@ is option (b), with the provisional marker (Q28, C8).
   once, and each one's test failed.
   ~~*Done when* is not met until the runs below are made and their `RESULT`
   lines are struck into *Not verified*.~~
-  **Done 2026-12-08.** Tasks 4 (Mon 12-07 18:11), 5 (Tue 12-08 07:15) and 6
-  (07:50) ran with exit 0 and no vendor error, and their `RESULT` lines are
-  in *Not verified*: item 3 answered (no catch-up), item 6 answered
-  (`RECHECK_SESSIONS` stays 5), items 1, 2, 4, 5, 7, 8, 9 and 10 re-read.
-  Items 1 and 8 are struck through as answered for the hours the probe can
-  run; item 1's 17:00 ET read stays an inference, as recorded there. The
-  `\Corollary\U0\` tasks are deleted after this records them.
+  **Done 2026-12-08, apart from items 1 and 8.** Tasks 4 (Mon 12-07 18:11),
+  5 (Tue 12-08 07:15) and 6 (07:50) ran with exit 0 and no vendor error, and
+  their `RESULT` lines are in *Not verified*: item 3 answered (no catch-up),
+  item 6 answered (`RECHECK_SESSIONS` stays 5), items 1, 2, 4, 5, 7, 8, 9
+  and 10 re-read. ~~Items 1 and 8 are struck through as answered for the
+  hours the probe can run.~~ *Reopened 2026-12-08 (owner):* item 1's 17:00
+  ET read is closed by U6's first live run, and item 8 by task 7 (`fred`,
+  Dec 8 and 9 at 18:15 ET). Tasks 1–6 are spent. The `\Corollary\U0\` folder is
+  deleted once task 7's two runs are recorded.
 - *Run schedule (2026-11-29).* **The weekday runner holds port 8000 from
   08:30 to 18:05 ET on every trading day** (`scripts/weekday_session.py`,
   Task Scheduler *Weekday Session*), and the probe refuses while anything
@@ -1988,7 +2009,8 @@ is option (b), with the provisional marker (Q28, C8).
 **U6. The put/call job.**
 - *Status:* not started. ~~Blocked on Q27.~~ Released 2026-11-17, to follow
   U10 (Q27). *Unblocked 2026-12-08:* U0 answered item 3, so the form of the
-  catch-up is settled: there is none.
+  catch-up is settled: there is none. Its first live run also closes item
+  1's 17:00 question (*Done when*).
 - *Depends on:* U0 (`chain-*`), U1, U3, and U5's `AfterClose` and
   `macro_prices`. If U5 has not merged, U6 adds those two itself and U5
   rebases.
@@ -2013,6 +2035,10 @@ is option (b), with the provisional marker (Q28, C8).
   - on fixtures, a contract with a stale `dailyBar` is excluded and a
     missed session is a gap.
   - live, three consecutive trading days write three rows.
+  - live, on the first of them, U6's 17:00 row equals the probe's
+    `chain-eth` read of the same session after 18:05 ET, value and
+    `members`. That closes *Not verified* 1. A mismatch moves the slot
+    later before U6 counts as done.
 
 **U7. The two routes.**
 - *Status:* ~~not started.~~ ~~Blocked on Q27 and Q28 (through U2).~~ Released
