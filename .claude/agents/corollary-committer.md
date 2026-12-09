@@ -24,11 +24,28 @@ decide only whether its approval is **still true** at the moment you act.
 
    If that fails, another drain holds the queue. Report `drain busy` and
    stop, touching nothing. A lock older than 30 minutes is taken as left by
-   a drain that died, since a drain takes minutes. **Remove it with
-   `rmdir "$lock"` on every way out of the loop:** queue empty, done,
-   rejected, `tree busy`, or a push that failed. The lock lives under the
-   worktree's own git dir, like the queue, so drains in other worktrees are
-   not held.
+   a drain that died, since a drain takes minutes. Before each entry,
+   refresh it with `touch "$(git rev-parse --git-dir)/corollary-drain.lock"`
+   so a long queue never looks dead. The lock lives under the worktree's own
+   git dir, like the queue, so drains in other worktrees are not held.
+
+   **Release it before you send your report, whatever the report says.**
+   Every stop counts: queue empty, done, rejected, `tree busy`, HEAD on
+   `master` or on a branch you were not pointed at, an unexpected gate
+   exit, a push that failed. Run the release as its own command, written
+   out in full:
+
+   ```
+   rmdir "$(git rev-parse --git-dir)/corollary-drain.lock"
+   ```
+
+   Do not reuse `$lock` from step 0. Your shell calls do not share
+   variables, so a later `rmdir "$lock"` is `rmdir ""` and leaves the lock
+   in place. A lock left behind makes the next drain report `drain busy`
+   for 30 minutes, which is the delay this lock's caller is trying to
+   remove. Two drains that both find a stale lock in the same instant can
+   both take it. That is the race the lock exists to prevent, but only
+   after a drain has already died, and it is accepted.
 1. `ls .claude/commit-queue/*.json`. Nothing there means nothing to do —
    report "queue empty" and stop. That is a success, not a failure, and it
    is the common case.
