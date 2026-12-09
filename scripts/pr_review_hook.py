@@ -1,8 +1,10 @@
 """PostToolUse hook: a newly opened pull request gets a pr-reviewer pass.
 
-Wired in ``.claude/settings.json`` for ``gh pr create`` through Bash and for
-T3 Code's ``pull_request_create`` tool. It reads the hook input on stdin and,
-when the call opened a PR, prints the JSON that puts a note next to the tool
+Wired in ``.claude/settings.json`` for ``gh pr create`` through Bash, for
+``scripts/drain_queue.py`` through Bash (the committer's drain opens the PR
+an entry asks for, and says so in a ``PR OPENED: <url> -- needs
+pr-reviewer`` line), and for T3 Code's ``pull_request_create`` tool. It
+reads the hook input on stdin and, when the call opened a PR, prints the JSON that puts a note next to the tool
 result. A hook cannot start an agent, so the note goes to whoever ran the
 call:
 
@@ -40,6 +42,15 @@ PR_URL_LINE = re.compile(r"^\s*(" + PR_URL.pattern + r")\s*$", re.MULTILINE)
 # When a PR is already open, gh's error ends with that PR's URL on its own
 # line, and a `2>&1 | tail` leaves the call looking successful.
 ALREADY_OPEN = "already exists"
+# The drain script run as a command (``uv run python scripts/drain_queue.py``,
+# ``python -I scripts\drain_queue.py``), and the line it prints when it
+# opened a PR. Both must hold: a drain that found one open prints
+# ``PR EXISTS`` instead, and naming the script in an echo runs nothing.
+DRAIN_COMMAND = re.compile(
+    r"(?:^|[;&|(]|\n)\s*(?:uv\s+run\s+)?(?:python[\d.]*|py)(?:\.exe)?\s+(?:-[A-Za-z]+\s+)*"
+    r"[\w./\\:-]*drain_queue\.py\b"
+)
+DRAIN_OPENED = re.compile(r"^PR OPENED: (" + PR_URL.pattern + r") -- needs pr-reviewer\s*$", re.MULTILINE)
 MCP_CREATE_TOOLS = frozenset({"mcp__t3-code__pull_request_create"})
 REVIEW_SECTION = '"When the branch is a PR" in .claude/agents/corollary-orchestrator.md'
 
@@ -55,9 +66,14 @@ def opened_pr(payload: dict[str, Any]) -> str | None:
     tool = payload.get("tool_name")
     if tool == "Bash":
         command = (payload.get("tool_input") or {}).get("command")
-        if not isinstance(command, str) or not CREATE_COMMAND.search(command):
+        if not isinstance(command, str):
             return None
         output = _bash_output(payload.get("tool_response"))
+        if DRAIN_COMMAND.search(command):
+            drained = DRAIN_OPENED.search(output)
+            return drained.group(1) if drained else None
+        if not CREATE_COMMAND.search(command):
+            return None
         if ALREADY_OPEN in output:
             return None
         line = PR_URL_LINE.search(output)
@@ -82,7 +98,7 @@ def note(url: str, in_subagent: bool) -> str:
     return (
         f"This call opened PR #{number} ({url}). Every new PR in this repo gets a "
         f"pr-reviewer pass. Run it now, as step 2 of {REVIEW_SECTION} says: classify "
-        "the PR's commits with `scripts/gate.py --gated`, then dispatch pr-reviewer with "
+        f"the PR's commits with `uv run python scripts/gate.py --pr {number}`, then dispatch pr-reviewer with "
         "scope: interactions, risk_counted: true, gated and floor. Report its findings; "
         "whether to start a fix round on them is a separate decision. Skip this if a "
         "pr-reviewer pass for this PR is already running or done in this session, or if "

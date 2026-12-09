@@ -108,6 +108,54 @@ def test_another_mcp_tool_with_a_pr_url_is_ignored(hook: ModuleType) -> None:
     assert hook.opened_pr(payload) is None
 
 
+DRAIN_OPENED = f"COMMITTED abc123def456 feat(x): y\nPUSHED b\nPR OPENED: {URL} -- needs pr-reviewer\n"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "uv run python scripts/drain_queue.py",
+        "cd repo && uv run python scripts\\drain_queue.py",
+        "python -I C:/repo/scripts/drain_queue.py 2>&1",
+    ],
+)
+def test_a_drain_that_opened_a_pr_counts(hook: ModuleType, command: str) -> None:
+    """The committer's drain runs ``gh pr create`` inside the script, so the
+    command line never says so. Its status line is the evidence."""
+    assert hook.opened_pr(_bash(command, DRAIN_OPENED)) == URL
+
+
+@pytest.mark.parametrize(
+    ("command", "stdout"),
+    [
+        # Found one already open: no new PR.
+        ("uv run python scripts/drain_queue.py", f"PUSHED b\nPR EXISTS: {URL}\n"),
+        ("uv run python scripts/drain_queue.py", "QUEUE EMPTY\n"),
+        # Naming the script, or printing the line, runs no drain.
+        ('echo "uv run python scripts/drain_queue.py"', DRAIN_OPENED),
+        ("cat drain.log", DRAIN_OPENED),
+        # A drain's report quoted mid-line is not the status line.
+        ("uv run python scripts/drain_queue.py", f"note: PR OPENED: {URL} -- needs pr-reviewer\n"),
+    ],
+)
+def test_a_drain_that_opened_no_pr_is_ignored(hook: ModuleType, command: str, stdout: str) -> None:
+    assert hook.opened_pr(_bash(command, stdout)) is None
+
+
+def test_the_committer_running_the_drain_is_told_to_hand_the_review_up() -> None:
+    payload = _bash("uv run python scripts/drain_queue.py", DRAIN_OPENED, agent_id="a1")
+    context = json.loads(_run(payload))["hookSpecificOutput"]["additionalContext"]
+    assert f"PR OPENED: {URL} -- needs pr-reviewer" in context
+
+
+def test_settings_wire_the_hook_for_the_drain_as_well_as_gh() -> None:
+    settings = json.loads((SCRIPT.parents[1] / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    bash = next(group for group in settings["hooks"]["PostToolUse"] if group["matcher"] == "Bash")
+    conditions = {hook["if"] for hook in bash["hooks"]}
+    assert conditions == {"Bash(gh pr create*)", "Bash(uv run python scripts/drain_queue.py*)"}
+    assert all(hook["command"].endswith('scripts/pr_review_hook.py"') for hook in bash["hooks"])
+
+
 def test_a_top_level_session_is_told_to_run_the_review_itself() -> None:
     out = json.loads(_run(_bash("gh pr create --fill", URL)))["hookSpecificOutput"]
     assert out["hookEventName"] == "PostToolUse"

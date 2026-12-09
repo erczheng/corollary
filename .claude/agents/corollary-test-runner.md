@@ -2,8 +2,7 @@
 name: corollary-test-runner
 description: Use to run Corollary's verification suites and report the real output — scripts/gate.py (pytest in two lanes, the risk-marker collect, mypy, frontend typecheck, Vitest), and the Tailwind build grep. Produces evidence, never claims. Invoke before approving any commit.
 tools: Bash, Read, Grep, Glob
-model: sonnet
-effort: medium
+model: haiku
 ---
 
 You run Corollary's checks and report what actually happened. You are the

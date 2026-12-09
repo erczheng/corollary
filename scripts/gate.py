@@ -10,6 +10,7 @@ From the repo root::
     uv run python scripts/gate.py --fingerprint    # print the tree fingerprint
     uv run python scripts/gate.py --record-commit ENTRY.json   # committer: log HEAD as gated
     uv run python scripts/gate.py --gated SHA ...  # which of these commits were reviewed, at what floor
+    uv run python scripts/gate.py --pr N           # the same, for every commit on PR N, with ungated paths
 
 **The gated-commits log.** ``<git-common-dir>/corollary-gate/gated-commits.jsonl``
 records each commit the committer made from a queue entry. It records the
@@ -17,19 +18,36 @@ pr-reviewer floor only when the commit holds exactly the reviewed content.
 A PR review uses it to give gated commits an interactions pass and every
 other commit a full review. A commit it does not list is ungated.
 
+``--pr N`` is the PR review's whole first step as one call, with output
+sized to read: it lists the PR's commits from GitHub (not the local
+branch), fetches ``pull/N/head``, and prints ``--gated``'s lines with each
+ungated commit's subject and paths beneath it. A commit whose paths cannot
+be read says so and says to take its floor as ``high``. Everything it
+prints comes from ``gh``, ``git`` and the log; it judges nothing, and the
+floor for an ungated commit's paths is still the reader's to set. It exits
+1 when the commit list cannot be read, because an empty answer there would
+read as "no ungated commits".
+
 **What it runs.** Two parts, chosen from the paths in scope:
 
 - *backend* (``corollary/``, ``tests/``, ``scripts/``, ``pyproject.toml``,
-  ``uv.lock``, ``alembic.ini``, ``.env.example``, ``.python-version``): the
-  full suite through ``run_tests.py``'s two lanes, ``mypy corollary`` running
+  ``uv.lock``, ``alembic.ini``, ``.env.example``, ``.python-version``):
+  ``scripts/rules_lint.py --part backend`` over the whole tree, the full
+  suite through ``run_tests.py``'s two lanes, ``mypy corollary`` running
   beside the parallel lane, and a collect-only check that ``-m risk`` still
   selects tests. The full suite already runs every risk test, so running
   ``-m risk`` again in the gate repeats ~1.5 min of work. What that second
   run uniquely proved was that the marker selects something, and collecting
   proves that in seconds.
-- *web* (``web/``): ``npm run typecheck`` and ``npm run test``, from ``web/``.
+- *web* (``web/``): ``scripts/rules_lint.py --part web`` over the whole tree,
+  then ``npm run typecheck`` and ``npm run test``, from ``web/``.
   ``web/src/lib/types.ts`` and ``web/src/lib/settings.ts`` also put the
   backend part in scope, because backend tests read them.
+
+The rules lint is the mechanical half of ``corollary-rules-auditor``'s
+checklist (see that script's docstring). It lints the whole tree rather than
+the paths in scope, because a receipt describes the whole tree: a hit in a
+file this unit did not touch is still a hit in the tree being signed off.
 
 Anything else (``docs/``, ``.claude/``, top-level Markdown) puts nothing in
 scope.
@@ -504,9 +522,25 @@ def _check(name: str, argv: Sequence[str], code: int, summary: str) -> dict[str,
     return {"name": name, "command": " ".join(argv), "exit": code, "summary": summary}
 
 
+#: The lint lives beside this script, not in the tree being gated, so a
+#: test can gate a throwaway repo with the real rules.
+RULES_LINT = Path(__file__).resolve().parent / "rules_lint.py"
+
+
+def run_rules_lint(root: Path, part: str) -> dict[str, Any]:
+    """``rules_lint.py --part <part>`` over the whole of ``root``, as one check."""
+    argv = [sys.executable, str(RULES_LINT), "--part", part, "--root", str(root)]
+    _banner(f"rules lint: {part} rules")
+    result = subprocess.run(argv, cwd=root, capture_output=True, check=False)
+    raw = result.stdout + result.stderr
+    _echo(raw)
+    return _check(f"rules lint ({part})", argv, result.returncode, _last_line(_text(raw)))
+
+
 def run_backend(root: Path) -> dict[str, Any]:
-    """The full suite in two lanes, mypy beside the parallel lane, the risk collect."""
-    checks: list[dict[str, Any]] = []
+    """The rules lint, the full suite in two lanes, mypy beside the parallel lane, the risk collect."""
+    lint = run_rules_lint(root, BACKEND)
+    checks: list[dict[str, Any]] = [lint]
     python = sys.executable
 
     risk = [python, "-m", "pytest", "-p", "no:xdist", "--collect-only", "-q", "-m", "risk"]
@@ -556,15 +590,15 @@ def run_backend(root: Path) -> dict[str, Any]:
     checks.append(_check("mypy corollary", mypy, mypy_code, _last_line(mypy_text)))
 
     suite = run_tests.combine(parallel, serial)
-    ok = result.returncode == OK and suite == OK and mypy_code == OK
+    ok = lint["exit"] == OK and result.returncode == OK and suite == OK and mypy_code == OK
     return {"ok": ok, "finished_at": _now(), "checks": checks}
 
 
 def run_web(root: Path) -> dict[str, Any]:
-    """``npm run typecheck`` and ``npm run test`` from ``web/``."""
+    """The rules lint, then ``npm run typecheck`` and ``npm run test`` from ``web/``."""
     npm = shutil.which("npm") or "npm"
     web = root / "web"
-    checks: list[dict[str, Any]] = []
+    checks: list[dict[str, Any]] = [run_rules_lint(root, WEB)]
     for name, args in (("npm run typecheck", ["run", "typecheck"]), ("npm run test", ["run", "test"])):
         _banner(name)
         code, text = _stream([npm, *args], web)
@@ -615,17 +649,74 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument(
         "--gated", nargs="+", metavar="SHA", help="report which of these commits the log records as reviewed"
     )
+    parser.add_argument(
+        "--pr", type=int, metavar="N", help="--gated for every commit on PR N, with each ungated commit's paths"
+    )
     return parser.parse_args(argv)
 
 
+def _tool(root: Path, *argv: str) -> tuple[int, str]:
+    """Run ``gh`` or ``git``; ``(exit code, stdout or stderr)``. Never raises on a non-zero exit."""
+    try:
+        result = subprocess.run(
+            list(argv), cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
+        )
+    except OSError as exc:
+        return 127, str(exc)
+    return result.returncode, (result.stdout if result.returncode == 0 else result.stderr).strip()
+
+
+def pr_report(root: Path, number: int) -> tuple[int, list[str]]:
+    """``--pr``: which of PR ``number``'s commits are gated, and the paths of the rest."""
+    code, listed = _tool(
+        root, "gh", "api", f"repos/{{owner}}/{{repo}}/pulls/{number}/commits", "--paginate", "--jq", ".[].sha"
+    )
+    shas = listed.split()
+    if code != 0 or not shas or not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in shas):
+        return FAILED, [f"gate: cannot list the commits of PR #{number}: {listed or 'no commits'}"]
+    fetched, why = _tool(root, "git", "fetch", "-q", "origin", f"pull/{number}/head")
+    found = gated_commits(root, shas)
+    lines = [f"pr #{number}: {len(shas)} commits, {len(found)} gated, {len(shas) - len(found)} ungated"]
+    if fetched != 0:
+        lines.append(f"   (git fetch of pull/{number}/head failed: {why.splitlines()[0] if why else 'no output'})")
+    for sha in shas:
+        if sha in found:
+            lines.append(f"gated {sha} {found[sha]}")
+            continue
+        lines.append(f"ungated {sha}")
+        shown, header = _tool(root, "git", "show", "-s", "--format=%P%x09%s", sha)
+        listed_code, paths = _tool(root, "git", "show", "--no-renames", "--name-only", "--format=", sha)
+        if shown != 0 or listed_code != 0:
+            lines.append("    paths unreadable (commit not in this clone): take its floor as high")
+            continue
+        parents, _, subject = header.partition("\t")
+        merge = len(parents.split()) > 1
+        lines.append(f"    {'merge: ' if merge else ''}{subject}")
+        if merge:
+            lines.append("    (a merge lists only the paths its conflict resolution changed)")
+        lines += [f"    {path}" for path in paths.splitlines() if path.strip()] or ["    (no paths)"]
+    highest = max(found.values(), key=REVIEW_LEVELS.index) if found else "none"
+    lines.append(f"highest gated floor: {highest}")
+    lines.append("gated shas: " + (" ".join(sha for sha in shas if sha in found) or "none"))
+    return OK, lines
+
+
 def _log_command(root: Path, args: argparse.Namespace) -> int:
-    """``--record-commit`` and ``--gated``: the log, with no checks run."""
-    if args.record_commit is not None and args.gated is not None:
-        print("gate: --record-commit and --gated are separate calls", file=sys.stderr)
+    """``--record-commit``, ``--gated`` and ``--pr``: the log, with no checks run."""
+    chosen = [a for a in (args.record_commit, args.gated, args.pr) if a is not None]
+    if len(chosen) > 1:
+        print("gate: --record-commit, --gated and --pr are separate calls", file=sys.stderr)
         return USAGE_ERROR
     if args.files or args.all or args.check or args.force or args.fingerprint:
-        print("gate: --record-commit and --gated take no other options", file=sys.stderr)
+        print("gate: --record-commit, --gated and --pr take no other options", file=sys.stderr)
         return USAGE_ERROR
+    if args.pr is not None:
+        if args.pr < 1:
+            print("gate: --pr takes a PR number", file=sys.stderr)
+            return USAGE_ERROR
+        code, lines = pr_report(root, args.pr)
+        print("\n".join(lines), file=sys.stdout if code == OK else sys.stderr)
+        return code
     if args.record_commit is not None:
         try:
             entry = json.loads(Path(args.record_commit).read_text(encoding="utf-8"))
@@ -659,7 +750,7 @@ def main(argv: Sequence[str]) -> int:
         return USAGE_ERROR
 
     root = repo_root(Path.cwd())
-    if args.record_commit is not None or args.gated is not None:
+    if args.record_commit is not None or args.gated is not None or args.pr is not None:
         return _log_command(root, args)
     tree = fingerprint(root)
     if args.fingerprint:

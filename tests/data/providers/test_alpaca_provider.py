@@ -13,6 +13,7 @@ from decimal import Decimal
 import httpx
 import pytest
 
+from corollary.calendars import nyse_close_at
 from corollary.data.providers.alpaca import (
     AlpacaCredentials,
     AlpacaProvider,
@@ -806,7 +807,7 @@ async def test_our_derived_greeks_match_alpacas_on_the_same_contracts(
             mid=mid,
             spot=spot,
             strike=occ.strike,
-            years=years_to_expiry(occ.expiration, captured_at),
+            years=years_to_expiry(occ.expiration, captured_at, close_at=nyse_close_at),
             is_call=occ.option_type is OptionType.CALL,
             # The rate the agreement figures above were measured at. Explicit
             # because the pricing functions supply no rate of their own.

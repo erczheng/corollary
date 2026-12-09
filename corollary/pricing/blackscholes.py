@@ -101,9 +101,8 @@ rho   per **one rate point** (annual divided by 100)
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
-from zoneinfo import ZoneInfo
 
 __all__ = [
     "ANALYTICS_PRECISION",
@@ -114,7 +113,6 @@ __all__ = [
     "AnalyticsUnavailable",
     "CloseAt",
     "Greeks",
-    "default_close_at",
     "derive_analytics",
     "greeks",
     "implied_volatility",
@@ -139,14 +137,6 @@ IMPLIED_VOL_CEILING = 5.0
 #: false precision, and the sixth place is already below anything the UI
 #: renders.
 ANALYTICS_PRECISION = Decimal("0.000001")
-
-#: The **regular** session close, and the fallback when no calendar is
-#: injected. Measuring to midnight instead would overstate time to expiry by
-#: two-thirds of a day on the last day, which is where theta is largest and
-#: the error matters most -- and measuring to 16:00 on a half-day overstates
-#: it by three hours in exactly the same place. See :data:`CloseAt`.
-_MARKET_CLOSE = time(16, 0)
-_EASTERN = ZoneInfo("America/New_York")
 
 #: ACT/365 fixed. The convention Alpaca's own numbers reproduce under (see the
 #: theta test), and the one every options desk quotes vol in.
@@ -391,26 +381,20 @@ def implied_volatility(
 #: one; it pulls in ``exchange_calendars``, pandas and numpy and takes about
 #: half a second to build XNYS, and importing that here would put all of it in
 #: the import path of the pricer.
+#:
+#: **Required, with no default**, for the reason the rate is: this module
+#: used to default to a hardcoded 16:00 ET close, which is right on every
+#: trading day except the ~10 half-days a year, and so was wrong exactly
+#: where nobody would look. A caller that forgot the calendar priced the
+#: last day of a half-day expiry three hours long, at the point theta is
+#: largest, with no symptom. Without a default, forgetting it is a
+#: ``TypeError`` at the call. The one 16:00 fallback left, for dates past
+#: the published calendar, lives in :mod:`corollary.calendars`, where it
+#: is documented.
 CloseAt = Callable[[date], datetime]
 
 
-def default_close_at(expiration: date) -> datetime:
-    """16:00 America/New_York -- the ordinary session close.
-
-    Right on every trading day except the ~10 half-days a year, which is
-    precisely why hardcoding it was invisible. CLAUDE.md: *"Session boundaries
-    come from a market calendar, never hardcoded 09:30-16:00. Half-days and
-    holidays are real."* Pass :func:`corollary.calendars.nyse_close_at` to get
-    those right; this is what a caller with no calendar to hand gets. Stated
-    in ET rather than as 21:00 UTC because the exchange does not move with
-    daylight saving and UTC does.
-    """
-    return datetime.combine(expiration, _MARKET_CLOSE, tzinfo=_EASTERN)
-
-
-def years_to_expiry(
-    expiration: date, now: datetime, *, close_at: CloseAt = default_close_at
-) -> float:
+def years_to_expiry(expiration: date, now: datetime, *, close_at: CloseAt) -> float:
     """Time to expiry in ACT/365 years, measured to that session's close.
 
     Three traps, two of which CLAUDE.md documents elsewhere in other forms:

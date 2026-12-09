@@ -18,6 +18,12 @@
             "if": "Bash(gh pr create*)",
             "command": "python -I \"$CLAUDE_PROJECT_DIR/scripts/pr_review_hook.py\"",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "if": "Bash(uv run python scripts/drain_queue.py*)",
+            "command": "python -I \"$CLAUDE_PROJECT_DIR/scripts/pr_review_hook.py\"",
+            "timeout": 15
           }
         ]
       },

@@ -98,15 +98,29 @@ irreducible; most of it is not. Four habits, in order of what they save:
   it. Read the *sections* of a spec your step names, not the whole document,
   and use `Grep` to locate before you `Read` to understand. A 900-line spec
   read in full, on every dispatch, is the single largest avoidable cost here.
+- **When your dispatch names a context pack, start there.** It is a file
+  under `.claude/scratch/context/` holding the spec sections and code your
+  step needs, copied verbatim by `scripts/context_pack.py` with their line
+  numbers; no model wrote any of it. First run
+  `uv run python scripts/context_pack.py check <pack>`. `OK` means every
+  excerpt matches its source byte for byte, so read the pack instead of
+  those files and treat it exactly as you would the spec. `STALE` means a
+  source changed: run `context_pack.py refresh <pack>`, which rebuilds the
+  same refs, and check again. `CHANGED` or `CANNOT VERIFY`, or a refresh
+  that fails, means do not trust the pack: say so in your report and read
+  the sources directly. Never edit a pack. It holds only what it names, so
+  when the step needs a section it does not quote, read that section from
+  the file and say in your report which one, so the next pack includes it.
 - **Run the test you are writing, not the whole suite.** During a red-green
   cycle run the one file: `uv run python -m pytest tests/engine/test_ledger.py -q`.
   The full suite (7,600+ tests, ~3 min in `scripts/gate.py`) belongs at the
   *end* of your step, once. Running it after every edit is the second
   largest cost.
 - **Do not re-derive what your dispatch already told you.** The orchestrator
-  quotes the constraints that matter verbatim precisely so you need not go
-  hunting for them. If a constraint is in your prompt, it is authoritative;
-  read the source only when you need detail the prompt does not carry.
+  quotes the constraints that matter verbatim, in a context pack or in the
+  prompt, precisely so you need not go hunting for them. If a constraint is
+  in your pack or your prompt, it is authoritative; read the source only
+  when you need detail neither carries.
 - **Fix every reported finding in one pass.** When an audit returns several
   findings you will receive them together. Address them together — a separate
   dispatch per finding pays this agent's whole startup cost again for each.
