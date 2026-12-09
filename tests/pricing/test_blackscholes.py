@@ -23,13 +23,13 @@ from decimal import Decimal
 
 import pytest
 
+from corollary.calendars import nyse_close_at
 from corollary.pricing.blackscholes import (
     ANALYTICS_PRECISION,
     DEFAULT_DIVIDEND_YIELD,
     IMPLIED_VOL_CEILING,
     Analytics,
     AnalyticsUnavailable,
-    default_close_at,
     derive_analytics,
     greeks,
     implied_volatility,
@@ -305,18 +305,20 @@ def test_a_nonpositive_price_or_expired_contract_has_no_implied_volatility() -> 
 def test_years_to_expiry_measures_to_the_close_on_expiration_day() -> None:
     """16:00 America/New_York, ACT/365. A bare date would be off by a session."""
     now = datetime(2026, 9, 10, 20, 0, tzinfo=timezone.utc)  # 16:00 ET
-    assert years_to_expiry(date(2026, 9, 10), now) == pytest.approx(0.0)
-    assert years_to_expiry(date(2026, 9, 11), now) == pytest.approx(1 / 365, abs=1e-9)
+    assert years_to_expiry(date(2026, 9, 10), now, close_at=nyse_close_at) == pytest.approx(0.0)
+    assert years_to_expiry(date(2026, 9, 11), now, close_at=nyse_close_at) == pytest.approx(
+        1 / 365, abs=1e-9
+    )
 
 
 def test_years_to_expiry_is_never_negative() -> None:
     now = datetime(2026, 9, 12, 20, 0, tzinfo=timezone.utc)
-    assert years_to_expiry(date(2026, 9, 10), now) == 0.0
+    assert years_to_expiry(date(2026, 9, 10), now, close_at=nyse_close_at) == 0.0
 
 
 def test_years_to_expiry_refuses_a_naive_now() -> None:
     with pytest.raises(ValueError, match="timezone-aware"):
-        years_to_expiry(date(2026, 9, 11), datetime(2026, 9, 10, 20, 0))
+        years_to_expiry(date(2026, 9, 11), datetime(2026, 9, 10, 20, 0), close_at=nyse_close_at)
 
 
 # --------------------------------------------------------------------------
@@ -430,18 +432,32 @@ def test_years_to_expiry_takes_the_close_from_an_injected_resolver() -> None:
         assert day == expiry
         return datetime(2025, 11, 28, 18, 0, tzinfo=timezone.utc)  # 13:00 ET
 
-    full = years_to_expiry(expiry, now)
+    def regular_close(day: date) -> datetime:
+        assert day == expiry
+        return datetime(2025, 11, 28, 21, 0, tzinfo=timezone.utc)  # 16:00 ET
+
+    full = years_to_expiry(expiry, now, close_at=regular_close)
     early = years_to_expiry(expiry, now, close_at=half_day)
     assert full - early == pytest.approx(3.0 / 24.0 / 365.0, rel=1e-9)
 
 
-def test_the_default_resolver_is_the_ordinary_four_oclock_close() -> None:
-    """The module stays pure: no calendar dependency reaches into the maths."""
-    close = default_close_at(date(2025, 11, 26))
-    assert close.utcoffset() is not None
-    assert close.astimezone(timezone.utc) == datetime(
-        2025, 11, 26, 21, 0, tzinfo=timezone.utc
-    )
+def test_there_is_no_default_close_to_forget_the_calendar_into() -> None:
+    """A caller with no calendar is a TypeError, never a silent 16:00.
+
+    The default this replaced was right on every day but the half-days, so a
+    caller that forgot the calendar priced those three hours long with no
+    symptom. The module stays pure: the real resolver is injected, from
+    :mod:`corollary.calendars`, and the calendar's 13:00 reaches the price.
+    """
+    import corollary.pricing.blackscholes as blackscholes_module
+
+    now = datetime(2025, 11, 27, 18, 0, tzinfo=timezone.utc)
+    with pytest.raises(TypeError):
+        years_to_expiry(date(2025, 11, 28), now)  # type: ignore[call-arg]
+    assert not hasattr(blackscholes_module, "default_close_at")
+    assert "default_close_at" not in blackscholes_module.__all__
+    to_half_day_close = years_to_expiry(date(2025, 11, 28), now, close_at=nyse_close_at)
+    assert to_half_day_close == pytest.approx(1.0 / 365.0, rel=1e-9)  # 13:00 ET, a day on
 
 
 def test_a_resolver_that_moves_the_close_moves_theta_with_it() -> None:
@@ -449,7 +465,14 @@ def test_a_resolver_that_moves_the_close_moves_theta_with_it() -> None:
     now = datetime(2025, 11, 27, 18, 0, tzinfo=timezone.utc)
     expiry = date(2025, 11, 28)
     common = dict(spot=100.0, strike=100.0, vol=0.30, is_call=True, rate=0.04)
-    full = price(years=years_to_expiry(expiry, now), **common)
+    full = price(
+        years=years_to_expiry(
+            expiry,
+            now,
+            close_at=lambda _day: datetime(2025, 11, 28, 21, 0, tzinfo=timezone.utc),
+        ),
+        **common,
+    )
     early = price(
         years=years_to_expiry(
             expiry,
@@ -493,7 +516,9 @@ def test_the_sixth_place_is_load_bearing_on_an_ordinary_contract() -> None:
         spot=Decimal("206.00"),
         strike=Decimal("240.00"),
         years=years_to_expiry(
-            date(2026, 9, 11), datetime(2026, 9, 10, 19, 10, tzinfo=timezone.utc)
+            date(2026, 9, 11),
+            datetime(2026, 9, 10, 19, 10, tzinfo=timezone.utc),
+            close_at=nyse_close_at,
         ),
         is_call=True,
         rate=_RATE,
