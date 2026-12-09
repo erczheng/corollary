@@ -43,18 +43,28 @@ function blank(name, text) {
   const sf = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true, kind);
   const comments = [];
   const literals = [];
+  const jsxText = [];
   const seen = new Set();
+  const collect = (ranges) => {
+    for (const range of ranges ?? []) {
+      if (!seen.has(range.pos)) {
+        seen.add(range.pos);
+        comments.push([range.pos, range.end]);
+      }
+    }
+  };
 
   const visit = (node) => {
-    // Every comment is leading trivia of the token after it. JSX text is not
-    // trivia, and asking for comments inside it would read `// x` as one.
+    // A comment is trivia of a token: *trailing* when it starts on the line
+    // the token before it ends (`a; // x`, `f(/* x */ b)`), *leading* of the
+    // token after it otherwise. Both are asked for. JSX text is not trivia,
+    // and asking for comments inside it would read `// x` as one; the ranges
+    // that land in JSX text are dropped below.
     if (node.kind !== K.JsxText) {
-      for (const range of ts.getLeadingCommentRanges(text, node.pos) ?? []) {
-        if (!seen.has(range.pos)) {
-          seen.add(range.pos);
-          comments.push([range.pos, range.end]);
-        }
-      }
+      collect(ts.getLeadingCommentRanges(text, node.pos));
+      collect(ts.getTrailingCommentRanges(text, node.end));
+    } else {
+      jsxText.push([node.pos, node.end]);
     }
     const start = node.kind === K.JsxText ? node.pos : node.getStart(sf);
     switch (node.kind) {
@@ -81,7 +91,8 @@ function blank(name, text) {
     for (const child of node.getChildren(sf)) visit(child);
   };
   visit(sf);
-  const withComments = blankRanges(text, comments);
+  const inJsxText = ([start]) => jsxText.some(([from, to]) => start >= from && start < to);
+  const withComments = blankRanges(text, comments.filter((range) => !inJsxText(range)));
   return { comments: withComments, code: blankRanges(withComments, literals) };
 }
 

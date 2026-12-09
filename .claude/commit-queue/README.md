@@ -113,9 +113,20 @@ model, and so a detail that matters is a tested line, not a sentence.
         anywhere on the line, without its catch-all 32-character run;
       - a 40-plus character base64-looking run that mixes upper case, lower
         case and digits. Pure hex, such as a commit SHA or a fingerprint,
-        does not count;
+        does not count, and neither does a run that is a `sha512-…`
+        integrity hash, a `page_token` or `cursor`, or part of a URL;
       - `sk-[A-Za-z0-9_-]{20,}`, **anchored** so that "risk-free" does not
-        match.
+        match;
+      - a URL query value of 16 or more characters whose parameter is named
+        like a credential (`apiKey=`, `token=`), but not `page_token=`.
+
+      **A match that is plainly invented does not count.** Real keys are
+      random, and the repo's fakes are not: one carries a word (`TEST`,
+      `fake`, `dummy`, `not-a-real`, `sentinel`, …), repeats a 5-character
+      chunk (`PKWIREWIREWIREWIRE`), counts six steps in a row (`abcdef`,
+      `0123456789`), or is too short for its vendor (a Discord token under
+      60 characters, an `sk-` key under 40). These read how the value is
+      written, so no entry field can widen them.
 
       Removed lines are not scanned, because rejecting the removal of a
       secret would keep it in the tree. Each hit prints its path, its line

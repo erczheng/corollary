@@ -173,6 +173,83 @@ _KEYLIKE_VALUE = re.compile(r"(?=.*[0-9])[A-Za-z0-9+/=]{12,}")
 #: over-matching costs nothing, and here it would reject every long
 #: snake_case test name.
 _SHAPES = tuple(p for p in CREDENTIAL_SHAPES if not p.fullmatch("a_long_snake_case_test_name_of_forty_chars"))
+#: **What a fake looks like.** A real key is random; the repo's test keys are
+#: not, and they say so in one of four ways (``tests/fixtures/
+#: test_record_alpaca.py``'s ``PLACEHOLDER_IDENTIFIERS`` lists many):
+#:
+#: 1. a word: ``PKTESTTESTTESTTEST``, ``sk-ant-api03-dummy-filler``;
+#: 2. a repeated chunk: ``PKWIREWIREWIREWIRE``, ``98765432109876543210``;
+#: 3. a counting run: ``aBcDeFgHiJ…0123456789abcd``;
+#: 4. too short for its vendor: a Discord webhook token is 68 characters and
+#:    an Anthropic key is over 90, so ``webhooks/1/short`` and
+#:    ``sk-ant-api03-filler`` are not one.
+#:
+#: Each is a chance event in a random key: a 5-character chunk recurring in a
+#: 40-character key is about 1 in 20,000, and a 6-step counting run rarer
+#: still. Not an allow list: nothing in a queue entry can widen it.
+_PLACEHOLDER = re.compile(
+    r"fake|test|dummy|example|placeholder|not-?a-?real|redacted|planted|sample|synthetic|filler|sentinel",
+    re.IGNORECASE,
+)
+_DISCORD_TOKEN = re.compile(r"webhooks/\d+/([A-Za-z0-9_\-]*)")
+#: Shortest real webhook token and ``sk-`` key; real ones are 68 and 48+.
+_MIN_DISCORD_TOKEN = 60
+_MIN_SK_KEY = 40
+#: A base64 run that is a known non-secret, by what sits just before it: a
+#: subresource-integrity hash (``sha512-…`` in ``package-lock.json``), or a
+#: vendor's pagination token (``next_page_token``, ``cursor=``), which
+#: base64-encodes a position in a listing rather than a credential.
+_NOT_A_KEY_BEFORE = re.compile(r"(?:sha(?:256|384|512)-|(?:page_?token|cursor)\W{0,8})$", re.IGNORECASE)
+#: A query parameter whose value *is* a credential (Massive's ``apiKey=``,
+#: 32 characters, under :data:`_BASE64ISH`'s 40). A base64 run anywhere else
+#: inside a URL is a path or an id, and is not read as a key.
+_QUERY_PARAM = re.compile(r"[?&](?P<name>[A-Za-z_]+)=(?P<value>[^&\s\"'#{}]{16,})")  # braces: an f-string's {NAME}
+_SECRET_PARAM_NAME = re.compile(r"key|token|secret|sig|password|auth", re.IGNORECASE)
+_NOT_SECRET_PARAM_NAME = re.compile(r"page|next|cursor", re.IGNORECASE)
+
+
+def _counting_run(value: str, length: int = 6) -> bool:
+    """Whether ``length`` alphanumerics climb or fall by one in a row (``abcdef``, ``3210``)."""
+    chars = [c for c in value.lower() if c.isalnum()]
+    run, step = 1, 0
+    for a, b in zip(chars, chars[1:]):
+        delta = ord(b) - ord(a)
+        if delta in (1, -1) and (run == 1 or delta == step):
+            run, step = run + 1, delta
+        elif delta in (1, -1):
+            run, step = 2, delta
+        else:
+            run, step = 1, 0
+        if run >= length:
+            return True
+    return False
+
+
+def _repeats(value: str, length: int = 5) -> bool:
+    """Whether some ``length``-character chunk occurs twice without overlapping."""
+    first: dict[str, int] = {}
+    for i in range(len(value) - length + 1):
+        chunk = value[i : i + length]
+        if chunk in first and i - first[chunk] >= length:
+            return True
+        first.setdefault(chunk, i)
+    return False
+
+
+def _made_up(value: str) -> bool:
+    token = _DISCORD_TOKEN.search(value)
+    if token is not None:
+        if len(token[1]) < _MIN_DISCORD_TOKEN:
+            return True
+        value = token[1]  # the id before it is a public snowflake, not the secret
+    elif value.startswith("sk-") and len(value) < _MIN_SK_KEY:
+        return True
+    return bool(_PLACEHOLDER.search(value)) or _repeats(value) or _counting_run(value)
+
+
+def _inside_url(before: str) -> bool:
+    """Whether a run starting after ``before`` sits inside a URL."""
+    return "://" in re.split(r"[\s\"'`<>(){}\[\],]", before)[-1]
 #: A value that is itself an env-var name (``X = "ALPACA_PAPER_API_KEY"``)
 #: is a name, not a key. Real keys carry no underscore.
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$")
@@ -469,10 +546,18 @@ def _matches(line: str) -> list[str]:
         stripped = run.rstrip("=")
         if _HEX.match(stripped):
             continue  # a commit SHA or a digest, not a key
+        before = line[: match.start()]
+        if _NOT_A_KEY_BEFORE.search(before) or _inside_url(before):
+            continue
         if any(c.isupper() for c in run) and any(c.islower() for c in run) and any(c.isdigit() for c in run):
             found.append(run)
     found.extend(match.group(0) for match in _SK_KEY.finditer(line))
-    return list(dict.fromkeys(found))
+    for match in _QUERY_PARAM.finditer(line):
+        if _SECRET_PARAM_NAME.search(match["name"]) and not _NOT_SECRET_PARAM_NAME.search(match["name"]):
+            found.append(match["value"])
+    real = [value for value in dict.fromkeys(found) if not _made_up(value)]
+    # One credential, one hit: a run that two rules both matched is reported once.
+    return [value for value in real if not any(value != other and value in other for other in real)]
 
 
 def _mask(text: str, secrets: Sequence[str]) -> str:

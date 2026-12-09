@@ -29,14 +29,14 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 BRANCH = "feat/unit"
 URL = "https://github.com/o/r/pull/7"
-SECRET = "sk-" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+SECRET = "sk-" + "A1b2C3d4E5f6G7h8I9j0K1l2" + "M3n4P5q6R7s8T9u0"
 # Built at runtime, like SECRET: written whole, each would trip the repo-wide
 # credential sweep in tests/fixtures/test_record_alpaca.py.
-FAKE_KEY_ID = "PK" + "1234567890ABCDEFGH"
+FAKE_KEY_ID = "PK" + "7QX2M9RB4KTZ8W3NVH"
 FAKE_TREE = "f8b1d81af3ac" + "0123456789abcdef0123456789ab"
 # Built at runtime for the drain's own scan: written whole, each would be a
 # hit in this file's diff, and the drain allows no hit through.
-FAKE_ANTHROPIC = "abcDEF" + "1234567890xyz"
+FAKE_ANTHROPIC = "Zq7Lm2Xv9R" + "t4Kp8Wd3Hn6Yj"
 FAKE_BLOB = "aGVsbG8gd29ybGQgdGhpcyBp" + "cyBhIGxvbmcgYmFzZTY0IHN0cmluZw9"
 
 
@@ -578,9 +578,9 @@ def test_a_subject_of_exactly_the_limit_commits(dq: ModuleType, repo: Path, caps
 # past the drain before that review. Fake values are built from parts, as
 # everywhere in this file, so the drain's own scan of this file stays clean.
 
-FAKE_PK = "PK" + "ABCDEFGH12345678WXYZ"
+FAKE_PK = "PK" + "N4TR8XQ2LZ7MW9KB3VDH"
 FAKE_FINNHUB = "c0ab12cd" + "34ef56gh78ij"
-FAKE_FRED = "0123456789abcdef" + "0123456789abcdef"
+FAKE_FRED = "7f3a9c2e81d4b6f0" + "5e2c8a1f9d73b4e6"
 
 
 @pytest.mark.parametrize(
@@ -611,6 +611,54 @@ def test_every_credential_env_var_and_vendor_shape_is_found(dq: ModuleType, line
 )
 def test_descriptions_obvious_fakes_and_long_names_are_not_credentials(dq: ModuleType, line: str) -> None:
     assert dq.scan_diff(f"+++ b/x.py\n@@ -0,0 +1 @@\n+{line}\n") == []
+
+
+# The second review's lines: fakes already in this repo, each of which the
+# drain used to refuse the moment its line was touched. Real keys are
+# random; these are not, and the scan now reads that.
+@pytest.mark.parametrize(
+    "line",
+    [
+        'key_id="PKTESTTESTTESTTEST",',
+        'monkeypatch.setenv("ALPACA_PAPER_API_KEY", "PKFAKEFAKEFAKEFAKE")',
+        'FAKE_WEBHOOK = "https://discord.com/api/webhooks/1234/not-a-real-webhook-token"',
+        'WEBHOOK_URL = f"https://discord.com/api/webhooks/123456789012345678/{TOKEN}"',
+        '"https://discord.com/api/webhooks/1/short",',
+        '"sk-ant-api03-dummy-filler",',
+        '"sk-ant-api03-filler",',
+        '"AKFAKEKEYFORTESTSONLY000",',
+        'key_id = "PKWIREWIREWIREWIRE"',
+        'monkeypatch.setenv("MASSIVE_API_KEY", "98765432109876543210")',
+        'secret = "aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789abcd"',
+        'sentinel = "sk-live-SENTINEL-0123456789"',
+        '"integrity": "sha512-' + "6OzddxPio9UiWTCemp4N8cYLV2ZN1ncRnV1cV" + "Gtve7dhPOtRkleRyx32GQCYSwDYgaHU3US" + "Mm84tNsvKzRCa1Q==" + '",',
+        '"url": "https://cdn.example.org/files/' + "9Kq2Lm7Xv4Rt8Wp3Hn6Yj5Zb1Cd0Fg" + '-photo.jpg?width=250",',
+        'PAGE_TOKEN = "' + "QUJFVnwyMDI3LTAxLTExfDhkMGVhNzFkLT" + "UyZTktNGE1Yi05NTM2LTY0OGFhZWViMTQ5MQ==" + '"',
+        '"next_url": "https://api.example.org/v2/news?cursor=' + "YXA9MjAyNi0xMS0xOVQx" + "NDo1MDowMFomYXM9MTIz" + '"',
+    ],
+)
+def test_the_repos_own_fakes_are_not_credentials(dq: ModuleType, line: str) -> None:
+    assert dq.scan_diff(f"+++ b/x.py\n@@ -0,0 +1 @@\n+{line}\n") == []
+
+
+# Random-looking, so they must still hit: the fake filters read how a value
+# is written, never where it is.
+FAKE_DISCORD_TOKEN = "Xq7Lm2Zv9Rt4Kp8Wd3Hn6Yj5Bc1Fg0Ns" + "Ta3Ue8Iw2Oy7Pk9Mz4Qr6Sv1Jx5Ld0Hb3G"
+FAKE_SK_ANT = "sk-ant-api03-" + "Zq7Lm2Xv9Rt4Kp8Wd3Hn6Yj5" + "Bc1Fg0NsTa3Ue8Iw2Oy7"
+FAKE_MASSIVE = "Vb3Nm8Qw2Er7Ty4Ui9Op1As6Df0Gh5Jk" + "L2"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'WEBHOOK = "https://discord.com/api/webhooks/123456789012345678/{FAKE_DISCORD_TOKEN}"',
+        f'token = "{FAKE_SK_ANT}"',
+        f'"next_url": "https://api.example.org/v2/news?cursor=abc&apiKey={FAKE_MASSIVE}"',
+        f'secret = "{FAKE_DISCORD_TOKEN}"',
+    ],
+)
+def test_a_random_key_is_still_found_beside_the_fake_filters(dq: ModuleType, line: str) -> None:
+    assert dq.scan_diff(f"+++ b/x.py\n@@ -0,0 +1 @@\n+{line}\n"), line
 
 
 def test_an_added_line_that_looks_like_a_file_header_is_still_scanned(dq: ModuleType) -> None:

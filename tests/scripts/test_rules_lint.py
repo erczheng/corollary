@@ -386,6 +386,36 @@ def test_jsx_text_and_comments_that_mention_storage_are_quiet(rules_lint: Module
     assert not _hits(rules_lint, tmp_path, "web/src/components/Row.tsx", text, "WEB-STORAGE")
 
 
+# Found by the second review: a comment on the same line as the token before
+# it is that token's *trailing* trivia, which a leading-only walk never asked
+# for, so it stayed in the text and tripped the rules it merely mentions.
+@pytest.mark.parametrize(
+    ("rule", "line"),
+    [
+        ("WEB-STORAGE", "const a = 1; // localStorage is theme.ts's alone"),
+        ("WEB-STORAGE", "foo(/* sessionStorage.clear() */ b);"),
+        ("WEB-MATH-RANDOM", "const r = seeded(); // never Math.random()"),
+        ("WEB-MATH-RANDOM", "const r = pick(/* Math.random() */ rng);"),
+        ("WEB-OUTLINE-TEXT", "const c = 'px-2'; // text-outline is not a text colour"),
+        ("WEB-OUTLINE-TEXT", "const c = cx('px-2' /* text-outline-warm */);"),
+    ],
+)
+def test_a_trailing_comment_is_a_comment(rules_lint: ModuleType, tmp_path: Path, rule: str, line: str) -> None:
+    assert not _hits(rules_lint, tmp_path, "web/src/components/Row.tsx", line + "\n", rule)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "const c = <td>// a{localStorage.clear()}</td>;",
+        "const c = <td>/* a */{localStorage.clear()}</td>;",
+    ],
+)
+def test_comment_shaped_jsx_text_is_still_text(rules_lint: ModuleType, tmp_path: Path, line: str) -> None:
+    """The trailing walk lands in JSX text after ``<td>``; that range is text, not a comment."""
+    assert _hits(rules_lint, tmp_path, "web/src/components/Row.tsx", line + "\n", "WEB-STORAGE")
+
+
 def test_typescript_the_parser_cannot_read_is_a_hit_not_a_pass(
     rules_lint: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
