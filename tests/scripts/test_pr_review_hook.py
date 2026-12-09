@@ -65,12 +65,24 @@ def test_a_bash_gh_pr_create_that_printed_a_url_is_an_opened_pr(hook: ModuleType
 @pytest.mark.parametrize(
     ("command", "stdout"),
     [
-        # A failed create prints no URL: nudging would review a PR that is not there.
-        ("gh pr create --fill", "a pull request for branch \"b\" into \"master\" already exists:\n"),
+        # A create that failed because a PR is already open still ends with
+        # that PR's URL on its own line; under `2>&1 | tail` it exits 0.
+        (
+            "gh pr create --fill 2>&1 | tail -3",
+            f'a pull request for branch "b" into branch "master" already exists:\n{URL}\n',
+        ),
+        ("gh pr create --fill", "could not create pull request: GraphQL error\n"),
         # Viewing or listing a PR prints its URL but opens nothing.
         ("gh pr view 52 --json url", f'{{"url":"{URL}"}}'),
         ("gh pr list --head b", f"52\tfix\tb\tOPEN\t{URL}"),
         ("echo gh-pr-create", URL),
+        # The live false positive: a review POST whose body mentions the
+        # command, answered with JSON that holds the PR's URL.
+        (
+            "gh api repos/o/r/pulls/52/reviews --input - <<'EOF'\n"
+            '{"body": "the hook runs after `gh pr create` opens a PR"}\nEOF',
+            f'{{"pull_request_url":"{URL}","state":"COMMENTED"}}',
+        ),
     ],
 )
 def test_a_call_that_opened_no_pr_is_ignored(hook: ModuleType, command: str, stdout: str) -> None:
@@ -108,6 +120,22 @@ def test_an_agent_is_told_to_hand_the_review_up_in_its_report() -> None:
     assert f"PR OPENED: {URL} -- needs pr-reviewer" in context
 
 
+def test_a_top_level_agent_session_is_not_mistaken_for_a_subagent() -> None:
+    """`claude --agent X` puts agent_type on every hook input with no
+    agent_id; told to hand the review up, it would have no one to hand to."""
+    payload = _bash("gh pr create --fill", URL, agent_type="corollary-orchestrator")
+    context = json.loads(_run(payload))["hookSpecificOutput"]["additionalContext"]
+    assert "dispatch pr-reviewer" in context and "PR OPENED" not in context
+
+
 @pytest.mark.parametrize("raw", ["", "{not json", "[]", json.dumps({"tool_name": "Bash"})])
 def test_bad_input_prints_nothing_and_never_fails_the_call(raw: str) -> None:
     assert _run(raw) == ""
+
+
+def test_a_failure_inside_the_hook_leaves_a_trace_on_stderr() -> None:
+    done = subprocess.run(
+        [sys.executable, "-I", str(SCRIPT)], input="{not json", capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0 and done.stdout == ""
+    assert done.stderr.startswith("pr_review_hook: JSONDecodeError")

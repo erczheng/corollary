@@ -28,10 +28,25 @@ import re
 import sys
 from typing import Any
 
-CREATE_COMMAND = re.compile(r"\bgh\s+pr\s+create\b")
+# `gh pr create` as a command: at the start of the script, of a line, or
+# after a shell operator. Mentioned mid-argument (a review body, a commit
+# message, an echo) it opened nothing.
+CREATE_COMMAND = re.compile(r"(?:^|[;&|(]|\n)\s*gh\s+pr\s+create\b")
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/(\d+)")
+# gh prints the new PR's URL alone on a line. A JSON or table output that
+# merely contains a PR URL is some other command's.
+PR_URL_LINE = re.compile(r"^\s*(" + PR_URL.pattern + r")\s*$", re.MULTILINE)
+# When a PR is already open, gh's error ends with that PR's URL on its own
+# line, and a `2>&1 | tail` leaves the call looking successful.
+ALREADY_OPEN = "already exists"
 MCP_CREATE_TOOLS = frozenset({"mcp__t3-code__pull_request_create"})
 REVIEW_SECTION = '"When the branch is a PR" in .claude/agents/corollary-orchestrator.md'
+
+
+def _bash_output(response: Any) -> str:
+    if isinstance(response, dict):
+        return "\n".join(str(response.get(key) or "") for key in ("stdout", "stderr"))
+    return response if isinstance(response, str) else json.dumps(response, ensure_ascii=False)
 
 
 def opened_pr(payload: dict[str, Any]) -> str | None:
@@ -41,17 +56,22 @@ def opened_pr(payload: dict[str, Any]) -> str | None:
         command = (payload.get("tool_input") or {}).get("command")
         if not isinstance(command, str) or not CREATE_COMMAND.search(command):
             return None
-    elif tool not in MCP_CREATE_TOOLS:
+        output = _bash_output(payload.get("tool_response"))
+        if ALREADY_OPEN in output:
+            return None
+        line = PR_URL_LINE.search(output)
+        return line.group(1) if line else None
+    if tool not in MCP_CREATE_TOOLS:
         return None
-    # The response shape differs by tool (Bash's stdout, an MCP result's
-    # content blocks), so search all of it rather than one field.
+    # An MCP result's shape is the server's (content blocks, a JSON object),
+    # so search all of it rather than one field.
     found = PR_URL.search(json.dumps(payload.get("tool_response"), ensure_ascii=False))
     return found.group(0) if found else None
 
 
-def note(url: str, agent_type: str | None) -> str:
+def note(url: str, in_subagent: bool) -> str:
     number = url.rsplit("/", 1)[1]
-    if agent_type:
+    if in_subagent:
         return (
             f"This call opened PR #{number} ({url}). Every new PR in this repo gets a "
             "pr-reviewer pass, and you cannot dispatch one from inside an agent. End your "
@@ -60,10 +80,12 @@ def note(url: str, agent_type: str | None) -> str:
         )
     return (
         f"This call opened PR #{number} ({url}). Every new PR in this repo gets a "
-        f"pr-reviewer pass. Run it now, following steps 2-4 of {REVIEW_SECTION}: classify "
+        f"pr-reviewer pass. Run it now, as step 2 of {REVIEW_SECTION} says: classify "
         "the PR's commits with `scripts/gate.py --gated`, then dispatch pr-reviewer with "
-        "scope: interactions, risk_counted: true, gated and floor. Skip this only if a "
-        "pr-reviewer pass for this PR is already running or done in this session."
+        "scope: interactions, risk_counted: true, gated and floor. Report its findings; "
+        "whether to start a fix round on them is a separate decision. Skip this if a "
+        "pr-reviewer pass for this PR is already running or done in this session, or if "
+        "this call did not in fact open a PR."
     )
 
 
@@ -73,15 +95,20 @@ def main() -> int:
         url = opened_pr(payload) if isinstance(payload, dict) else None
         if url is None:
             return 0
-        agent_type = payload.get("agent_type")
+        # agent_id, not agent_type: a top-level `--agent` session carries
+        # agent_type too, and it has no parent to hand a review up to.
+        in_subagent = bool(payload.get("agent_id"))
         out = {
             "hookSpecificOutput": {
                 "hookEventName": "PostToolUse",
-                "additionalContext": note(url, agent_type if isinstance(agent_type, str) else None),
+                "additionalContext": note(url, in_subagent),
             }
         }
         sys.stdout.write(json.dumps(out))
-    except Exception:  # noqa: BLE001 - never fail the tool call; see the docstring
+    except Exception as exc:  # noqa: BLE001 - never fail the tool call; see the docstring
+        # Exit 0 so the call stands, but leave a trace: a hook that fails the
+        # same way every time would otherwise look exactly like "no PR opened".
+        sys.stderr.write(f"pr_review_hook: {type(exc).__name__}: {exc}\n")
         return 0
     return 0
 
