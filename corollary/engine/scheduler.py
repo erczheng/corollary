@@ -76,7 +76,9 @@ restart decides so itself, from the rows it finds. That decision is a job's
 optional :attr:`ScheduledJob.catch_up`, run once as the scheduler starts and
 before the first slot, under the same failure handling as a scheduled run --
 and it must be a no-op when the rows say nothing is missing, or it is the
-re-fire-on-every-save this rule exists to prevent. FRED's ``DGS3MO`` job
+re-fire-on-every-save this rule exists to prevent. The first slot is asked
+from the instant the catch-up *began*, so a slot that came due while it ran
+runs once as soon as it ends rather than being lost. FRED's ``DGS3MO`` job
 fetches at start only while no observation has ever been stored, or the newest
 one is more than two sessions old (a long downtime). The Saturday sentiment
 audit runs a missed slot once, when ``audit_run`` holds no run since it, and
@@ -233,6 +235,8 @@ from corollary.data.macro.put_call import (
     OptionFeeds,
     PutCallOutcome,
     PutCallRunReport,
+    read_window_end,
+    readable_session,
     run_composite_put_call,
     start_up_gap,
 )
@@ -696,6 +700,73 @@ class AfterClose:
         return f"{self.offset} after the NYSE close on {name}"
 
 
+@dataclass(frozen=True, slots=True)
+class AfterCloseUntil:
+    """:class:`AfterClose`'s slot, then every ``every`` after it, strictly before ``until``.
+
+    For each session ``days`` accepts, the slots are ``close + offset + k *
+    every`` for ``k = 0, 1, 2, ...``, each strictly before ``until(session)``
+    -- a grid anchored at the session's own first slot, so a restart lands
+    back on it. The put/call job's retries (C4, U6): 17:00 ET then every 15
+    minutes to 23:45 ET, ending before midnight ET; a half-day from 14:00 ET.
+    A session whose ``until`` is not after its first slot has none.
+
+    ``until`` is clamped to a day after the close, which keeps every slot of
+    a session by the end of the next ET date -- the bound :class:`AfterClose`'s
+    search start relies on, and the same one-day-before start is used here.
+    ``offset`` is held to :class:`AfterClose`'s ``[0, 1 day)``.
+    """
+
+    offset: timedelta
+    every: timedelta
+    until: Callable[[date], datetime]
+    days: DayRule
+
+    def __post_init__(self) -> None:
+        if not timedelta(0) <= self.offset < _AFTER_CLOSE_MAX_OFFSET:
+            raise ValueError(
+                f"AfterCloseUntil offset must be in [0, {_AFTER_CLOSE_MAX_OFFSET!r}), "
+                f"got {self.offset!r}"
+            )
+        if self.every <= timedelta(0):
+            raise ValueError(f"every must be positive, got {self.every!r}")
+
+    def next_run(self, after: datetime) -> datetime | None:
+        moment = _require_utc(after)
+        first_day = moment.astimezone(NYSE_TZ).date() - timedelta(days=1)
+        cursor = datetime.combine(first_day, time(0), tzinfo=NYSE_TZ)
+        # Outside the try, as in AfterClose: a calendar build failure raises.
+        nyse_session_close(first_day)
+        while True:
+            try:
+                opens = nyse_next_open(cursor)
+            except ValueError:
+                return None  # the published calendar has ended
+            day = opens.astimezone(NYSE_TZ).date()
+            closes = nyse_session_close(day)
+            if closes is not None and self.days(day):
+                first = closes + self.offset
+                end = min(
+                    _require_utc(self.until(day)), closes + _AFTER_CLOSE_MAX_OFFSET
+                )
+                if moment < first:
+                    candidate = first
+                else:
+                    candidate = first + self.every * ((moment - first) // self.every + 1)
+                if candidate < end:
+                    return candidate
+            next_day = day + timedelta(days=1)
+            cursor = datetime.combine(next_day, time(0), tzinfo=NYSE_TZ)
+
+    def describe(self) -> str:
+        name = getattr(self.days, "__name__", "selected days")
+        until = getattr(self.until, "__name__", "the bound")
+        return (
+            f"{self.offset} after the NYSE close on {name}, then every {self.every} "
+            f"before {until}"
+        )
+
+
 #: Where :class:`EveryInterval`'s grid is anchored. Any fixed UTC instant on a
 #: whole hour would do; what matters is that it never moves, so a restarted
 #: process lands on the same slots. On a whole hour, a five- or fifteen-minute
@@ -952,6 +1023,12 @@ class JobSkipped:
 
     reason: str
     fresh_as_of: datetime | None = None
+    #: A routine no-op the job's own schedule is built to repeat -- put/call's
+    #: retry slots after the session's row is written, ~28 an evening. Still
+    #: recorded as a skip; logged at DEBUG rather than INFO, so the evening
+    #: does not fill ``logs/app.log``. **Never** for a rule 8 outcome: a skip
+    #: that is a rejection, a gap or a missing input stays at INFO or above.
+    quiet: bool = False
 
 
 #: A job body: ``None`` for work done, :class:`JobSkipped` for nothing to do,
@@ -1688,7 +1765,17 @@ class Scheduler:
         record = self._records[job.name]
         due: datetime | None = None
         await self._calendar_ready.wait()
+        # The first slot is asked from the instant *before* the catch-up, so
+        # a slot that came due while it ran is run as soon as it ends (once:
+        # ``_following`` walks past any further overrun slots) rather than
+        # lost without a word. Read only when there is a catch-up, so a job
+        # without one asks exactly as before. Every shipped job's body decides
+        # from stored rows, so the slot run straight after it is harmless --
+        # except ``sentiment_audit``, whose slot runs a second full audit when
+        # the catch-up's audit overran it (C13, amended 2026-12-09).
+        first_ask: datetime | None = None
         if job.catch_up is not None:
+            first_ask = self._now()
             await self._run_catch_up(job, job.catch_up, record)
         while True:
             # Cleared *before* the schedule is asked, never after: a change
@@ -1697,18 +1784,21 @@ class Scheduler:
             if job.replan is not None:
                 job.replan.clear()
             try:
-                upcoming = (
-                    job.schedule.next_run(self._now())
-                    if due is None
-                    else self._following(job, due)
-                )
+                if due is not None:
+                    upcoming = self._following(job, due)
+                elif first_ask is not None:
+                    upcoming = job.schedule.next_run(first_ask)
+                else:
+                    upcoming = job.schedule.next_run(self._now())
             except Exception as exc:
                 # A schedule that cannot answer (a calendar build that
                 # failed, say) is stated and retried, never a dead task.
                 self._record_failure(job, record, exc, scheduled_for=None)
                 await self._sleep(_MAX_SLEEP_SECONDS)
                 due = None
+                first_ask = None
                 continue
+            first_ask = None
             record.next_run = upcoming
             if upcoming is None:
                 record.stopped = True
@@ -1832,7 +1922,8 @@ class Scheduler:
         fresh_as_of = getattr(skipped, "fresh_as_of", None)
         record.last_skip_fresh_as_of = fresh_as_of if isinstance(fresh_as_of, datetime) else None
         try:
-            logger.info(
+            log = logger.debug if getattr(skipped, "quiet", False) is True else logger.info
+            log(
                 "a context job had nothing to fetch; recorded as skipped, not "
                 "as a success",
                 extra={
@@ -3718,10 +3809,11 @@ SENTIMENT_AUDIT_CATCH_UP_POSITIONS_WAIT: Final = timedelta(minutes=2)
 _SENTIMENT_AUDIT_CATCH_UP_POSITIONS_POLL: Final = timedelta(seconds=5)
 
 #: When the **next** slot is this close (inclusive), the start-up catch-up
-#: runs nothing. Run last week's slot at 09:45 and, still running at 10:00, the
-#: loop's first ``next_run`` (asked after the catch-up returns) is next
-#: Saturday -- so today's slot would be left for a later catch-up. The slot's
-#: own run grades every matured label anyway, the missed week's included.
+#: runs nothing. Run last week's slot at 09:45 and, still running at 10:00,
+#: today's slot then runs a second full audit straight after it (the loop's
+#: first ``next_run`` is asked from the instant before the catch-up). The
+#: slot's own run grades every matured label anyway, the missed week's
+#: included, so standing down here costs nothing.
 SENTIMENT_AUDIT_CATCH_UP_IMMINENT: Final = timedelta(minutes=30)
 
 
@@ -5399,13 +5491,21 @@ COMPOSITE_PUT_CALL_JOB: Final = "composite_put_call"
 #: this is the earliest slot holding the whole session. At the slot instant
 #: ``expected_as_of`` is the slot's own session.
 COMPOSITE_PUT_CALL_AFTER_CLOSE: Final = AS_OF_DELAY
+#: The retries after that slot, on the same evening only: while the session has
+#: no row, every 15 minutes, the last strictly before midnight ET ending its
+#: date (``put_call.read_window_end``, the window U0 measured as sound). Once
+#: the row is written each is a DB read and a DEBUG line. A failing evening
+#: costs at most 28 chain reads (40 on a half-day) on ``data.``'s bucket.
+COMPOSITE_PUT_CALL_RETRY_EVERY: Final = timedelta(minutes=15)
 COMPOSITE_PUT_CALL_RULE: Final = (
     "the Fear & Greed composite's put_call raw (C4): SPY's put over call "
     "dailyBar volume, over the contracts dated on the session, from one chain "
-    "snapshot an hour after each close; written once per session. When this "
-    "fails, or the snapshot is not taken before midnight ET ending the session's "
-    "date, the session is a gap -- there is no catch-up -- and the composite "
-    "reads the last stored rows with their dates. Never a rule 9 input"
+    "snapshot an hour after each close, retried every 15 minutes that evening "
+    "while the process is up (the unattended weekday session stops at 18:05 ET, "
+    "so about five tries) until it lands; written once per session. When no snapshot is taken before "
+    "midnight ET ending the session's date, the session is a gap -- there is no "
+    "next-morning catch-up -- and the composite reads the last stored rows with "
+    "their dates. Never a rule 9 input"
 )
 _NO_PUT_CALL_SOURCE: Final = (
     "no Alpaca market-data provider (the paper keys are unset), so no option "
@@ -5437,9 +5537,14 @@ def _no_put_call_source(services: ContextServices) -> JobSkipped:
 
 
 def _log_put_call_summary(report: PutCallRunReport) -> None:
-    """The run's one summary line, under the run's correlation id."""
+    """The run's one summary line, under the run's correlation id.
+
+    DEBUG for ``already_written``: the retry slots reach it every 15 minutes
+    once the session's row is stored, and it is no rejection.
+    """
     counts = report.counts
-    logger.info(
+    log = logger.debug if report.outcome is PutCallOutcome.ALREADY_WRITTEN else logger.info
+    log(
         "composite_put_call after_close: %s for %s",
         report.outcome.value,
         report.session,
@@ -5466,9 +5571,10 @@ async def _composite_put_call(services: ContextServices, clock: UtcClock) -> Job
 
     ``None`` when a row was written; otherwise a :class:`JobSkipped` naming
     why not (written already, a gap, an empty chain, U1's ``NoValue``), each
-    already logged with its rule by ``put_call``. A fetch failure raises, so
-    the scheduler records it with this job's rule and inputs; no row is
-    touched.
+    already logged with its rule by ``put_call``. Written already is a
+    *quiet* skip: the retry slots reach it every evening. A fetch failure
+    raises, so the scheduler records it with this job's rule and inputs; no
+    row is touched, and the next retry slot tries again.
     """
     source = services.macro_prices
     if source is None:
@@ -5484,33 +5590,54 @@ async def _composite_put_call(services: ContextServices, clock: UtcClock) -> Job
     _log_put_call_summary(report)
     if report.outcome is PutCallOutcome.WRITTEN:
         return None
-    return JobSkipped(f"put_call for {report.session.isoformat()}: {report.detail}")
+    return JobSkipped(
+        f"put_call for {report.session.isoformat()}: {report.detail}",
+        quiet=report.outcome is PutCallOutcome.ALREADY_WRITTEN,
+    )
 
 
 async def _composite_put_call_catch_up(
     services: ContextServices, clock: UtcClock
 ) -> JobSkipped | None:
-    """The start-up check: **never a catch-up** (C4, U0 item 3, 2026-12-08).
+    """The start-up check: a same-evening read, **never a next-morning catch-up**.
 
-    Every contract expiring on the session is delisted by the next morning,
-    so a session the evening slot missed is a gap. This logs it as one
-    (``put_call.start_up_gap``: the rule, the sessions, the time) and returns
-    a skip. It is not handed the source, so it cannot read the chain, and it
-    writes nothing.
+    Every contract expiring on the session is delisted by the next morning
+    (C4, U0 item 3, 2026-12-08), so a session whose read window has closed is
+    a gap. ``put_call.start_up_gap`` logs any (the rule, the sessions, the
+    time); it is not handed the source, so it cannot read the chain.
+
+    Inside the latest session's own window -- its after-close slot has come
+    and midnight ET ending its date has not (``put_call.readable_session``),
+    a restart at 17:03, say -- this then runs the slot's body, which reads
+    the chain unless the row is already written. That is the same evening's
+    read U0 measured as sound, not the catch-up C4 forbids. Outside the
+    window it returns the check's skip and reads nothing.
     """
     if services.macro_prices is None:
         return _no_put_call_source(services)
+    now = _require_utc(clock())
     gap = await start_up_gap(
-        services.session_factory, now=_require_utc(clock()), correlation_id=str(uuid.uuid4())
+        services.session_factory, now=now, correlation_id=str(uuid.uuid4())
     )
-    return JobSkipped(gap.reason)
+    if readable_session(now) is None:
+        return JobSkipped(gap.reason)
+    return await _composite_put_call(services, clock)
 
 
 def _composite_put_call_job(services: ContextServices, clock: UtcClock) -> ScheduledJob:
-    """``composite_put_call`` (C13): an hour after each close; at start-up, gaps logged only."""
+    """``composite_put_call`` (C13): an hour after each close, retried to midnight ET.
+
+    At start-up, the same evening's read when inside the window; otherwise
+    gaps logged only.
+    """
     return ScheduledJob(
         name=COMPOSITE_PUT_CALL_JOB,
-        schedule=AfterClose(COMPOSITE_PUT_CALL_AFTER_CLOSE, trading_days),
+        schedule=AfterCloseUntil(
+            COMPOSITE_PUT_CALL_AFTER_CLOSE,
+            COMPOSITE_PUT_CALL_RETRY_EVERY,
+            read_window_end,
+            trading_days,
+        ),
         run=functools.partial(_composite_put_call, services, clock),
         catch_up=functools.partial(_composite_put_call_catch_up, services, clock),
         rule=COMPOSITE_PUT_CALL_RULE,

@@ -777,3 +777,67 @@ async def test_a_start_up_with_no_rows_yet_is_no_gap(
     assert gap.missed == ()
     assert "no history to load" in gap.reason
     assert _records(caplog, event=GAP_EVENT) == []
+
+
+# --- Inside the session's own read window ---------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_start_up_inside_the_window_does_not_count_tonights_session_as_missed(
+    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    _store(factory, NOV_27, "0.9443888729", 5296)
+    # 17:03 ET Nov 30: Nov 30's chain is still readable, so it is no gap yet.
+    gap = await start_up_gap(factory, now=NOV_30_SLOT + timedelta(minutes=3))
+    assert gap.latest_completed == NOV_30
+    assert gap.missed == ()
+    assert _records(caplog, event=GAP_EVENT) == []
+    # One microsecond before midnight ET it is still readable; at midnight, missed.
+    almost = await start_up_gap(factory, now=NOV_30_WINDOW_END - timedelta(microseconds=1))
+    assert almost.missed == ()
+    late = await start_up_gap(factory, now=NOV_30_WINDOW_END)
+    assert late.missed == (NOV_30,)
+
+
+@pytest.mark.asyncio
+async def test_a_start_up_inside_the_window_still_counts_the_earlier_missed_sessions(
+    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    _store(factory, date(2026, 11, 25), "0.9000000000", 5000)
+    gap = await start_up_gap(factory, now=NOV_30_SLOT + timedelta(minutes=3))
+    assert gap.missed == (NOV_27,)
+    (record,) = _records(caplog, event=GAP_EVENT)
+    assert record.last_missed == NOV_27.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_the_already_written_path_logs_nothing_at_info(
+    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    # The retry slots hit this path every 15 minutes after a write: quiet.
+    caplog.set_level(logging.DEBUG)
+    _store(factory, NOV_30, "1.2669000000", 6139)
+    report = await run_composite_put_call(
+        FakeChain(_nov_30()), factory, clock=Clock(NOV_30_SLOT + timedelta(hours=3))
+    )
+    assert report.outcome is PutCallOutcome.ALREADY_WRITTEN
+    assert [r for r in caplog.records if r.levelno >= logging.INFO] == []
+
+
+@pytest.mark.asyncio
+async def test_a_written_session_run_late_after_the_window_is_not_called_a_gap(
+    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    # The 23:45 slot ran at 08:00 ET after the laptop slept, and 17:00 had
+    # written the row: nothing is missing, so no gap is claimed.
+    caplog.set_level(logging.INFO)
+    _store(factory, NOV_30, "1.2669000000", 6139)
+    source = FakeChain(_nov_30())
+    report = await run_composite_put_call(
+        source, factory, clock=Clock(datetime(2026, 12, 1, 13, 0, tzinfo=UTC))
+    )
+    assert report.outcome is PutCallOutcome.ALREADY_WRITTEN
+    assert source.calls == []
+    assert _records(caplog, event=GAP_EVENT) == []

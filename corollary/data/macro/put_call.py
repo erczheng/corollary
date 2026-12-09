@@ -12,6 +12,9 @@ C13 and unit U6. Two entry points:
   (U0, 2026-12-08, every contract expiring on the session was delisted by
   07:15 the next morning, and the morning ratio differs), so a session the
   evening run missed is a **gap**, logged as one, and nothing invents it.
+  A session still inside its own read window (:func:`readable_session`) is
+  not missed yet: the job's start-up reads it the same evening, and its
+  retry slots keep trying until the window ends.
 
 Which session
 -------------
@@ -33,13 +36,17 @@ replace it.
 What one run does, in order
 ---------------------------
 
-1. If the deadline has already passed (a slot body that ran late, after a
+1. If a ``put_call`` row is stored for the session or later, nothing is
+   fetched or written. C4: **written once** per session -- a row is never
+   rewritten, and no earlier session is rechecked. Logged at DEBUG only: the
+   job's retry slots (every 15 minutes to midnight ET) reach this every
+   evening once the row is written, and it is no rejection. Checked first,
+   so a retry slot that ran late after a sleep does not call a written
+   session a gap.
+2. If the deadline has already passed (a slot body that ran late, after a
    sleep -- including the next morning before the open, or a weekend), the
    session is a gap: logged with :data:`GAP_RULE`, nothing is fetched or
    written.
-2. If a ``put_call`` row is stored for the session or later, nothing is
-   fetched or written. C4: **written once** per session -- a row is never
-   rewritten, and no earlier session is rechecked.
 3. Fetch ``option_snapshots("SPY")`` with no expiry, strike or type filter
    (C4; pagination and the ``root_symbol`` filter are the provider's). A
    failure is logged with :data:`FETCH_RULE` (the exception's type, never its
@@ -72,7 +79,8 @@ The last two carry :data:`GAP_EVENT`: a gap is logged as a gap.
 not OCC is excluded from the ratio and logged once a run with
 :data:`UNPARSED_RULE` (a count and a bounded sample), rather than failing the
 run. Failing would turn one unreadable symbol into a gap that can never be
-filled, since there is no catch-up; U0's recordings held none.
+filled: every retry would fail the same way, and there is no next-morning
+catch-up. U0's recordings held none.
 
 Every record a run emits carries one ``correlation_id`` (``str(uuid4())``),
 the caller's when it passes one.
@@ -159,7 +167,7 @@ EMPTY_CHAIN_RULE: Final = "composite_put_call_empty_chain"
 #: The snapshot returned at or after :func:`read_window_end`: discarded, a gap.
 AFTER_READ_WINDOW_RULE: Final = "composite_put_call_after_read_window"
 #: A session whose run began at or after :func:`read_window_end`, or whose
-#: after-close slot never ran: a gap (C4: no catch-up).
+#: after-close slot never ran: a gap (C4: no next-morning catch-up).
 GAP_RULE: Final = "composite_put_call_gap"
 #: Chain symbols that are not OCC, excluded from the ratio.
 UNPARSED_RULE: Final = "composite_put_call_unparsed_symbols"
@@ -281,7 +289,9 @@ class StartUpGap:
     """The start-up check's finding: the sessions missed since the newest row.
 
     ``missed`` is every NYSE session after ``newest_stored`` through
-    ``latest_completed``, each a gap. Empty when the store is current, and
+    ``latest_completed``, each a gap -- except ``latest_completed`` itself
+    while its read window is still open (:func:`readable_session`), which
+    is not missed yet. Empty when the store is current, and
     when it holds no ``put_call`` row at all (put/call has no history to
     load, C13). ``reason`` is the sentence the scheduler records as a skip.
     """
@@ -336,6 +346,25 @@ def _deadline(session: date) -> datetime:
     if close is None:  # expected_as_of only ever answers a session
         raise ValueError(f"{session} is not an NYSE session")
     return nyse_next_open(close)
+
+
+def _window_end(session: date) -> datetime:
+    """The instant a read stops counting for *session*: the earlier of the two bounds."""
+    # Midnight ET is always the earlier; the min keeps the next open as a bound too.
+    return min(read_window_end(session), _deadline(session))
+
+
+def readable_session(now: datetime) -> date | None:
+    """The session whose chain may still be read at ``now``, or ``None``.
+
+    That is C14's latest completed session (its close + 60 minutes is at or
+    before ``now``, so the job's after-close slot has come) while ``now`` is
+    strictly before its read window's end (:func:`read_window_end`). It is a
+    **same-evening** read inside the window U0 measured as sound, not the
+    pre-open catch-up C4 forbids: from midnight ET on this answers ``None``.
+    """
+    session = expected_as_of(_require_aware(now, "now"))
+    return session if now < _window_end(session) else None
 
 
 @dataclass(frozen=True)
@@ -468,8 +497,7 @@ async def run_composite_put_call(
     started = _require_aware(clock(), "clock()")
     session = expected_as_of(started)
     next_open = _deadline(session)
-    # Midnight ET is always the earlier; the min keeps the next open as a bound too.
-    window_end = min(read_window_end(session), next_open)
+    window_end = _window_end(session)
     feed = source.feeds.options
 
     def report(
@@ -495,12 +523,33 @@ async def run_composite_put_call(
             fetched_at=fetched_at,
         )
 
+    newest = await asyncio.to_thread(_read_newest, session_factory)
+    if newest is not None and newest >= session:
+        detail = (
+            f"a put_call row is stored through {newest.isoformat()}; {session} is "
+            "written once (C4) and not rewritten"
+        )
+        # DEBUG: the retry slots reach this every evening once written.
+        logger.debug(
+            "composite put_call for %s already written; nothing fetched",
+            session,
+            extra={
+                "event": "composite_put_call_already_written",
+                "correlation_id": run_id,
+                "component": ComponentKey.PUT_CALL.value,
+                "session": session.isoformat(),
+                "newest_stored": newest.isoformat(),
+                "at": started.isoformat(),
+            },
+        )
+        return report(PutCallOutcome.ALREADY_WRITTEN, detail)
+
     if started >= window_end:
         detail = (
             f"the run began at {started.isoformat()}, at or after the read window's "
             f"end {window_end.isoformat()} (midnight ET ending {session}; by the next "
             "morning the session's expiring contracts are delisted, U0 item 3); the "
-            "chain was not read (C4: no catch-up)"
+            "chain was not read (C4: no next-morning catch-up)"
         )
         _log_gap(
             rule=GAP_RULE,
@@ -514,26 +563,6 @@ async def run_composite_put_call(
             fetched_at=None,
         )
         return report(PutCallOutcome.GAP, detail)
-
-    newest = await asyncio.to_thread(_read_newest, session_factory)
-    if newest is not None and newest >= session:
-        detail = (
-            f"a put_call row is stored through {newest.isoformat()}; {session} is "
-            "written once (C4) and not rewritten"
-        )
-        logger.info(
-            "composite put_call for %s already written; nothing fetched",
-            session,
-            extra={
-                "event": "composite_put_call_already_written",
-                "correlation_id": run_id,
-                "component": ComponentKey.PUT_CALL.value,
-                "session": session.isoformat(),
-                "newest_stored": newest.isoformat(),
-                "at": started.isoformat(),
-            },
-        )
-        return report(PutCallOutcome.ALREADY_WRITTEN, detail)
 
     try:
         snapshots = await source.option_snapshots(PUT_CALL_UNDERLYING)
@@ -668,16 +697,24 @@ async def start_up_gap(
 ) -> StartUpGap:
     """The start-up check: log every session missed since the newest row as a gap.
 
-    Takes no source, so it cannot read the chain (C4/C13: no catch-up). It
-    reads the newest stored ``put_call`` date and, when that is before C14's
-    latest completed session at ``now``, logs one :data:`GAP_RULE` record
-    naming how many sessions were missed and the first and last. Writes
-    nothing, ever. A restart logs a standing gap again: the record is the
-    truth on every start, not a one-off alert.
+    Takes no source, so it cannot read the chain (C4/C13: no pre-open
+    catch-up). It reads the newest stored ``put_call`` date and, when that is
+    before the last session that can no longer be read, logs one
+    :data:`GAP_RULE` record naming how many sessions were missed and the
+    first and last. That last session is C14's latest completed session at
+    ``now`` -- or, while ``now`` is inside that session's own read window
+    (:func:`readable_session`), the session before it: tonight's chain is
+    still sound, and the job's start-up reads it rather than calling it
+    missed. Writes nothing, ever. A restart logs a standing gap again: the
+    record is the truth on every start, not a one-off alert.
     """
     run_id = str(uuid.uuid4()) if correlation_id is None else correlation_id
     moment = _require_aware(now, "now")
     latest = expected_as_of(moment)
+    # The newest session no read can still fill: tonight's is not missed yet.
+    through = latest
+    if moment < _window_end(latest):
+        through = nyse_sessions_between(latest - timedelta(days=14), latest - timedelta(days=1))[-1]
     newest = await asyncio.to_thread(_read_newest, session_factory)
     if newest is None:
         return StartUpGap(
@@ -689,20 +726,20 @@ async def start_up_gap(
                 "so the first row is the next close's"
             ),
         )
-    if newest >= latest:
+    if newest >= through:
         return StartUpGap(
             latest_completed=latest,
             newest_stored=newest,
             missed=(),
             reason=f"put_call is current through {newest.isoformat()}",
         )
-    missed: Sequence[date] = nyse_sessions_between(newest + timedelta(days=1), latest)
+    missed: Sequence[date] = nyse_sessions_between(newest + timedelta(days=1), through)
     first, last = missed[0], missed[-1]
     span = first.isoformat() if first == last else f"{first.isoformat()} to {last.isoformat()}"
     reason = (
         f"put_call has a gap of {len(missed)} session(s), {span}: the after-close "
-        "slot did not run in this process for the session(s) missed, and C13/C4 "
-        "have no catch-up; nothing written"
+        "slot did not run in this process for the session(s) missed, and C4 has "
+        "no catch-up once a session's read window has closed; nothing written"
     )
     _log_gap(
         rule=GAP_RULE,
