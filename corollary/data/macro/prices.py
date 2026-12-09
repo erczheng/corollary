@@ -64,10 +64,17 @@ Rule 8
   It writes no row.
 * Per-name gaps in the universe are logged **once a run**, with
   :data:`GAPS_RULE`: counts, and a sample of at most :data:`GAP_SAMPLE`
-  symbols per kind, never a line per name. The record is WARNING when
-  ``no_bars``, ``missing_sessions`` or ``rejected_bars`` is non-zero, and
-  INFO when only ``strength_ineligible`` is: names listed under 252
-  sessions are ineligible on every run, for an expected reason. A name whose bars U1 refuses as
+  symbols per kind, never a line per name. ``missing_sessions`` is a hole: a
+  computed session between a name's first and newest bar with no bar.
+  ``stopped_trading`` is a name with no hole whose newest bar is before the
+  newest computed session -- a delisting the quarterly seed still lists, such
+  as AES and TECH on 2026-12-08 -- and the record maps each sampled one to its
+  last bar under ``stopped_last_bars``. A name is never in both. The record is
+  WARNING when ``no_bars``, ``missing_sessions`` or ``rejected_bars`` is
+  non-zero, or when more than :data:`STOPPED_TRADING_WARN_AT` stopped names
+  share one last session, and INFO otherwise: names listed under 252
+  sessions are ineligible for strength on every run, and a name or two
+  stopping is a delisting, both for an expected reason. A name whose bars U1 refuses as
   corrupt is one of those kinds (``rejected_bars``): it is computed as having
   no bars, and never stops the run for the other names or components.
 
@@ -99,6 +106,7 @@ are. No float is created anywhere on the path.
 import asyncio
 import logging
 import uuid
+from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
@@ -140,6 +148,7 @@ __all__ = [
     "NO_VALUE_EVENT",
     "PRICE_COMPONENTS",
     "SOURCE_PREFIX",
+    "STOPPED_TRADING_WARN_AT",
     "UNIVERSE_BATCH",
     "ComponentOutcome",
     "HistoricalFeeds",
@@ -190,6 +199,20 @@ SOURCE_PREFIX: Final = "alpaca_daily"
 #: Symbols named per gap kind in the once-a-run gap record.
 GAP_SAMPLE: Final = 10
 
+#: More than this many ``stopped_trading`` names whose last bar is the **same
+#: session** warns. One or two names stopping is a delisting the quarterly seed
+#: has not caught up with (AES and TECH, 2026-12-08), so it is INFO. Many
+#: stopping on one session looks like a feed problem rather than delistings.
+#: Counted per last session, not in total, so delistings that close on
+#: different dates across a quarter never add up to a nightly warning. 5 is ~1%
+#: of the universe.
+#:
+#: One name whose newest bar is merely late reads as ``stopped_trading`` for that
+#: run, at INFO. That is accepted: the next run rechecks the session, so a late
+#: bar is rewritten, and a name that trades again without it shows the gap as
+#: ``missing_sessions`` at WARNING -- one evening late, never silent.
+STOPPED_TRADING_WARN_AT: Final = 5
+
 #: Strength and breadth refused: the configured historical feed is not SIP.
 NON_SIP_FEED_RULE: Final = "composite_universe_needs_sip"
 #: Strength and breadth skipped: no accepted SPDR snapshot to take the universe from.
@@ -208,7 +231,9 @@ LATEST_NOT_CLOSED_RULE: Final = "composite_prices_latest_not_closed"
 
 _UNIVERSE_COMPONENTS: Final = (ComponentKey.STRENGTH, ComponentKey.BREADTH)
 _SPY_TLT_COMPONENTS: Final = (ComponentKey.MOMENTUM, ComponentKey.SAFE_HAVEN)
-#: The gap kinds that are a fault in the feed's bars; ``strength_ineligible`` is not.
+#: The gap kinds that are a fault in the feed's bars. ``strength_ineligible`` is
+#: not, and ``stopped_trading`` is only past :data:`STOPPED_TRADING_WARN_AT` on
+#: one session.
 _FAULT_GAPS: Final = ("no_bars", "missing_sessions", "rejected_bars")
 _STOCK: Final = "SPY"
 _BOND: Final = "TLT"
@@ -280,7 +305,11 @@ class ComponentOutcome:
 
 @dataclass(frozen=True)
 class NameGaps:
-    """One kind of per-name universe gap: how many names, and a bounded sorted sample."""
+    """One kind of per-name universe gap: how many names, and a bounded sorted sample.
+
+    The kinds are listed on :class:`PricesRunReport`. ``stopped_trading``'s
+    last-bar sessions are on the gaps record only, not here.
+    """
 
     count: int
     sample: tuple[str, ...]
@@ -294,8 +323,9 @@ class PricesRunReport:
     strength on the newest session computed (no bar on it, or a first bar
     after its window's start, C3), or ``None`` when strength was not
     computed. ``gaps`` maps each gap kind -- ``no_bars``,
-    ``missing_sessions``, ``rejected_bars``, ``strength_ineligible`` -- to its
-    count and sample;
+    ``missing_sessions`` (a hole inside a name's series), ``stopped_trading``
+    (no hole, but the name's bars end before the newest computed session),
+    ``rejected_bars``, ``strength_ineligible`` -- to its count and sample;
     empty when the universe was not fetched. ``correlation_id`` is the one
     every log record of the run carries. ``fetch_calls`` counts completed
     ``stock_bars`` calls, **not HTTP requests**: the provider pages each
@@ -699,19 +729,30 @@ def _universe_gaps(
     plan: _Plan,
     strength_ineligible: int | None,
     rejected: Collection[str] = (),
-) -> dict[str, NameGaps]:
-    """Per-name gaps over the universe's bars.
+) -> tuple[dict[str, NameGaps], dict[str, str], int]:
+    """Per-name gaps over the universe's bars, each sampled stopped name's last bar,
+    and the most stopped names sharing one last session.
 
     ``strength_ineligible`` is strength's own count of ineligible names on its
     newest session, or ``None`` when strength was not computed. Only the
     sample naming those names is derived here. ``rejected`` names (see
     :func:`_universe_series`) are reported as ``rejected_bars``, not as
     ``no_bars``: the feed did return bars for them.
+
+    A name with bars is in at most one of two kinds. ``missing_sessions``: a
+    computed session between its first and its newest bar that it has no bar
+    for, which is a hole in the feed. ``stopped_trading``: no such hole, and its
+    newest bar is before the newest computed session. That is a name that
+    stopped trading, such as a delisting the seed still lists (AES and TECH on
+    2026-12-08). The second mapping returned is ``{symbol: last bar's session,
+    ISO}`` for the ``stopped_trading`` sample.
     """
     strength_sessions = plan.sessions[ComponentKey.STRENGTH]
     computed = set(strength_sessions) | set(plan.sessions[ComponentKey.BREADTH])
+    newest_computed = max(computed) if computed else None
     no_bars: list[str] = []
     missing: list[str] = []
+    stopped: dict[str, date] = {}
     ineligible: list[str] = []
     newest = strength_sessions[-1] if strength_sessions else None
     window_start = (
@@ -725,24 +766,31 @@ def _universe_gaps(
                 ineligible.append(series.symbol)
             continue
         first = series.bars[0].session
+        last = series.bars[-1].session
         have = {b.session for b in series.bars}
-        if any(day >= first and day not in have for day in computed):
+        if any(first <= day <= last and day not in have for day in computed):
             missing.append(series.symbol)
+        elif newest_computed is not None and last < newest_computed:
+            stopped[series.symbol] = last
         if newest is not None and window_start is not None:
             # C3's eligibility, restated only to name the sample; the count
             # reported comes from strength's own ``members``.
             if newest not in have or first > window_start:
                 ineligible.append(series.symbol)
+    stopped_gaps = _sample(stopped)
     gaps = {
         "no_bars": _sample(no_bars),
         "missing_sessions": _sample(missing),
+        "stopped_trading": stopped_gaps,
         "rejected_bars": _sample(rejected),
     }
     if strength_ineligible is not None:
         gaps["strength_ineligible"] = NameGaps(
             count=strength_ineligible, sample=_sample(ineligible).sample
         )
-    return gaps
+    stopped_last_bars = {s: stopped[s].isoformat() for s in stopped_gaps.sample}
+    most_on_one_session = max(Counter(stopped.values()).values(), default=0)
+    return gaps, stopped_last_bars, most_on_one_session
 
 
 def _compute(
@@ -783,12 +831,18 @@ def _compute(
             ineligible = len(universe) - eligible
         if br_sessions:
             values[ComponentKey.BREADTH] = _breadth_over(universe, br_sessions)
-        gaps = _universe_gaps(universe, plan, ineligible, rejected)
+        gaps, stopped_last_bars, stopped_together = _universe_gaps(
+            universe, plan, ineligible, rejected
+        )
         rejected_sample = gaps["rejected_bars"].sample
         if any(g.count for g in gaps.values()):
             # Only a fault in the bars warns: strength_ineligible is non-zero on
-            # every run (names listed under 252 sessions), for an expected reason.
-            faulty = any(gaps[kind].count for kind in _FAULT_GAPS)
+            # every run (names listed under 252 sessions), for an expected
+            # reason, and a name or two stopping trading is a delisting. Many
+            # stopping on one session is not, so past the threshold that warns.
+            faulty = any(gaps[kind].count for kind in _FAULT_GAPS) or (
+                stopped_together > STOPPED_TRADING_WARN_AT
+            )
             logger.log(
                 logging.WARNING if faulty else logging.INFO,
                 "composite universe gaps over %d names: %s",
@@ -807,6 +861,9 @@ def _compute(
                     # Why each sampled name's bars were refused: U1's message,
                     # which names a price and a session, never a credential.
                     "rejected_reasons": {s: rejected[s] for s in rejected_sample},
+                    # Each sampled stopped name's newest bar, so the record
+                    # says when it stopped without a second query.
+                    "stopped_last_bars": stopped_last_bars,
                     "sample_cap": GAP_SAMPLE,
                     "at": now.isoformat(),
                 },
