@@ -2060,6 +2060,16 @@ is option (b), with the provisional marker (Q28, C8).
       components written and skipped, the time), and the run then re-raises
       it, so the job still records a failed prices part. A SPY or TLT fetch
       failure still writes nothing.
+    - **A name that stopped trading is not a missing session** *(2026-12-08,
+      live)*. Dec 8's run warned `missing_sessions=2` for AES and TECH, whose
+      bars end Dec 1 and Dec 2 (delisted after acquisitions; the Sep 30 seed
+      still lists them), so it would have warned every evening until the
+      seed refreshes. `missing_sessions` is now only a hole between a name's
+      first and newest bar. A name with no hole whose newest bar is before
+      the newest computed session is `stopped_trading`, with its last bar
+      under `stopped_last_bars`. That is INFO unless more than
+      `STOPPED_TRADING_WARN_AT` (5) names stop at once, which looks like a
+      feed fault. `strength_ineligible` is unchanged.
   - *Known limitations, accepted:*
     - ~~The provider decodes each bars page on the event loop (existing
       provider code).~~ *Fixed 2026-12-08 (PR #42 review):* the provider's
