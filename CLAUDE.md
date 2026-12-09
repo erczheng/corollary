@@ -33,6 +33,11 @@ uv run python scripts/run_tests.py          # backend tests, ~3 min: parallel la
 uv run python scripts/run_tests.py -m risk  # risk tests only, ~1.5 min — run before any engine change
 uv run python -m pytest tests/engine/test_ledger.py -q  # one file while iterating — NOT `uv run pytest`, see below
 uv run python scripts/gate.py FILE ...       # the gate: full suite + mypy (+ web checks), once per tree — see below
+uv run python scripts/rules_lint.py [FILE ...]  # the mechanical hard-rule and token checks, seconds; the gate runs it too
+uv run python scripts/drain_queue.py         # commit the approved queue entries (what corollary-committer runs)
+uv run python scripts/simplify_guard.py snapshot|check ...  # the simplifier's behavior-surface guard
+uv run python scripts/context_pack.py build|check|refresh ...  # verbatim spec/code excerpts for one step; no model writes them
+uv run python scripts/gate.py --pr N         # which of PR N's commits were gated, and the paths of the rest
 uv run alembic upgrade head       # migrations — wired, 0020 is head
 uv run python -m corollary.engine    # start engine
 uv run python -m uvicorn corollary.api:dev_app --reload --env-file .env  # start API for editing — no sockets
@@ -652,6 +657,10 @@ red serial test on its own before calling it real.
 **Every check that signs off on a tree goes through `scripts/gate.py`.**
 Its checks depend on the paths:
 
+- **every part:** `scripts/rules_lint.py` over the whole tree, the
+  mechanical rules from the auditor's checklist (Python rules for backend,
+  web rules for web). A hit turns that part red. Its allowlist holds
+  pre-existing hits only, and adding to it is the owner's call;
 - **backend paths** (`corollary/`, `tests/`, `scripts/`, the Python config):
   - the two-lane suite;
   - `mypy corollary`, run beside the parallel lane;

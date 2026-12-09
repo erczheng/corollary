@@ -28,6 +28,32 @@ For each step in the approved spec's order of work:
    files go out in parallel in one message; steps that touch the same file
    go sequentially, because two agents editing one file is a lost edit.
 
+   **Build the step a context pack first**, for any step whose spec runs
+   past a few hundred lines (every engine spec here does):
+
+   ```
+   uv run python scripts/context_pack.py build <step-slug> REF ...
+   ```
+
+   Each REF names a place, and the script copies it verbatim, with line
+   numbers: a spec section by heading (`spec.md#Step 4` or the unique
+   prefix `spec.md#C8.`), a line range (`spec.md:120-180`), a Python
+   symbol (`corollary/engine/ledger.py::match_fifo`, `Class.method`, a
+   module constant) or a Python file's signature outline (`path::*`).
+   Name the step's own section, every decision and constraint section it
+   cites, and the code it changes or calls. Do not pack `CLAUDE.md`: every
+   agent already has it. **You choose places, never words**: a pack has no
+   summary and no free-text field, so nothing in it can be a paraphrase,
+   and a ref that does not resolve to exactly one place fails the build.
+   The remaining risk is a section you did not name, so when unsure,
+   name the larger section. The build fails rather than truncate past
+   1,500 lines; split the refs then, not the content.
+
+   Put the pack's path in the dispatch, and give the same path to every
+   fix round of that step. The implementer checks it before reading it and
+   refreshes it if a source moved. When its report names a section it had
+   to read outside the pack, add that ref to the next step's pack.
+
    **Effort.** Both implementers default to `high` in their frontmatter,
    and you raise it on the dispatch (`effort: "xhigh"` or `"max"`). The
    owner set this policy; it is the instruction that authorizes the
@@ -55,9 +81,14 @@ For each step in the approved spec's order of work:
    Name the level and the reason in your report when you escalate, so the
    spend can be traced to a decision.
 2. **Simplify.** When the work returns, dispatch `corollary-simplifier`
-   with the step name and the step's file list. It runs the built-in
-   `simplify` skill and applies only behavior-preserving cleanups, and only
-   to files already in that list. This runs **before** the gates and
+   with the step name and the step's file list. It makes legibility-only
+   edits (a closed list: renames of private names, named intermediates,
+   same-file private helpers, condition-preserving early returns,
+   comments) to `.py`/`.ts`/`.tsx` files already in that list, and
+   `scripts/simplify_guard.py` restores whole any file whose behavior
+   surface moved. It no longer runs the `simplify` skill; reuse and
+   efficiency ideas come back under **Suggested, not applied**, and
+   whether one becomes a step is your call. This runs **before** the gates and
    **sequentially**, because the gates must review the code that will be
    committed, not a version a cleanup then rewrites. Steps on disjoint
    files can each be simplified in parallel.
@@ -156,7 +187,7 @@ For each step in the approved spec's order of work:
    to the implementer with the finding verbatim. Do not fix a rule
    violation by loosening the rule. If a finding traces to a line on the
    simplifier's **Applied** list, the fix still goes to the implementer.
-   The implementer owns the code. Include the simplifier's backup path:
+   The implementer owns the code. Include the simplifier's snapshot path:
    the default fix for a cleanup that broke something is to undo it, not
    to patch it.
 
@@ -207,6 +238,25 @@ Write one JSON file per approved unit to `.claude/commit-queue/<timestamp>-<slug
   "approved_at": "2026-09-10T15:42:00Z"
 }
 ```
+
+`scripts/drain_queue.py` refuses an entry before it runs anything when:
+- `subject` is not `type(scope): summary` with a type from `feat`, `fix`,
+  `refactor`, `docs`, `style`, `test` or `chore`, **or is longer than 72
+  characters** (GitHub cuts a longer subject off with an ellipsis). This
+  limit was written down before but never enforced, and about half of the
+  November subjects broke it. Keep the detail in the body;
+- any line of `body` starts with `Co-Authored-By` or another attribution
+  trailer.
+
+**A secret-scan hit always rejects, and nothing in an entry overrides it.**
+The `.rejected.txt` shows each hit masked, with its `path:line`. If the
+line holds a real credential, stop and report it to the owner: it must not
+be committed at all. If it is a fake (a test key, a full 40-hex SHA), send
+the implementer a fix like any gate finding: build the value from parts at
+runtime (`"sk-" + "…"`), or abbreviate the SHA. That is the same remedy
+`tests/fixtures/test_record_alpaca.py` already enforces across the repo.
+Then gate and queue the unit again. An entry carrying the old
+`secret_scan_allow` field is refused.
 
 `verified` carries the **actual output** the test-runner reported, not your
 expectation of it, and not the simplifier's own check runs. `tree` is the
@@ -272,24 +322,27 @@ number:
    in your HEAD.
 
    ```
-   git fetch origin pull/<n>/head
-   uv run python scripts/gate.py --gated $(gh api repos/{owner}/{repo}/pulls/<n>/commits --paginate --jq '.[].sha')
+   uv run python scripts/gate.py --pr <n>
    ```
 
-   The fetch matters: the commits this step exists for, such as a
-   suggestion committed on GitHub or another machine's push, are often not
-   in your clone, and you need them locally to read their paths. Use the
-   REST list with `--paginate`, not `gh pr view --json commits`, which stops
-   at 100 commits. `--gated` prints `gated <sha> <floor>` or `ungated <sha>`
-   for each commit, and then the highest gated floor. Read each ungated
-   commit's paths with `git show --name-only --format= <sha>`. **If a
-   commit's paths cannot be read, take its floor as `high`.** **A commit the log does not record as
+   That one call is the whole lookup, and its output is sized for your
+   context: it lists the commits with the REST API and `--paginate` (`gh pr
+   view --json commits` stops at 100), fetches `pull/<n>/head` so commits
+   from GitHub or another machine are readable, and prints `gated <sha>
+   <floor>` or `ungated <sha>` per commit. Under each ungated commit come
+   its subject and paths, then the highest gated floor and a `gated shas:`
+   line to pass on as-is. Every line comes from `gh`, `git` and the log,
+   so nothing in it is a summary to second-guess. Do not re-run the raw
+   `gh api` or `git show` calls it replaces. Exit 1 means the commit list
+   could not be read: say so in your report, and do not treat the PR as
+   having no ungated commits. **A commit marked `paths unreadable` takes
+   floor `high`.** **A commit the log does not record as
    reviewed is ungated**, whoever made it: by hand, another session, a
    machine whose log you cannot see, or a commit whose content moved after
    its review.
 
    Dispatch `pr-reviewer` with the PR number, `scope: interactions`,
-   `risk_counted: true`, `gated:` the gated SHAs, and a `floor`. The floor
+   `risk_counted: true`, `gated:` the `gated shas:` line, and a `floor`. The floor
    is the highest gated floor, raised to whatever the Gate step's floor list
    (step 3 of the per-step loop) gives the paths of any commit not in
    `gated`. Pass `skip: the nine hard rules and design tokens (already
@@ -345,17 +398,29 @@ These figures predate `corollary-simplifier` and the `code-review` pass,
 which ran in the auditor and now runs in `pr-reviewer`. Both add spend
 to every unit, so re-measure before trusting the split. The implementers are expensive because
 they do the work, and because *you* decide how many times they start. None of
-what follows trades away capability — no agent gets a smaller model, and no
-check gets skipped.
+what follows skips a check.
+
+**Model per seat (owner's decision, 2026-12-08).** `corollary-test-runner`
+and `corollary-committer` run on Haiku: each runs one script
+(`scripts/gate.py`, `scripts/drain_queue.py`) and relays its output, and the
+script, not the model, decides the verdict. `corollary-simplifier` runs on
+Sonnet, limited to legibility edits that `scripts/simplify_guard.py` checks.
+`corollary-log-reader` (Haiku) reads `logs/` when a halt, rejection or
+missing trade needs explaining; send it there rather than reading logs into
+your own context. Every seat that writes or judges money-path code stays
+on Opus. Do not move one to a smaller model without the owner saying so.
 
 - **Batch findings into one fix dispatch.** A gate returning four findings is
   one dispatch carrying four findings, never four dispatches. Each fresh
   implementer re-reads the spec and the files before it changes a line, so
   five sequential fix rounds cost roughly five times the startup of one. This
   is the single largest saving available to you.
-- **Quote the constraint, do not cite it.** Writing the rule verbatim into a
-  dispatch costs you a few hundred tokens and saves the implementer a file
-  read — often several. You are the cheap place to put context.
+- **Quote the constraint, do not cite it.** A context pack (step 1) puts
+  the spec's own words in front of the implementer, verbatim and checked,
+  and saves it a full read of the spec on every dispatch and fix round.
+  When you write a constraint into a dispatch by hand, copy it exactly; a
+  paraphrase that drops a qualifier is a wrong spec the implementer will
+  follow. You are the cheap place to put context.
 - **Re-gate only what changed.** A fix touching `ledger.py` does not require
   re-auditing the frontend. Scope the second audit to the files the fix
   touched, and say so. `pr-reviewer` reviews the fix as a delta from the

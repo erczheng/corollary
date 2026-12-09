@@ -338,8 +338,11 @@ def test_the_web_files_the_backend_reads_are_listed(gate: ModuleType) -> None:
     for source in (repo_root / "web" / "src").rglob("*.ts*"):
         by_name.setdefault(source.name, []).append(source.relative_to(repo_root).as_posix())
     read: set[str] = set()
+    # These write synthetic web files into a throwaway repo to lint or guard
+    # them; they never open the real one, so they need no backend scope.
+    synthetic = {tests / "scripts" / "test_rules_lint.py", tests / "scripts" / "test_simplify_guard.py"}
     for path in tests.rglob("*.py"):
-        if path == Path(__file__).resolve():
+        if path == Path(__file__).resolve() or path in synthetic:
             continue  # this file's scope fixtures name web files it never opens
         with warnings.catch_warnings():
             # A test file's own invalid escapes are pytest's to report.
@@ -379,6 +382,57 @@ def test_the_web_summaries_are_counts_not_npms_echo(gate: ModuleType) -> None:
 def test_the_pytest_summary_line_is_found_under_trailing_output(gate: ModuleType) -> None:
     text = "....\n===== 7598 passed, 3 skipped in 170.2s (0:02:50) =====\n\n"
     assert gate.pytest_summary(text) == "===== 7598 passed, 3 skipped in 170.2s (0:02:50) ====="
+
+
+# ------------------------------------------------------------- the rules lint
+#
+# The real script, run against the throwaway repo: what is under test is that
+# a hit anywhere in the tree turns the part red and is named in the receipt.
+
+
+def test_the_rules_lint_is_green_on_a_clean_tree_and_red_on_a_hit(gate: ModuleType, repo: Path) -> None:
+    clean = gate.run_rules_lint(repo, "backend")
+    assert clean["exit"] == gate.OK and clean["name"] == "rules lint (backend)"
+    assert clean["summary"].startswith("rules_lint: clean")
+    (repo / "corollary" / "boot.py").write_text("from dotenv import load_dotenv\n", encoding="utf-8")
+    red = gate.run_rules_lint(repo, "backend")
+    assert red["exit"] == 1 and "hit" in red["summary"]
+    assert gate.run_rules_lint(repo, "web")["exit"] == gate.OK, "a Python hit is not a web-part failure"
+
+
+class _FakePopen:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def wait(self) -> int:
+        return 0
+
+    def kill(self) -> None:
+        pass
+
+
+def _stub_backend_suites(gate: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every backend check green except whatever ``run_rules_lint`` says."""
+    monkeypatch.setattr(
+        gate.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, b"1 test collected", b"")
+    )
+    monkeypatch.setattr(gate.subprocess, "Popen", _FakePopen)
+    monkeypatch.setattr(gate, "_stream", lambda argv, cwd: (0, "===== 1 passed in 0.1s ====="))
+
+
+@pytest.mark.parametrize("lint_exit", [0, 1])
+def test_a_lint_hit_turns_each_part_red(
+    gate: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, lint_exit: int
+) -> None:
+    def lint(root: Path, part: str) -> dict[str, Any]:
+        return {"name": f"rules lint ({part})", "command": "lint", "exit": lint_exit, "summary": "s"}
+
+    monkeypatch.setattr(gate, "run_rules_lint", lint)
+    _stub_backend_suites(gate, monkeypatch)
+    for runner in (gate.run_backend, gate.run_web):
+        result = runner(tmp_path)
+        assert result["checks"][0]["name"].startswith("rules lint"), "the lint is recorded in the receipt"
+        assert result["ok"] is (lint_exit == 0)
 
 
 # ------------------------------------------------------- the gated-commits log
@@ -521,3 +575,95 @@ def test_the_log_commands_through_main(
     assert out == [f"gated {head} high", f"ungated {'d' * 40}", "highest gated floor: high"]
     assert gate.main(["--record-commit", str(tmp_path / "missing.json")]) == gate.USAGE_ERROR
     assert gate.main(["--gated", head, "--check"]) == gate.USAGE_ERROR
+
+
+# ----------------------------------------------------------------- --pr
+
+
+def _fake_tools(
+    shas: list[str],
+    *,
+    listing: tuple[int, str] | None = None,
+    fetch: tuple[int, str] = (0, ""),
+    commits: dict[str, tuple[str, str]] | None = None,
+) -> Any:
+    """A stand-in for ``gate._tool``: ``commits`` maps a SHA to (parents, subject) and its paths."""
+    known = commits or {}
+
+    def tool(root: Path, *argv: str) -> tuple[int, str]:
+        if argv[:2] == ("gh", "api"):
+            assert argv[2].endswith("/commits") and "--paginate" in argv
+            return listing if listing is not None else (0, "\n".join(shas))
+        if argv[:2] == ("git", "fetch"):
+            return fetch
+        sha = argv[-1]
+        if sha not in known:
+            return 128, f"fatal: bad object {sha}"
+        header, paths = known[sha]
+        return (0, header) if "-s" in argv else (0, paths)
+
+    return tool
+
+
+def test_pr_prints_gated_lines_and_each_ungated_commits_subject_and_paths(
+    gate: ModuleType, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entry = _commit_unit(repo, gate, floor="medium")
+    gated = gate.record_commit(repo, entry)["commit"]
+    plain, merge, missing = "a" * 40, "b" * 40, "c" * 40
+    commits = {
+        plain: (f"{gated}\tfix(api): by hand", "corollary/api/routes/engine.py\ntests/api/test_engine.py"),
+        merge: (f"{plain} {'e' * 40}\tMerge branch 'master'", "corollary/wire.py"),
+    }
+    monkeypatch.setattr(gate, "_tool", _fake_tools([gated, plain, merge, missing], commits=commits))
+    assert gate.main(["--pr", "7"]) == gate.OK
+    assert capsys.readouterr().out.splitlines() == [
+        "pr #7: 4 commits, 1 gated, 3 ungated",
+        f"gated {gated} medium",
+        f"ungated {plain}",
+        "    fix(api): by hand",
+        "    corollary/api/routes/engine.py",
+        "    tests/api/test_engine.py",
+        f"ungated {merge}",
+        "    merge: Merge branch 'master'",
+        "    (a merge lists only the paths its conflict resolution changed)",
+        "    corollary/wire.py",
+        f"ungated {missing}",
+        "    paths unreadable (commit not in this clone): take its floor as high",
+        "highest gated floor: medium",
+        f"gated shas: {gated}",
+    ]
+
+
+def test_pr_reports_a_failed_fetch_and_carries_on(
+    gate: ModuleType, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sha = "a" * 40
+    tools = _fake_tools([sha], fetch=(1, "fatal: couldn't find remote ref"), commits={sha: ("p\tdocs: x", "README.md")})
+    monkeypatch.setattr(gate, "_tool", tools)
+    assert gate.main(["--pr", "3"]) == gate.OK
+    out = capsys.readouterr().out
+    assert "(git fetch of pull/3/head failed: fatal: couldn't find remote ref)" in out
+    assert out.rstrip().endswith("gated shas: none")
+
+
+@pytest.mark.parametrize("listing", [(1, "HTTP 404: Not Found"), (0, ""), (0, "not-a-sha")])
+def test_pr_fails_when_the_commit_list_cannot_be_read(
+    gate: ModuleType,
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    listing: tuple[int, str],
+) -> None:
+    """An empty or garbled list is not "no ungated commits": it is no answer."""
+    monkeypatch.setattr(gate, "_tool", _fake_tools([], listing=listing))
+    assert gate.main(["--pr", "9"]) == gate.FAILED
+    captured = capsys.readouterr()
+    assert captured.out == "" and "cannot list the commits of PR #9" in captured.err
+
+
+@pytest.mark.parametrize(
+    "argv", [["--pr", "0"], ["--pr", "x"], ["--pr", "4", "--gated", "a"], ["--pr", "4", "--check"], ["--pr", "4", "x.py"]]
+)
+def test_pr_is_a_call_of_its_own(gate: ModuleType, repo: Path, argv: list[str]) -> None:
+    assert gate.main(argv) == gate.USAGE_ERROR
