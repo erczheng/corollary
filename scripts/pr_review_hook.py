@@ -98,7 +98,7 @@ def note(url: str, in_subagent: bool) -> str:
     return (
         f"This call opened PR #{number} ({url}). Every new PR in this repo gets a "
         f"pr-reviewer pass. Run it now, as step 2 of {REVIEW_SECTION} says: classify "
-        "the PR's commits with `scripts/gate.py --gated`, then dispatch pr-reviewer with "
+        f"the PR's commits with `uv run python scripts/gate.py --pr {number}`, then dispatch pr-reviewer with "
         "scope: interactions, risk_counted: true, gated and floor. Report its findings; "
         "whether to start a fix round on them is a separate decision. Skip this if a "
         "pr-reviewer pass for this PR is already running or done in this session, or if "

@@ -352,3 +352,47 @@ def test_a_part_selects_only_its_rules(rules_lint: ModuleType, tmp_path: Path) -
     (tmp_path / "corollary" / "b.py").write_text("import dotenv\n", encoding="utf-8")
     assert rules_lint.main(["--root", str(tmp_path), "--part", "web"]) == rules_lint.OK
     assert rules_lint.main(["--root", str(tmp_path), "--part", "backend"]) == rules_lint.HITS
+
+
+# ----------------------------------------------------------------- TypeScript, by the parser
+#
+# Found by review on PR #54: the hand-written lexer read `</td>` as a regex
+# and `Don't` in JSX text as a string, and blanked the rest of the line, so a
+# rule-5 storage call after either passed.
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "const c = <tr><td>1</td>{localStorage.getItem('mode')}</tr>;",
+        "const c = <p>Don't {String(window.sessionStorage.length)}</p>;",
+        "const c = <p>// not a comment {localStorage.clear()}</p>;",
+        "const c = <a href='x'>/</a>; localStorage.setItem('k', 'v');",
+    ],
+)
+def test_storage_after_jsx_text_or_a_closing_tag_is_still_found(
+    rules_lint: ModuleType, tmp_path: Path, line: str
+) -> None:
+    assert _hits(rules_lint, tmp_path, "web/src/components/Row.tsx", line + "\n", "WEB-STORAGE")
+
+
+def test_math_random_after_jsx_apostrophe_is_still_found(rules_lint: ModuleType, tmp_path: Path) -> None:
+    text = "export const C = () => <p>Don't</p>; export const r = Math.random();\n"
+    assert _hits(rules_lint, tmp_path, "web/src/lib/mockData.tsx", text, "WEB-MATH-RANDOM")
+
+
+def test_jsx_text_and_comments_that_mention_storage_are_quiet(rules_lint: ModuleType, tmp_path: Path) -> None:
+    text = "// localStorage is theme.ts's alone\nconst c = <p>Never localStorage here</p>;\n"
+    assert not _hits(rules_lint, tmp_path, "web/src/components/Row.tsx", text, "WEB-STORAGE")
+
+
+def test_typescript_the_parser_cannot_read_is_a_hit_not_a_pass(
+    rules_lint: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(rules_lint.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(rules_lint, "_TS_BLANKED", {})
+    rel = "web/src/lib/fresh.ts"
+    (tmp_path / rel).parent.mkdir(parents=True)
+    (tmp_path / rel).write_text("export const x = 1;\n", encoding="utf-8")
+    hits = rules_lint.lint(tmp_path, [rel], allowlist=())
+    assert [(h.rule, h.path) for h in hits] == [("LINT-UNREADABLE", rel)]

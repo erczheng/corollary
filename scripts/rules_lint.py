@@ -31,7 +31,13 @@ them:
 cannot trip them. A rule that matched text would fail on the very
 documentation that records the rule. **Web rules are regular expressions**
 over source with comments blanked out (and, for the identifier rules,
-string contents too), line numbers kept.
+string contents too), line numbers kept. TypeScript and TSX are blanked by
+the TypeScript parser itself, through ``web/scripts/lint-blank.mjs``: a
+hand-written lexer cannot tell a regex from a division or JSX text from
+code, and it once let ``localStorage`` through after a ``</td>`` on the
+same line. When ``node`` or ``typescript`` cannot run, each such file is a
+``LINT-UNREADABLE`` hit, never a silent pass. CSS and HTML need no parser
+and are blanked here.
 
 **The allowlist** names pre-existing hits by path, rule and a snippet of the
 offending line, never by line number, which moves under any edit above it.
@@ -46,7 +52,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
+import json
 import re
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -583,10 +592,78 @@ def _regex_rule(
     return run
 
 
+TS_HELPER = Path(__file__).resolve().parents[1] / "web" / "scripts" / "lint-blank.mjs"
+_TS_SUFFIXES = (".ts", ".tsx")
+
+
+class LintUnreadable(Exception):
+    """A TypeScript file the parser-backed blanker could not read."""
+
+
+#: ``(rel, sha256 of text) -> {"comments": ..., "code": ...}``, filled in one
+#: Node call per lint run by :func:`prepare_ts`.
+_TS_BLANKED: dict[tuple[str, str], dict[str, str]] = {}
+
+
+def _ts_key(rel: str, text: str) -> tuple[str, str]:
+    return rel, hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def prepare_ts(sources: Sequence[tuple[str, str]]) -> dict[str, str]:
+    """Blank every ``(rel, text)`` pair in one Node call; ``{rel: error}`` for each that failed."""
+    wanted = {rel: text for rel, text in sources if _ts_key(rel, text) not in _TS_BLANKED}
+    if not wanted:
+        return {}
+    node = shutil.which("node")
+    if node is None:
+        return {rel: "no `node` on PATH" for rel in wanted}
+    if not TS_HELPER.is_file():
+        return {rel: f"{TS_HELPER.name} is missing" for rel in wanted}
+    try:
+        done = subprocess.run(
+            [node, str(TS_HELPER)],
+            cwd=TS_HELPER.parents[1],
+            input=json.dumps(wanted),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=120,
+        )
+        reply = json.loads(done.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+        return {rel: f"the TypeScript blanker failed: {exc}" for rel in wanted}
+    if not reply.get("ok"):
+        return {rel: str(reply.get("error", "the TypeScript blanker failed")) for rel in wanted}
+    failed: dict[str, str] = {}
+    for rel, text in wanted.items():
+        entry = reply.get("files", {}).get(rel)
+        if not isinstance(entry, dict) or "code" not in entry or "comments" not in entry:
+            failed[rel] = str((entry or {}).get("error", "no result")) if isinstance(entry, dict) else "no result"
+            continue
+        if entry["code"].count("\n") != text.count("\n"):
+            failed[rel] = "the blanked text lost its line structure"
+            continue
+        _TS_BLANKED[_ts_key(rel, text)] = {"code": entry["code"], "comments": entry["comments"]}
+    return failed
+
+
+def _ts_blanked(source: Source, which: str) -> str:
+    key = _ts_key(source.rel, source.text)
+    if key not in _TS_BLANKED:
+        failed = prepare_ts([(source.rel, source.text)])
+        if source.rel in failed:
+            raise LintUnreadable(failed[source.rel])
+    return _TS_BLANKED[key][which]
+
+
 def _code_only(source: Source) -> str:
     """Comments and string contents blanked: identifiers only."""
     if source.rel.endswith((".css",)):
         return blank_css(source.text)
+    if source.rel.endswith(_TS_SUFFIXES):
+        return _ts_blanked(source, "code")
     return blank_ts(source.text, strings=True)
 
 
@@ -596,6 +673,8 @@ def _with_strings(source: Source) -> str:
         return blank_css(source.text)
     if source.rel.endswith(".html"):
         return blank_html(source.text)
+    if source.rel.endswith(_TS_SUFFIXES):
+        return _ts_blanked(source, "comments")
     return blank_ts(source.text, strings=False)
 
 
@@ -750,6 +829,7 @@ def lint(
     rules = [rule for rule in RULES if rule.part in parts]
     used: set[int] = set()
     hits: list[Hit] = []
+    sources: list[tuple[Source, list[Rule]]] = []
     for rel in sorted(set(files)):
         applicable = [rule for rule in rules if rule.applies_to(rel)]
         if not applicable:
@@ -758,7 +838,15 @@ def lint(
         if not path.is_file():
             continue  # a deletion: nothing left to lint
         text = path.read_text(encoding="utf-8", errors="replace")
-        source = Source(rel, text, text.splitlines())
+        sources.append((Source(rel, text, text.splitlines()), applicable))
+    unreadable = prepare_ts([(s.rel, s.text) for s, _ in sources if s.rel.endswith(_TS_SUFFIXES)])
+    for source, applicable in sources:
+        rel = source.rel
+        if rel in unreadable:
+            hits.append(
+                Hit(rel, 0, "LINT-UNREADABLE", f"cannot blank TypeScript: {unreadable[rel]}", "scripts/rules_lint.py")
+            )
+            continue
         for rule in applicable:
             for line, message in rule.check(source):
                 shown = source.line(line)

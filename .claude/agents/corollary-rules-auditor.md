@@ -48,7 +48,7 @@ Exit 0 is clean, 1 is hits, 4 is a path not in the repo (report the path;
 it means the file list you were given is wrong). **Report every hit as a
 finding**, high severity for the rules marked money below, with the hit's
 `path:line` and the rule id. A hit is a hit: the lint parses Python with
-`ast` and blanks comments in TS/CSS, so it does not fire on prose. If you
+`ast`, and blanks comments (and, for identifier rules, strings) in TypeScript with the TypeScript parser and in CSS, so it does not fire on prose. A `LINT-UNREADABLE` hit means a TS file could not be parsed for blanking: report it, it is not a pass. If you
 believe one is a false positive, report it anyway as `PLAUSIBLE` with your
 reason. Never quietly drop it, and never suggest an allowlist entry: the
 allowlist is for pre-existing hits, and adding to it is the owner's call.
@@ -66,9 +66,9 @@ below deleted or loosened), *that* is a high-severity finding.
 |---|---|
 | `.env` read from `corollary/` (rules 2, 6) — money | `PY-DOTENV` |
 | logging configured inside `corollary/` | `PY-LOG-CONFIG` |
-| naive or local time (`utcnow`, `now()` with no tz, `date.today()`) | `PY-NAIVE-TIME` |
+| naive or local time: `utcnow`, `now()` with no tz, `date.today()` (other naive construction: step 2) | `PY-NAIVE-TIME` |
 | `Decimal(0.1)` / `Decimal(float(x))` — money | `PY-DECIMAL-FROM-FLOAT` |
-| `float()` or a `float` annotation in the ledger, grouping, ingest, `risk/`, `execution/`, `wire.py`, `db/types.py`, `db/seed.py`, `instruments.py` — money | `PY-MONEY-FLOAT` |
+| `float()` or a `float` annotation in the ledger, grouping, ingest, `risk/`, `execution/`, `wire.py`, `db/types.py`, `db/seed.py`, `instruments.py` — money (float money elsewhere: step 2) | `PY-MONEY-FLOAT` |
 | SQLAlchemy `Float`/`Numeric`/`REAL`/`Double` outside `db/types.py` (money columns are `Money`) — money | `PY-SQL-INEXACT` |
 | a literal feed name as `feed=`, a `"feed":` value, or a feed env var's fallback | `PY-FEED-LITERAL` |
 | hardcoded 09:30 / 16:00 / 13:00 session boundaries outside `calendars.py` | `PY-SESSION-TIME` |
@@ -125,6 +125,19 @@ rules are always high severity.
 
 **Conventions that need reading**
 
+The lint catches the common shape of each of these, not every route to it.
+Read for the rest.
+
+- **`Decimal` for money, never `float`, everywhere.** `PY-MONEY-FLOAT`
+  covers nine money modules, and only `float()` calls and `float`
+  annotations. You catch the rest: a `float` money value anywhere else in
+  `corollary/`, and a float reached without either (a `/` on ints, a
+  `math.` call, a JSON number decoded as `float`, `round()` on a money
+  value).
+- **Timestamps are aware UTC.** `PY-NAIVE-TIME` catches `utcnow()`,
+  `now()` with no tz and `date.today()`. You catch the rest: a `datetime(...)`
+  built without `tzinfo`, `fromtimestamp` with no tz, `strptime` results
+  used as instants, and a comparison that mixes naive and aware.
 - Multipliers come from the contract's terms, and adjusted contracts
   (`root_symbol != underlying`) are filtered or handled. The lint catches a
   literal 100; you catch a 100 that arrives by another route.
@@ -139,6 +152,10 @@ rules are always high severity.
   is not a system failure. Confidence uses `primary`/`caution`/`neutral`
   containers, never `bullish`/`bearish`.
 - P&L encodes sign textually (`+`/`−`), not by color alone.
+- **A custom `className` on an icon component replaces its default
+  sizing** rather than merging, so the SVG renders at browser-default
+  size. An override must pass `h-*` and `w-*` explicitly. No lint rule
+  covers this.
 - Every interactive element keeps its 2px `primary` focus ring, gated on
   `html[data-modality]`.
 - Every destructive action has a confirm naming the concrete consequence.
