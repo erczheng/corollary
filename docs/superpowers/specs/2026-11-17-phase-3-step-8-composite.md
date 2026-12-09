@@ -29,11 +29,11 @@ job.
 
 ---
 
-## Where it stands — 2026-12-08, 15:30 ET
+## Where it stands — 2026-12-08, 21:30 ET
 
 *A snapshot, rewritten in place each time it is updated. Each unit's own
 **Status** under *Order of work* holds the detail and the evidence.* `master`
-is at `a9bdbf2` (#43).
+is at `266cb4b` (#48).
 
 | Unit | State | Where |
 |---|---|---|
@@ -43,17 +43,17 @@ is at `a9bdbf2` (#43).
 | U2 composite | **Merged** 2026-11-24 | #30 |
 | U3 store, migration 0021 | **Merged** 2026-11-29 (22:03 ET) | #31 |
 | U0 probes | **Done 2026-12-08, apart from items 1 and 8.** Tasks 1–6 ran and are recorded. Item 3: **no pre-open catch-up** for put/call. Item 6: `RECHECK_SESSIONS` stays 5. Item 8 waits on task 7 (`fred`, Dec 8 and 9 at 18:15 ET); item 1's 17:00 read waits on U6's first live run | #32, #46 |
-| U4 FRED job | **Merged** 2026-12-07 (#38, INFO follow-up #41). **First live run Tue 12-08 at 11:15 ET:** 253 `volatility` rows through Dec 7 and 252 `junk_bond` through Dec 4. Dec 7's junk had not posted by 11:15 (it posted at 12:19); U5's after-close refetch stored it at 17:00. The 11:15 run's own check is confirmed Wed 12-09 | #38, #41 |
+| U4 FRED job | **Merged** 2026-12-07 (#38, INFO follow-up #41). **First live run Tue 12-08 at 11:15 ET:** 253 `volatility` rows through Dec 7 and 252 `junk_bond` through Dec 4. Dec 7's junk had not posted by 11:15 (it posted at 12:19); U5's after-close refetch stored it at 17:00. The 11:15 run's own check waits on Wed 12-09's run | #38, #41 |
 | U5 prices job | **Merged 2026-12-08 (#42; correlation ids #48).** Live the same day: 253 sessions of each of the four, then the 17:00 run wrote Dec 8 and rechecked six, and its FRED refetch stored Dec 7's junk. Live Done-when met | #42, #48 |
 | U6 put/call job | Not started. **Unblocked 2026-12-08:** item 3 is answered, so U6 has **no pre-open catch-up** (C4) | — |
 | U7 routes | **Merged** 2026-11-30 (#33–#36). Live check waits on U4–U6 writing rows | #36 |
 | U8 News gauge, U9 Market Pulse | Not started. Follow U7 | — |
 | U11 doc amendments | Not started. Last | — |
 
-*Not a step 8 unit, but it changes where U4–U6 leave a record:* draft PR #44
-gives the app a durable, redacted log (`logs/app.log`). Until it merges, the
-Weekday Session discards every INFO and WARNING these jobs write, and the
-only trace of a run is the rows it stored.
+*Not a step 8 unit, but it changes where U4–U6 leave a record:* #44 (merged
+2026-12-08) gives the app a durable, redacted log (`logs/app.log`). Before it,
+the Weekday Session discarded every INFO and WARNING these jobs wrote, and
+the only trace of a run was the rows it stored.
 
 **U0's runs.** Task 2 was meant for 08:00 on Tue 12-01 and fired at 14:37 ET,
 most likely because the machine was asleep at 08:00 (the task is
@@ -1864,11 +1864,11 @@ is option (b), with the provisional marker (Q28, C8).
   12-09) rechecks Dec 7 and should store it; the Done-when is met when the
   database holds a `junk_bond` row for a session the same run also stored
   VIX for. The after-close refetch that would fill it the same day is U5's
-  (#42). *Update, 18:00 ET the same day:* U5's after-close run (17:00 ET,
+  (#42). *Update, 18:15 ET the same day:* U5's after-close run (17:00 ET,
   after #42 merged and the session was restarted on it) re-fetched FRED and
   stored Dec 7's junk, 3.63, and FRED's own `last_updated` puts that value
   at 12:19 ET (*Not verified* 8). So both of Dec 7's values are stored. The
-  11:15 run's own share of the Done-when, as worded, is confirmed on Wed
+  11:15 run's own share of the Done-when, as worded, waits on Wed
   12-09. Four code commits: `f538c96` (the module), `8ef9c38` (the
   depth fix), `08f349e` (the job), and `6f60e70` (not-yet-due at INFO).
   ~~The *live* Done-when, the 11:15 ET run on a trading day, is
