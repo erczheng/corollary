@@ -192,11 +192,24 @@ spend dominates this project's cost and reading is most of it:
 - **Read narrowly.** `CLAUDE.md` is already in your context; do not re-read
   it. Read the sections of a spec your step names, and `Grep` to locate
   before you `Read` to understand.
+- **When your dispatch names a context pack, start there.** It is a file
+  under `.claude/scratch/context/` holding the spec sections and code your
+  step needs, copied verbatim by `scripts/context_pack.py` with their line
+  numbers; no model wrote any of it. First run
+  `uv run python scripts/context_pack.py check <pack>`. `OK` means every
+  excerpt matches its source byte for byte, so read the pack instead of
+  those files and treat it exactly as you would the spec. `STALE` means a
+  source changed: run `context_pack.py refresh <pack>`, which rebuilds the
+  same refs, and check again. `CHANGED` or `CANNOT VERIFY`, or a refresh
+  that fails, means do not trust the pack: say so in your report and read
+  the sources directly. Never edit a pack. It holds only what it names, so
+  when the step needs a section it does not quote, read that section from
+  the file and say in your report which one, so the next pack includes it.
 - **Run the test file you are touching**, not the whole Vitest suite, until
   the end of your step. `npm run typecheck` is cheap and worth running often;
   a full suite run after every edit is not.
 - **Do not re-derive what your dispatch already told you.** Constraints
-  quoted in your prompt are authoritative.
+  quoted in your pack or your prompt are authoritative.
 - **Fix all reported findings in one pass**, never one dispatch per finding.
 - You no longer hold browser or MCP tools. Nothing in this agent's work
   needed them — the screenshot references here are about colorblind
