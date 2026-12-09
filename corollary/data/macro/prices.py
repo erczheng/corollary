@@ -71,8 +71,8 @@ Rule 8
   as AES and TECH on 2026-12-08 -- and the record maps each sampled one to its
   last bar under ``stopped_last_bars``. A name is never in both. The record is
   WARNING when ``no_bars``, ``missing_sessions`` or ``rejected_bars`` is
-  non-zero, or when ``stopped_trading`` exceeds
-  :data:`STOPPED_TRADING_WARN_AT`, and INFO otherwise: names listed under 252
+  non-zero, or when more than :data:`STOPPED_TRADING_WARN_AT` stopped names
+  share one last session, and INFO otherwise: names listed under 252
   sessions are ineligible for strength on every run, and a name or two
   stopping is a delisting, both for an expected reason. A name whose bars U1 refuses as
   corrupt is one of those kinds (``rejected_bars``): it is computed as having
@@ -106,6 +106,7 @@ are. No float is created anywhere on the path.
 import asyncio
 import logging
 import uuid
+from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
@@ -198,10 +199,18 @@ SOURCE_PREFIX: Final = "alpaca_daily"
 #: Symbols named per gap kind in the once-a-run gap record.
 GAP_SAMPLE: Final = 10
 
-#: ``stopped_trading`` above this many names warns. One or two names stopping
-#: is a delisting the quarterly seed has not caught up with (AES and TECH,
-#: 2026-12-08), so it is INFO. Many stopping at once, on the same session,
-#: looks like a feed problem rather than delistings. 5 is ~1% of the universe.
+#: More than this many ``stopped_trading`` names whose last bar is the **same
+#: session** warns. One or two names stopping is a delisting the quarterly seed
+#: has not caught up with (AES and TECH, 2026-12-08), so it is INFO. Many
+#: stopping on one session looks like a feed problem rather than delistings.
+#: Counted per last session, not in total, so delistings that close on
+#: different dates across a quarter never add up to a nightly warning. 5 is ~1%
+#: of the universe.
+#:
+#: One name whose newest bar is merely late reads as ``stopped_trading`` for that
+#: run, at INFO. That is accepted: the next run rechecks the session, so a late
+#: bar is rewritten, and a name that trades again without it shows the gap as
+#: ``missing_sessions`` at WARNING -- one evening late, never silent.
 STOPPED_TRADING_WARN_AT: Final = 5
 
 #: Strength and breadth refused: the configured historical feed is not SIP.
@@ -223,7 +232,8 @@ LATEST_NOT_CLOSED_RULE: Final = "composite_prices_latest_not_closed"
 _UNIVERSE_COMPONENTS: Final = (ComponentKey.STRENGTH, ComponentKey.BREADTH)
 _SPY_TLT_COMPONENTS: Final = (ComponentKey.MOMENTUM, ComponentKey.SAFE_HAVEN)
 #: The gap kinds that are a fault in the feed's bars. ``strength_ineligible`` is
-#: not, and ``stopped_trading`` is only past :data:`STOPPED_TRADING_WARN_AT`.
+#: not, and ``stopped_trading`` is only past :data:`STOPPED_TRADING_WARN_AT` on
+#: one session.
 _FAULT_GAPS: Final = ("no_bars", "missing_sessions", "rejected_bars")
 _STOCK: Final = "SPY"
 _BOND: Final = "TLT"
@@ -719,8 +729,9 @@ def _universe_gaps(
     plan: _Plan,
     strength_ineligible: int | None,
     rejected: Collection[str] = (),
-) -> tuple[dict[str, NameGaps], dict[str, str]]:
-    """Per-name gaps over the universe's bars, and each sampled stopped name's last bar.
+) -> tuple[dict[str, NameGaps], dict[str, str], int]:
+    """Per-name gaps over the universe's bars, each sampled stopped name's last bar,
+    and the most stopped names sharing one last session.
 
     ``strength_ineligible`` is strength's own count of ineligible names on its
     newest session, or ``None`` when strength was not computed. Only the
@@ -778,7 +789,8 @@ def _universe_gaps(
             count=strength_ineligible, sample=_sample(ineligible).sample
         )
     stopped_last_bars = {s: stopped[s].isoformat() for s in stopped_gaps.sample}
-    return gaps, stopped_last_bars
+    most_on_one_session = max(Counter(stopped.values()).values(), default=0)
+    return gaps, stopped_last_bars, most_on_one_session
 
 
 def _compute(
@@ -819,15 +831,17 @@ def _compute(
             ineligible = len(universe) - eligible
         if br_sessions:
             values[ComponentKey.BREADTH] = _breadth_over(universe, br_sessions)
-        gaps, stopped_last_bars = _universe_gaps(universe, plan, ineligible, rejected)
+        gaps, stopped_last_bars, stopped_together = _universe_gaps(
+            universe, plan, ineligible, rejected
+        )
         rejected_sample = gaps["rejected_bars"].sample
         if any(g.count for g in gaps.values()):
             # Only a fault in the bars warns: strength_ineligible is non-zero on
             # every run (names listed under 252 sessions), for an expected
             # reason, and a name or two stopping trading is a delisting. Many
-            # stopping at once is not, so past the threshold that warns too.
+            # stopping on one session is not, so past the threshold that warns.
             faulty = any(gaps[kind].count for kind in _FAULT_GAPS) or (
-                gaps["stopped_trading"].count > STOPPED_TRADING_WARN_AT
+                stopped_together > STOPPED_TRADING_WARN_AT
             )
             logger.log(
                 logging.WARNING if faulty else logging.INFO,

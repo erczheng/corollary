@@ -754,6 +754,22 @@ async def test_many_names_stopping_at_once_is_a_warning(
 
 
 @pytest.mark.asyncio
+async def test_delistings_on_different_sessions_never_add_up_to_a_warning(
+    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    # A quarter's acquisitions close on different dates; the seed keeps listing
+    # them all. Seven stopped names, at most two on any one session: INFO.
+    caplog.set_level(logging.INFO, logger=prices.__name__)
+    lasts = [_before(LATEST, k) for k in (1, 1, 2, 2, 3, 4, 4)]
+    gone = {f"G{i:02d}": day for i, day in enumerate(lasts)}
+    await _run(FakeSource(delistings=gone), factory, seed=_seed_of(["AAA", "BBB", *gone]))
+
+    [record] = _records(caplog, rule=GAPS_RULE)
+    assert getattr(record, "counts")["stopped_trading"] == 7
+    assert record.levelno == logging.INFO
+
+
+@pytest.mark.asyncio
 async def test_a_wrong_type_from_u1_still_fails_the_run(
     factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
