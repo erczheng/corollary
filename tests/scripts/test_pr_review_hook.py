@@ -40,14 +40,19 @@ def _bash(command: str, stdout: str, **extra: Any) -> dict[str, Any]:
     }
 
 
-def _run(payload: Any) -> str:
-    """The script as the hook runs it: a separate process, stdin to stdout."""
-    raw = payload if isinstance(payload, str) else json.dumps(payload)
-    done = subprocess.run(
-        [sys.executable, "-I", str(SCRIPT)], input=raw, capture_output=True, text=True, check=False
+def _call(payload: Any) -> subprocess.CompletedProcess[bytes]:
+    """The script as the hook runs it: a separate process, UTF-8 bytes on
+    stdin, as Claude Code sends them."""
+    raw = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
+    return subprocess.run(
+        [sys.executable, "-I", str(SCRIPT)], input=raw.encode("utf-8"), capture_output=True, check=False
     )
+
+
+def _run(payload: Any) -> str:
+    done = _call(payload)
     assert done.returncode == 0, done.stderr
-    return done.stdout
+    return done.stdout.decode("utf-8")
 
 
 @pytest.mark.parametrize(
@@ -128,14 +133,23 @@ def test_a_top_level_agent_session_is_not_mistaken_for_a_subagent() -> None:
     assert "dispatch pr-reviewer" in context and "PR OPENED" not in context
 
 
-@pytest.mark.parametrize("raw", ["", "{not json", "[]", json.dumps({"tool_name": "Bash"})])
-def test_bad_input_prints_nothing_and_never_fails_the_call(raw: str) -> None:
+def test_a_body_with_non_cp1252_characters_still_reaches_the_review() -> None:
+    """Read as Windows' cp1252 text stream, the arrow's UTF-8 bytes raised
+    UnicodeDecodeError and the review was skipped."""
+    command = "gh pr create --title t --body 'reader ← writer, Привет'"
+    assert "PR #52" in json.loads(_run(_bash(command, URL)))["hookSpecificOutput"]["additionalContext"]
+
+
+@pytest.mark.parametrize("raw", ["[]", json.dumps({"tool_name": "Bash"})])
+def test_input_that_is_not_a_create_prints_nothing(raw: str) -> None:
     assert _run(raw) == ""
 
 
-def test_a_failure_inside_the_hook_leaves_a_trace_on_stderr() -> None:
-    done = subprocess.run(
-        [sys.executable, "-I", str(SCRIPT)], input="{not json", capture_output=True, text=True, check=False
-    )
-    assert done.returncode == 0 and done.stdout == ""
-    assert done.stderr.startswith("pr_review_hook: JSONDecodeError")
+@pytest.mark.parametrize("raw", ["", "{not json"])
+def test_a_failure_inside_the_hook_is_a_visible_non_blocking_error(raw: str) -> None:
+    """Exit 1, not 2: for PostToolUse a code other than 0 or 2 is a
+    non-blocking error whose stderr is shown. Exit 0 would hide it, and the
+    hook failing the same way every time would look like "no PR opened"."""
+    done = _call(raw)
+    assert done.returncode == 1 and done.stdout == b""
+    assert done.stderr.decode("utf-8").startswith("pr_review_hook: JSONDecodeError")

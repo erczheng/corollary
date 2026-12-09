@@ -13,9 +13,10 @@ call:
   it runs the review.
 
 It prints nothing when no PR URL is in the tool's output, which is what a
-failed create looks like, and it never fails the tool call: any error in
-here exits 0 with no output. A hook that breaks ``gh`` would cost more than
-a missed nudge, and the orchestrator's own PR step is the primary path.
+failed create looks like. An error in here prints nothing on stdout and
+exits 1 with one line on stderr. For PostToolUse that is a non-blocking
+error: the tool call has already run and stands, and the line is visible
+rather than looking exactly like "no PR opened".
 
 Run with ``python -I`` (no ``uv run``): it uses only the standard library,
 and it runs after every matching call, so startup time is the cost.
@@ -91,7 +92,10 @@ def note(url: str, in_subagent: bool) -> str:
 
 def main() -> int:
     try:
-        payload = json.load(sys.stdin)
+        # Bytes, decoded as UTF-8: under `python -I` on Windows the text
+        # stream is cp1252, which cannot decode some characters a PR body
+        # can carry (an arrow, Cyrillic).
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         url = opened_pr(payload) if isinstance(payload, dict) else None
         if url is None:
             return 0
@@ -105,11 +109,9 @@ def main() -> int:
             }
         }
         sys.stdout.write(json.dumps(out))
-    except Exception as exc:  # noqa: BLE001 - never fail the tool call; see the docstring
-        # Exit 0 so the call stands, but leave a trace: a hook that fails the
-        # same way every time would otherwise look exactly like "no PR opened".
+    except Exception as exc:  # noqa: BLE001 - report any failure the same way; see the docstring
         sys.stderr.write(f"pr_review_hook: {type(exc).__name__}: {exc}\n")
-        return 0
+        return 1
     return 0
 
 
