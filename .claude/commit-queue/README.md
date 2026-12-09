@@ -98,11 +98,19 @@ model, and so a detail that matters is a tested line, not a sentence.
       drain, and is left staged, because it is not this entry's to unstage.
    6. **Only** the listed paths are staged, never `git add -A` or
       `git add .`. Then the index must hold exactly them.
-   7. **The secret scan** covers the added lines of `git diff --cached`. It
-      looks for:
-      - `ALPACA_*KEY` or `ANTHROPIC_API_KEY` with a value after it. A value
-        that is itself an env-var name, such as
-        `X = "ALPACA_PAPER_API_KEY"`, does not count;
+   7. **The secret scan** covers the added lines of
+      `git diff --cached --no-renames --text`, binary files included. It
+      walks each hunk by its line counts, so an added line that begins
+      `++ ` cannot pass for a file header. It looks for:
+      - any variable in `corollary.secret_env.SECRET_ENV_VARS` given a
+        key-like value, in any form: `NAME=v`, `NAME: v`, `"NAME": "v"`,
+        `setenv("NAME", "v")`, `environ["NAME"] = "v"`. Key-like means one
+        token with a digit in it, or one of the vendor shapes below. A value
+        that is an env-var name, a description with spaces, or a
+        hyphenated fake such as `"not-a-real-secret"` does not count;
+      - the vendor shapes in `corollary.wire.CREDENTIAL_SHAPES` (a Discord
+        webhook URL, `sk-ant-…`, an Alpaca `PK…`/`AK…`/`CK…` key id)
+        anywhere on the line, without its catch-all 32-character run;
       - a 40-plus character base64-looking run that mixes upper case, lower
         case and digits. Pure hex, such as a commit SHA or a fingerprint,
         does not count;

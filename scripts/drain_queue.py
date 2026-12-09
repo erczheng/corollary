@@ -111,6 +111,10 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from corollary.secret_env import SECRET_ENV_VARS  # noqa: E402  -- the repo's one list, not a copy
+from corollary.wire import CREDENTIAL_SHAPES  # noqa: E402
+
 OK = 0
 DRAIN_BUSY = 3
 USAGE_ERROR = 4
@@ -150,9 +154,25 @@ _ATTRIBUTION = re.compile(
     re.IGNORECASE,
 )
 
+#: A value assigned to any credential env var, in every form a line can take:
+#: ``NAME=v``, ``NAME: v``, ``"NAME": "v"``, ``setenv("NAME", "v")``,
+#: ``environ["NAME"] = "v"``. The names are
+#: :data:`corollary.secret_env.SECRET_ENV_VARS`, so a key added there is
+#: scanned here with no second list to update.
 _ENV_VALUE = re.compile(
-    r"(?:ALPACA_[A-Z0-9_]*KEY|ANTHROPIC_API_KEY)\s*[:=]\s*[\"']?(?P<value>[A-Za-z0-9/+=_\-]{12,})"
+    r"(?<![A-Z0-9_])(?:" + "|".join(map(re.escape, SECRET_ENV_VARS)) + r")[\"']?\]?"
+    r"\s*(?:[:=]|,)\s*[\"']?(?P<value>[^\s\"',)}\]]{12,})"
 )
+#: A named value counts when it looks like a key rather than a description or
+#: an obvious fake (``"not-a-real-secret-fred"``, ``"News, sentiment"``): one
+#: token of key characters with a digit in it, or one of the specific shapes.
+_KEYLIKE_VALUE = re.compile(r"(?=.*[0-9])[A-Za-z0-9+/=]{12,}")
+#: The vendor-specific shapes from :data:`corollary.wire.CREDENTIAL_SHAPES`
+#: (Discord webhook, ``sk-ant-``, Alpaca ``PK``/``AK``/``CK`` key ids). Its
+#: catch-all 32-character run is left out: it redacts log text, where
+#: over-matching costs nothing, and here it would reject every long
+#: snake_case test name.
+_SHAPES = tuple(p for p in CREDENTIAL_SHAPES if not p.fullmatch("a_long_snake_case_test_name_of_forty_chars"))
 #: A value that is itself an env-var name (``X = "ALPACA_PAPER_API_KEY"``)
 #: is a name, not a key. Real keys carry no underscore.
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$")
@@ -339,14 +359,28 @@ def current_branch(world: World, root: Path) -> str:
 
 
 def staged_names(world: World, root: Path) -> set[str]:
-    raw = _git_ok(world, root, "diff", "--cached", "--name-only", "-z")
+    # --no-renames: a rename would list only the new path, so an entry naming
+    # both halves of a move could never match, and one naming only the new
+    # path would commit the move with the old file still tracked.
+    raw = _git_ok(world, root, "diff", "--cached", "--no-renames", "--name-only", "-z")
     return {path for path in raw.split("\0") if path}
 
 
-def unstage(world: World, root: Path, paths: Sequence[str]) -> None:
-    """Take ``paths`` out of the index. Never touches the files on disk."""
-    if paths:
-        world.git(root, "restore", "--staged", "--", *paths)
+def unstage(world: World, root: Path, paths: Sequence[str]) -> bool:
+    """Take ``paths`` out of the index; False when git refused. Never touches the files on disk."""
+    if not paths:
+        return True
+    return world.git(root, "restore", "--staged", "--", *paths).code == 0
+
+
+def _stop_if_locked(path: Path, what: str, result: Result) -> None:
+    """A held ``index.lock`` is another git process mid-write, not a verdict on the entry."""
+    if "index.lock" in result.text:
+        raise Stop(
+            f"NO VERDICT -- {path.name}: {what} found the index locked by another git process; "
+            "nothing committed, the entry is left as it was",
+            NO_VERDICT,
+        )
 
 
 # ----------------------------------------------------------------- entry checks
@@ -426,8 +460,10 @@ def _matches(line: str) -> list[str]:
     found: list[str] = []
     for match in _ENV_VALUE.finditer(line):
         value = match["value"]
-        if not _ENV_NAME.match(value):
+        if not _ENV_NAME.match(value) and (_KEYLIKE_VALUE.fullmatch(value) or any(p.search(value) for p in _SHAPES)):
             found.append(value)
+    for shape in _SHAPES:
+        found.extend(match.group(0) for match in shape.finditer(line))
     for match in _BASE64ISH.finditer(line):
         run = match.group(0)
         stripped = run.rstrip("=")
@@ -436,7 +472,7 @@ def _matches(line: str) -> list[str]:
         if any(c.isupper() for c in run) and any(c.islower() for c in run) and any(c.isdigit() for c in run):
             found.append(run)
     found.extend(match.group(0) for match in _SK_KEY.finditer(line))
-    return found
+    return list(dict.fromkeys(found))
 
 
 def _mask(text: str, secrets: Sequence[str]) -> str:
@@ -445,33 +481,54 @@ def _mask(text: str, secrets: Sequence[str]) -> str:
     return text
 
 
+_HUNK = re.compile(r"^@@ -\d+(?:,(?P<old>\d+))? \+(?P<start>\d+)(?:,(?P<new>\d+))? @@")
+
+
 def scan_diff(diff: str) -> list[Hit]:
     """Credential-shaped text on the *added* lines of a unified diff.
 
     Removed lines are already in history, and rejecting the removal of a
     secret would keep it there.
+
+    **Walked by hunk counts, not by prefixes.** An added line whose text
+    begins ``++ `` shows in the diff as ``+++ ...``, exactly like a file
+    header, so a prefix-only walk would skip it as one. Inside a hunk every
+    line is content until the hunk's own line counts run out. Split on
+    ``\\n`` only: ``splitlines`` also splits on form feeds and other
+    separators a source line may hold, which would throw the counts off.
     """
     hits: list[Hit] = []
     path = ""
     number = 0
-    for raw in diff.splitlines():
-        if raw.startswith("+++ "):
-            target = raw[4:]
-            path = target[2:] if target.startswith("b/") else target
+    old_left = new_left = 0
+    for raw in diff.split("\n"):
+        if old_left <= 0 and new_left <= 0:
+            if raw.startswith("+++ "):
+                target = raw[4:]
+                path = target[2:] if target.startswith("b/") else target
+                continue
+            header = _HUNK.match(raw)
+            if header:
+                old_left = int(header["old"]) if header["old"] is not None else 1
+                new_left = int(header["new"]) if header["new"] is not None else 1
+                number = int(header["start"]) - 1
             continue
-        if raw.startswith("@@"):
-            header = re.search(r"\+(\d+)", raw)
-            number = int(header.group(1)) - 1 if header else 0
-            continue
+        if raw.startswith("\\"):
+            continue  # "\ No newline at end of file"
         if raw.startswith("+"):
             number += 1
+            new_left -= 1
             line = raw[1:]
             matches = _matches(line)
             for secret in matches:
                 digest = hashlib.sha256(secret.encode("utf-8")).hexdigest()
                 hits.append(Hit(path, number, _mask(line.strip(), matches)[:240], digest))
-        elif not raw.startswith("-"):
+        elif raw.startswith("-"):
+            old_left -= 1
+        else:
             number += 1
+            old_left -= 1
+            new_left -= 1
     return hits
 
 
@@ -536,13 +593,16 @@ def process(world: World, root: Path, path: Path, report: Report) -> Committed:
         added = world.git(root, "add", "--", *files)
         ours = files
         if added.code != 0:
+            _stop_if_locked(path, "git add", added)
             raise Reject("git add failed", added.text)
         names = staged_names(world, root)
         if names != set(files):
             missing = sorted(set(files) - names)
             raise Reject("after git add the index does not hold exactly the entry's files; missing: " + ", ".join(missing))
 
-        diff = _git_ok(world, root, "diff", "--cached", "--no-color", "--no-ext-diff", "-U0")
+        # --text: a binary file's content is scanned too, not reported as
+        # "Binary files differ" and waved through.
+        diff = _git_ok(world, root, "diff", "--cached", "--no-renames", "--text", "--no-color", "--no-ext-diff", "-U0")
         hits = scan_diff(diff)
         if hits:
             detail = "\n".join(f"{h.path}:{h.line}: sha256 {h.digest}: {h.text}" for h in hits)
@@ -587,27 +647,44 @@ def process(world: World, root: Path, path: Path, report: Report) -> Committed:
         finally:
             os.unlink(message)
         if commit.code != 0:
+            _stop_if_locked(path, "git commit", commit)
             raise Reject("git commit failed", commit.text)
         ours = []
     except BaseException:
-        unstage(world, root, ours)
+        if not unstage(world, root, ours):
+            report.status(
+                f"NO VERDICT -- {path.name}: could not unstage {', '.join(ours)}; unstage them by hand "
+                "before the next drain",
+                NO_VERDICT,
+            )
         raise
 
-    sha = _git_ok(world, root, "rev-parse", "HEAD").strip()
-    report.status(f"COMMITTED {sha[:12]} {subject}")
-    recorded = world.gate(root, "--record-commit", str(path))
-    record_line = next(
-        (line for line in reversed(recorded.text.splitlines()) if line.startswith("== gate: recorded")), ""
-    )
-    if recorded.code == 0 and record_line:
-        report.status(f"RECORDED {record_line}")
-    else:
+    # The commit has landed. Nothing below may raise out of here: the caller
+    # pushes only what this returns, and a commit that never reaches origin
+    # with its entry gone is a unit nobody knows is missing.
+    sha = "HEAD"
+    try:
+        sha = _git_ok(world, root, "rev-parse", "HEAD").strip()
+        report.status(f"COMMITTED {sha[:12]} {subject}")
+        recorded = world.gate(root, "--record-commit", str(path))
+        record_line = next(
+            (line for line in reversed(recorded.text.splitlines()) if line.startswith("== gate: recorded")), ""
+        )
+        if recorded.code == 0 and record_line:
+            report.status(f"RECORDED {record_line}")
+        else:
+            report.status(
+                f"NO VERDICT -- {sha[:12]} is committed but --record-commit failed (exit {recorded.code}): "
+                f"{recorded.text[-300:]}; a PR review will treat it as ungated",
+                NO_VERDICT,
+            )
+        path.unlink()
+    except Exception as exc:  # noqa: BLE001 - reported, and the push still runs
         report.status(
-            f"NO VERDICT -- {sha[:12]} is committed but --record-commit failed (exit {recorded.code}): "
-            f"{recorded.text[-300:]}; a PR review will treat it as ungated",
+            f"NO VERDICT -- {path.name}: committed, then {type(exc).__name__}: {exc}; "
+            "the commit is still pushed, but check the entry and the gated log by hand",
             NO_VERDICT,
         )
-    path.unlink()
     return Committed(sha, subject, branch, entry.get("open_pr"))
 
 
@@ -704,6 +781,7 @@ def _drain_locked(
         return
 
     committed: list[Committed] = []
+    head_before = world.git(root, "rev-parse", "HEAD").out.strip()
     try:
         for index, path in enumerate(queue):
             if index and elapsed() + WORST_GATE_SECONDS > budget:
@@ -723,10 +801,13 @@ def _drain_locked(
             committed.append(done)
     except Stop as exc:
         report.status(exc.line, exc.code)
+    except Exception as exc:  # noqa: BLE001 - every crash is a stop, and what landed is still pushed
+        report.status(f"NO VERDICT -- the drain crashed: {type(exc).__name__}: {exc}", NO_VERDICT)
 
-    if not committed:
+    head_now = world.git(root, "rev-parse", "HEAD").out.strip()
+    if not committed and head_now == head_before:
         return
-    pushed_branch = committed[-1].branch
+    pushed_branch = committed[-1].branch if committed else branch
     if not push(world, root, pushed_branch, report):
         return
     requests = [c.open_pr for c in committed if c.open_pr]

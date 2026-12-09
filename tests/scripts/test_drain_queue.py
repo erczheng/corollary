@@ -570,3 +570,107 @@ def test_a_subject_of_exactly_the_limit_commits(dq: ModuleType, repo: Path, caps
     queue(repo, subject=subject)
     code, out = run(dq, world(dq), capsys)
     assert code == dq.OK, out
+
+
+# ------------------------------------------------------------------ review of PR #54
+#
+# Each test below is a way a credential, a half-move or a landed commit got
+# past the drain before that review. Fake values are built from parts, as
+# everywhere in this file, so the drain's own scan of this file stays clean.
+
+FAKE_PK = "PK" + "ABCDEFGH12345678WXYZ"
+FAKE_FINNHUB = "c0ab12cd" + "34ef56gh78ij"
+FAKE_FRED = "0123456789abcdef" + "0123456789abcdef"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'monkeypatch.setenv("ALPACA_PAPER_API_KEY", "{FAKE_PK}")',
+        f'env = {{"ALPACA_PAPER_API_KEY": "{FAKE_PK}"}}',
+        f'key_id = "{FAKE_PK}"',
+        f"FINNHUB_API_KEY={FAKE_FINNHUB}",
+        f'os.environ["FRED_API_KEY"] = "{FAKE_FRED}"',
+        f"OPENFIGI_API_KEY: {FAKE_FINNHUB}",
+        f"MASSIVE_API_KEY={FAKE_FINNHUB}",
+    ],
+)
+def test_every_credential_env_var_and_vendor_shape_is_found(dq: ModuleType, line: str) -> None:
+    hits = dq.scan_diff(f"+++ b/x.py\n@@ -0,0 +1 @@\n+{line}\n")
+    assert hits, line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'monkeypatch.setenv("FRED_API_KEY", "not-a-real-secret-fred")',
+        '("FINNHUB_API_KEY", "News, sentiment, earnings calendar")',
+        '("FINNHUB_API_KEY", "MASSIVE_API_KEY")',
+        "def test_the_web_files_the_backend_reads_are_listed_in_the_gate() -> None:",
+    ],
+)
+def test_descriptions_obvious_fakes_and_long_names_are_not_credentials(dq: ModuleType, line: str) -> None:
+    assert dq.scan_diff(f"+++ b/x.py\n@@ -0,0 +1 @@\n+{line}\n") == []
+
+
+def test_an_added_line_that_looks_like_a_file_header_is_still_scanned(dq: ModuleType) -> None:
+    """``++ token`` added shows as ``+++ token``; a prefix-only walk read it as a header."""
+    diff = f'+++ b/x.py\n@@ -0,0 +1,2 @@\n+ok = 1\n+++ key = "{SECRET}"\n'
+    hits = dq.scan_diff(diff)
+    assert [(h.path, h.line) for h in hits] == [("x.py", 2)]
+
+
+def test_a_second_files_header_after_a_hunk_still_names_that_file(dq: ModuleType) -> None:
+    diff = (
+        "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a = 1\n+a = 2\n"
+        f'diff --git a/y.py b/y.py\n--- a/y.py\n+++ b/y.py\n@@ -3,0 +4 @@\n+key = "{SECRET}"\n'
+    )
+    assert [(h.path, h.line) for h in dq.scan_diff(diff)] == [("y.py", 4)]
+
+
+def test_a_move_listing_both_paths_commits_both_halves(dq: ModuleType, repo: Path, capsys: Any) -> None:
+    (repo / "corollary" / "c.py").write_text((repo / "corollary" / "a.py").read_text(encoding="utf-8"), encoding="utf-8")
+    (repo / "corollary" / "a.py").unlink()
+    queue(repo, subject="refactor(engine): move a to c", files=["corollary/a.py", "corollary/c.py"])
+    code, out = run(dq, world(dq), capsys)
+    assert code == dq.OK, out
+    assert _git(repo, "ls-files", "corollary").split() == ["corollary/b.py", "corollary/c.py"]
+
+
+def test_a_move_listing_only_the_new_path_is_refused(dq: ModuleType, repo: Path, capsys: Any) -> None:
+    """Committed, it would leave a.py tracked beside its copy and log the half-move as gated."""
+    (repo / "corollary" / "c.py").write_text((repo / "corollary" / "a.py").read_text(encoding="utf-8"), encoding="utf-8")
+    (repo / "corollary" / "a.py").unlink()
+    _git(repo, "add", "-A", "corollary")
+    _git(repo, "restore", "--staged", "corollary")
+    queue(repo, subject="refactor(engine): move a to c", files=["corollary/c.py"])
+    code, out = run(dq, world(dq), capsys)
+    assert code == dq.OK, out
+    assert "corollary/a.py" in _git(repo, "ls-files", "corollary").split()
+    assert _git(repo, "status", "--porcelain", "corollary/a.py").startswith(" D")
+
+
+def test_a_crash_after_the_commit_still_pushes_it(dq: ModuleType, repo: Path, capsys: Any) -> None:
+    def answer(args: tuple[str, ...]) -> Any:
+        if args and args[0] == "--record-commit":
+            raise OSError("disk full")
+        return dq.Result(0, "== gate: backend for tree f00: receipt f00.json -> exit 0 ==\n")
+
+    edit_a(repo)
+    queue(repo)
+    code, out = run(dq, world(dq, gate=Stub(dq, answer)), capsys)
+    assert code == dq.NO_VERDICT, out
+    assert "COMMITTED" in out and "OSError: disk full" in out and f"PUSHED {BRANCH}" in out
+    assert _git(repo, "rev-parse", "HEAD") == _git(repo, "rev-parse", f"origin/{BRANCH}")
+
+
+def test_a_locked_index_leaves_the_entry_for_the_next_drain(dq: ModuleType, repo: Path, capsys: Any) -> None:
+    edit_a(repo)
+    entry = queue(repo)
+    (repo / ".git" / "index.lock").write_text("", encoding="utf-8")
+    try:
+        code, out = run(dq, world(dq), capsys)
+    finally:
+        (repo / ".git" / "index.lock").unlink()
+    assert code == dq.NO_VERDICT and "index locked" in out
+    assert entry.exists() and not entry.with_name(entry.stem + ".rejected.json").exists()

@@ -685,7 +685,7 @@ def pr_report(root: Path, number: int) -> tuple[int, list[str]]:
             continue
         lines.append(f"ungated {sha}")
         shown, header = _tool(root, "git", "show", "-s", "--format=%P%x09%s", sha)
-        listed_code, paths = _tool(root, "git", "show", "--name-only", "--format=", sha)
+        listed_code, paths = _tool(root, "git", "show", "--no-renames", "--name-only", "--format=", sha)
         if shown != 0 or listed_code != 0:
             lines.append("    paths unreadable (commit not in this clone): take its floor as high")
             continue
