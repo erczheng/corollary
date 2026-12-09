@@ -7,5 +7,30 @@
       "Read(./.env.development)",
       "Read(./.env.production)"
     ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(gh pr create*)",
+            "command": "python -I \"$CLAUDE_PROJECT_DIR/scripts/pr_review_hook.py\"",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__t3-code__pull_request_create",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -I \"$CLAUDE_PROJECT_DIR/scripts/pr_review_hook.py\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
   }
 }
