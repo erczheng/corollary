@@ -54,6 +54,7 @@ from corollary.data.macro.prices import (
     NO_VALUE_EVENT,
     NON_SIP_FEED_RULE,
     PRICE_COMPONENTS,
+    STOPPED_TRADING_WARN_AT,
     UNIVERSE_BATCH,
     bar_series,
     needs_catch_up,
@@ -146,6 +147,8 @@ class FakeSource:
     feed: str = "sip"
     #: symbol -> its first session (its "listing"). Default: the calendar's start.
     listings: dict[str, date] = field(default_factory=dict)
+    #: symbol -> its last session (it stopped trading). Default: none.
+    delistings: dict[str, date] = field(default_factory=dict)
     #: (symbol, adjustment, session) with no bar.
     missing: set[tuple[str, str, date]] = field(default_factory=set)
     #: symbols that return no bars at all.
@@ -188,9 +191,10 @@ class FakeSource:
             if symbol in self.empty:
                 continue
             lo = max(first, self.listings.get(symbol, CALENDAR[0]))
+            hi = min(last, self.delistings.get(symbol, last))
             bars = [
                 _bar(symbol, day, adjustment)
-                for day in CALENDAR[bisect_left(CALENDAR, lo) : bisect_right(CALENDAR, last)]
+                for day in CALENDAR[bisect_left(CALENDAR, lo) : bisect_right(CALENDAR, hi)]
                 if (symbol, adjustment, day) not in self.missing
             ]
             if bars:
@@ -204,10 +208,11 @@ class FakeSource:
 def _full(source: FakeSource, symbol: str, adjustment: Adjustment) -> BarSeries:
     """The symbol's whole synthetic history through LATEST, for expected values."""
     listed = source.listings.get(symbol, CALENDAR[0])
+    delisted = source.delistings.get(symbol, LATEST)
     bars = [
         _bar(symbol, day, adjustment.value)
         for day in CALENDAR
-        if listed <= day <= LATEST and (symbol, adjustment.value, day) not in source.missing
+        if listed <= day <= min(delisted, LATEST) and (symbol, adjustment.value, day) not in source.missing
         and symbol not in source.empty
     ]
     return bar_series(symbol, bars, adjustment, through=LATEST)
@@ -639,6 +644,7 @@ async def test_a_gaps_record_with_only_ineligible_names_is_info(
     assert counts == {
         "no_bars": 0,
         "missing_sessions": 0,
+        "stopped_trading": 0,
         "rejected_bars": 0,
         "strength_ineligible": 1,
     }
@@ -670,6 +676,81 @@ async def test_a_gaps_record_with_a_real_gap_is_a_warning(
     [record] = _records(caplog, rule=GAPS_RULE)
     assert getattr(record, "counts")[kind] >= 1
     assert record.levelno == logging.WARNING
+
+
+@pytest.mark.asyncio
+async def test_a_name_that_stopped_trading_is_info_not_a_missing_session(
+    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger=prices.__name__)
+    # OLD's bars end two sessions before the newest, with none missing before
+    # that: a delisting the seed has not caught up with (AES and TECH on
+    # 2026-12-08), not a hole in the feed. It must not warn every evening.
+    last = _before(LATEST, 2)
+    source = FakeSource(delistings={"OLD": last})
+    report = await _run(source, factory, seed=_seed_of(["AAA", "BBB", "OLD"]))
+
+    [record] = _records(caplog, rule=GAPS_RULE)
+    counts = getattr(record, "counts")
+    assert counts["stopped_trading"] == 1
+    assert counts["missing_sessions"] == 0
+    assert getattr(record, "samples")["stopped_trading"] == ["OLD"]
+    assert getattr(record, "stopped_last_bars") == {"OLD": last.isoformat()}
+    assert record.levelno == logging.INFO
+    assert report.gaps["stopped_trading"].count == 1
+    # Still ineligible for strength: it has no bar on the newest session.
+    assert report.gaps["strength_ineligible"].sample == ("OLD",)
+
+
+@pytest.mark.asyncio
+async def test_a_hole_inside_a_series_is_missing_even_when_the_name_also_stopped(
+    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger=prices.__name__)
+    hole = _before(LATEST, 40)
+    # HOL trades through LATEST with one hole; BTH has the same hole and then
+    # stops. A hole is a fault either way, and a name is in one kind only.
+    source = FakeSource(
+        missing={("HOL", "split", hole), ("BTH", "split", hole)},
+        delistings={"BTH": _before(LATEST, 3)},
+    )
+    report = await _run(source, factory, seed=_seed_of(["AAA", "HOL", "BTH"]))
+
+    [record] = _records(caplog, rule=GAPS_RULE)
+    counts = getattr(record, "counts")
+    assert counts["missing_sessions"] == 2
+    assert counts["stopped_trading"] == 0
+    assert getattr(record, "samples")["missing_sessions"] == ["BTH", "HOL"]
+    assert getattr(record, "stopped_last_bars") == {}
+    assert record.levelno == logging.WARNING
+    assert report.gaps["missing_sessions"].count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stopped", "level"),
+    [(STOPPED_TRADING_WARN_AT, logging.INFO), (STOPPED_TRADING_WARN_AT + 1, logging.WARNING)],
+)
+async def test_many_names_stopping_at_once_is_a_warning(
+    factory: sessionmaker[Session],
+    caplog: pytest.LogCaptureFixture,
+    stopped: int,
+    level: int,
+) -> None:
+    caplog.set_level(logging.INFO, logger=prices.__name__)
+    # The threshold is a literal here, the 5 its comment names, so moving the
+    # constant fails this test rather than moving the expectation with it.
+    assert STOPPED_TRADING_WARN_AT == 5
+    gone = [f"G{i:02d}" for i in range(stopped)]
+    last = _before(LATEST, 1)
+    source = FakeSource(delistings={n: last for n in gone})
+    await _run(source, factory, seed=_seed_of(["AAA", "BBB", *gone]))
+
+    [record] = _records(caplog, rule=GAPS_RULE)
+    assert getattr(record, "counts")["stopped_trading"] == stopped
+    assert getattr(record, "counts")["missing_sessions"] == 0
+    assert getattr(record, "stopped_last_bars") == {n: last.isoformat() for n in gone}
+    assert record.levelno == level
 
 
 @pytest.mark.asyncio
