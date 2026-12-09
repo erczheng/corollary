@@ -31,14 +31,22 @@ Python, read with :mod:`ast`:
   public) -- with their full signatures, decorators, bases and annotations;
 - raised and caught exception names, imports, and the keyword names passed
   in calls;
-- names a file reaches *outside itself*: calls and references to builtins,
-  imports and attributes (``ROUND_HALF_UP`` for ``ROUND_HALF_EVEN`` is a
-  behavior change no literal shows). Names bound in the file -- locals,
-  parameters, private helpers, in either version -- are left out, which is
-  what lets a rename or an extracted helper pass. ``_``-prefixed attribute
-  names are left out for the same reason;
+- every name a file calls or references -- builtins, imports, attributes
+  (``ROUND_HALF_UP`` for ``ROUND_HALF_EVEN`` is a behavior change no literal
+  shows), and the file's own constants, functions and locals. The one
+  exception is what a rename or an extracted helper looks like: a name
+  that **one version binds and the other never mentions** is left out.
+  So ``MAX_TRADE`` swapped for ``MAX_DAILY_LOSS``, or ``halt`` for
+  ``flatten``, is caught when both names exist in both versions, and so is
+  a deleted binding that lets a builtin of the same name show through.
+  ``_``-prefixed attribute names are left out, so a private attribute may
+  be renamed;
+- control flow: each ``if``, ``while``, ``for``, ``with`` item, ``try``,
+  ``match`` and case, ``break``, ``continue``, and comprehension ``for``;
 - counts of ``await``, ``yield``, ``assert``, ``del``, ``global`` and
-  ``nonlocal``. ``return`` is not counted: an early return adds one.
+  ``nonlocal``. ``return`` is not counted: an early return adds one. (An
+  early ``continue`` does add one, so that form is restored: it fails
+  closed.)
 
 TypeScript and TSX, read with the ``typescript`` compiler API in
 ``web/scripts/simplify-surface.mjs``: string, template and JSX text (rendered
@@ -135,6 +143,16 @@ _OPERATORS: dict[type[ast.AST], str] = {
     ast.GtE: ">=", ast.Is: "is", ast.IsNot: "is not", ast.In: "in",
     ast.NotIn: "not in", ast.USub: "unary -", ast.UAdd: "unary +",
     ast.Invert: "~", ast.And: "and", ast.Or: "or",
+}  # fmt: skip
+
+
+#: Statement kinds counted as control flow. ``If`` covers ``elif``, which is
+#: a nested ``If``; an early return keeps the count, since it moves a branch
+#: rather than adding one.
+_CONTROL_FLOW: dict[type[ast.AST], str] = {
+    ast.If: "if", ast.While: "while", ast.For: "for", ast.AsyncFor: "async for",
+    ast.Try: "try", ast.TryStar: "try*", ast.Break: "break", ast.Continue: "continue",
+    ast.Match: "match", ast.match_case: "case", ast.comprehension: "comprehension for",
 }  # fmt: skip
 
 
@@ -281,6 +299,10 @@ def python_surface(source: str, filename: str = "<file>") -> Surface:
         elif isinstance(node, ast.Attribute) and not _is_private(node.attr):
             kind = "call" if id(node) in call_targets else "attribute"
             counts[f"{kind} .{node.attr}"] += 1
+        elif isinstance(node, tuple(_CONTROL_FLOW)):
+            counts[f"flow {_CONTROL_FLOW[type(node)]}"] += 1
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            counts["flow with" if isinstance(node, ast.With) else "flow async with"] += len(node.items)
         elif isinstance(node, ast.Await):
             counts["await"] += 1
         elif isinstance(node, ast.Yield):
@@ -355,6 +377,18 @@ def ts_surfaces(paths: Sequence[Path], node: str | None = None) -> dict[Path, Su
 # ----------------------------------------------------------------- comparing
 
 
+def _renamed(this: Surface, other: Surface) -> set[str]:
+    """Names ``this`` version binds that ``other`` neither binds nor mentions.
+
+    That is the shape of a rename's old or new name, an extracted helper, or
+    a named intermediate, and only those references drop out. A name both
+    versions bind is compared like any other, and a name only one binds but
+    the other still references (a binding deleted so a builtin shows
+    through) is too.
+    """
+    return {name for name in this.local - other.local if name not in set(other.by_name.values())}
+
+
 def _without_local(surface: Surface, local: set[str]) -> Counter[str]:
     return Counter(
         {key: n for key, n in surface.counts.items() if key not in surface.by_name or surface.by_name[key] not in local}
@@ -374,8 +408,7 @@ def _describe(label: str, removed: Counter[str], added: Counter[str]) -> list[st
 
 def compare(label: str, before: Surface, after: Surface) -> list[str]:
     """Each difference between two surfaces, one line each; empty when equal."""
-    local = before.local | after.local
-    old, new = _without_local(before, local), _without_local(after, local)
+    old, new = _without_local(before, _renamed(before, after)), _without_local(after, _renamed(after, before))
     lines = _describe(label, old - new, new - old)
     for name in sorted(set(before.signatures) | set(after.signatures)):
         was, now = before.signatures.get(name), after.signatures.get(name)

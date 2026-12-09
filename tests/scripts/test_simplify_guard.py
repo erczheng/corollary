@@ -169,6 +169,70 @@ def test_renaming_a_private_helper_passes(guard: ModuleType, repo: Path) -> None
     assert code == guard.OK, lines
 
 
+#: The file's own names and its control flow. Found by review on PR #54: the
+#: guard once dropped every name the file bound, and counted no ``if``,
+#: ``while``, ``with``, ``break`` or ``continue``, so each edit below passed.
+PY_FLOW_BASE = '''\
+import threading
+
+MAX_TRADE = 7
+MAX_DAILY_LOSS = 20
+_lock = threading.Lock()
+
+
+def halt(reason: str) -> None:
+    print("halt", reason)
+
+
+def flatten(reason: str) -> None:
+    print("flatten", reason)
+
+
+def watch(values: list[int]) -> None:
+    for x in values:
+        if x < 0:
+            continue
+        with _lock:
+            if x > MAX_TRADE:
+                halt("trade")
+    if MAX_DAILY_LOSS < 0:
+        flatten("loss")
+'''
+
+PY_FLOW_FORBIDDEN = {
+    "one of the file's constants swapped for another": ("x > MAX_TRADE", "x > MAX_DAILY_LOSS"),
+    "halt swapped for flatten": ('halt("trade")', 'flatten("trade")'),
+    "a lock removed": (
+        '        with _lock:\n            if x > MAX_TRADE:\n                halt("trade")\n',
+        '        if x > MAX_TRADE:\n            halt("trade")\n',
+    ),
+    "continue became break": ("            continue\n", "            break\n"),
+    "if became while": ("    if MAX_DAILY_LOSS < 0:", "    while MAX_DAILY_LOSS < 0:"),
+}
+
+
+@pytest.mark.parametrize("change", list(PY_FLOW_FORBIDDEN), ids=list(PY_FLOW_FORBIDDEN))
+def test_python_name_and_flow_edits_are_caught(guard: ModuleType, repo: Path, change: str) -> None:
+    old, new = PY_FLOW_FORBIDDEN[change]
+    assert old in PY_FLOW_BASE
+    code, lines = _run(guard, repo, "corollary/watch.py", PY_FLOW_BASE, PY_FLOW_BASE.replace(old, new, 1))
+    assert code == guard.CHANGED, lines
+
+
+def test_a_deleted_binding_that_lets_a_builtin_through_is_caught(guard: ModuleType, repo: Path) -> None:
+    before = "def total(xs: list[int]) -> int:\n    sum = len\n    return sum(xs)\n"
+    after = "def total(xs: list[int]) -> int:\n    return sum(xs)\n"
+    code, lines = _run(guard, repo, "m.py", before, after)
+    assert code == guard.CHANGED, lines
+
+
+def test_renaming_names_the_other_version_never_mentions_still_passes(guard: ModuleType, repo: Path) -> None:
+    after = PY_FLOW_BASE.replace("for x in values", "for value in values").replace("x < 0", "value < 0")
+    after = after.replace("x > MAX_TRADE", "value > MAX_TRADE")
+    code, lines = _run(guard, repo, "corollary/watch.py", PY_FLOW_BASE, after)
+    assert code == guard.OK, lines
+
+
 def test_a_python_parse_error_cannot_be_verified(guard: ModuleType, repo: Path) -> None:
     code, lines = _run(guard, repo, "m.py", PY_BASE, PY_BASE + "\ndef broken(:\n")
     assert code == guard.CANNOT_VERIFY
@@ -216,6 +280,44 @@ def test_tsx_behavior_edit_is_caught(guard: ModuleType, repo: Path, change: str)
     old, new = TSX_FORBIDDEN[change]
     assert old in TSX_BASE
     code, lines = _run(guard, repo, "web/src/components/PnlCell.tsx", TSX_BASE, TSX_BASE.replace(old, new, 1))
+    assert code == guard.CHANGED, lines
+
+
+TS_FLOW_BASE = """\
+const MAX_TRADE = 7;
+const MAX_DAILY_LOSS = 20;
+
+function halt(reason: string): void {
+  console.log('halt', reason);
+}
+
+function flatten(reason: string): void {
+  console.log('flatten', reason);
+}
+
+export function watch(values: number[]): void {
+  for (const x of values) {
+    if (x < 0) continue;
+    if (x > MAX_TRADE) halt('trade');
+  }
+  if (MAX_DAILY_LOSS < 0) flatten('loss');
+}
+"""
+
+TS_FLOW_FORBIDDEN = {
+    "one of the file's constants swapped for another": ("x > MAX_TRADE", "x > MAX_DAILY_LOSS"),
+    "halt swapped for flatten": ("halt('trade')", "flatten('trade')"),
+    "continue became break": ("continue;", "break;"),
+    "if became while": ("  if (MAX_DAILY_LOSS < 0)", "  while (MAX_DAILY_LOSS < 0)"),
+}
+
+
+@needs_ts
+@pytest.mark.parametrize("change", list(TS_FLOW_FORBIDDEN), ids=list(TS_FLOW_FORBIDDEN))
+def test_ts_name_and_flow_edits_are_caught(guard: ModuleType, repo: Path, change: str) -> None:
+    old, new = TS_FLOW_FORBIDDEN[change]
+    assert old in TS_FLOW_BASE
+    code, lines = _run(guard, repo, "web/src/lib/watch.ts", TS_FLOW_BASE, TS_FLOW_BASE.replace(old, new, 1))
     assert code == guard.CHANGED, lines
 
 

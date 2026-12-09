@@ -184,6 +184,21 @@ function surfaceOf(path) {
       case K.ConditionalExpression:
         bump('operator "? :"');
         break;
+      // Control flow. An early return keeps these counts; an early
+      // `continue` adds one, so that form is restored (fails closed).
+      case K.IfStatement: bump('flow if'); break;
+      case K.WhileStatement: bump('flow while'); break;
+      case K.DoStatement: bump('flow do'); break;
+      case K.ForStatement: bump('flow for'); break;
+      case K.ForInStatement: bump('flow for in'); break;
+      case K.ForOfStatement: bump(node.awaitModifier ? 'flow for await of' : 'flow for of'); break;
+      case K.BreakStatement: bump('flow break'); break;
+      case K.ContinueStatement: bump('flow continue'); break;
+      case K.TryStatement: bump('flow try'); if (node.finallyBlock) bump('flow finally'); break;
+      case K.CatchClause: bump('flow catch'); break;
+      case K.SwitchStatement: bump('flow switch'); break;
+      case K.CaseClause: bump('flow case'); break;
+      case K.DefaultClause: bump('flow default'); break;
       case K.AwaitExpression: bump('await'); break;
       case K.YieldExpression: bump('yield'); break;
       case K.TypeOfExpression: bump('typeof'); break;
