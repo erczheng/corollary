@@ -184,9 +184,12 @@ _SHAPES = tuple(p for p in CREDENTIAL_SHAPES if not p.fullmatch("a_long_snake_ca
 #:    an Anthropic key is over 90, so ``webhooks/1/short`` and
 #:    ``sk-ant-api03-filler`` are not one.
 #:
-#: Each is a chance event in a random key: a 5-character chunk recurring in a
-#: 40-character key is about 1 in 20,000, and a 6-step counting run rarer
-#: still. Not an allow list: nothing in a queue entry can widen it.
+#: Each is a chance event in a random key. Measured over 200,000 random keys
+#: per shape (PR #54's third review), a real key is read as invented about 1
+#: in 7,000 to 1 in 70,000 times depending on its shape. The worst was a
+#: 32-hex FRED key at 1 in 3,000, which is why hex repeats are counted at 6
+#: characters rather than 5. Not an allow list: nothing in a queue entry
+#: can widen it.
 _PLACEHOLDER = re.compile(
     r"fake|test|dummy|example|placeholder|not-?a-?real|redacted|planted|sample|synthetic|filler|sentinel",
     re.IGNORECASE,
@@ -195,15 +198,17 @@ _DISCORD_TOKEN = re.compile(r"webhooks/\d+/([A-Za-z0-9_\-]*)")
 #: Shortest real webhook token and ``sk-`` key; real ones are 68 and 48+.
 _MIN_DISCORD_TOKEN = 60
 _MIN_SK_KEY = 40
+#: Longest URL segment still read as a possible key; see :func:`_key_runs`.
+_MAX_URL_KEY = 150
 #: A base64 run that is a known non-secret, by what sits just before it: a
 #: subresource-integrity hash (``sha512-…`` in ``package-lock.json``), or a
 #: vendor's pagination token (``next_page_token``, ``cursor=``), which
 #: base64-encodes a position in a listing rather than a credential.
 _NOT_A_KEY_BEFORE = re.compile(r"(?:sha(?:256|384|512)-|(?:page_?token|cursor)\W{0,8})$", re.IGNORECASE)
 #: A query parameter whose value *is* a credential (Massive's ``apiKey=``,
-#: 32 characters, under :data:`_BASE64ISH`'s 40). A base64 run anywhere else
-#: inside a URL is a path or an id, and is not read as a key.
-_QUERY_PARAM = re.compile(r"[?&](?P<name>[A-Za-z_]+)=(?P<value>[^&\s\"'#{}]{16,})")  # braces: an f-string's {NAME}
+#: 32 characters, under :data:`_BASE64ISH`'s 40), however the name is
+#: spelled: ``apiKey``, ``api_key``, ``api-key``.
+_QUERY_PARAM = re.compile(r"[?&;](?P<name>[A-Za-z_\-]+)=(?P<value>[^&;\s\"'#{}]{16,})")  # braces: an f-string's {NAME}
 _SECRET_PARAM_NAME = re.compile(r"key|token|secret|sig|password|auth", re.IGNORECASE)
 _NOT_SECRET_PARAM_NAME = re.compile(r"page|next|cursor", re.IGNORECASE)
 
@@ -238,18 +243,49 @@ def _repeats(value: str, length: int = 5) -> bool:
 
 def _made_up(value: str) -> bool:
     token = _DISCORD_TOKEN.search(value)
+    if token is None and "webhooks/" in value.lower():
+        return True  # no numeric id: a template, ``webhooks/{id}/{token}``
     if token is not None:
         if len(token[1]) < _MIN_DISCORD_TOKEN:
             return True
         value = token[1]  # the id before it is a public snowflake, not the secret
     elif value.startswith("sk-") and len(value) < _MIN_SK_KEY:
         return True
-    return bool(_PLACEHOLDER.search(value)) or _repeats(value) or _counting_run(value)
+    # Hex has 16 symbols, so a 5-chunk recurs by chance about 1 in 3,000
+    # 32-hex FRED keys; at 6 it is about 1 in 50,000.
+    chunk = 6 if _HEX.match(value) else 5
+    return bool(_PLACEHOLDER.search(value)) or _repeats(value, chunk) or _counting_run(value)
 
 
-def _inside_url(before: str) -> bool:
-    """Whether a run starting after ``before`` sits inside a URL."""
-    return "://" in re.split(r"[\s\"'`<>(){}\[\],]", before)[-1]
+def _key_runs(line: str) -> list[str]:
+    """The :data:`_BASE64ISH` runs on ``line`` that could be a key.
+
+    **Inside a URL a run is split on ``/``**, so a recorded article URL
+    (``org/files/<30-character name>``) is read as its segments rather than as
+    one 40-character run, while a key that *is* a segment (``/v1/<key>/send``)
+    is still a 40-character run. Nothing else in a URL is skipped: a password
+    before ``@`` and a value after ``;`` are already runs of their own, since
+    ``:``, ``@`` and ``;`` are outside the class. URLs percent-encode a ``/``
+    inside a value, so the split cuts no real base64 key.
+
+    **A URL segment over** :data:`_MAX_URL_KEY` **characters is an id.** A
+    Google News article id is 230+ characters of base64; the longest
+    credential this project holds is an Anthropic key (~108, and caught by its
+    own ``sk-ant-`` shape). Outside a URL there is no ceiling.
+    """
+    runs: list[str] = []
+    for match in _BASE64ISH.finditer(line):
+        before = line[: match.start()]
+        if _NOT_A_KEY_BEFORE.search(before):
+            continue
+        # The run itself may open with the scheme's ``//`` (``https:`` is before it).
+        in_url = "://" in re.split(r"[\s\"'`<>(){}\[\],]", before)[-1] + match.group(0)[:2]
+        if in_url:
+            pieces = [p for p in match.group(0).split("/") if len(p.rstrip("=")) <= _MAX_URL_KEY]
+        else:
+            pieces = [match.group(0)]
+        runs.extend(piece for piece in pieces if _BASE64ISH.fullmatch(piece))
+    return runs
 #: A value that is itself an env-var name (``X = "ALPACA_PAPER_API_KEY"``)
 #: is a name, not a key. Real keys carry no underscore.
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$")
@@ -541,14 +577,10 @@ def _matches(line: str) -> list[str]:
             found.append(value)
     for shape in _SHAPES:
         found.extend(match.group(0) for match in shape.finditer(line))
-    for match in _BASE64ISH.finditer(line):
-        run = match.group(0)
+    for run in _key_runs(line):
         stripped = run.rstrip("=")
         if _HEX.match(stripped):
             continue  # a commit SHA or a digest, not a key
-        before = line[: match.start()]
-        if _NOT_A_KEY_BEFORE.search(before) or _inside_url(before):
-            continue
         if any(c.isupper() for c in run) and any(c.islower() for c in run) and any(c.isdigit() for c in run):
             found.append(run)
     found.extend(match.group(0) for match in _SK_KEY.finditer(line))

@@ -54,7 +54,12 @@ function blank(name, text) {
     }
   };
 
+  const isJsDoc = (node) => node.kind >= K.FirstJSDocNode && node.kind <= K.LastJSDocNode;
+
   const visit = (node) => {
+    // A JSDoc node lies inside a comment; a walk into it would start a
+    // "comment" at a `//` in `/** @type {T} // x */` and run past the `*/`.
+    if (isJsDoc(node)) return;
     // A comment is trivia of a token: *trailing* when it starts on the line
     // the token before it ends (`a; // x`, `f(/* x */ b)`), *leading* of the
     // token after it otherwise. Both are asked for. JSX text is not trivia,
@@ -92,7 +97,13 @@ function blank(name, text) {
   };
   visit(sf);
   const inJsxText = ([start]) => jsxText.some(([from, to]) => start >= from && start < to);
-  const withComments = blankRanges(text, comments.filter((range) => !inJsxText(range)));
+  // A range that starts inside another comment is not a comment of its own:
+  // the comment around it is, and it ends where that one does.
+  const kept = [];
+  for (const range of comments.filter((r) => !inJsxText(r)).sort((a, b) => a[0] - b[0])) {
+    if (kept.length === 0 || range[0] >= kept[kept.length - 1][1]) kept.push(range);
+  }
+  const withComments = blankRanges(text, kept);
   return { comments: withComments, code: blankRanges(withComments, literals) };
 }
 

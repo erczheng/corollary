@@ -661,6 +661,102 @@ def test_a_random_key_is_still_found_beside_the_fake_filters(dq: ModuleType, lin
     assert dq.scan_diff(f"+++ b/x.py\n@@ -0,0 +1 @@\n+{line}\n"), line
 
 
+# Third review: skipping every base64 run inside a URL let a key through
+# when the URL carried one. A run inside a URL is now split on ``/`` and
+# nothing else, so each of these still hits.
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'URL = "https://bot:{FAKE_DISCORD_TOKEN[:40]}@hooks.example.org/x"',
+        f'URL = "https://h.example.org/v1/{FAKE_DISCORD_TOKEN[:40]}/send"',
+        f'URL = "https://h.example.org/x?api-key={FAKE_MASSIVE}"',
+        f'URL = "https://h.example.org/x?q=1;{FAKE_DISCORD_TOKEN[:40]}"',
+        f'URL = "https://h.example.org/x?q=1;token={FAKE_MASSIVE}"',
+    ],
+)
+def test_a_key_carried_in_a_url_is_found(dq: ModuleType, line: str) -> None:
+    assert dq.scan_diff(f"+++ b/x.py\n@@ -0,0 +1 @@\n+{line}\n"), line
+
+
+# The reviewer's suggested check, so the next filter is measured rather than
+# patched: seeded random keys of every vendor shape, in every line form that
+# shape is expected to hit in, must all be found. Seeded, so it never flakes.
+_KEY_SHAPES: dict[str, tuple[str, str, int]] = {
+    # name: (prefix, alphabet, length of the random part)
+    "ALPACA_PAPER_API_KEY": ("PK", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 18),
+    "ALPACA_PAPER_SECRET_KEY": ("", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 40),
+    "MASSIVE_API_KEY": ("", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 32),
+    "FRED_API_KEY": ("", "0123456789abcdef", 32),
+    "FINNHUB_API_KEY": ("", "abcdefghijklmnopqrstuvwxyz0123456789", 20),
+    "ANTHROPIC_API_KEY": ("sk-ant-api03-", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-", 95),
+}
+
+
+def _random_keys(name: str, count: int = 40) -> list[str]:
+    import random
+
+    prefix, alphabet, length = _KEY_SHAPES[name]
+    rng = random.Random(f"pr54-{name}")
+    keys = []
+    while len(keys) < count:
+        key = prefix + "".join(rng.choice(alphabet) for _ in range(length))
+        # A key with no digit is not key-like to the named-value rule; that
+        # limit predates this test and is not what it measures.
+        if any(c.isdigit() for c in key):
+            keys.append(key)
+    return keys
+
+
+def _forms(name: str, key: str) -> list[str]:
+    forms = [f"{name}={key}", f'monkeypatch.setenv("{name}", "{key}")', f'env = {{"{name}": "{key}"}}']
+    if name in ("ALPACA_PAPER_API_KEY", "ALPACA_PAPER_SECRET_KEY", "ANTHROPIC_API_KEY"):
+        forms.append(f'value = "{key}"')  # a shape the scan knows without a name
+    if name == "ALPACA_PAPER_SECRET_KEY":
+        forms += [f'"https://h.example.org/v1/{key}/send"', f'"https://bot:{key}@h.example.org/"']
+    if name == "MASSIVE_API_KEY":
+        forms += [f'"https://api.example.org/v2/x?apiKey={key}"', f'"https://api.example.org/v2/x?a=1&api-key={key}"']
+    return forms
+
+
+@pytest.mark.parametrize("name", sorted(_KEY_SHAPES))
+def test_random_keys_of_every_shape_hit_in_every_form(dq: ModuleType, name: str) -> None:
+    missed = [
+        line
+        for key in _random_keys(name)
+        for line in _forms(name, key)
+        if not dq.scan_diff(f"+++ b/x.py\n@@ -0,0 +1 @@\n+{line}\n")
+    ]
+    assert missed == [], missed[:3]
+
+
+def test_a_long_url_id_and_a_webhook_template_are_not_credentials(dq: ModuleType) -> None:
+    """A recorded Google News URL carries a 230+ character base64 article id."""
+    import random
+
+    rng = random.Random("pr54-article-id")
+    article = "CBMi" + "".join(rng.choice(_KEY_SHAPES["MASSIVE_API_KEY"][1]) for _ in range(236))
+    lines = [
+        f'"url": "https://news.google.com/rss/articles/{article}?oc=5",',
+        "line = f'WEBHOOK = \"https://discord.com/api/webhooks/{snowflake}/{token}\"'",
+    ]
+    for line in lines:
+        assert dq.scan_diff(f"+++ b/x.py\n@@ -0,0 +1 @@\n+{line}\n") == [], line
+    # Outside a URL the same run has no ceiling.
+    assert dq.scan_diff(f'+++ b/x.py\n@@ -0,0 +1 @@\n+blob = "{article}"\n')
+
+
+def test_random_discord_webhooks_hit(dq: ModuleType) -> None:
+    import random
+
+    rng = random.Random("pr54-discord")
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+    for _ in range(40):
+        snowflake = "".join(rng.choice("0123456789") for _ in range(18))
+        token = "".join(rng.choice(alphabet) for _ in range(68))
+        line = f'WEBHOOK = "https://discord.com/api/webhooks/{snowflake}/{token}"'
+        assert dq.scan_diff(f"+++ b/x.py\n@@ -0,0 +1 @@\n+{line}\n"), line
+
+
 def test_an_added_line_that_looks_like_a_file_header_is_still_scanned(dq: ModuleType) -> None:
     """``++ token`` added shows as ``+++ token``; a prefix-only walk read it as a header."""
     diff = f'+++ b/x.py\n@@ -0,0 +1,2 @@\n+ok = 1\n+++ key = "{SECRET}"\n'

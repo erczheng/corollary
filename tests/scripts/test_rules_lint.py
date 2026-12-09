@@ -405,6 +405,21 @@ def test_a_trailing_comment_is_a_comment(rules_lint: ModuleType, tmp_path: Path,
 
 
 @pytest.mark.parametrize(
+    ("rule", "line"),
+    [
+        ("WEB-STORAGE", "/** @type {string} // x */ let m = localStorage;"),
+        ("WEB-MATH-RANDOM", "/** @param {number} n // seed */ export const r = (n: number) => Math.random() * n;"),
+        ("WEB-STORAGE", "/* a // b */ sessionStorage.clear();"),
+    ],
+)
+def test_code_after_a_comment_holding_slashes_is_still_code(
+    rules_lint: ModuleType, tmp_path: Path, rule: str, line: str
+) -> None:
+    """Third review: the trailing walk started a `//` inside `/** … */` and blanked past its `*/`."""
+    assert _hits(rules_lint, tmp_path, "web/src/components/Row.tsx", line + "\n", rule)
+
+
+@pytest.mark.parametrize(
     "line",
     [
         "const c = <td>// a{localStorage.clear()}</td>;",

@@ -114,7 +114,10 @@ model, and so a detail that matters is a tested line, not a sentence.
       - a 40-plus character base64-looking run that mixes upper case, lower
         case and digits. Pure hex, such as a commit SHA or a fingerprint,
         does not count, and neither does a run that is a `sha512-…`
-        integrity hash, a `page_token` or `cursor`, or part of a URL;
+        integrity hash or a `page_token` or `cursor`. Inside a URL a run is
+        split on `/`, so a key in the path, before `@` or after `;` still
+        counts, while a segment over 150 characters (a news article id) is
+        an id;
       - `sk-[A-Za-z0-9_-]{20,}`, **anchored** so that "risk-free" does not
         match;
       - a URL query value of 16 or more characters whose parameter is named
