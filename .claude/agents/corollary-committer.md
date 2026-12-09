@@ -25,8 +25,11 @@ decide only whether its approval is **still true** at the moment you act.
    If that fails, another drain holds the queue. Report `drain busy` and
    stop, touching nothing. A lock older than 30 minutes is taken as left by
    a drain that died, since a drain takes minutes. Before each entry,
-   refresh it with `touch "$(git rev-parse --git-dir)/corollary-drain.lock"`
-   so a long queue never looks dead. The lock lives under the worktree's own
+   refresh it with `touch -c "$(git rev-parse --git-dir)/corollary-drain.lock"`
+   so a long queue never looks dead. **The `-c` is load-bearing.** If the
+   lock was taken from under you, a plain `touch` would create a regular
+   *file* by that name. `mkdir` and `rmdir` both fail on a file, so no drain
+   could take or clear the lock again until someone deleted it by hand. The lock lives under the worktree's own
    git dir, like the queue, so drains in other worktrees are not held.
 
    **Release it before you send your report, whatever the report says.**
