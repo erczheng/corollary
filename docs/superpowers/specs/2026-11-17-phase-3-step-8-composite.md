@@ -29,11 +29,11 @@ job.
 
 ---
 
-## Where it stands — 2026-12-08, 15:30 ET
+## Where it stands — 2026-12-08, 21:30 ET
 
 *A snapshot, rewritten in place each time it is updated. Each unit's own
 **Status** under *Order of work* holds the detail and the evidence.* `master`
-is at `a9bdbf2` (#43).
+is at `266cb4b` (#49).
 
 | Unit | State | Where |
 |---|---|---|
@@ -43,17 +43,17 @@ is at `a9bdbf2` (#43).
 | U2 composite | **Merged** 2026-11-24 | #30 |
 | U3 store, migration 0021 | **Merged** 2026-11-29 (22:03 ET) | #31 |
 | U0 probes | **Done 2026-12-08, apart from items 1 and 8.** Tasks 1–6 ran and are recorded. Item 3: **no pre-open catch-up** for put/call. Item 6: `RECHECK_SESSIONS` stays 5. Item 8 waits on task 7 (`fred`, Dec 8 and 9 at 18:15 ET); item 1's 17:00 read waits on U6's first live run | #32, #46 |
-| U4 FRED job | **Merged** 2026-12-07 (#38, INFO follow-up #41). **First live run Tue 12-08 at 11:15 ET:** 253 `volatility` rows through Dec 7 and 252 `junk_bond` through Dec 4. Dec 7's junk had not posted by 11:15 | #38, #41 |
-| U5 prices job | **Built; draft PR #42, awaiting owner review.** Merges after U4 (done). Builds with `RECHECK_SESSIONS = 5`, which item 6 keeps. Its after-close job re-fetches FRED, which is what picks up a late junk value the same day | #42 |
+| U4 FRED job | **Merged** 2026-12-07 (#38, INFO follow-up #41). **First live run Tue 12-08 at 11:15 ET:** 253 `volatility` rows through Dec 7 and 252 `junk_bond` through Dec 4. Dec 7's junk had not posted by 11:15 (it posted at 12:19); U5's after-close refetch stored it at 17:00. The 11:15 run's own check waits on Wed 12-09's run | #38, #41 |
+| U5 prices job | **Merged 2026-12-08 (#42; correlation ids #48).** Live the same day: 253 sessions of each of the four, then the 17:00 run wrote Dec 8 and rechecked six, and its FRED refetch stored Dec 7's junk. Live Done-when met | #42, #48 |
 | U6 put/call job | Not started. **Unblocked 2026-12-08:** item 3 is answered, so U6 has **no pre-open catch-up** (C4) | — |
 | U7 routes | **Merged** 2026-11-30 (#33–#36). Live check waits on U4–U6 writing rows | #36 |
 | U8 News gauge, U9 Market Pulse | Not started. Follow U7 | — |
 | U11 doc amendments | Not started. Last | — |
 
-*Not a step 8 unit, but it changes where U4–U6 leave a record:* draft PR #44
-gives the app a durable, redacted log (`logs/app.log`). Until it merges, the
-Weekday Session discards every INFO and WARNING these jobs write, and the
-only trace of a run is the rows it stored.
+*Not a step 8 unit, but it changes where U4–U6 leave a record:* #44 (merged
+2026-12-08) gives the app a durable, redacted log (`logs/app.log`). Before it,
+the Weekday Session discarded every INFO and WARNING these jobs wrote, and
+the only trace of a run was the rows it stored.
 
 **U0's runs.** Task 2 was meant for 08:00 on Tue 12-01 and fired at 14:37 ET,
 most likely because the machine was asleep at 08:00 (the task is
@@ -1857,12 +1857,22 @@ is option (b), with the provisional marker (Q28, C8).
   (#41).** *Live, Tue 12-08:* the 11:15 ET run wrote 253 `volatility` rows
   (2025-12-04 to 2026-12-07) and 252 `junk_bond` rows (to 2026-12-04), all
   `computed_at` 16:15 UTC. Dec 7's junk had not posted on FRED by then
-  (*Not verified* 8), which is the not-yet-due case, logged at INFO. The
-  live Done-when is met for the 11:15 run; the after-close refetch is U5's
-  (#42). Four code commits: `f538c96` (the module), `8ef9c38` (the
-  depth fix), `08f349e` (the job), and `6f60e70` (not-yet-due at INFO). The
-  *live* Done-when, the 11:15 ET run on a trading day, is **pending**; it
-  can only happen after merge.
+  (*Not verified* 8), which is the not-yet-due case, logged at INFO. ~~The
+  live Done-when is met for the 11:15 run~~ *Corrected 2026-12-08:* the live
+  Done-when is **half met**. It asks for the previous session's VIX **and**
+  junk; Dec 7's VIX is stored and its junk is not. The next 11:15 run (Wed
+  12-09) rechecks Dec 7 and should store it; the Done-when is met when the
+  database holds a `junk_bond` row for a session the same run also stored
+  VIX for. The after-close refetch that would fill it the same day is U5's
+  (#42). *Update, 18:15 ET the same day:* U5's after-close run (17:00 ET,
+  after #42 merged and the session was restarted on it) re-fetched FRED and
+  stored Dec 7's junk, 3.63, and FRED's own `last_updated` puts that value
+  at 12:19 ET (*Not verified* 8). So both of Dec 7's values are stored. The
+  11:15 run's own share of the Done-when, as worded, waits on Wed
+  12-09. Four code commits: `f538c96` (the module), `8ef9c38` (the
+  depth fix), `08f349e` (the job), and `6f60e70` (not-yet-due at INFO).
+  ~~The *live* Done-when, the 11:15 ET run on a trading day, is
+  **pending**; it can only happen after merge.~~
   - *The fetch U5 calls,* pushed first and fixed since:
     `refresh_fred_macro(*, fred, session_factory, now=_utc_now) ->
     FredMacroRefreshed | NotRefreshed`. `catch_up_fred_macro` has the same
@@ -1940,7 +1950,10 @@ is option (b), with the provisional marker (Q28, C8).
       withdrawal, `INSUFFICIENT_HISTORY` and `NON_POSITIVE_MEAN` on *L*.
       The close boundary is tested on a full session and on the 2026-11-27
       half-day: 1 µs before the close, at it, and an hour after.
-  - *Open, for the owner:* **INFO records are not emitted in the running
+  - ~~*Open, for the owner:*~~ *Answered 2026-12-08: fixed in #44* (app
+    logging, `logs/app.log` via `--log-config`), merged 2026-12-08: the
+    not-yet-due INFO lines are in `logs/app.log` from that evening. The
+    original note: **INFO records are not emitted in the running
     app.** Nothing under `corollary/` gives the `corollary` loggers a handler
     or an INFO level, so they inherit the root's WARNING and INFO is
     dropped. As shipped, "never silent" holds for a not-yet-due absence only
@@ -2085,10 +2098,25 @@ is option (b), with the provisional marker (Q28, C8).
     - Both jobs can call FRED at once only if `fred_macro`'s start-up
       catch-up is still running at the close + 60 slot. SQLite's write lock
       puts the two writes in order. The cost is duplicate requests.
-  - *Pending (live, after merge):* the first live run's 253 sessions and its
+  - ~~*Pending (live, after merge):* the first live run's 253 sessions and its
     ineligible count; the next trading day's 17:00 ET run. The run's
     `composite_prices_ran` summary, which carries the ineligible count, is
-    INFO, so the live check needs INFO logging at the launcher.
+    INFO, so the live check needs INFO logging at the launcher.~~
+    **Live, 2026-12-08 (merged as #42; the session restarted on it at
+    15:41 ET):**
+    - the start-up catch-up wrote **253 sessions of each of the four**
+      (2025-12-04 to 2026-12-07) and reported **4 ineligible names**
+      (`AES`, `FDXF`, `HONA`, `TECH`) in `composite_prices_ran`, which #44
+      now logs;
+    - the 17:00 ET after-close run wrote Dec 8 and rewrote the six sessions
+      before it, Nov 30 to Dec 7 (7 rows a component, `computed_at` 22:00
+      UTC). Dec 7's breadth became −0.4346450024, the overnight-revised
+      value item 6 measured. It also called `fred_macro`, which stored
+      Dec 7's junk.
+    - So the live *Done when* items are met. `AES` and `TECH` stopped
+      trading on Dec 1 and Dec 2 but stay in the Sep 30 seed, which logged
+      `missing_sessions=2` at WARNING; that is being split into its own
+      kind.
 - *Depends on:* U0 (`bars-*`), U1, U3. Runs in parallel with U4 and U6.
 - *What it does:* C3, C13.
   - `prices.py`: fetches SPY `split`, SPY and TLT `all`, and the seed
