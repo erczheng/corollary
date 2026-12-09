@@ -219,12 +219,22 @@ from corollary.data.macro.fred_macro import (
 )
 from corollary.data.macro.prices import (
     PRICE_COMPONENTS,
+    HistoricalFeeds,
     PriceBarsSource,
     PricesRunReport,
     SeedLoader,
     UniverseSeed,
     needs_catch_up,
     run_composite_prices,
+)
+from corollary.data.macro.put_call import (
+    PUT_CALL_UNDERLYING,
+    OptionChainSource,
+    OptionFeeds,
+    PutCallOutcome,
+    PutCallRunReport,
+    run_composite_put_call,
+    start_up_gap,
 )
 from corollary.data.macro.risk_free import (
     NotRefreshed,
@@ -348,10 +358,14 @@ __all__ = [
     "COMPOSITE_PRICES_AFTER_CLOSE",
     "COMPOSITE_PRICES_JOB",
     "COMPOSITE_PRICES_RULE",
+    "COMPOSITE_PUT_CALL_AFTER_CLOSE",
+    "COMPOSITE_PUT_CALL_JOB",
+    "COMPOSITE_PUT_CALL_RULE",
     "CatchUpGate",
     "AUDIT_SHUTDOWN_GRACE",
     "CONTEXT_SESSIONS_DRAIN_TIMEOUT",
     "ContextServices",
+    "MacroFeeds",
     "MacroPricesSource",
     "ContextSessions",
     "DayRule",
@@ -1911,15 +1925,28 @@ class AlpacaContextSource(
     """
 
 
-class MacroPricesSource(PriceBarsSource, Protocol):
+class MacroFeeds(HistoricalFeeds, OptionFeeds, Protocol):
+    """The two feed names the composite's jobs read. ``AlpacaProvider.feeds`` satisfies it.
+
+    ``stock_historical`` for the price components' bars, ``options`` for
+    put/call's chain -- both read off the provider, never the environment.
+    """
+
+
+class MacroPricesSource(PriceBarsSource, OptionChainSource, Protocol):
     """Market data for the composite's price and options components (step 8). ``AlpacaProvider`` satisfies it.
 
     Daily stock bars and the historical feed they come from
     (:class:`~corollary.data.macro.prices.PriceBarsSource`, which the
-    ``composite_prices`` job reads), and the raw option chain snapshots U6's
-    put/call component will read. The market-data provider -- **never the
+    ``composite_prices`` job reads), and the raw option chain snapshots and
+    the options feed's name
+    (:class:`~corollary.data.macro.put_call.OptionChainSource`, which
+    ``composite_put_call`` reads). The market-data provider -- **never the
     broker**: nothing here reads an account or can place an order.
     """
+
+    @property
+    def feeds(self) -> MacroFeeds: ...
 
     async def option_snapshots(
         self,
@@ -5363,6 +5390,138 @@ def _composite_prices_job(services: ContextServices, clock: UtcClock) -> Schedul
     )
 
 
+# -- the composite's put/call component (Phase 3 step 8, U6, C4/C13) ---------
+
+COMPOSITE_PUT_CALL_JOB: Final = "composite_put_call"
+#: C4/C13: the same slot as ``composite_prices`` -- an hour after the
+#: session's **calendar** close, 17:00 ET or 14:00 ET on a half-day. SPY
+#: options trade to 16:15 and the indicative feed runs 15 minutes late, so
+#: this is the earliest slot holding the whole session. At the slot instant
+#: ``expected_as_of`` is the slot's own session.
+COMPOSITE_PUT_CALL_AFTER_CLOSE: Final = AS_OF_DELAY
+COMPOSITE_PUT_CALL_RULE: Final = (
+    "the Fear & Greed composite's put_call raw (C4): SPY's put over call "
+    "dailyBar volume, over the contracts dated on the session, from one chain "
+    "snapshot an hour after each close; written once per session. When this "
+    "fails, or the snapshot is not taken before midnight ET ending the session's "
+    "date, the session is a gap -- there is no catch-up -- and the composite "
+    "reads the last stored rows with their dates. Never a rule 9 input"
+)
+_NO_PUT_CALL_SOURCE: Final = (
+    "no Alpaca market-data provider (the paper keys are unset), so no option "
+    "chain: put_call was not computed"
+)
+_PUT_CALL_SOURCE_UNUSABLE: Final = (
+    "the market-data provider lacks daily bars, option snapshots or the "
+    "historical feed's name (logged at start-up as "
+    "composite_prices_source_unusable), so put_call was not computed"
+)
+#: Start-up's ``composite_prices_source_unusable`` check never reads
+#: ``feeds.options`` (tying it in would disable the prices job too), so the
+#: put/call body checks it itself and skips with this reason.
+_NO_OPTIONS_FEED: Final = (
+    "the market-data provider names no options feed (feeds.options; start-up "
+    "does not check it), so put_call was not computed and the chain was not read"
+)
+
+
+def _no_put_call_source(services: ContextServices) -> JobSkipped:
+    """Why put_call has no source: no provider at all, or one that lacks the chain.
+
+    Separate from :func:`_no_macro_prices` only in its words: that one names
+    the four price components, and this job computes none of them.
+    """
+    return JobSkipped(
+        _NO_PUT_CALL_SOURCE if services.alpaca is None else _PUT_CALL_SOURCE_UNUSABLE
+    )
+
+
+def _log_put_call_summary(report: PutCallRunReport) -> None:
+    """The run's one summary line, under the run's correlation id."""
+    counts = report.counts
+    logger.info(
+        "composite_put_call after_close: %s for %s",
+        report.outcome.value,
+        report.session,
+        extra={
+            "event": "composite_put_call_ran",
+            "job": COMPOSITE_PUT_CALL_JOB,
+            "correlation_id": report.correlation_id,
+            "outcome": report.outcome.value,
+            "session": report.session.isoformat(),
+            "feed": report.feed,
+            "value": None if report.value is None else str(report.value),
+            "members": report.members,
+            "counts": None if counts is None else counts.as_log(),
+            "detail": report.detail,
+            "next_open": report.next_open.isoformat(),
+            "read_window_end": report.read_window_end.isoformat(),
+            "fetched_at": None if report.fetched_at is None else report.fetched_at.isoformat(),
+        },
+    )
+
+
+async def _composite_put_call(services: ContextServices, clock: UtcClock) -> JobSkipped | None:
+    """The after-close body: one SPY chain read, one ``put_call`` row (C4).
+
+    ``None`` when a row was written; otherwise a :class:`JobSkipped` naming
+    why not (written already, a gap, an empty chain, U1's ``NoValue``), each
+    already logged with its rule by ``put_call``. A fetch failure raises, so
+    the scheduler records it with this job's rule and inputs; no row is
+    touched.
+    """
+    source = services.macro_prices
+    if source is None:
+        return _no_put_call_source(services)
+    if not isinstance(getattr(source.feeds, "options", None), str):
+        return JobSkipped(_NO_OPTIONS_FEED)
+    report = await run_composite_put_call(
+        source,
+        services.session_factory,
+        clock=lambda: _require_utc(clock()),
+        correlation_id=str(uuid.uuid4()),
+    )
+    _log_put_call_summary(report)
+    if report.outcome is PutCallOutcome.WRITTEN:
+        return None
+    return JobSkipped(f"put_call for {report.session.isoformat()}: {report.detail}")
+
+
+async def _composite_put_call_catch_up(
+    services: ContextServices, clock: UtcClock
+) -> JobSkipped | None:
+    """The start-up check: **never a catch-up** (C4, U0 item 3, 2026-12-08).
+
+    Every contract expiring on the session is delisted by the next morning,
+    so a session the evening slot missed is a gap. This logs it as one
+    (``put_call.start_up_gap``: the rule, the sessions, the time) and returns
+    a skip. It is not handed the source, so it cannot read the chain, and it
+    writes nothing.
+    """
+    if services.macro_prices is None:
+        return _no_put_call_source(services)
+    gap = await start_up_gap(
+        services.session_factory, now=_require_utc(clock()), correlation_id=str(uuid.uuid4())
+    )
+    return JobSkipped(gap.reason)
+
+
+def _composite_put_call_job(services: ContextServices, clock: UtcClock) -> ScheduledJob:
+    """``composite_put_call`` (C13): an hour after each close; at start-up, gaps logged only."""
+    return ScheduledJob(
+        name=COMPOSITE_PUT_CALL_JOB,
+        schedule=AfterClose(COMPOSITE_PUT_CALL_AFTER_CLOSE, trading_days),
+        run=functools.partial(_composite_put_call, services, clock),
+        catch_up=functools.partial(_composite_put_call_catch_up, services, clock),
+        rule=COMPOSITE_PUT_CALL_RULE,
+        inputs={
+            "host": ALPACA_DATA_HOST,
+            "endpoint": f"/v1beta1/options/snapshots/{PUT_CALL_UNDERLYING}",
+            "symbols": f"the whole {PUT_CALL_UNDERLYING} chain, root_symbol={PUT_CALL_UNDERLYING}",
+        },
+    )
+
+
 def context_jobs(
     services: ContextServices,
     *,
@@ -5432,6 +5591,7 @@ def context_jobs(
         *_calendar_jobs(services, _watch_universe_source(services), clock, release_plan),
         _econ_first_prints_job(services, clock, release_plan),
         _composite_prices_job(services, clock),
+        _composite_put_call_job(services, clock),
     ]
 
 

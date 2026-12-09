@@ -61,7 +61,7 @@ from corollary.data.macro.prices import (
     run_composite_prices,
 )
 from corollary.data.macro.store import RECHECK_SESSIONS
-from corollary.data.providers.interface import Bar, BarTimeframe
+from corollary.data.providers.interface import Bar, BarTimeframe, OptionSnapshot
 from corollary.db.models import Base, CompositeComponentValue
 from corollary.db.session import create_db_engine, sqlite_url
 
@@ -142,7 +142,13 @@ class Call:
 
 @dataclass
 class FakeSource:
-    """A ``PriceBarsSource`` over the synthetic market. Records every call."""
+    """A ``PriceBarsSource`` over the synthetic market. Records every call.
+
+    Also the chain half of the scheduler's ``MacroPricesSource`` (U6), so the
+    rule 9 isolation tests, which pass this as ``macro_prices``, run
+    ``composite_put_call`` against a fake that answers: ``option_chain`` is
+    returned as-is (empty by default, which the job records as a skip).
+    """
 
     feed: str = "sip"
     #: symbol -> its first session (its "listing"). Default: the calendar's start.
@@ -160,9 +166,14 @@ class FakeSource:
     #: (symbol, adjustment) -> bars returned as-is, ignoring the range.
     prebuilt: dict[tuple[str, str], list[Bar]] = field(default_factory=dict)
     calls: list[Call] = field(default_factory=list)
+    option_feed: str = "indicative"
+    option_chain: dict[str, OptionSnapshot] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        self.feeds = SimpleNamespace(stock_historical=self.feed)
+        self.feeds = SimpleNamespace(stock_historical=self.feed, options=self.option_feed)
+
+    async def option_snapshots(self, underlying: str) -> dict[str, OptionSnapshot]:
+        return dict(self.option_chain)
 
     async def stock_bars(
         self,

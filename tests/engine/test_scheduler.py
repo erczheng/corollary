@@ -1310,6 +1310,8 @@ _SHIPPED_NAMES = [
     "econ_first_prints",
     # Step 8, U5: the composite's four price components, an hour after the close.
     "composite_prices",
+    # Step 8, U6: the composite's put/call, from one SPY chain snapshot after the close.
+    "composite_put_call",
 ]
 
 
@@ -1409,6 +1411,8 @@ def test_the_shipped_job_set_is_the_probe_fred_and_the_news_jobs() -> None:
             "econ_first_prints",
             # C13's history load: runs only when a component is behind.
             "composite_prices",
+            # C4: no catch-up -- the start-up check only logs a missed session as a gap.
+            "composite_put_call",
         ):
             assert by_name[name].catch_up is None, name
     # The SPDR sector seed (unit 4SEC-B2): weekly, Monday 09:00 ET, plus a
@@ -1440,6 +1444,7 @@ def test_the_shipped_job_set_is_the_probe_fred_and_the_news_jobs() -> None:
         "calendar_central_banks": "local",
         "econ_first_prints": FRED_HOST,
         "composite_prices": ALPACA_DATA_HOST,
+        "composite_put_call": ALPACA_DATA_HOST,
     }
     for job in jobs:
         assert job.rule.strip(), job.name

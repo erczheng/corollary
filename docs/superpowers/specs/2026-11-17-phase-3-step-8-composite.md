@@ -45,7 +45,7 @@ is at `266cb4b` (#49).
 | U0 probes | **Done 2026-12-08, apart from items 1 and 8.** Tasks 1–6 ran and are recorded. Item 3: **no pre-open catch-up** for put/call. Item 6: `RECHECK_SESSIONS` stays 5. Item 8 waits on task 7 (`fred`, Dec 8 and 9 at 18:15 ET); item 1's 17:00 read waits on U6's first live run | #32, #46 |
 | U4 FRED job | **Merged** 2026-12-07 (#38, INFO follow-up #41). **First live run Tue 12-08 at 11:15 ET:** 253 `volatility` rows through Dec 7 and 252 `junk_bond` through Dec 4. Dec 7's junk had not posted by 11:15 (it posted at 12:19); U5's after-close refetch stored it at 17:00. The 11:15 run's own check waits on Wed 12-09's run | #38, #41 |
 | U5 prices job | **Merged 2026-12-08 (#42; correlation ids #48).** Live the same day: 253 sessions of each of the four, then the 17:00 run wrote Dec 8 and rechecked six, and its FRED refetch stored Dec 7's junk. Live Done-when met | #42, #48 |
-| U6 put/call job | Not started. **Unblocked 2026-12-08:** item 3 is answered, so U6 has **no pre-open catch-up** (C4) | — |
+| U6 put/call job | **Built and gated 2026-12-08** on `feat/phase3-step8-u6-put-call-job`; not yet merged. No catch-up (C4). A read counts only before **midnight ET ending the session's date** (C4, amended). Live *Done when* pending: three consecutive rows, and item 1's 17:00 check against the evening `chain-eth` | branch |
 | U7 routes | **Merged** 2026-11-30 (#33–#36). Live check waits on U4–U6 writing rows | #36 |
 | U8 News gauge, U9 Market Pulse | Not started. Follow U7 | — |
 | U11 doc amendments | Not started. Last | — |
@@ -881,6 +881,15 @@ the mean, not a sign error.
   contract expiring on the session was gone from the chain by 07:15 the next
   morning, and the ratio read then differs (1.1193 against the evening's
   1.2669 for Dec 7). A session with no snapshot by the next open is a gap.
+  *Amended 2026-12-08 (U6's gate):* **the read window ends at midnight
+  America/New_York ending the session's date**, not at the next open. An
+  overdue slot (a machine asleep through 17:00 that wakes at 08:00) would
+  otherwise read the depleted morning chain, and written-once means the
+  row is never replaced. U0 vouches for 18:10 ET and against 07:15 ET, and
+  nothing between, so the bound is the session's own date, fail-closed. Both
+  the run's start and the fetch's return must fall before it; outside it is
+  a logged gap. `put_call.read_window_end` is the one place to move it, and
+  the owner may.
   The original condition, kept for the record: If the session that just closed has no row, no
   later session has opened, and U0 showed expired contracts stay listed
   until the next open, the catch-up reads it. Otherwise it records the gap
@@ -1438,7 +1447,7 @@ wrong number originates. Everything else gets the standard coverage.
 - **No seed:** strength and breadth are skipped with the reason, and the
   other two price components still write.
 - **Put/call:** a session with no snapshot by the next open is a gap, never
-  a row. ~~The pre-open catch-up is exercised only in the form U0 allows.~~
+  a row. *(Amended 2026-12-08: by midnight ET ending the session's date; C4.)* ~~The pre-open catch-up is exercised only in the form U0 allows.~~
   There is no pre-open catch-up (C4, U0 item 3): a start-up after a missed
   evening records the gap and writes nothing.
 - **`AfterClose`:** a full day gives 17:00 ET, a half-day 14:00 ET, and a
@@ -2155,10 +2164,32 @@ is option (b), with the provisional marker (Q28, C8).
     four" predated `RECHECK_SESSIONS = 5` and the store's floor)*.
 
 **U6. The put/call job.**
-- *Status:* not started. ~~Blocked on Q27.~~ Released 2026-11-17, to follow
-  U10 (Q27). *Unblocked 2026-12-08:* U0 answered item 3, so the form of the
-  catch-up is settled: there is none. Its first live run also closes item
-  1's 17:00 question (*Done when*).
+- *Status:* ~~not started.~~ **Built and gated 2026-12-08** on
+  `feat/phase3-step8-u6-put-call-job`; not yet merged. ~~Blocked on Q27.~~
+  Released 2026-11-17, to follow U10 (Q27). *Unblocked 2026-12-08:* U0
+  answered item 3, so the form of the catch-up is settled: there is none.
+  Its first live run also closes item 1's 17:00 question (*Done when*).
+  - *Built:* `corollary/data/macro/put_call.py` and the `composite_put_call`
+    job (`AfterClose(AS_OF_DELAY)`, trading days) in `engine/scheduler.py`.
+    The start-up check only logs a gap and never reads the chain. A row is
+    written once and never rechecked.
+  - *Departure, from the gate (2026-12-08):* the read window ends at
+    midnight ET ending the session's date, not the next open (C4, amended).
+  - *Fixture evidence:* Nov 30's recorded chain gives 4999/143 =
+    `34.9580419580` over 4 members, with P617 (dated Nov 27) excluded. The
+    gate passed: 8186 + 21 tests, `mypy` clean (130 files), 723 risk tests
+    collected.
+  - *Pending (live):* three consecutive trading days writing three rows,
+    and item 1: the first live 17:00 row against the probe's `chain-eth` of
+    the same session.
+  - *For the owner:* (1) a restart after the 17:00 slot and before midnight
+    ET makes that session a gap, though the chain is still sound then; C13
+    says no catch-up, so none was added. (2) The scheduler's start-up check
+    runs before the first slot is planned, so a start at 16:59:59 can lose
+    17:00 silently. That is pre-existing, and harmless for `composite_prices`
+    (its recheck refills it), but put/call has nothing to refill it. (3) An
+    unparseable OCC symbol is excluded and logged, not fatal, so one bad
+    symbol cannot make a permanent gap.
 - *Depends on:* U0 (`chain-*`), U1, U3, and U5's `AfterClose` and
   `macro_prices`. If U5 has not merged, U6 adds those two itself and U5
   rebases.
@@ -2167,12 +2198,14 @@ is option (b), with the provisional marker (Q28, C8).
   included only in the form U0 confirmed.~~ **No pre-open catch-up:** U0
   found the session's expiring contracts delisted overnight (*Not verified*
   3), so a session with no snapshot by the next open is a gap, logged as
-  one.
+  one. *(Amended 2026-12-08: by midnight ET ending the session's date, which
+  is always earlier than the next open; C4.)*
 - *Rule 9:* a context job. Pagination runs in the provider, and the
   summation runs in `to_thread`.
 - *Rule 8:* zero call volume, an empty chain, or a snapshot taken after the
-  next open each log the rule, the session, the counts and the time, and
-  write nothing. A gap is logged as a gap.
+  ~~next open~~ read window's end (midnight ET ending the session's date;
+  C4, amended 2026-12-08) each log the rule, the session, the counts and the
+  time, and write nothing. A gap is logged as a gap.
 - *Decimal:* volumes are `int`, and the ratio is `Decimal` quantized
   `1E-10`.
 - *Files:*
