@@ -121,11 +121,17 @@ Never `reset --hard`, `checkout -- <path>`, `clean`, `rebase`, or
 ## Running it in the background
 
 ```
-/loop 10m Drain the commit queue with the corollary-committer agent.
+/loop 10m Drain the commit queue with the corollary-committer agent. If its report has a "PR OPENED: <url>" line, run pr-reviewer on that PR as "When the branch is a PR" in .claude/agents/corollary-orchestrator.md says.
 ```
 
 An empty queue is the common case and a successful result. The committer
-reports "queue empty" and stops.
+reports "queue empty" and stops. It reports "drain busy" when another drain
+holds the queue, such as an orchestrator draining its last unit; that is
+also a success, and the next interval tries again.
+
+The second sentence of the loop prompt is what reviews a PR the committer
+opens. The committer cannot start an agent, so it hands the review up in
+that line, and the session running the loop starts it.
 
 ## This directory is not committed
 

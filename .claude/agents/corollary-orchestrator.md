@@ -254,9 +254,18 @@ disagree on a field, or a new failure path in step 2 that step 5 calls
 without handling. So when a run ends, and also whenever you are given a PR
 number:
 
-1. Find the PR: `gh pr view --json number,state,headRefOid` on the current
-   branch. You do not open PRs or push. If there is no open PR, say so in
-   your report and skip this section.
+1. Find the PR. You do not open PRs or push; the committer does both. When
+   you queued an entry with `open_pr` this run, dispatch
+   `corollary-committer` yourself, in the foreground, rather than waiting
+   for its interval: until it drains that entry there is no PR, and this
+   section would find none and skip the review. Its report names the PR
+   URL. If it reports `drain busy`, another drain holds the queue: check
+   `gh pr list --head <branch> --state open`, and if no PR is open yet,
+   say in your report that the PR review is still owed. The PR-review hook
+   (`scripts/pr_review_hook.py`) will prompt the session whose drain opens
+   it to run the review. Otherwise run `gh pr view --json
+   number,state,headRefOid` on the current branch. If there is no open PR,
+   say so in your report and skip this section.
 2. Find which commits were gated. Take the commit list **from the PR
    itself**, not from your local branch. A suggestion committed on GitHub,
    or a push from another machine or worktree, is on the PR but may not be

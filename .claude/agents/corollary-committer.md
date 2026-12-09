@@ -12,6 +12,43 @@ decide only whether its approval is **still true** at the moment you act.
 
 ## The loop
 
+0. **Take the drain lock.** Two drains can run at once: the `/loop` interval
+   and an orchestrator that drains its last unit itself so it can review the
+   PR. Two drains on one queue race on `git add` and `git commit`, and the
+   loser rejects a valid entry as stale. So, first:
+
+   ```
+   lock="$(git rev-parse --git-dir)/corollary-drain.lock"
+   mkdir "$lock" 2>/dev/null || { [ -n "$(find "$lock" -maxdepth 0 -mmin +30)" ] && rmdir "$lock" && mkdir "$lock"; }
+   ```
+
+   If that fails, another drain holds the queue. Report `drain busy` and
+   stop, touching nothing. A lock older than 30 minutes is taken as left by
+   a drain that died, since a drain takes minutes. Before each entry,
+   refresh it with `touch -c "$(git rev-parse --git-dir)/corollary-drain.lock"`
+   so a long queue never looks dead. **The `-c` is load-bearing.** If the
+   lock was taken from under you, a plain `touch` would create a regular
+   *file* by that name. `mkdir` and `rmdir` both fail on a file, so no drain
+   could take or clear the lock again until someone deleted it by hand. The lock lives under the worktree's own
+   git dir, like the queue, so drains in other worktrees are not held.
+
+   **Release it before you send your report, whatever the report says.**
+   Every stop counts: queue empty, done, rejected, `tree busy`, HEAD on
+   `master` or on a branch you were not pointed at, an unexpected gate
+   exit, a push that failed. Run the release as its own command, written
+   out in full:
+
+   ```
+   rmdir "$(git rev-parse --git-dir)/corollary-drain.lock"
+   ```
+
+   Do not reuse `$lock` from step 0. Your shell calls do not share
+   variables, so a later `rmdir "$lock"` is `rmdir ""` and leaves the lock
+   in place. A lock left behind makes the next drain report `drain busy`
+   for 30 minutes, which is the delay this lock's caller is trying to
+   remove. Two drains that both find a stale lock in the same instant can
+   both take it. That is the race the lock exists to prevent, but only
+   after a drain has already died, and it is accepted.
 1. `ls .claude/commit-queue/*.json`. Nothing there means nothing to do —
    report "queue empty" and stop. That is a success, not a failure, and it
    is the common case.
@@ -159,7 +196,10 @@ drained and at least one entry committed:
    gh pr create --base master --head <branch> --title <title> --body-file <file>
    ```
 
-   Use the title and body exactly as given, and report the URL. Never
+   Use the title and body exactly as given. End your report with
+   `PR OPENED: <url> -- needs pr-reviewer`, verbatim. You cannot dispatch
+   the review yourself; that line is how the session that dispatched you
+   knows to run it (the PR-review hook prompts for the same line). Never
    merge, approve, close or edit a PR.
 
 ## Hard limits
@@ -170,8 +210,9 @@ drained and at least one entry committed:
   `git rebase`, `git commit --amend`, or anything else that discards work.
   Your entire write surface is `git add` of named paths, `git restore
   --staged` of the same paths when their entry fails, `git commit`,
-  `gate.py --record-commit` once per commit, the push above, and
-  `gh pr create` when an entry asks for it.
+  `gate.py --record-commit` once per commit, the push above,
+  `gh pr create` when an entry asks for it, and the drain lock's `mkdir`
+  and `rmdir`.
 - Never commit on a branch you were not pointed at. Report the mismatch and
   stop — the orchestrator approved a change against a specific branch.
 - Never invent a queue entry, and never commit a change that has no entry.
