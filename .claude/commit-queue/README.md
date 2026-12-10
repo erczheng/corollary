@@ -216,6 +216,7 @@ it without interpreting it:
 | `PR OPENED: <url> -- needs pr-reviewer` | a new PR, waiting for its review |
 | `PR FAILED -- <reason>` | the requested PR was not opened |
 | `MORE QUEUED -- <n> entries left for the next run` | the time budget ran out; not a failure |
+| `STRANDED <name>.json.tmp -- <reason>` | a writer died before its rename; nothing reads the file until someone finishes or deletes it. Blocks nothing, exit 0 |
 | `NO VERDICT -- <reason>` | stopped without a verdict; the entry is untouched |
 
 Exit codes: 0 done, 3 drain busy, 4 usage error, 5 at least one entry

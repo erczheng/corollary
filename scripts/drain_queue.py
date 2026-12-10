@@ -63,12 +63,17 @@ someone else are never unstaged here.
     PR OPENED: <url> -- needs pr-reviewer
     PR FAILED -- <reason>
     MORE QUEUED -- <n> entries left for the next run
+    STRANDED <name>.json.tmp -- <reason>
     NO VERDICT -- <reason>
 
 ``MORE QUEUED`` is not a failure. The caller's shell call times out at ten
 minutes, and a kill there skips the ``finally`` that releases the lock, so
 a run stops starting entries once another gate without a receipt (~4 min)
 might not fit. What it committed is still pushed.
+
+``STRANDED`` is not a failure either: a writer died before renaming its
+``.json.tmp``, and the approval in it waits for a human to finish or delete
+it.
 
 **Exit codes.** When several outcomes happen in one run, the highest in this
 list wins: 7, 6, 8, 9, 5, 3, then 0.

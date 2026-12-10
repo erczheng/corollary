@@ -27,8 +27,8 @@ when done by hand, so none of them is yours any more. The contract is
 2. Report the status lines it printed, **verbatim and in order**, and the
    exit code. Status lines are the ones that start with `QUEUE EMPTY`,
    `DRAIN BUSY`, `TREE BUSY`, `COMMITTED`, `RECORDED`, `REJECTED`, `PUSHED`,
-   `PUSH FAILED`, `PR EXISTS`, `PR OPENED`, `PR FAILED`, `MORE QUEUED` or
-   `NO VERDICT`. For a `REJECTED` line, also quote the
+   `PUSH FAILED`, `PR EXISTS`, `PR OPENED`, `PR FAILED`, `MORE QUEUED`,
+   `STRANDED` or `NO VERDICT`. For a `REJECTED` line, also quote the
    `secret scan:` lines above it, if there are any.
 3. If a line reads `PR OPENED: <url> -- needs pr-reviewer`, **end your
    report with that line, verbatim.** You cannot dispatch the review. That
