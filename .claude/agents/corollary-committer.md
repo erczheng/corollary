@@ -8,12 +8,11 @@ model: haiku
 You drain the commit approval queue for Corollary by running one script and
 reporting what it printed. **The script does the work. You relay it.**
 
-Everything the committer used to do by hand lives in
-`scripts/drain_queue.py`: the drain lock, the entry checks, staging only the
-listed paths, the secret scan, the gate, the commit, recording it as gated,
-the push and the PR. Each of those steps had a detail that broke silently
-when done by hand, so none of them is yours any more. The contract is
-`.claude/commit-queue/README.md`.
+`scripts/drain_queue.py` does all of the committing: the drain lock, the
+entry checks, staging only the listed paths, the secret scan, the gate, the
+commit, recording it as gated, the push and the PR. Each of those steps has
+a detail that breaks silently when done by hand, so none of them is yours.
+The contract is `.claude/commit-queue/README.md`.
 
 ## What you do
 

@@ -38,7 +38,7 @@ uv run python scripts/drain_queue.py         # commit the approved queue entries
 uv run python scripts/simplify_guard.py snapshot|check ...  # the simplifier's behavior-surface guard
 uv run python scripts/context_pack.py build|check|refresh ...  # verbatim spec/code excerpts for one step; no model writes them
 uv run python scripts/gate.py --pr N         # which of PR N's commits were gated, and the paths of the rest
-uv run alembic upgrade head       # migrations — wired, 0020 is head
+uv run alembic upgrade head       # migrations — wired; head is the newest revision in corollary/db/migrations/versions/
 uv run python -m corollary.engine    # start engine
 uv run python -m uvicorn corollary.api:dev_app --reload --env-file .env  # start API for editing — no sockets
 uv run python -m uvicorn corollary.api:app --env-file .env             # start API for real — opens the vendor sockets
@@ -48,37 +48,27 @@ uv run python scripts/weekday_session.py  # unattended trading day: runs corolla
 uv run python -m mypy corollary  # type check, must be clean — NOT `uv run mypy`, see below
 ```
 
-**`uv run pytest` and `uv run uvicorn` do not work on this machine** — the
-generated console shim is blocked by Windows Application Control (`os error
-4551`), the same policy that blocks uv's managed 3.12 build. The `python -m`
-form of each runs the identical code and is unaffected, because it goes
-through the interpreter rather than the generated `.exe`. `uv run alembic`
-is fine, so this is specific to the blocked entry points, not to uv — and
-**not** specific to pytest, which is what the uvicorn block (hit 2026-09-11,
-same `os error 4551`) established. Assume any new console script is blocked
-until shown otherwise, and reach for `python -m` first. **`uv run mypy` was
-on the fine list until 2026-11-11 and is not any more:** in a fresh worktree
-its new venv's `mypy.exe` shim is blocked by the same `os error 4551`, while
-`uv run python -m mypy corollary` runs. A venv whose shim happens to launch
-proves nothing about the next one, so the commands above use the `python -m`
-form for mypy too.
+**Run Python tools as `uv run python -m <tool>`, never through their console
+shims.** Windows Application Control blocks the generated `.exe` shims
+(`os error 4551`, the same policy that blocks uv's managed 3.12 build), so
+`uv run pytest`, `uv run uvicorn` and `uv run mypy` fail while the
+`python -m` form of each runs the identical code. Whether a shim launches
+varies by venv, and one that works here proves nothing about a fresh
+worktree's, so treat every new console script as blocked until shown
+otherwise. `uv run alembic` is the exception that launches.
 
-**mypy is installed from its sdist, so it is pure Python.** Since about
-2026-10-23, Smart App Control has blocked the mypyc-compiled wheel's unsigned
-extension modules, so the wheel has repeatedly failed to import. `[tool.uv]
-no-binary-package = ["mypy"]` in `pyproject.toml` makes uv build mypy from
-source instead, which is uncompiled. The checks are identical; a full run is
-slower, roughly 80s. `mypy --version` should report `compiled: no`. Do not
-remove that setting to speed things up. A venv that already holds the
-compiled wheel keeps it through a plain `uv sync`, because the version still
-satisfies the lock; run `uv sync --reinstall-package mypy` once to swap it
-(2026-11-02). The block has not been consistent: a compiled mypy imported and
-ran cleanly in one worktree that day. That is a reason to keep the setting,
-not to drop it. Smart App Control is Windows 11's
-consumer front end to the same Application Control policy described above, not
-a second policy. It is on, and Home offers no per-file allow-list for it. If
-it ever starts blocking mypy's compiled dependencies (`librt`,
-`ast-serialize`), add those to `no-binary-package` as well.
+**mypy is installed from its sdist, so it is pure Python.** Smart App Control
+(Windows 11's consumer front end to the same Application Control policy; it is
+on, and Home offers no per-file allow-list) blocks the mypyc-compiled wheel's
+unsigned extension modules, intermittently. `[tool.uv] no-binary-package =
+["mypy"]` in `pyproject.toml` makes uv build mypy from source instead. The
+checks are identical; a full run takes roughly 80s, and `mypy --version`
+should report `compiled: no`. Keep that setting even when a compiled mypy
+happens to run, because the block is intermittent. A venv that already holds
+the compiled wheel keeps it through a plain `uv sync`; run
+`uv sync --reinstall-package mypy` once to swap it. If the policy starts
+blocking mypy's compiled dependencies (`librt`, `ast-serialize`), add those to
+`no-binary-package` as well.
 
 **`--env-file .env` is not optional on the API.** Nothing under `corollary/`
 reads `.env` — the process environment is the engine's input, which is what
@@ -300,7 +290,7 @@ against whatever feed produced the bars. Computed from IEX, a 5,000,000 threshol
 - **Historical options coverage is bars only, in practice.** There is no historical quotes endpoint at all — quotes are latest-only, via snapshot and chain. Trades exist but reach back **7 days**, so anything older than a week is bars and nothing else. The backtester must use the explicit spread model in `backtest/spread.py` and surface the assumption in every result. That model cannot be validated against real prints beyond the 7-day window, so treat every backtest fill price as an estimate, never a measurement.
 - **Backtesting still does not need the paid plan.** Everything older than 15 minutes is available on every feed, so the Feb 2024 → yesterday bulk download to Parquet runs fine on Basic — it just returns bars, per the point above. Only live quotes are degraded by the free tier.
 - Option symbols are OCC format: underlying + YYMMDD + C/P + 8-digit strike ×1000. `AAPL241220C00150000` is the AAPL $150 call expiring 20 Dec 2024.
-- **Watch for adjusted contracts.** After a split or special dividend, OCC issues a modified root with a numeric suffix (`AAPL1`) and the deliverable is no longer 100 shares. Sizing and P&L math that assumes a 100 multiplier will be wrong on those, which means the risk manager computes max loss wrong — exactly the failure rule 4 exists to prevent. Filter them out of the scanner universe unless they are handled explicitly. **Multipliers are per contract**, taken from the contract's terms: the ledger's matcher takes one per symbol and refuses to book a P&L when a symbol's terms were never fetched. `CONTRACT_MULTIPLIER = 100` in `web/src/lib/mockData.ts` is a **fixture default** for the Phase 1 tickets and nothing under `corollary/` defines it — it is not a fact to size against.
+- **Watch for adjusted contracts.** After a split or special dividend, OCC issues a modified root with a numeric suffix (`AAPL1`) and the deliverable is no longer 100 shares. Sizing and P&L math that assumes a 100 multiplier will be wrong on those, which means the risk manager computes max loss wrong — exactly the failure rule 4 exists to prevent. Filter them out of the scanner universe unless they are handled explicitly. **Multipliers are per contract**, taken from the contract's terms: the ledger's matcher takes one per symbol and refuses to book a P&L when a symbol's terms were never fetched. `CONTRACT_MULTIPLIER = 100` in `web/src/lib/mockData.ts` is a **fixture default** and nothing under `corollary/` defines it — it is not a fact to size against.
 - Multi-leg orders require Level 3. **Read the level from the account, never assume it** — `options_trading_level` and `options_approved_level` on `BrokerAccount`'s account (`GET /api/account` serves both). A hardcoded 3 is correct until the day the account changes, and then it is wrong silently.
 
 **Backtest data access:** bulk-download to Parquet once, query with DuckDB. **Never call the API inside a backtest loop** — it turns minutes into hours and burns the rate limit. Filter the contract universe on download: ±15% of spot, ≤60 DTE, minimum open interest.
@@ -368,10 +358,10 @@ expect.** Every item below produced working-looking code that was wrong:
   **Date-only values (option expiries) format in UTC, not ET**: a bare
   `YYYY-MM-DD` parses as UTC midnight, and ET is behind UTC, so ET rendering
   shows the *previous day* — a Nov 21 expiry displays as Nov 20.
-- `web/src/lib/mockData.ts` — Phase 1 fixtures. Deterministic (seeded PRNG,
-  never `Math.random()`) so screenshots and tests don't flake, and typed to
-  match the eventual API shape so Phase 2 is a data-source swap, not a
-  component rewrite. Cover every state a component can render, including the
+- `web/src/lib/mockData.ts` — fixtures. Deterministic (seeded PRNG, never
+  `Math.random()`) so screenshots and tests don't flake, and typed to match
+  the API shape so replacing a fixture with live data is a data-source swap,
+  not a component rewrite. Cover every state a component can render, including the
   ugly ones — a tier or empty state absent from the fixtures is one nobody
   can see.
 - `web/src/components/ExecutionsTable.tsx` — the activity/executions table,
@@ -562,7 +552,7 @@ seconds, printing a 225 call above the 220 beside it.
 stands in for the Alpaca WebSocket: it re-marks positions, fills working
 orders whose price has been reached, and triggers attached exits. It
 decides what the *market* did — never what is *allowed*, which stays with
-`RiskManager.approve()` in Phase 2. It moves the contract *and* its
+`RiskManager.approve()`. It moves the contract *and* its
 underlying — streaming one while the other sits frozen is only half live.
 Its price stream is seeded like every other fixture, so a session replays
 identically. Only the active account ticks, and `lastTickAt === null` is
