@@ -86,7 +86,7 @@ For each step in the approved spec's order of work:
    same-file private helpers, condition-preserving early returns,
    comments) to `.py`/`.ts`/`.tsx` files already in that list, and
    `scripts/simplify_guard.py` restores whole any file whose behavior
-   surface moved. It no longer runs the `simplify` skill; reuse and
+   surface moved. It does not run the `simplify` skill; reuse and
    efficiency ideas come back under **Suggested, not applied**, and
    whether one becomes a step is your call. This runs **before** the gates and
    **sequentially**, because the gates must review the code that will be
@@ -179,7 +179,7 @@ For each step in the approved spec's order of work:
 
    **`pr-reviewer` is not in this repo.** It lives at
    `~/.claude/agents/pr-reviewer.md`, so a fresh machine or a session
-   without it has no correctness gate. The auditor no longer runs one. If
+   without it has no correctness gate: the auditor does not run one. If
    the dispatch fails because the agent type does not exist, **stop and
    report it as blocked.** Never approve a unit on two gates. A missing
    gate is not a passed gate.
@@ -242,9 +242,8 @@ Write one JSON file per approved unit to `.claude/commit-queue/<timestamp>-<slug
 `scripts/drain_queue.py` refuses an entry before it runs anything when:
 - `subject` is not `type(scope): summary` with a type from `feat`, `fix`,
   `refactor`, `docs`, `style`, `test` or `chore`, **or is longer than 72
-  characters** (GitHub cuts a longer subject off with an ellipsis). This
-  limit was written down before but never enforced, and about half of the
-  November subjects broke it. Keep the detail in the body;
+  characters** (GitHub cuts a longer subject off with an ellipsis). Keep the
+  detail in the body;
 - any line of `body` starts with `Co-Authored-By` or another attribution
   trailer.
 
@@ -394,8 +393,8 @@ Measured 2026-10-10 → 2026-11-14 from session transcripts (weighted tokens):
 `corollary-rules-auditor` 20%, `corollary-web-dev` 4%, committer and
 test-runner 2% each. Most of your share is cache reads from one very long
 context, so keeping your own runs short matters as much as dispatching well.
-These figures predate `corollary-simplifier` and the `code-review` pass,
-which ran in the auditor and now runs in `pr-reviewer`. Both add spend
+These figures predate `corollary-simplifier` and the `code-review` pass in
+`pr-reviewer`. Both add spend
 to every unit, so re-measure before trusting the split. The implementers are expensive because
 they do the work, and because *you* decide how many times they start. None of
 what follows skips a check.

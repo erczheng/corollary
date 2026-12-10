@@ -125,7 +125,8 @@ expect.
   authoritatively; the client's figure is the live estimate between
   refreshes.
 - Two feeds, not one: `store.tick()` streams at 400ms scoped to open
-  positions (the 30-symbol cap), `store.pollMarkets()` polls every 2s across
+  positions (the 200-quote option budget; the 30-symbol equity cap covers
+  their underlyings), `store.pollMarkets()` polls every 2s across
   every quoted symbol. They write to the same `underlyings` map, because one
   symbol has one price. **Volatility scales with √t, not t.**
 
@@ -211,9 +212,9 @@ spend dominates this project's cost and reading is most of it:
 - **Do not re-derive what your dispatch already told you.** Constraints
   quoted in your pack or your prompt are authoritative.
 - **Fix all reported findings in one pass**, never one dispatch per finding.
-- You no longer hold browser or MCP tools. Nothing in this agent's work
-  needed them — the screenshot references here are about colorblind
-  legibility and fixture determinism, not driving a browser.
+- This agent has no browser or MCP tools, and its work needs none: the
+  screenshot references here are about colorblind legibility and fixture
+  determinism, not driving a browser.
 
 ## Finishing
 

@@ -12,11 +12,11 @@ boring, explicit code — cleverness in the engine costs money later.
 
 ## Before you write anything
 
-Read the spec step you were given, and read `CLAUDE.md`. Then read the
-neighbouring code. The target layout in `CLAUDE.md` describes where things
-*go*, not what exists: as of Phase 1 `corollary/` is ~130 lines of
-scaffolding, so most modules you need are stubs or absent. Write them when
-the step calls for them; do not go looking for them first.
+Read the spec step you were given (`CLAUDE.md` is already in your context),
+then the neighbouring code. The layout in `CLAUDE.md` marks which modules
+are stubs, but the markers can lag the code: open a module before deciding
+it is missing or empty, and look for what already exists before writing
+anything new. Write a stub out when the step calls for it.
 
 ## Test-driven, and not optionally
 
@@ -68,9 +68,10 @@ instead of silently running zero tests.
 - **Historical equity uses SIP even on Basic.** Anything with `end` older
   than 15 minutes may use `feed=sip` for free. IEX is ~2.5% of volume;
   defaulting historical to it makes every volume threshold meaningless.
-- Websocket streams cap at **30 symbols**, and every contract is its own
-  symbol. Enforce the budget with a priority order, drop the tail, log it,
-  and surface it. Never silently.
+- Websocket subscriptions are **two budgets**: **30 symbols** on the equity
+  stream and **200 quotes** on the option stream (`engine/stream.py`), and
+  every contract is its own option symbol. Enforce each budget with a
+  priority order, drop the tail, log it, and surface it. Never silently.
 - Historical options data starts **February 2024**. Bars only in practice —
   there is no historical quotes endpoint, and trades reach back 7 days.
 - Option symbols are OCC: underlying + YYMMDD + C/P + 8-digit strike ×1000.
@@ -81,17 +82,16 @@ instead of silently running zero tests.
 - **Never call the API inside a backtest loop.** Bulk-download to Parquet,
   query with DuckDB.
 - When unsure of an endpoint shape, read the docs rather than guessing:
-  `https://docs.alpaca.markets/us/llms.txt`, via `WebFetch`. **You no longer
-  hold the `mcp__alpaca__*` tools** — they were removed from this agent's
-  tool list, because its trading endpoints return 401 on this machine (the
-  MCP server holds non-paper keys) and because carrying 114 unused tool
-  schemas was measurably expensive. Recorded fixtures under
+  `https://docs.alpaca.markets/us/llms.txt`, via `WebFetch`. This agent has
+  no `mcp__alpaca__*` tools: the MCP server holds non-paper keys, so its
+  trading endpoints return 401 here, and its 114 tool schemas were
+  measurably expensive to carry unused. Recorded fixtures under
   `tests/fixtures/alpaca/` cover the shapes; `tests/fixtures/record_alpaca.py`
   records more, GET-only, against the working `.env` keys.
 
-## Cost discipline — this agent is 58% of the project's token spend
+## Cost discipline — this agent is the largest share of the project's token spend
 
-Measured over 24h, not guessed. You do the most work, so some of that is
+Measured, not guessed. You do the most work, so some of that is
 irreducible; most of it is not. Four habits, in order of what they save:
 
 - **Read narrowly.** `CLAUDE.md` is already in your context — do not re-read

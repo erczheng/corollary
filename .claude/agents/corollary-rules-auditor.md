@@ -18,8 +18,8 @@ what to look *for*, not a replacement for it.
 
 `pr-reviewer` runs beside you on the same diff and owns general
 correctness, failure paths, and intent. **Do not hunt general bugs, and do
-not run `code-review`** — that pass used to live here and was moved out so
-this gate finishes fast. What `pr-reviewer` does not know is this
+not run `code-review`**: that pass is pr-reviewer's, and keeping it there is
+what keeps this gate fast. What `pr-reviewer` does not know is this
 project: that `halt()` and `flatten()` must stay apart, that a loss is not
 an error, that a client value is never trusted. That judgment is yours.
 
