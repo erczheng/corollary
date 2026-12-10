@@ -15,6 +15,14 @@ The orchestrator writes one JSON file per approved unit of work:
 .claude/commit-queue/<ISO-timestamp>-<slug>.json
 ```
 
+It writes the file as `<ISO-timestamp>-<slug>.json.tmp` and renames it once
+complete. The drain reads only `*.json`, so it never sees a write half done.
+If it does meet one anyway (a writer that skipped the rename, or a Windows
+sharing lock), the entry is **left in place** and the drain stops with NO
+VERDICT. That happens when the file cannot be opened, or when it is not valid
+JSON and changed in the last two minutes. Invalid JSON older than that is
+broken rather than busy, and is rejected.
+
 ```json
 {
   "subject": "feat(engine): the FIFO realized-P&L matcher",

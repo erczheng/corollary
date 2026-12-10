@@ -142,6 +142,9 @@ BUDGET_SECONDS = 540.0
 WORST_GATE_SECONDS = 300.0
 QUEUE_DIR = Path(".claude") / "commit-queue"
 REJECTED_SUFFIX = ".rejected.json"
+#: An entry that is not valid JSON and changed this recently is read as one
+#: still being written, and left for the next run rather than rejected.
+ENTRY_SETTLE_SECONDS = 120.0
 
 COMMIT_TYPES = ("feat", "fix", "refactor", "docs", "style", "test", "chore")
 SUBJECT_LIMIT = 72  # at most this many characters; GitHub cuts a longer subject off with an ellipsis
@@ -505,10 +508,36 @@ def entries(queue: Path) -> list[Path]:
     return sorted(p for p in queue.glob("*.json") if not p.name.endswith(REJECTED_SUFFIX))
 
 
-def load_entry(path: Path) -> dict[str, Any]:
+def load_entry(path: Path, now: Callable[[], float] = time.time) -> dict[str, Any]:
+    """The entry at ``path``, or :class:`Stop` while it may still be being written.
+
+    **A half-written approval is not a rejected one.** The orchestrator writes
+    ``<name>.json.tmp`` and renames it, which :func:`entries` never sees half
+    done; but a writer that skips the rename, or a read that meets a Windows
+    sharing lock, would otherwise turn a valid approval into
+    ``*.rejected.json``. So a file that cannot be opened, or that is not valid
+    JSON and changed in the last :data:`ENTRY_SETTLE_SECONDS`, stops the
+    drain with the entry left in place. It *stops* rather than skipping it,
+    so a later entry never commits ahead of it. Invalid JSON older than that
+    is broken, not busy, and is rejected.
+    """
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise Stop(f"NO VERDICT -- {path.name} could not be read ({exc}); it is left for the next run", NO_VERDICT) from exc
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        try:
+            age = now() - path.stat().st_mtime
+        except OSError:
+            age = 0.0  # gone or locked mid-read: busy, not broken
+        if age < ENTRY_SETTLE_SECONDS:
+            raise Stop(
+                f"NO VERDICT -- {path.name} is not complete JSON yet (changed {max(age, 0):.0f}s ago); "
+                "it is left for the next run",
+                NO_VERDICT,
+            ) from exc
         raise Reject(f"the entry is not readable JSON: {exc}") from exc
     if not isinstance(data, dict):
         raise Reject("the entry is not a JSON object")
