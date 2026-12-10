@@ -19,9 +19,13 @@ It writes the file as `<ISO-timestamp>-<slug>.json.tmp` and renames it once
 complete. The drain reads only `*.json`, so it never sees a write half done.
 If it does meet one anyway (a writer that skipped the rename, or a Windows
 sharing lock), the entry is **left in place** and the drain stops with NO
-VERDICT. That happens when the file cannot be opened, or when it is not valid
-JSON and changed in the last two minutes. Invalid JSON older than that is
-broken rather than busy, and is rejected.
+VERDICT. That happens when the file is not valid UTF-8 JSON and changed
+within two minutes of now. Invalid JSON further out than that is broken
+rather than busy, and is rejected. A file that cannot be opened at all
+stops every run until someone fixes or deletes it, and the line says so. A
+`.json.tmp` older than two minutes was left by a writer that died before
+its rename, and nothing reads it. Each run reports it as `STRANDED <name>`,
+which blocks nothing.
 
 ```json
 {

@@ -508,7 +508,15 @@ def entries(queue: Path) -> list[Path]:
     return sorted(p for p in queue.glob("*.json") if not p.name.endswith(REJECTED_SUFFIX))
 
 
-def load_entry(path: Path, now: Callable[[], float] = time.time) -> dict[str, Any]:
+def _age(path: Path) -> float | None:
+    """Seconds since ``path`` changed, negative if its mtime is ahead of the clock; None if unreadable."""
+    try:
+        return time.time() - path.stat().st_mtime
+    except OSError:
+        return None
+
+
+def load_entry(path: Path) -> dict[str, Any]:
     """The entry at ``path``, or :class:`Stop` while it may still be being written.
 
     **A half-written approval is not a rejected one.** The orchestrator writes
@@ -516,25 +524,32 @@ def load_entry(path: Path, now: Callable[[], float] = time.time) -> dict[str, An
     done; but a writer that skips the rename, or a read that meets a Windows
     sharing lock, would otherwise turn a valid approval into
     ``*.rejected.json``. So a file that cannot be opened, or that is not valid
-    JSON and changed in the last :data:`ENTRY_SETTLE_SECONDS`, stops the
-    drain with the entry left in place. It *stops* rather than skipping it,
-    so a later entry never commits ahead of it. Invalid JSON older than that
-    is broken, not busy, and is rejected.
+    JSON and changed within :data:`ENTRY_SETTLE_SECONDS` either side of now,
+    stops the drain with the entry left in place. It *stops* rather than
+    skipping it, so a later entry never commits ahead of it. Invalid JSON
+    further out than that is broken, not busy, and is rejected. Invalid
+    covers bytes that are not UTF-8 too: a write cut mid-character, or a
+    file saved as cp1252.
+
+    A file that cannot be opened at all stops the drain on every run until a
+    human fixes it, because a sharing lock looks the same as a permanent
+    fault, and renaming it would fail the same way. The line says so.
     """
     try:
-        text = path.read_text(encoding="utf-8")
+        raw = path.read_bytes()
     except OSError as exc:
-        raise Stop(f"NO VERDICT -- {path.name} could not be read ({exc}); it is left for the next run", NO_VERDICT) from exc
+        raise Stop(
+            f"NO VERDICT -- {path.name} could not be read ({exc}); left in place. A lock clears by "
+            "itself; if this repeats, the file needs a hand (fix or delete it)",
+            NO_VERDICT,
+        ) from exc
     try:
-        data = json.loads(text)
-    except ValueError as exc:
-        try:
-            age = now() - path.stat().st_mtime
-        except OSError:
-            age = 0.0  # gone or locked mid-read: busy, not broken
-        if age < ENTRY_SETTLE_SECONDS:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError as exc:  # UnicodeDecodeError is one
+        age = _age(path)
+        if age is None or abs(age) < ENTRY_SETTLE_SECONDS:  # gone or locked mid-read: busy, not broken
             raise Stop(
-                f"NO VERDICT -- {path.name} is not complete JSON yet (changed {max(age, 0):.0f}s ago); "
+                f"NO VERDICT -- {path.name} is not complete JSON yet (changed {abs(age or 0):.0f}s ago); "
                 "it is left for the next run",
                 NO_VERDICT,
             ) from exc
@@ -913,6 +928,14 @@ def drain(
 def _drain_locked(
     world: World, root: Path, lock: Path, report: Report, elapsed: Callable[[], float], budget: float
 ) -> None:
+    for tmp in sorted((root / QUEUE_DIR).glob("*.json.tmp")):
+        # A writer that died before its rename leaves an approval no run reads.
+        age = _age(tmp)
+        if age is not None and age >= ENTRY_SETTLE_SECONDS:
+            report.status(
+                f"STRANDED {tmp.name} -- written {age:.0f}s ago and never renamed; nothing reads it. "
+                f"Finish it as {tmp.name[: -len('.tmp')]} or delete it"
+            )
     queue = entries(root / QUEUE_DIR)
     if not queue:
         report.status("QUEUE EMPTY")

@@ -853,9 +853,55 @@ def test_a_broken_entry_that_has_settled_is_still_rejected(dq: ModuleType, repo:
     assert broken.with_name(broken.stem + ".rejected.json").exists()
 
 
+@pytest.mark.parametrize("fresh", [True, False])
+def test_an_entry_that_is_not_utf8_is_busy_while_fresh_and_rejected_once_settled(
+    dq: ModuleType, repo: Path, capsys: Any, fresh: bool
+) -> None:
+    """PR #55 review: a cp1252 byte raised UnicodeDecodeError, a crash on every run."""
+    entry = queue(repo)
+    entry.write_bytes(b'{"subject": "feat(engine): a \x97 b"}')
+    if not fresh:
+        os.utime(entry, (1_000_000, 1_000_000))
+    code, out = run(dq, world(dq), capsys)
+    assert "crashed" not in out, out
+    if fresh:
+        assert code == dq.NO_VERDICT and "not complete JSON yet" in out and entry.exists(), out
+    else:
+        assert code == dq.REJECTED and entry.with_name(entry.stem + ".rejected.json").exists(), out
+
+
+def test_an_mtime_far_ahead_of_the_clock_is_broken_not_busy(dq: ModuleType, repo: Path, capsys: Any) -> None:
+    """A copy that keeps a skewed mtime must not hold the queue as 'busy' forever."""
+    entry = queue(repo)
+    entry.write_text('{"subject": ', encoding="utf-8")
+    os.utime(entry, (4_000_000_000, 4_000_000_000))  # 2096
+    code, out = run(dq, world(dq), capsys)
+    assert code == dq.REJECTED, out
+
+
+def test_an_entry_that_cannot_be_opened_stops_and_says_it_needs_a_hand(
+    dq: ModuleType, repo: Path, capsys: Any
+) -> None:
+    blocker = repo / ".claude" / "commit-queue" / "2026-12-08T10-00-00Z-unit.json"
+    blocker.mkdir()  # globbed as an entry, and unreadable as a file
+    code, out = run(dq, world(dq), capsys)
+    assert code == dq.NO_VERDICT and "could not be read" in out and "needs a hand" in out, out
+    assert blocker.is_dir()
+
+
+def test_a_stranded_temporary_entry_is_reported(dq: ModuleType, repo: Path, capsys: Any) -> None:
+    tmp = repo / ".claude" / "commit-queue" / "2026-12-08T10-00-00Z-unit.json.tmp"
+    tmp.write_text('{"subject": ', encoding="utf-8")
+    os.utime(tmp, (1_000_000, 1_000_000))
+    code, out = run(dq, world(dq), capsys)
+    assert code == dq.OK and "STRANDED 2026-12-08T10-00-00Z-unit.json.tmp" in out and "QUEUE EMPTY" in out, out
+    assert tmp.exists()
+
+
 def test_an_entry_being_written_under_a_temporary_name_is_not_read(dq: ModuleType, repo: Path, capsys: Any) -> None:
     """The writer's side: ``<name>.json.tmp`` then a rename, which the queue never sees half done."""
     tmp = repo / ".claude" / "commit-queue" / "2026-12-08T10-00-00Z-unit.json.tmp"
     tmp.write_text('{"subject": ', encoding="utf-8")
     code, out = run(dq, world(dq), capsys)
     assert code == dq.OK and "QUEUE EMPTY" in out and tmp.exists(), out
+    assert "STRANDED" not in out, out  # a writer still at work is not stranded
