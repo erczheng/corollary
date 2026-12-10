@@ -58,6 +58,21 @@ SCOPED_JOBS = ("calendar_earnings", "calendar_dividends")
 CASH_ONLY = "PLTR"
 
 
+#: The LogRecord's own counters: timing, ids, the asyncio task name
+#: (``Task-N``, a process-wide counter) and the source line. A
+#: digit sentinel ("1234", "25000") can turn up in them by chance -- a
+#: ``relativeCreated`` of 67998.1234 once failed this check -- so the leak
+#: check reads every other field, the caller's ``extra`` included.
+_RECORD_NUMBERS = frozenset(
+    {"created", "msecs", "relativeCreated", "thread", "process", "taskName", "lineno"}
+)
+
+
+def _record_fields(record: logging.LogRecord) -> str:
+    """``repr`` of the record's fields, without its own numeric ones."""
+    return repr({k: v for k, v in vars(record).items() if k not in _RECORD_NUMBERS})
+
+
 def _confirm(holder: CashSessionHolder, correlation_id: str = "cid-confirm") -> None:
     holder.confirm(
         account_number_masked="••••1234",
@@ -263,8 +278,8 @@ async def test_a_cash_symbol_that_cannot_be_a_member_is_left_out_with_its_reason
     assert joined.added == [CASH_ONLY]  # type: ignore[attr-defined]
     # Tickers and counts only: nothing about the account reaches the log.
     for record in caplog.records:
-        assert "1234" not in record.getMessage() and "1234" not in repr(record.__dict__)
-        assert "25000" not in repr(record.__dict__)
+        assert "1234" not in record.getMessage() and "1234" not in _record_fields(record)
+        assert "25000" not in _record_fields(record)
 
 
 _DEGRADED = {
