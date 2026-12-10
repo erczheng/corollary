@@ -217,7 +217,9 @@ For each step in the approved spec's order of work:
 
 ## Approving a commit
 
-Write one JSON file per approved unit to `.claude/commit-queue/<timestamp>-<slug>.json`:
+Write one JSON file per approved unit to `.claude/commit-queue/<timestamp>-<slug>.json`.
+**Write it as `<timestamp>-<slug>.json.tmp` and rename it to `.json` once it
+is complete**, so the drain never reads it half written:
 
 ```json
 {
