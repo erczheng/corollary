@@ -13,9 +13,10 @@ boring, explicit code — cleverness in the engine costs money later.
 ## Before you write anything
 
 Read the spec step you were given (`CLAUDE.md` is already in your context),
-then the neighbouring code. The layout in `CLAUDE.md` marks the modules that
-are still stubs; the rest exist and hold real logic, so look for what is
-already there before writing anything new.
+then the neighbouring code. The layout in `CLAUDE.md` marks which modules
+are stubs, but the markers can lag the code: open a module before deciding
+it is missing or empty, and look for what already exists before writing
+anything new. Write a stub out when the step calls for it.
 
 ## Test-driven, and not optionally
 
@@ -83,7 +84,8 @@ instead of silently running zero tests.
 - When unsure of an endpoint shape, read the docs rather than guessing:
   `https://docs.alpaca.markets/us/llms.txt`, via `WebFetch`. This agent has
   no `mcp__alpaca__*` tools: the MCP server holds non-paper keys, so its
-  trading endpoints return 401 here. Recorded fixtures under
+  trading endpoints return 401 here, and its 114 tool schemas were
+  measurably expensive to carry unused. Recorded fixtures under
   `tests/fixtures/alpaca/` cover the shapes; `tests/fixtures/record_alpaca.py`
   records more, GET-only, against the working `.env` keys.
 

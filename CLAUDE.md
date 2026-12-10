@@ -65,7 +65,8 @@ unsigned extension modules, intermittently. `[tool.uv] no-binary-package =
 checks are identical; a full run takes roughly 80s, and `mypy --version`
 should report `compiled: no`. Keep that setting even when a compiled mypy
 happens to run, because the block is intermittent. A venv that already holds
-the compiled wheel keeps it through a plain `uv sync`; run
+the compiled wheel keeps it through a plain `uv sync`, because the version
+still satisfies the lock; run
 `uv sync --reinstall-package mypy` once to swap it. If the policy starts
 blocking mypy's compiled dependencies (`librt`, `ast-serialize`), add those to
 `no-binary-package` as well.
@@ -203,7 +204,7 @@ corollary/
 │   ├── ingest.py            # activity ingestion into the ledger tables
 │   ├── ledger.py            # FIFO realized-P&L matcher — pure
 │   ├── grouping.py          # multi-leg reconstruction from mleg orders — pure
-│   ├── scheduler.py         # pre-market build, 15m refresh, EOD roll (stub)
+│   ├── scheduler.py         # every clock-driven job, on a market-calendar clock
 │   ├── scanner/             # deterministic candidate generation (stub)
 │   ├── llm/                 # enrichment, origination, classification (stub)
 │   ├── strategy/
@@ -221,11 +222,11 @@ corollary/
 │   │   ├── alpaca.py        # AlpacaProvider
 │   │   ├── finnhub.py       # market cap
 │   │   └── fundamentals.py
-│   ├── news/                # 3-tier sentiment pipeline (stub)
-│   └── macro/               # FRED, sentiment composite (stub)
+│   ├── news/                # ingest, watch universe, tradeability, two-tier sentiment labelling
+│   └── macro/               # FRED series, the market sentiment composite
 ├── pricing/blackscholes.py  # IV and greeks where the feed leaves them empty
 ├── backtest/                # separate worker, SimBroker only (stub)
-│   └── spread.py            # the explicit spread model — see market data below
+│   └── spread.py            # the explicit spread model — see market data below (stub)
 ├── api/
 │   ├── app.py               # FastAPI app, lifespan; `app` and the streamless `dev_app`
 │   ├── deps.py              # DI: provider, broker, session, engine handle

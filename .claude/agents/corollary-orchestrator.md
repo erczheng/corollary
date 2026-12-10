@@ -393,8 +393,8 @@ Measured 2026-10-10 → 2026-11-14 from session transcripts (weighted tokens):
 `corollary-rules-auditor` 20%, `corollary-web-dev` 4%, committer and
 test-runner 2% each. Most of your share is cache reads from one very long
 context, so keeping your own runs short matters as much as dispatching well.
-These figures predate `corollary-simplifier` and the `code-review` pass,
-which ran in the auditor and now runs in `pr-reviewer`. Both add spend
+These figures predate `corollary-simplifier` and the `code-review` pass in
+`pr-reviewer`. Both add spend
 to every unit, so re-measure before trusting the split. The implementers are expensive because
 they do the work, and because *you* decide how many times they start. None of
 what follows skips a check.
