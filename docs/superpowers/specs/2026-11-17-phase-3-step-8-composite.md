@@ -45,7 +45,7 @@ is at `266cb4b` (#49).
 | U0 probes | **Done 2026-12-08, apart from items 1 and 8.** Tasks 1–6 ran and are recorded. Item 3: **no pre-open catch-up** for put/call. Item 6: `RECHECK_SESSIONS` stays 5. Item 8 waits on task 7 (`fred`, Dec 8 and 9 at 18:15 ET); item 1's 17:00 read waits on U6's first live run | #32, #46 |
 | U4 FRED job | **Merged** 2026-12-07 (#38, INFO follow-up #41). **First live run Tue 12-08 at 11:15 ET:** 253 `volatility` rows through Dec 7 and 252 `junk_bond` through Dec 4. Dec 7's junk had not posted by 11:15 (it posted at 12:19); U5's after-close refetch stored it at 17:00. The 11:15 run's own check waits on Wed 12-09's run | #38, #41 |
 | U5 prices job | **Merged 2026-12-08 (#42; correlation ids #48).** Live the same day: 253 sessions of each of the four, then the 17:00 run wrote Dec 8 and rechecked six, and its FRED refetch stored Dec 7's junk. Live Done-when met | #42, #48 |
-| U6 put/call job | **Built and gated 2026-12-08** on `feat/phase3-step8-u6-put-call-job`; not yet merged. No pre-open catch-up (C4). A read counts only before **midnight ET ending the session's date**, and until then the job retries every 15 min and reads at start-up (C4, C13, amended 2026-12-09). Live *Done when* pending: three consecutive rows, and item 1's 17:00 check against the evening `chain-eth` | branch |
+| U6 put/call job | **Built and gated 2026-12-08** on `feat/phase3-step8-u6-put-call-job`; not yet merged. No pre-open catch-up (C4). A read counts only before **midnight ET ending the session's date**, and until then the job retries a *failed* read every 15 min and reads at start-up; an empty chain or zero call volume is final for the session, while no contract dated on the session retries quietly; a session the window closes on with no row is logged as a gap once (C4, C13, amended 2026-12-09). Live *Done when* pending: three consecutive rows, and item 1's 17:00 check against the evening `chain-eth` | branch |
 | U7 routes | **Merged** 2026-11-30 (#33–#36). Live check waits on U4–U6 writing rows | #36 |
 | U8 News gauge, U9 Market Pulse | Not started. Follow U7 | — |
 | U11 doc amendments | Not started. Last | — |
@@ -903,6 +903,29 @@ the mean, not a sign error.
   window's end nothing reads, at start-up or on a slot, and a missed
   session is still a gap. The write stays once only, so a retry after a
   row lands fetches nothing and cannot double-write.
+  *Amended again 2026-12-09 (owner: "continue fixing until all leftover
+  problems related to u6 are done"):* **only a transient failure retries**:
+  an exception (network, a failed page, a 429 or 5xx, `database is
+  locked`). An empty chain or zero call volume is **final** for the
+  session: it is logged once, and the evening's later slots fetch nothing
+  and log at DEBUG. **No contract dated on the session retries**, because
+  at 17:00 it can mean the feed has not re-dated the session's bars yet
+  (U0 item 1's open question). Its first sight logs at WARNING and repeats
+  at DEBUG, and if the window closes without a row the closing slot logs
+  the gap. A read that raises at or after the window's end (a 23:45 read
+  still running at midnight, so the closing slot is skipped) logs the gap
+  itself before re-raising, but only once the written-once check has found
+  no row: a raise from that check's own read (`database is locked`) says
+  nothing about the session and is the scheduler's failure record alone. The record
+  of settled sessions is per process, so a restart inside the window,
+  `--reload` included, reads once more. **The window's close is logged:**
+  the schedule's last slot is at `read_window_end` itself, and a session
+  with no row and nothing already logged gets one `GAP_RULE` record there.
+  A process down at midnight logs it through the start-up gap check at its
+  next start, as before. A restart before the next row is written logs a
+  standing gap again; that is a log line, never a fetch. Under the
+  unattended weekday session (stopped at 18:05 ET) the process is down at
+  midnight, so the gap is logged at the next start.
   The original condition, kept for the record: If the session that just closed has no row, no
   later session has opened, and U0 showed expired contracts stay listed
   until the next open, the catch-up reads it. Otherwise it records the gap
@@ -1150,7 +1173,7 @@ carry-forward), and pruning the store is Phase 6's question.
 |---|---|---|---|
 | `fred_macro` | 11:15 ET, NYSE trading days | if either series' newest stored row is more than two sessions old, or has fewer than 320 observations | `fred_observation`; `volatility` and `junk_bond` raws |
 | `composite_prices` | calendar close + 60 min, trading days | if any of its four components' newest row is older than the latest completed session | `momentum`, `strength`, `breadth`, `safe_haven`; also calls `fred_macro`'s fetch |
-| `composite_put_call` | calendar close + 60 min, then every 15 min until midnight ET ending the session's date (`AfterCloseUntil`, 2026-12-09), trading days | ~~only under C4's pre-open condition~~ ~~none (C4, 2026-12-08)~~ inside the read window only: the same read, if the session has no row (C4, 2026-12-09); outside it, a logged gap | `put_call` |
+| `composite_put_call` | calendar close + 60 min, then every 15 min, and a closing slot at midnight ET ending the session's date (`AfterCloseUntil`, 2026-12-09), trading days; only a failed read retries | ~~only under C4's pre-open condition~~ ~~none (C4, 2026-12-08)~~ inside the read window only: the same read, if the session has no row (C4, 2026-12-09); outside it, a logged gap | `put_call` |
 
 - **A new schedule type,** `AfterClose(offset, days)`: the calendar's close
   for the day plus `offset`, so a half-day runs at 14:00. Added to
@@ -1171,6 +1194,17 @@ carry-forward), and pruning the store is Phase 6's question.
   30 minutes, of the slot and waits up to 2 for positions), the slot then
   runs a second full audit. Nothing counts consecutive runs, so the cost is
   one more `audit_run` row and a repeated bar fetch.
+  *Guarded 2026-12-09:* one definition, `audit_run_covers_slot`, decides
+  whether a non-voided run covers the Saturday slot: it started at or after
+  the slot (with its pre-change meaning, failed included), or it started
+  at most `ABANDONED_RUN_AFTER` before the slot and either **succeeded**
+  with `finished_at` at or after it, or is still a live `running` row. A
+  failed or abandoned pre-slot run does not cover, so the slot runs its
+  own audit. The slot's body skips a covered slot and logs
+  `sentiment_audit_slot_covered`, so the second audit no longer runs. The
+  catch-up and `scripts/weekly_audit.py` use the same function, so the
+  launcher accepts the covering run rather than exiting 4 ("slot passed
+  with no run"), which it also did before `first_ask`.
 - **The history load is a catch-up, not a backfill.** An empty component
   loads its whole window from market prices (parent: *"a load of market
   prices for the z-score window, not a backfill of labels"*). Put/call has no
@@ -2221,12 +2255,23 @@ is option (b), with the provisional marker (Q28, C8).
     (its recheck refills it), but put/call has nothing to refill it.~~ (1)
     and (2) fixed 2026-12-09 (C4, C13, amended). (3) An unparseable OCC
     symbol is excluded and logged, not fatal, so one bad symbol cannot make
-    a permanent gap. (4) *New, 2026-12-09:* any outcome that writes no row
+    a permanent gap. ~~(4) *New, 2026-12-09:* any outcome that writes no row
     retries, an empty chain or zero call volume included, so a bad evening
     costs at most ~28 chain reads (~40 on a half-day) and as many WARNINGs
     if the process stays up to midnight; under the weekday launcher's 18:05
     ET stop, about five. A `--reload` save inside the window re-reads the
-    chain on an evening with no row.
+    chain on an evening with no row.~~ (4) Fixed 2026-12-09: only a failed
+    read retries, at most 28 times a full evening (40 on a half-day), or 5
+    (17) under the launcher's 18:05 ET stop. A final outcome is read once per
+    process, so a restart inside the window, `--reload` included, reads one
+    more time. (5) Fixed 2026-12-09: a session whose every in-window read
+    failed is logged as a gap at the window's closing slot, or by the
+    late read itself if it raises after midnight. No contract dated on the
+    session retries quietly, since at 17:00 it may be the feed not having
+    re-dated yet. (6) Fixed
+    2026-12-09: the duplicate sentiment audit (C13, guarded). (7) Fixed
+    2026-12-09: with no provider, the skip is logged once a session, not on
+    every slot. *Left:* only the live checks below.
 - *Depends on:* U0 (`chain-*`), U1, U3, and U5's `AfterClose` and
   `macro_prices`. If U5 has not merged, U6 adds those two itself and U5
   rebases.

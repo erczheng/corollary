@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from corollary.api.deps import POSITION_UNDERLYINGS_TTL
 from corollary.data.news import audit_runner
+from corollary.data.news.audit_runner import ABANDONED_RUN_AFTER
 from corollary.data.seeds import SeedError
 from corollary.db.models import AuditRun, Base, LabelOutcome
 from corollary.db.seed import seed
@@ -38,7 +39,7 @@ from corollary.engine.scheduler import (
     run_sentiment_audit_now,
 )
 from corollary.ratelimit import ALPACA_DATA_HOST
-from tests.api.news_support import make_seed
+from tests.api.news_support import add_audit_run, make_seed
 from tests.data.news.test_audit_runner import (
     SATURDAY_10,
     FakeBars,
@@ -509,3 +510,239 @@ def test_the_sentiment_audit_job_name_is_one_shipped_constant(db_engine: Engine)
 
     source = inspect.getsource(sentiment_routes)
     assert not re.search(rf"[\"']{SENTIMENT_AUDIT_JOB}[\"']", source)
+
+
+# ----- 2026-12-09: a run that already covers the slot makes the slot a skip ----
+#
+# ``Scheduler._run_job`` asks for the first slot from the instant *before* the
+# start-up catch-up, so a catch-up audit still running at Saturday 10:00 ET is
+# followed by the slot. Without the guard that slot ran a second full audit.
+# "Covers the slot" is ``audit_run_covers_slot``, the one definition the
+# catch-up, the slot and ``scripts/weekly_audit.py`` share.
+
+
+class _OverrunningBars(FakeBars):
+    """Bars whose first request moves the clock to ``until``: a run that overruns."""
+
+    def __init__(self, clock: TickingClock, until: datetime) -> None:
+        super().__init__()
+        self.clock = clock
+        self.until = until
+
+    async def stock_bars(self, symbols, **kwargs):  # type: ignore[no-untyped-def, override]
+        if self.clock.now < self.until:
+            self.clock.now = self.until
+        return await super().stock_bars(symbols, **kwargs)
+
+
+def _covered_skips(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        r for r in caplog.records if getattr(r, "event", None) == "sentiment_audit_slot_covered"
+    ]
+
+
+def test_a_catch_up_audit_overrunning_the_slot_means_one_audit_and_a_stated_skip(
+    db_engine: Engine, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="corollary.engine.scheduler")
+    _the_week(db_engine)
+    # Started 09:00 ET: the 10:00 slot is an hour off, so the catch-up runs
+    # last week's audit, and that run is still going at 10:05 ET.
+    clock = TickingClock(SATURDAY_10 - timedelta(hours=1))
+    bars = _OverrunningBars(clock, SATURDAY_10 + timedelta(minutes=5))
+    job = _audit_job(_services(db_engine, bars), clock)
+    assert job.catch_up is not None
+    assert asyncio.run(job.catch_up()) is None
+    assert _scheduled_runs(db_engine) == [("scheduled", "succeeded")]
+    calls = len(bars.calls)
+
+    # The slot, run straight after (as _run_job's first_ask makes it).
+    outcome = asyncio.run(job.run())
+    assert isinstance(outcome, JobSkipped)
+    assert "covers" in outcome.reason
+    assert SATURDAY_10.isoformat() in outcome.reason
+    assert _scheduled_runs(db_engine) == [("scheduled", "succeeded")]
+    assert len(bars.calls) == calls
+    (record,) = _covered_skips(caplog)
+    assert record.slot == SATURDAY_10.isoformat()  # type: ignore[attr-defined]
+    assert record.reason == outcome.reason  # type: ignore[attr-defined]
+    assert record.rule  # type: ignore[attr-defined]
+    assert record.at  # type: ignore[attr-defined]
+
+
+def test_a_run_still_going_at_the_slot_makes_the_slot_a_skip(db_engine: Engine) -> None:
+    add_audit_run(
+        db_engine,
+        started_at=SATURDAY_10 - timedelta(minutes=20),
+        finished_at=None,
+        status="running",
+    )
+    outcome = asyncio.run(_audit_job(_services(db_engine, FakeBars())).run())
+    assert isinstance(outcome, JobSkipped) and "covers" in outcome.reason
+    assert len(_scheduled_runs(db_engine)) == 1
+
+
+def test_a_normal_saturday_after_last_weeks_run_still_runs(db_engine: Engine) -> None:
+    _the_week(db_engine)
+    last_week = SATURDAY_10 - timedelta(days=7)
+    add_audit_run(
+        db_engine,
+        started_at=last_week,
+        finished_at=last_week + timedelta(minutes=4),
+        status="succeeded",
+    )
+    assert asyncio.run(_audit_job(_services(db_engine, FakeBars())).run()) is None
+    assert _scheduled_runs(db_engine) == [("scheduled", "succeeded"), ("scheduled", "succeeded")]
+
+
+def test_a_voided_run_that_would_cover_the_slot_does_not_count(db_engine: Engine) -> None:
+    _the_week(db_engine)
+    add_audit_run(
+        db_engine,
+        started_at=SATURDAY_10 - timedelta(minutes=20),
+        finished_at=SATURDAY_10 + timedelta(minutes=5),
+        status="succeeded",
+        voided_at=SATURDAY_10 + timedelta(minutes=30),
+        void_reason="synthetic void",
+    )
+    clock = TickingClock(SATURDAY_10 + timedelta(hours=1))
+    assert asyncio.run(_audit_job(_services(db_engine, FakeBars()), clock).run()) is None
+    assert len(_scheduled_runs(db_engine)) == 2
+
+
+_COVER_SLOT = SATURDAY_10
+_COVER_NOW = SATURDAY_10 + timedelta(minutes=30)
+
+
+@pytest.mark.parametrize(
+    ("status", "started", "finished", "now", "covers"),
+    [
+        # Started at the slot exactly, or after it: the slot's.
+        ("succeeded", _COVER_SLOT, _COVER_SLOT + timedelta(minutes=3), _COVER_NOW, True),
+        ("failed", _COVER_SLOT + timedelta(minutes=1), _COVER_SLOT + timedelta(minutes=2),
+         _COVER_NOW, True),
+        # Running at the slot: started before it, finished at it exactly...
+        ("succeeded", _COVER_SLOT - timedelta(minutes=20), _COVER_SLOT, _COVER_NOW, True),
+        # ...but not one that finished a microsecond before it.
+        ("succeeded", _COVER_SLOT - timedelta(minutes=20),
+         _COVER_SLOT - timedelta(microseconds=1), _COVER_NOW, False),
+        # Still running, live on the runner's terms, at the bound exactly.
+        ("running", _COVER_NOW - ABANDONED_RUN_AFTER, None, _COVER_NOW, True),
+        ("running", _COVER_NOW - ABANDONED_RUN_AFTER - timedelta(microseconds=1), None,
+         _COVER_NOW, False),
+        # A live run before the slot has not covered a slot still ahead.
+        ("running", _COVER_SLOT - timedelta(minutes=20), None,
+         _COVER_SLOT - timedelta(minutes=5), False),
+        # A row that was already a dead process's at the slot, closed later
+        # by the runner as ``failed`` with a later ``finished_at``: not a run.
+        ("failed", _COVER_SLOT - ABANDONED_RUN_AFTER - timedelta(seconds=1),
+         _COVER_SLOT + timedelta(minutes=1), _COVER_NOW, False),
+        # A pre-slot run covers the slot only if it succeeded (owner decision,
+        # 2026-12-09). One that died at 09:05 and was closed ``failed`` by an
+        # 11:05 run (``detail.abandoned``, ``finished_at`` its closer's start)
+        # never ran at the slot.
+        ("failed", _COVER_SLOT - timedelta(minutes=55),
+         _COVER_SLOT + timedelta(minutes=65), _COVER_NOW, False),
+        # Within the bound, and closed late: still a failure, so not covering.
+        ("failed", _COVER_SLOT - ABANDONED_RUN_AFTER, _COVER_SLOT + timedelta(minutes=1),
+         _COVER_NOW, False),
+        # A catch-up audit that ran past 10:00 and failed at 10:03: the slot
+        # runs its own audit.
+        ("failed", _COVER_SLOT - timedelta(hours=1), _COVER_SLOT + timedelta(minutes=3),
+         _COVER_NOW, False),
+        # The same overrun, succeeded: covering.
+        ("succeeded", _COVER_SLOT - timedelta(hours=1), _COVER_SLOT + timedelta(minutes=3),
+         _COVER_NOW, True),
+        # Started after the slot and still marked running past the bound: a
+        # dead process's, as before the change.
+        ("running", _COVER_SLOT + timedelta(minutes=1), None,
+         _COVER_SLOT + timedelta(minutes=1) + ABANDONED_RUN_AFTER + timedelta(seconds=1),
+         False),
+        # Last week's.
+        ("succeeded", _COVER_SLOT - timedelta(days=7),
+         _COVER_SLOT - timedelta(days=7) + timedelta(minutes=4), _COVER_NOW, False),
+    ],
+    ids=[
+        "at_the_slot", "after_it", "finished_at_the_slot", "finished_just_before",
+        "running_at_the_bound", "running_abandoned", "running_slot_ahead",
+        "dead_at_the_slot", "abandoned_closed_late", "failed_at_the_slot_bound",
+        "failed_overran", "succeeded_overran", "after_it_running_abandoned", "last_week",
+    ],
+)
+def test_the_one_definition_of_a_run_that_covers_the_slot(
+    status: str, started: datetime, finished: datetime | None, now: datetime, covers: bool
+) -> None:
+    assert (
+        scheduler.audit_run_covers_slot(
+            status=status, started_at=started, finished_at=finished, slot=_COVER_SLOT, now=now
+        )
+        is covers
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "started", "finished", "covers"),
+    [
+        ("succeeded", _COVER_SLOT - timedelta(hours=1), _COVER_SLOT + timedelta(minutes=3), True),
+        ("failed", _COVER_SLOT - timedelta(hours=1), _COVER_SLOT + timedelta(minutes=3), False),
+        ("failed", _COVER_SLOT - timedelta(minutes=55), _COVER_SLOT + timedelta(minutes=65),
+         False),
+        ("failed", _COVER_SLOT + timedelta(minutes=1), _COVER_SLOT + timedelta(minutes=2), True),
+    ],
+    ids=["succeeded_overran", "failed_overran", "abandoned_closed_late", "failed_after_it"],
+)
+@pytest.mark.parametrize("voided", [False, True], ids=["standing", "voided"])
+def test_the_slots_reader_applies_the_definition_and_never_counts_a_voided_run(
+    db_engine: Engine,
+    status: str,
+    started: datetime,
+    finished: datetime,
+    covers: bool,
+    voided: bool,
+) -> None:
+    """The boundary table, read from rows: what the catch-up and the slot see.
+    A voided run is not covering, whatever it would otherwise be (R4)."""
+    add_audit_run(
+        db_engine,
+        started_at=started,
+        finished_at=finished,
+        status=status,
+        voided_at=finished + timedelta(minutes=1) if voided else None,
+        void_reason="synthetic void" if voided else None,
+    )
+    runs = scheduler._audit_runs_since_blocking(
+        lambda: Session(db_engine), _COVER_SLOT, _COVER_NOW
+    )
+    assert runs.ran is (covers and not voided)
+
+
+def test_a_catch_up_audit_that_overran_the_slot_and_failed_lets_the_slot_run(
+    db_engine: Engine,
+) -> None:
+    """Started 09:00, failed at 10:03: the slot runs its own audit (R4)."""
+    _the_week(db_engine)
+    add_audit_run(
+        db_engine,
+        started_at=SATURDAY_10 - timedelta(hours=1),
+        finished_at=SATURDAY_10 + timedelta(minutes=3),
+        status="failed",
+    )
+    clock = TickingClock(SATURDAY_10 + timedelta(minutes=4))
+    assert asyncio.run(_audit_job(_services(db_engine, FakeBars()), clock).run()) is None
+    assert _scheduled_runs(db_engine) == [("scheduled", "failed"), ("scheduled", "succeeded")]
+
+
+def test_a_covered_slot_says_its_skip_once_at_info(
+    db_engine: Engine, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The body's rule-tagged record is the INFO one; the scheduler's own skip
+    record is quiet, so the skip is not said twice."""
+    add_audit_run(
+        db_engine,
+        started_at=SATURDAY_10 - timedelta(minutes=20),
+        finished_at=None,
+        status="running",
+    )
+    outcome = asyncio.run(_audit_job(_services(db_engine, FakeBars())).run())
+    assert isinstance(outcome, JobSkipped)
+    assert outcome.quiet is True

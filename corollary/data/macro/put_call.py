@@ -14,7 +14,10 @@ C13 and unit U6. Two entry points:
   evening run missed is a **gap**, logged as one, and nothing invents it.
   A session still inside its own read window (:func:`readable_session`) is
   not missed yet: the job's start-up reads it the same evening, and its
-  retry slots keep trying until the window ends.
+  retry slots try again after a run that raised, until the window ends. The
+  job's closing slot at the window's end runs step 2 below, so a session
+  every read of which failed is logged a gap when its window closes, even
+  if a later session's row is written before the next start.
 
 Which session
 -------------
@@ -43,10 +46,10 @@ What one run does, in order
    evening once the row is written, and it is no rejection. Checked first,
    so a retry slot that ran late after a sleep does not call a written
    session a gap.
-2. If the deadline has already passed (a slot body that ran late, after a
-   sleep -- including the next morning before the open, or a weekend), the
-   session is a gap: logged with :data:`GAP_RULE`, nothing is fetched or
-   written.
+2. If the deadline has already passed (the job's closing slot at the
+   deadline itself, or a slot body that ran late, after a sleep -- including
+   the next morning before the open, or a weekend), the session is a gap:
+   logged with :data:`GAP_RULE`, nothing is fetched or written.
 3. Fetch ``option_snapshots("SPY")`` with no expiry, strike or type filter
    (C4; pagination and the ``root_symbol`` filter are the provider's). A
    failure is logged with :data:`FETCH_RULE` (the exception's type, never its
@@ -118,6 +121,7 @@ from corollary.calendars import NYSE_TZ, nyse_next_open, nyse_session_close, nys
 from corollary.data.macro.components import (
     ComponentKey,
     NoValue,
+    NoValueRule,
     OptionContractVolume,
     RawValue,
     put_call,
@@ -265,6 +269,7 @@ class PutCallRunReport:
     (``AFTER_READ_WINDOW`` has ``fetched_at`` but no counts). ``detail`` says
     in words why nothing was written, empty when a row was.
     ``read_window_end`` is the deadline both instants were checked against.
+    ``no_value_rule`` is U1's rule, set only when ``outcome`` is ``NO_VALUE``.
     """
 
     session: date
@@ -278,6 +283,7 @@ class PutCallRunReport:
     members: int | None = None
     counts: PutCallCounts | None = None
     fetched_at: datetime | None = None
+    no_value_rule: NoValueRule | None = None
 
     @property
     def written(self) -> bool:
@@ -481,6 +487,8 @@ async def run_composite_put_call(
     *,
     clock: Callable[[], datetime],
     correlation_id: str | None = None,
+    no_value_logged: bool = False,
+    on_no_row: Callable[[], None] | None = None,
 ) -> PutCallRunReport:
     """Read the SPY chain once and write ``put_call`` for the session (module docstring).
 
@@ -488,6 +496,14 @@ async def run_composite_put_call(
     (:func:`read_window_end`), and once after the fetch returns, to discard a
     snapshot that came back at or after it. It must return aware instants. ``correlation_id`` goes on
     every log record and the report; ``None`` generates one.
+    ``no_value_logged`` says the caller already logged this session's
+    no-contract-dated-on-the-session ``NoValue`` at WARNING (a retry): a
+    repeat of *that* rule is then logged at DEBUG, under the same rule and
+    fields; any other ``NoValue`` is still logged at WARNING.
+    ``on_no_row`` is called once the written-once check has answered that no
+    row is stored for the session, before anything else: a caller that sees
+    an exception afterwards knows the session is still unwritten, and one
+    that sees it without the call does not (the check itself may have raised).
 
     Raises on a fetch failure (logged with :data:`FETCH_RULE`), on a volume
     that is not an ``int`` and on a store refusal; nothing is written then.
@@ -508,6 +524,7 @@ async def run_composite_put_call(
         members: int | None = None,
         counts: PutCallCounts | None = None,
         fetched_at: datetime | None = None,
+        no_value_rule: NoValueRule | None = None,
     ) -> PutCallRunReport:
         return PutCallRunReport(
             session=session,
@@ -521,6 +538,7 @@ async def run_composite_put_call(
             members=members,
             counts=counts,
             fetched_at=fetched_at,
+            no_value_rule=no_value_rule,
         )
 
     newest = await asyncio.to_thread(_read_newest, session_factory)
@@ -543,6 +561,8 @@ async def run_composite_put_call(
             },
         )
         return report(PutCallOutcome.ALREADY_WRITTEN, detail)
+    if on_no_row is not None:
+        on_no_row()
 
     if started >= window_end:
         detail = (
@@ -645,7 +665,11 @@ async def run_composite_put_call(
 
     if isinstance(computed.value, NoValue):
         no_value = computed.value
-        logger.warning(
+        # Only the retrying outcome's repeat is demoted: any other NoValue
+        # after it is final for the session, and said at WARNING.
+        repeat = no_value_logged and no_value.rule is NoValueRule.NO_CONTRACTS_ON_SESSION
+        logger.log(
+            logging.DEBUG if repeat else logging.WARNING,
             "composite put_call has no value for %s: %s (%s)",
             session,
             no_value.rule.value,
@@ -666,6 +690,7 @@ async def run_composite_put_call(
             f"{no_value.rule.value}: {no_value.detail}",
             counts=counts,
             fetched_at=fetched_at,
+            no_value_rule=no_value.rule,
         )
 
     raw = computed.value
