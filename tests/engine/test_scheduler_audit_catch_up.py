@@ -221,8 +221,13 @@ def test_a_missed_saturday_runs_once_at_start_and_a_restart_does_not_run_it_agai
         (SLOT + timedelta(minutes=1), "failed"),
         # Another process's live run: younger than the abandonment bound.
         (SUNDAY - ABANDONED_RUN_AFTER, "running"),
+        # Started a moment before the slot and finished 3 minutes after it:
+        # running at the slot, so it covers it (audit_run_covers_slot,
+        # 2026-12-09) -- the slot's own run skipped for it, and a restart
+        # must not run a second audit either.
+        (SLOT - timedelta(microseconds=1), "succeeded"),
     ],
-    ids=["succeeded_at_the_slot", "failed_after_it", "running_young"],
+    ids=["succeeded_at_the_slot", "failed_after_it", "running_young", "running_at_the_slot"],
 )
 def test_a_run_at_or_after_the_slot_means_nothing_is_missing(
     db_engine: Engine, started_at: datetime, status: str
@@ -239,8 +244,9 @@ def test_a_run_at_or_after_the_slot_means_nothing_is_missing(
 @pytest.mark.parametrize(
     ("started_at", "status"),
     [
-        # Before the slot: last week's run is not this week's.
-        (SLOT - timedelta(microseconds=1), "succeeded"),
+        # Finished before the slot (its 3 minutes end a microsecond before
+        # it): not this week's.
+        (SLOT - timedelta(minutes=3, microseconds=1), "succeeded"),
         # A ``running`` row past the abandonment bound is a dead process's;
         # the runner closes it ``failed`` and runs.
         (SUNDAY - ABANDONED_RUN_AFTER - timedelta(seconds=1), "running"),

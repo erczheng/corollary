@@ -41,6 +41,21 @@ from tests.api.conftest import FakeProvider, RecordedBroker
 from tests.api.test_news_wiring import NOW, Clock, PositionsOnly, _capturing, _held
 from tests.engine.test_scheduler import FakeClock
 
+
+#: The LogRecord's own counters: timing, ids, the asyncio task name
+#: (``Task-N``, a process-wide counter) and the source line. A
+#: digit sentinel ("1234", "25000") can turn up in them by chance -- a
+#: ``relativeCreated`` of 67998.1234 once failed this check -- so the leak
+#: check reads every other field, the caller's ``extra`` included.
+_RECORD_NUMBERS = frozenset(
+    {"created", "msecs", "relativeCreated", "thread", "process", "taskName", "lineno"}
+)
+
+
+def _record_fields(record: logging.LogRecord) -> str:
+    """``repr`` of the record's fields, without its own numeric ones."""
+    return repr({k: v for k, v in vars(record).items() if k not in _RECORD_NUMBERS})
+
 MASK = "••••1234"
 
 
@@ -225,7 +240,7 @@ async def test_a_failed_read_keeps_the_last_value_and_logs_no_message_or_account
     for record in caplog.records:
         for needle in ("AKSECRETSECRET", "1234", "25000"):
             assert needle not in record.getMessage()
-            assert needle not in repr(record.__dict__)
+            assert needle not in _record_fields(record)
 
 
 @pytest.mark.asyncio

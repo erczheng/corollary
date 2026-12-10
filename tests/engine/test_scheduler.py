@@ -1310,6 +1310,8 @@ _SHIPPED_NAMES = [
     "econ_first_prints",
     # Step 8, U5: the composite's four price components, an hour after the close.
     "composite_prices",
+    # Step 8, U6: the composite's put/call, from one SPY chain snapshot after the close.
+    "composite_put_call",
 ]
 
 
@@ -1409,6 +1411,8 @@ def test_the_shipped_job_set_is_the_probe_fred_and_the_news_jobs() -> None:
             "econ_first_prints",
             # C13's history load: runs only when a component is behind.
             "composite_prices",
+            # C4: reads inside the session's read window; outside it only logs a gap.
+            "composite_put_call",
         ):
             assert by_name[name].catch_up is None, name
     # The SPDR sector seed (unit 4SEC-B2): weekly, Monday 09:00 ET, plus a
@@ -1440,6 +1444,7 @@ def test_the_shipped_job_set_is_the_probe_fred_and_the_news_jobs() -> None:
         "calendar_central_banks": "local",
         "econ_first_prints": FRED_HOST,
         "composite_prices": ALPACA_DATA_HOST,
+        "composite_put_call": ALPACA_DATA_HOST,
     }
     for job in jobs:
         assert job.rule.strip(), job.name
@@ -1902,6 +1907,66 @@ async def test_a_catch_up_runs_once_at_start_before_the_first_slot() -> None:
     status = scheduler.status()["with_catch_up"]
     assert status.runs == 1 + len(body.ran)
     assert status.failures == 0
+
+
+@pytest.mark.asyncio
+async def test_a_slot_that_comes_due_during_the_catch_up_runs_once_right_after_it() -> None:
+    # Start at 15:14 ET; the catch-up takes two minutes, so the 15:15 slot
+    # falls inside it. The first slot is asked from the instant *before* the
+    # catch-up, so 15:15 runs at once when it ends (15:16) -- once -- and the
+    # grid carries on at 15:30. Asked after it, 15:15 was lost silently.
+    start = WED_1500_ET + timedelta(minutes=14)
+    clock = FakeClock(start, stop_at=datetime(2026, 11, 25, 20, 40, tzinfo=UTC))
+    body = Recorder(clock)
+
+    async def slow_catch_up() -> None:
+        await clock.sleep(120)
+
+    scheduler = Scheduler(
+        [
+            ScheduledJob(
+                name="slow_catch_up",
+                schedule=EveryWhileOpen(timedelta(minutes=15)),
+                run=body,
+                rule="test",
+                catch_up=slow_catch_up,
+            )
+        ],
+        secrets=no_secrets,
+        clock=clock,
+        sleep=clock.sleep,
+    )
+    await run_until_parked(scheduler, clock)
+    assert body.ran == [
+        start + timedelta(minutes=2),
+        WED_1500_ET + timedelta(minutes=30),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_job_without_a_catch_up_starts_on_its_next_slot() -> None:
+    # Unchanged by the fix above: no catch-up, no early run.
+    start = WED_1500_ET + timedelta(minutes=14)
+    clock = FakeClock(start, stop_at=datetime(2026, 11, 25, 20, 40, tzinfo=UTC))
+    body = Recorder(clock)
+    scheduler = Scheduler(
+        [
+            ScheduledJob(
+                name="no_catch_up",
+                schedule=EveryWhileOpen(timedelta(minutes=15)),
+                run=body,
+                rule="test",
+            )
+        ],
+        secrets=no_secrets,
+        clock=clock,
+        sleep=clock.sleep,
+    )
+    await run_until_parked(scheduler, clock)
+    assert body.ran == [
+        WED_1500_ET + timedelta(minutes=15),
+        WED_1500_ET + timedelta(minutes=30),
+    ]
 
 
 @pytest.mark.risk

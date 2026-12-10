@@ -76,7 +76,9 @@ restart decides so itself, from the rows it finds. That decision is a job's
 optional :attr:`ScheduledJob.catch_up`, run once as the scheduler starts and
 before the first slot, under the same failure handling as a scheduled run --
 and it must be a no-op when the rows say nothing is missing, or it is the
-re-fire-on-every-save this rule exists to prevent. FRED's ``DGS3MO`` job
+re-fire-on-every-save this rule exists to prevent. The first slot is asked
+from the instant the catch-up *began*, so a slot that came due while it ran
+runs once as soon as it ends rather than being lost. FRED's ``DGS3MO`` job
 fetches at start only while no observation has ever been stored, or the newest
 one is more than two sessions old (a long downtime). The Saturday sentiment
 audit runs a missed slot once, when ``audit_run`` holds no run since it, and
@@ -209,7 +211,7 @@ from corollary.data.calendar_releases import (
     ReleasesNotFetched,
     fetch_release_events,
 )
-from corollary.data.macro.components import ComponentKey
+from corollary.data.macro.components import ComponentKey, NoValueRule
 from corollary.data.macro.composite import AS_OF_DELAY, expected_as_of
 from corollary.data.macro.fred_macro import (
     FRED_MACRO_SERIES,
@@ -219,12 +221,26 @@ from corollary.data.macro.fred_macro import (
 )
 from corollary.data.macro.prices import (
     PRICE_COMPONENTS,
+    HistoricalFeeds,
     PriceBarsSource,
     PricesRunReport,
     SeedLoader,
     UniverseSeed,
     needs_catch_up,
     run_composite_prices,
+)
+from corollary.data.macro.put_call import (
+    GAP_EVENT as PUT_CALL_GAP_EVENT,
+    GAP_RULE as PUT_CALL_GAP_RULE,
+    PUT_CALL_UNDERLYING,
+    OptionChainSource,
+    OptionFeeds,
+    PutCallOutcome,
+    PutCallRunReport,
+    read_window_end,
+    readable_session,
+    run_composite_put_call,
+    start_up_gap,
 )
 from corollary.data.macro.risk_free import (
     NotRefreshed,
@@ -348,10 +364,14 @@ __all__ = [
     "COMPOSITE_PRICES_AFTER_CLOSE",
     "COMPOSITE_PRICES_JOB",
     "COMPOSITE_PRICES_RULE",
+    "COMPOSITE_PUT_CALL_AFTER_CLOSE",
+    "COMPOSITE_PUT_CALL_JOB",
+    "COMPOSITE_PUT_CALL_RULE",
     "CatchUpGate",
     "AUDIT_SHUTDOWN_GRACE",
     "CONTEXT_SESSIONS_DRAIN_TIMEOUT",
     "ContextServices",
+    "MacroFeeds",
     "MacroPricesSource",
     "ContextSessions",
     "DayRule",
@@ -377,6 +397,7 @@ __all__ = [
     "SpdrSnapshotAborted",
     "TwoRate",
     "WatchTierCadence",
+    "audit_run_covers_slot",
     "await_cancelled_audit",
     "build_context_scheduler",
     "context_jobs",
@@ -682,6 +703,79 @@ class AfterClose:
         return f"{self.offset} after the NYSE close on {name}"
 
 
+@dataclass(frozen=True, slots=True)
+class AfterCloseUntil:
+    """:class:`AfterClose`'s slot, then every ``every`` after it before ``until``, then ``until``.
+
+    For each session ``days`` accepts, the slots are ``close + offset + k *
+    every`` for ``k = 0, 1, 2, ...``, each strictly before ``until(session)``
+    -- a grid anchored at the session's own first slot, so a restart lands
+    back on it -- and then one **closing slot at ``until(session)``
+    exactly**, whether or not it falls on the grid. The put/call job's
+    retries (C4, U6): 17:00 ET then every 15 minutes to 23:45 ET, then
+    midnight ET, the read window's end; a half-day from 14:00 ET. The
+    closing slot is the instant the window shuts: the put/call body reads
+    nothing there and logs the session a gap if it has no row.
+    A session whose ``until`` is not after its first slot has none.
+
+    ``until`` is clamped to a day after the close, which keeps every slot of
+    a session by the end of the next ET date -- the bound :class:`AfterClose`'s
+    search start relies on, and the same one-day-before start is used here.
+    ``offset`` is held to :class:`AfterClose`'s ``[0, 1 day)``.
+    """
+
+    offset: timedelta
+    every: timedelta
+    until: Callable[[date], datetime]
+    days: DayRule
+
+    def __post_init__(self) -> None:
+        if not timedelta(0) <= self.offset < _AFTER_CLOSE_MAX_OFFSET:
+            raise ValueError(
+                f"AfterCloseUntil offset must be in [0, {_AFTER_CLOSE_MAX_OFFSET!r}), "
+                f"got {self.offset!r}"
+            )
+        if self.every <= timedelta(0):
+            raise ValueError(f"every must be positive, got {self.every!r}")
+
+    def next_run(self, after: datetime) -> datetime | None:
+        moment = _require_utc(after)
+        first_day = moment.astimezone(NYSE_TZ).date() - timedelta(days=1)
+        cursor = datetime.combine(first_day, time(0), tzinfo=NYSE_TZ)
+        # Outside the try, as in AfterClose: a calendar build failure raises.
+        nyse_session_close(first_day)
+        while True:
+            try:
+                opens = nyse_next_open(cursor)
+            except ValueError:
+                return None  # the published calendar has ended
+            day = opens.astimezone(NYSE_TZ).date()
+            closes = nyse_session_close(day)
+            if closes is not None and self.days(day):
+                first = closes + self.offset
+                end = min(
+                    _require_utc(self.until(day)), closes + _AFTER_CLOSE_MAX_OFFSET
+                )
+                if moment < first:
+                    candidate = first
+                else:
+                    candidate = first + self.every * ((moment - first) // self.every + 1)
+                # The grid stops strictly before ``end``; ``end`` itself is
+                # the closing slot.
+                if first < end and moment < end:
+                    return min(candidate, end)
+            next_day = day + timedelta(days=1)
+            cursor = datetime.combine(next_day, time(0), tzinfo=NYSE_TZ)
+
+    def describe(self) -> str:
+        name = getattr(self.days, "__name__", "selected days")
+        until = getattr(self.until, "__name__", "the bound")
+        return (
+            f"{self.offset} after the NYSE close on {name}, then every {self.every} "
+            f"before {until}, then at {until}"
+        )
+
+
 #: Where :class:`EveryInterval`'s grid is anchored. Any fixed UTC instant on a
 #: whole hour would do; what matters is that it never moves, so a restarted
 #: process lands on the same slots. On a whole hour, a five- or fifteen-minute
@@ -938,6 +1032,15 @@ class JobSkipped:
 
     reason: str
     fresh_as_of: datetime | None = None
+    #: A routine no-op the job's own schedule is built to repeat -- put/call's
+    #: retry slots after the session's row is written, ~28 an evening, or
+    #: after an outcome already logged for that session, or a skip the body
+    #: has itself logged at INFO with its rule. Still recorded as a
+    #: skip; logged at DEBUG rather than INFO, so the evening does not fill
+    #: ``logs/app.log``. **Never** for a rule 8 outcome's first record: a skip
+    #: that is a rejection, a gap or a missing input is said at INFO or above
+    #: at least once; only its repeats may be quiet.
+    quiet: bool = False
 
 
 #: A job body: ``None`` for work done, :class:`JobSkipped` for nothing to do,
@@ -1674,7 +1777,19 @@ class Scheduler:
         record = self._records[job.name]
         due: datetime | None = None
         await self._calendar_ready.wait()
+        # The first slot is asked from the instant *before* the catch-up, so
+        # a slot that came due while it ran is run as soon as it ends (once:
+        # ``_following`` walks past any further overrun slots) rather than
+        # lost without a word. Read only when there is a catch-up, so a job
+        # without one asks exactly as before. Every shipped job's body decides
+        # from stored rows, so the slot run straight after it is harmless:
+        # ``sentiment_audit``'s slot skips only when the catch-up's audit
+        # overran it *and* succeeded, or is still live; an overrunning audit
+        # that failed covers nothing, so the slot runs its own
+        # (``audit_run_covers_slot``, 2026-12-09).
+        first_ask: datetime | None = None
         if job.catch_up is not None:
+            first_ask = self._now()
             await self._run_catch_up(job, job.catch_up, record)
         while True:
             # Cleared *before* the schedule is asked, never after: a change
@@ -1683,18 +1798,21 @@ class Scheduler:
             if job.replan is not None:
                 job.replan.clear()
             try:
-                upcoming = (
-                    job.schedule.next_run(self._now())
-                    if due is None
-                    else self._following(job, due)
-                )
+                if due is not None:
+                    upcoming = self._following(job, due)
+                elif first_ask is not None:
+                    upcoming = job.schedule.next_run(first_ask)
+                else:
+                    upcoming = job.schedule.next_run(self._now())
             except Exception as exc:
                 # A schedule that cannot answer (a calendar build that
                 # failed, say) is stated and retried, never a dead task.
                 self._record_failure(job, record, exc, scheduled_for=None)
                 await self._sleep(_MAX_SLEEP_SECONDS)
                 due = None
+                first_ask = None
                 continue
+            first_ask = None
             record.next_run = upcoming
             if upcoming is None:
                 record.stopped = True
@@ -1818,7 +1936,8 @@ class Scheduler:
         fresh_as_of = getattr(skipped, "fresh_as_of", None)
         record.last_skip_fresh_as_of = fresh_as_of if isinstance(fresh_as_of, datetime) else None
         try:
-            logger.info(
+            log = logger.debug if getattr(skipped, "quiet", False) is True else logger.info
+            log(
                 "a context job had nothing to fetch; recorded as skipped, not "
                 "as a success",
                 extra={
@@ -1911,15 +2030,28 @@ class AlpacaContextSource(
     """
 
 
-class MacroPricesSource(PriceBarsSource, Protocol):
+class MacroFeeds(HistoricalFeeds, OptionFeeds, Protocol):
+    """The two feed names the composite's jobs read. ``AlpacaProvider.feeds`` satisfies it.
+
+    ``stock_historical`` for the price components' bars, ``options`` for
+    put/call's chain -- both read off the provider, never the environment.
+    """
+
+
+class MacroPricesSource(PriceBarsSource, OptionChainSource, Protocol):
     """Market data for the composite's price and options components (step 8). ``AlpacaProvider`` satisfies it.
 
     Daily stock bars and the historical feed they come from
     (:class:`~corollary.data.macro.prices.PriceBarsSource`, which the
-    ``composite_prices`` job reads), and the raw option chain snapshots U6's
-    put/call component will read. The market-data provider -- **never the
+    ``composite_prices`` job reads), and the raw option chain snapshots and
+    the options feed's name
+    (:class:`~corollary.data.macro.put_call.OptionChainSource`, which
+    ``composite_put_call`` reads). The market-data provider -- **never the
     broker**: nothing here reads an account or can place an order.
     """
+
+    @property
+    def feeds(self) -> MacroFeeds: ...
 
     async def option_snapshots(
         self,
@@ -3629,6 +3761,59 @@ async def _sentiment_audit(
         waited += SENTIMENT_AUDIT_LOCK_POLL
 
 
+_SENTIMENT_AUDIT_SLOT_COVERED_RULE: Final = (
+    "one sentiment audit per Saturday slot (C13, 2026-12-09): a scheduled run "
+    "does not start when a standing audit_run already covers its slot -- one "
+    "that started at or after it, or one started before it that is still "
+    "running or went on through it and succeeded (audit_run_covers_slot), such "
+    "as a start-up catch-up's audit that overran the slot; a pre-slot run that "
+    "failed does not cover it"
+)
+
+
+async def _sentiment_audit_slot(
+    services: ContextServices, clock: UtcClock, sleep: Sleeper
+) -> JobSkipped | None:
+    """The Saturday slot: :func:`_sentiment_audit`, unless a run already covers it.
+
+    ``Scheduler._run_job`` asks for the first slot from the instant before
+    the start-up catch-up, so a catch-up audit still running at 10:00 ET is
+    followed by this slot as soon as it ends. Without this check that was a
+    second full audit: a second ``audit_run`` row and the whole bar fetch
+    again. The rows decide, read off the loop (``to_thread``), by the same
+    definition the catch-up and ``scripts/weekly_audit.py`` use. The skip is
+    logged here, at INFO, with its rule, the slot, the newest run's start and
+    the instant -- so it is returned ``quiet``, and the scheduler's own skip
+    record does not say it a second time at INFO.
+    """
+    now = _require_utc(clock())
+    slot = latest_sentiment_audit_slot(now)
+    runs = await asyncio.to_thread(
+        _audit_runs_since_blocking, services.session_factory, slot, now
+    )
+    if not runs.ran:
+        return await _sentiment_audit(services, clock, sleep)
+    started = runs.last_run_started
+    reason = (
+        f"a standing sentiment audit run already covers the {slot.isoformat()} slot "
+        f"(the newest run started at {'never' if started is None else started.isoformat()}); "
+        "the slot does not run a second audit"
+    )
+    logger.info(
+        "the scheduled sentiment audit did not start: %s",
+        reason,
+        extra={
+            "event": "sentiment_audit_slot_covered",
+            "rule": _SENTIMENT_AUDIT_SLOT_COVERED_RULE,
+            "slot": slot.isoformat(),
+            "last_run_started": None if started is None else started.isoformat(),
+            "reason": reason,
+            "at": now.isoformat(),
+        },
+    )
+    return JobSkipped(reason, quiet=True)
+
+
 def _log_audit_lock_wait(
     refused: AuditAlreadyRunning, *, waited: timedelta, bound: timedelta, at: datetime
 ) -> None:
@@ -3691,10 +3876,11 @@ SENTIMENT_AUDIT_CATCH_UP_POSITIONS_WAIT: Final = timedelta(minutes=2)
 _SENTIMENT_AUDIT_CATCH_UP_POSITIONS_POLL: Final = timedelta(seconds=5)
 
 #: When the **next** slot is this close (inclusive), the start-up catch-up
-#: runs nothing. Run last week's slot at 09:45 and, still running at 10:00, the
-#: loop's first ``next_run`` (asked after the catch-up returns) is next
-#: Saturday -- so today's slot would be left for a later catch-up. The slot's
-#: own run grades every matured label anyway, the missed week's included.
+#: runs nothing. Run last week's slot at 09:45 and, still running at 10:00,
+#: today's slot then runs a second full audit straight after it (the loop's
+#: first ``next_run`` is asked from the instant before the catch-up). The
+#: slot's own run grades every matured label anyway, the missed week's
+#: included, so standing down here costs nothing.
 SENTIMENT_AUDIT_CATCH_UP_IMMINENT: Final = timedelta(minutes=30)
 
 
@@ -3722,12 +3908,63 @@ def latest_sentiment_audit_slot(now: datetime) -> datetime:
     raise AssertionError("a weekly rule always has a slot within eight days")  # pragma: no cover
 
 
+def audit_run_covers_slot(
+    *,
+    status: str,
+    started_at: datetime,
+    finished_at: datetime | None,
+    slot: datetime,
+    now: datetime,
+) -> bool:
+    """Whether one **standing** (non-voided) ``audit_run`` row is ``slot``'s run.
+
+    The one definition of "the slot's run", read by the start-up catch-up and
+    the slot itself (through :func:`_audit_runs_since_blocking`) and by
+    ``scripts/weekly_audit.py``, so the three cannot drift apart. Voided rows
+    are the caller's to exclude: the API's ``lastRun`` already does.
+
+    A row that **started at or after** the slot keeps the meaning it always
+    had: it covers when ``succeeded`` or ``failed`` (the catch-up does not
+    rerun a failure), or ``running`` and no more than
+    :data:`ABANDONED_RUN_AFTER` old at ``now`` -- another process's live run,
+    on the runner's own terms.
+
+    A row that **started before** the slot covers it only when it is a run
+    that went on through the slot and did not fail (owner decision,
+    2026-12-09), and is no more than ``ABANDONED_RUN_AFTER`` older than the
+    slot:
+
+    * ``succeeded`` with ``finished_at`` at or after the slot -- a catch-up
+      audit that overran 10:00 and graded the week;
+    * or ``running`` still and live at ``now``, with ``now`` past the slot.
+
+    A pre-slot ``failed`` row never covers, so the slot runs its own audit.
+    That includes a dead process's row the runner later closed ``failed``
+    (``detail.abandoned``) with its *own* start as ``finished_at``: that
+    instant is always at least ``ABANDONED_RUN_AFTER`` after the dead run
+    started, and says nothing about whether it was running at the slot.
+    """
+    started = _require_utc(started_at)
+    bound = _require_utc(slot)
+    moment = _require_utc(now)
+    if started >= bound:
+        if status in ("succeeded", "failed"):
+            return True
+        return status == "running" and moment - started <= ABANDONED_RUN_AFTER
+    if bound - started > ABANDONED_RUN_AFTER:
+        return False
+    if status == "succeeded":
+        return finished_at is not None and _require_utc(finished_at) >= bound
+    if status == "running":
+        return moment >= bound and moment - started <= ABANDONED_RUN_AFTER
+    return False
+
+
 @dataclass(frozen=True, slots=True)
 class _AuditRunsSince:
     """What the catch-up read from ``audit_run``. Instants UTC."""
 
-    #: A run that counts as this slot's: succeeded or failed at or after the
-    #: slot, or ``running`` there and no older than ``ABANDONED_RUN_AFTER``.
+    #: A standing run that covers this slot (:func:`audit_run_covers_slot`).
     ran: bool
     #: The newest run's ``started_at``, in any state and from any week; for
     #: the decision log only.
@@ -3737,38 +3974,48 @@ class _AuditRunsSince:
 def _audit_runs_since_blocking(
     session_factory: Callable[[], Session], slot: datetime, now: datetime
 ) -> _AuditRunsSince:
-    """Read ``audit_run`` newest first, stopping at the first row before ``slot``.
+    """Read ``audit_run`` newest first: does a standing run cover ``slot``?
+
+    Each row is judged by :func:`audit_run_covers_slot`, the definition
+    ``scripts/weekly_audit.py`` shares. The read stops at the newest standing
+    row that started before the slot: the run lock lets one audit run at a
+    time, so no older row can have been running at the slot. It stops too at
+    any row more than :data:`ABANDONED_RUN_AFTER` before the slot, which can
+    cover nothing.
 
     A **voided** run (R4, ``audit_run.voided_at``) never counts as the slot's:
     it is skipped, so voiding the slot's only run makes the next start's
     catch-up run the slot again. ``last_run_started`` still reports it -- that
     field is the newest row in any state, for the decision log.
 
-    Compared in Python, as aware UTC, rather than in SQL. A ``running`` row
-    counts on the runner's own terms (``_open_run``): no more than
-    :data:`ABANDONED_RUN_AFTER` old is another process's live run; older, the
-    runner will close it as abandoned, so it is not this slot's run.
+    Compared in Python, as aware UTC, rather than in SQL.
     """
-    stmt = select(AuditRun.started_at, AuditRun.status, AuditRun.voided_at).order_by(
-        AuditRun.started_at.desc(), AuditRun.id.desc()
-    )
+    stmt = select(
+        AuditRun.started_at, AuditRun.finished_at, AuditRun.status, AuditRun.voided_at
+    ).order_by(AuditRun.started_at.desc(), AuditRun.id.desc())
     last_run_started: datetime | None = None
     with session_factory() as session:
-        for started_at, status, voided_at in session.execute(stmt):
+        for started_at, finished_at, status, voided_at in session.execute(stmt):
             started = _require_utc(started_at)
             if last_run_started is None:
                 last_run_started = started
-            if started < slot:
+            if slot - started > ABANDONED_RUN_AFTER:
                 break
             if voided_at is not None:
                 # R4: a voided run does not stand, so it is not this slot's
                 # run. The next scheduler start re-grades the slot itself --
                 # see ``_sentiment_audit_catch_up``.
                 continue
-            if status in ("succeeded", "failed"):
+            if audit_run_covers_slot(
+                status=status,
+                started_at=started,
+                finished_at=finished_at,
+                slot=slot,
+                now=now,
+            ):
                 return _AuditRunsSince(ran=True, last_run_started=last_run_started)
-            if status == "running" and now - started <= ABANDONED_RUN_AFTER:
-                return _AuditRunsSince(ran=True, last_run_started=last_run_started)
+            if started < slot:
+                break
     return _AuditRunsSince(ran=False, last_run_started=last_run_started)
 
 
@@ -3962,7 +4209,7 @@ def _sentiment_audit_job(
     return ScheduledJob(
         name=SENTIMENT_AUDIT_JOB,
         schedule=AtTime(SENTIMENT_AUDIT_AT, SENTIMENT_AUDIT_DAYS),
-        run=functools.partial(_sentiment_audit, services, clock, sleep),
+        run=functools.partial(_sentiment_audit_slot, services, clock, sleep),
         catch_up=functools.partial(_sentiment_audit_catch_up, services, clock, sleep),
         catch_up_settled=services.audit_catch_up_settled,
         shutdown_grace=AUDIT_SHUTDOWN_GRACE,
@@ -5363,6 +5610,337 @@ def _composite_prices_job(services: ContextServices, clock: UtcClock) -> Schedul
     )
 
 
+# -- the composite's put/call component (Phase 3 step 8, U6, C4/C13) ---------
+
+COMPOSITE_PUT_CALL_JOB: Final = "composite_put_call"
+#: C4/C13: the same slot as ``composite_prices`` -- an hour after the
+#: session's **calendar** close, 17:00 ET or 14:00 ET on a half-day. SPY
+#: options trade to 16:15 and the indicative feed runs 15 minutes late, so
+#: this is the earliest slot holding the whole session. At the slot instant
+#: ``expected_as_of`` is the slot's own session.
+COMPOSITE_PUT_CALL_AFTER_CLOSE: Final = AS_OF_DELAY
+#: The retries after that slot, on the same evening only, and **only after a
+#: transient failure** -- a read that raised (network, a failed page, a
+#: 429/5xx, ``database is locked``) -- or no contract dated on the session,
+#: which can be "not yet" (U0 item 1): every 15 minutes, the last strictly
+#: before midnight ET ending the session's date (``put_call.read_window_end``,
+#: the window U0 measured as sound), then one closing slot at midnight ET that
+#: reads nothing and logs a session still without a row as a gap (a read that
+#: raises at or after midnight, once the written-once check has found no row,
+#: logs it itself, since the scheduler then skips
+#: the closing slot as past). An empty chain or U1's other ``NoValue`` (zero
+#: call volume) is final for the session (:class:`_PutCallEvening`):
+#: logged once, and the later slots read nothing. So do the slots once the row
+#: is written: a DB read and a DEBUG line each. How many retries an evening
+#: gets is the process's uptime, not a constant: up all evening, at most 28
+#: chain reads (40 on a half-day) on ``data.``'s bucket; under the unattended
+#: weekday session, which stops at 18:05 ET, five on a full day (17:00 to
+#: 18:00 ET) and 17 on a half-day (14:00 to 18:00 ET).
+COMPOSITE_PUT_CALL_RETRY_EVERY: Final = timedelta(minutes=15)
+COMPOSITE_PUT_CALL_RULE: Final = (
+    "the Fear & Greed composite's put_call raw (C4): SPY's put over call "
+    "dailyBar volume, over the contracts dated on the session, from one chain "
+    "snapshot an hour after each close (17:00 ET, 14:00 ET on a half-day); "
+    "written once per session. A read that failed with an exception (network, "
+    "a failed page, a 429/5xx, a locked database) is retried every 15 minutes "
+    "that evening while the process is up, up to midnight ET ending the "
+    "session's date, so the number of tries depends on the close and on when "
+    "the process stops (the unattended weekday session stops at 18:05 ET). So "
+    "is no contract dated on the session, which can mean the feed has not yet "
+    "re-dated the session's bars: logged at WARNING the first time, DEBUG "
+    "after. An empty chain or zero call volume is final for the session: "
+    "logged once and not read again that evening. When no snapshot is taken "
+    "before midnight ET ending the session's date, the session is a gap -- "
+    "there is no next-morning catch-up -- logged at midnight ET if the process "
+    "is up then, otherwise by the next start's gap check (under the unattended "
+    "weekday session, stopped at 18:05 ET, that is the next start); the "
+    "composite reads the last stored rows with their dates. Never a rule 9 input"
+)
+_NO_PUT_CALL_SOURCE: Final = (
+    "no Alpaca market-data provider (the paper keys are unset), so no option "
+    "chain: put_call was not computed"
+)
+_PUT_CALL_SOURCE_UNUSABLE: Final = (
+    "the market-data provider lacks daily bars, option snapshots or the "
+    "historical feed's name (logged at start-up as "
+    "composite_prices_source_unusable), so put_call was not computed"
+)
+#: Start-up's ``composite_prices_source_unusable`` check never reads
+#: ``feeds.options`` (tying it in would disable the prices job too), so the
+#: put/call body checks it itself and skips with this reason.
+_NO_OPTIONS_FEED: Final = (
+    "the market-data provider names no options feed (feeds.options; start-up "
+    "does not check it), so put_call was not computed and the chain was not read"
+)
+
+
+#: The outcomes that are final for their session (U6 review, 2026-12-09):
+#: each is logged once, with its rule, by ``put_call`` -- and the closing
+#: slot's ``GAP`` is the gap record -- so the later slots that evening read
+#: nothing and repeat nothing. ``ALREADY_WRITTEN`` is not here: it is the
+#: stored row that answers it, every slot, and it is already quiet. A raised
+#: exception is not an outcome at all, and retries. ``NO_VALUE`` is final
+#: except for U1's ``NO_CONTRACTS_ON_SESSION``, which retries too
+#: (``_composite_put_call``).
+_PUT_CALL_FINAL_OUTCOMES: Final = frozenset(
+    {
+        PutCallOutcome.EMPTY_CHAIN,
+        PutCallOutcome.NO_VALUE,
+        PutCallOutcome.GAP,
+        PutCallOutcome.AFTER_READ_WINDOW,
+    }
+)
+
+
+@dataclass(slots=True)
+class _PutCallEvening:
+    """Which sessions this process has already settled, and the reason it logged.
+
+    **Process memory, deliberately**: it decides only what is fetched and
+    what is logged again, never what is written -- the row's written-once
+    check reads the store every time. Filled by a final outcome
+    (:data:`_PUT_CALL_FINAL_OUTCOMES`), by a missing source, or by a read
+    that raised at or after the session's window end (its gap), keyed by the
+    session; read before anything is fetched, so a settled session's later
+    slots are a quiet skip (DEBUG). A restart starts it empty, so a restart
+    inside the window -- a ``--reload`` save included -- reads that session's
+    chain once more at start-up, and logs the outcome once more.
+    One entry per session the process saw: a year is ~250.
+    """
+
+    settled: dict[date, str] = field(default_factory=dict)
+    #: Sessions whose no-contract-dated-on-the-session outcome was logged at
+    #: WARNING. Not settled -- that outcome retries -- so its repeats are
+    #: DEBUG and the closing slot still logs the gap.
+    no_contracts_logged: set[date] = field(default_factory=set)
+
+    def repeat(self, session: date) -> JobSkipped | None:
+        """The quiet skip for a session already settled, or ``None``."""
+        reason = self.settled.get(session)
+        if reason is None:
+            return None
+        return JobSkipped(
+            f"put_call for {session.isoformat()} was settled earlier this evening and "
+            f"is not read again: {reason}",
+            quiet=True,
+        )
+
+    def settle(self, session: date, skip: JobSkipped) -> JobSkipped:
+        self.settled[session] = skip.reason
+        return skip
+
+
+def _no_put_call_source(services: ContextServices) -> JobSkipped:
+    """Why put_call has no source: no provider at all, or one that lacks the chain.
+
+    Separate from :func:`_no_macro_prices` only in its words: that one names
+    the four price components, and this job computes none of them.
+    """
+    return JobSkipped(
+        _NO_PUT_CALL_SOURCE if services.alpaca is None else _PUT_CALL_SOURCE_UNUSABLE
+    )
+
+
+def _log_put_call_summary(report: PutCallRunReport, *, quiet: bool) -> None:
+    """The run's one summary line, under the run's correlation id.
+
+    DEBUG when ``quiet``: ``already_written``, which the retry slots reach
+    every 15 minutes once the session's row is stored and is no rejection,
+    and a repeat of an outcome already said at WARNING for the session.
+    """
+    counts = report.counts
+    log = logger.debug if quiet else logger.info
+    log(
+        "composite_put_call after_close: %s for %s",
+        report.outcome.value,
+        report.session,
+        extra={
+            "event": "composite_put_call_ran",
+            "job": COMPOSITE_PUT_CALL_JOB,
+            "correlation_id": report.correlation_id,
+            "outcome": report.outcome.value,
+            "session": report.session.isoformat(),
+            "feed": report.feed,
+            "value": None if report.value is None else str(report.value),
+            "members": report.members,
+            "counts": None if counts is None else counts.as_log(),
+            "detail": report.detail,
+            "next_open": report.next_open.isoformat(),
+            "read_window_end": report.read_window_end.isoformat(),
+            "fetched_at": None if report.fetched_at is None else report.fetched_at.isoformat(),
+        },
+    )
+
+
+async def _composite_put_call(
+    services: ContextServices, clock: UtcClock, evening: _PutCallEvening
+) -> JobSkipped | None:
+    """The after-close body: one SPY chain read, one ``put_call`` row (C4).
+
+    ``None`` when a row was written; otherwise a :class:`JobSkipped` naming
+    why not (written already, a gap, an empty chain, U1's ``NoValue``), each
+    already logged with its rule by ``put_call``. Written already is a
+    *quiet* skip: the retry slots reach it every evening. A fetch failure
+    raises, so the scheduler records it with this job's rule and inputs; no
+    row is touched, and the next retry slot tries again. **Two** outcomes
+    retry: a raise, and U1's no contract dated on the session, which can be
+    "not yet" at 17:00 if the feed has not re-dated the session's
+    ``dailyBar``s (U0 item 1) -- said at WARNING the first time for a
+    session and at DEBUG after, and never settled, so the closing slot logs
+    the session a gap if no row lands. Every other no-row outcome, and a
+    missing source, settles the session in ``evening``: said once, and each
+    later slot for that session is a quiet skip that fetches nothing.
+
+    A read that raises when the clock is already at or past the session's
+    read window's end, after the written-once check has answered that no row
+    is stored, logs the session's gap here, once, and settles it before
+    re-raising (a raise from that check itself is the scheduler's failure
+    record alone: nothing said the session is unwritten): the scheduler skips a slot already past, so the
+    closing slot would not run to log it, and the start-up check cannot
+    once a later session's row is written.
+    """
+    session = expected_as_of(_require_utc(clock()))
+    repeat = evening.repeat(session)
+    if repeat is not None:
+        return repeat
+    source = services.macro_prices
+    if source is None:
+        return evening.settle(session, _no_put_call_source(services))
+    if not isinstance(getattr(source.feeds, "options", None), str):
+        return evening.settle(session, JobSkipped(_NO_OPTIONS_FEED))
+    correlation_id = str(uuid.uuid4())
+    no_value_logged = session in evening.no_contracts_logged
+    # Filled only once the written-once check has answered "no row": a
+    # raise before that (the check's own read, ``database is locked``) says
+    # nothing about the session, so it is no gap.
+    no_row: list[date] = []
+    try:
+        report = await run_composite_put_call(
+            source,
+            services.session_factory,
+            clock=lambda: _require_utc(clock()),
+            correlation_id=correlation_id,
+            no_value_logged=no_value_logged,
+            on_no_row=lambda: no_row.append(session),
+        )
+    except Exception as exc:
+        failed_at = _require_utc(clock())
+        if no_row and failed_at >= read_window_end(session):
+            evening.settle(
+                session,
+                JobSkipped(_log_put_call_late_failure_gap(session, exc, failed_at, correlation_id)),
+            )
+        raise
+    retries = (
+        report.outcome is PutCallOutcome.NO_VALUE
+        and report.no_value_rule is NoValueRule.NO_CONTRACTS_ON_SESSION
+    )
+    quiet = report.outcome is PutCallOutcome.ALREADY_WRITTEN or (retries and no_value_logged)
+    _log_put_call_summary(report, quiet=quiet)
+    if report.outcome is PutCallOutcome.WRITTEN:
+        return None
+    skip = JobSkipped(f"put_call for {report.session.isoformat()}: {report.detail}", quiet=quiet)
+    if retries:
+        evening.no_contracts_logged.add(report.session)
+        return skip
+    if report.outcome in _PUT_CALL_FINAL_OUTCOMES:
+        # ``report.session``, which the run fixed from its own clock reading.
+        return evening.settle(report.session, skip)
+    return skip
+
+
+def _log_put_call_late_failure_gap(
+    session: date, exc: Exception, failed_at: datetime, correlation_id: str
+) -> str:
+    """A read that raised at or after its session's window end: the session's gap.
+
+    Logged with :data:`put_call.GAP_RULE`, the session, the window's end and
+    the instant, under the failed run's correlation id. The exception's type
+    only: its text could carry a request URL. Returns the reason.
+    """
+    window_end = read_window_end(session)
+    reason = (
+        f"put_call for {session.isoformat()} is a gap: the read failed "
+        f"({type(exc).__name__}) at {failed_at.isoformat()}, at or after the read "
+        f"window's end {window_end.isoformat()} (midnight ET ending {session}), so "
+        "no later read can fill it (C4: no next-morning catch-up)"
+    )
+    logger.warning(
+        "composite put_call gap for %s: %s; nothing written",
+        session,
+        reason,
+        extra={
+            "event": PUT_CALL_GAP_EVENT,
+            "rule": PUT_CALL_GAP_RULE,
+            "correlation_id": correlation_id,
+            "job": COMPOSITE_PUT_CALL_JOB,
+            "session": session.isoformat(),
+            "read_window_end": window_end.isoformat(),
+            "error": type(exc).__name__,
+            "at": failed_at.isoformat(),
+        },
+    )
+    return reason
+
+
+async def _composite_put_call_catch_up(
+    services: ContextServices, clock: UtcClock, evening: _PutCallEvening
+) -> JobSkipped | None:
+    """The start-up check: a same-evening read, **never a next-morning catch-up**.
+
+    Every contract expiring on the session is delisted by the next morning
+    (C4, U0 item 3, 2026-12-08), so a session whose read window has closed is
+    a gap. ``put_call.start_up_gap`` logs any (the rule, the sessions, the
+    time); it is not handed the source, so it cannot read the chain.
+
+    Inside the latest session's own window -- its after-close slot has come
+    and midnight ET ending its date has not (``put_call.readable_session``),
+    a restart at 17:03, say -- this then runs the slot's body, which reads
+    the chain unless the row is already written. That is the same evening's
+    read U0 measured as sound, not the catch-up C4 forbids. Outside the
+    window it returns the check's skip and reads nothing.
+
+    A missing source is said here and settles the session in ``evening``,
+    so the slots after it are quiet for that session.
+    """
+    now = _require_utc(clock())
+    if services.macro_prices is None:
+        return evening.settle(expected_as_of(now), _no_put_call_source(services))
+    gap = await start_up_gap(
+        services.session_factory, now=now, correlation_id=str(uuid.uuid4())
+    )
+    if readable_session(now) is None:
+        return JobSkipped(gap.reason)
+    return await _composite_put_call(services, clock, evening)
+
+
+def _composite_put_call_job(services: ContextServices, clock: UtcClock) -> ScheduledJob:
+    """``composite_put_call`` (C13): an hour after each close, retried to midnight ET.
+
+    At start-up, the same evening's read when inside the window; otherwise
+    gaps logged only. The body and the start-up share one
+    :class:`_PutCallEvening`, so a session settled by either is quiet in both.
+    """
+    evening = _PutCallEvening()
+    return ScheduledJob(
+        name=COMPOSITE_PUT_CALL_JOB,
+        schedule=AfterCloseUntil(
+            COMPOSITE_PUT_CALL_AFTER_CLOSE,
+            COMPOSITE_PUT_CALL_RETRY_EVERY,
+            read_window_end,
+            trading_days,
+        ),
+        run=functools.partial(_composite_put_call, services, clock, evening),
+        catch_up=functools.partial(_composite_put_call_catch_up, services, clock, evening),
+        rule=COMPOSITE_PUT_CALL_RULE,
+        inputs={
+            "host": ALPACA_DATA_HOST,
+            "endpoint": f"/v1beta1/options/snapshots/{PUT_CALL_UNDERLYING}",
+            "symbols": f"the whole {PUT_CALL_UNDERLYING} chain, root_symbol={PUT_CALL_UNDERLYING}",
+        },
+    )
+
+
 def context_jobs(
     services: ContextServices,
     *,
@@ -5432,6 +6010,7 @@ def context_jobs(
         *_calendar_jobs(services, _watch_universe_source(services), clock, release_plan),
         _econ_first_prints_job(services, clock, release_plan),
         _composite_prices_job(services, clock),
+        _composite_put_call_job(services, clock),
     ]
 
 

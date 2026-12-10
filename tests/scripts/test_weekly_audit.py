@@ -42,6 +42,11 @@ SLOT = datetime(2026, 11, 21, 15, 0, tzinfo=UTC)
 RUN_WINDOW = timedelta(hours=2, minutes=30)
 NEXT_SLOT = SLOT + timedelta(days=7)
 LAST_WEEK = "2026-11-14T15:00:00Z"
+#: Last week's run finished last week: ``_body``'s default ``finishedAt`` is
+#: this week's, which would make it a run still going at this slot.
+LAST_WEEK_DONE = "2026-11-14T15:04:00Z"
+#: When the wait reads the status, unless a case says otherwise: past the slot.
+AFTER_SLOT = SLOT + timedelta(minutes=30)
 
 
 @pytest.fixture()
@@ -210,44 +215,95 @@ def test_an_unrecognised_shape_raises_without_echoing_the_value(
     ("run", "state"),
     [
         (None, "WAITING"),
-        # Last week's finished run is not this week's.
-        (dict(startedAt="2026-11-21T14:59:59.999999Z"), "WAITING"),
+        # A run that finished before the slot is not this week's.
+        (dict(startedAt="2026-11-21T14:56:00Z", finishedAt="2026-11-21T14:59:59.999999Z"),
+         "WAITING"),
         (dict(status="running", finishedAt=None), "WAITING"),
         (dict(startedAt="2026-11-21T15:00:00Z"), "SUCCEEDED"),
         (dict(status="failed"), "FAILED"),
         # A manual run since the slot graded the same labels.
         (dict(trigger="manual"), "SUCCEEDED"),
+        # Still running at the slot -- a start-up catch-up's audit that overran
+        # it, which the slot then skips for (2026-12-09): the slot's run.
+        (dict(startedAt="2026-11-21T14:40:00Z", finishedAt="2026-11-21T15:00:00Z"),
+         "SUCCEEDED"),
+        # The same overrun, failed: it does not cover the slot, which runs its
+        # own audit -- so the wait goes on for that one.
+        (dict(startedAt="2026-11-21T14:40:00Z", finishedAt="2026-11-21T15:10:00Z",
+              status="failed"), "WAITING"),
     ],
-    ids=["no_run", "before_the_slot", "running", "at_the_slot", "failed", "manual"],
+    ids=["no_run", "before_the_slot", "running", "at_the_slot", "failed", "manual",
+         "running_at_the_slot", "running_at_the_slot_failed"],
 )
 def test_whether_last_run_satisfies_the_wait(
     wa: ModuleType, run: dict[str, Any] | None, state: str
 ) -> None:
     parsed = None if run is None else wa.parse_last_run(_body(**run))
-    assert wa.run_state(parsed, SLOT) is wa.RunState[state]
+    assert wa.run_state(parsed, SLOT, now=AFTER_SLOT) is wa.RunState[state]
+
+
+def test_the_wait_and_the_engine_share_one_definition_of_the_slots_run(
+    wa: ModuleType,
+) -> None:
+    """Both read ``audit_run_covers_slot``: a copy here could drift from the
+    catch-up and the slot's skip, and the launcher would then exit 4 for a run
+    the engine counts."""
+    from corollary.engine import scheduler
+
+    assert wa.audit_run_covers_slot is scheduler.audit_run_covers_slot
 
 
 @pytest.mark.parametrize(
     ("body", "skipped"),
     [
         # The scheduler moved past the slot and nothing ran for it.
-        (_body("2026-11-28T15:00:00Z", startedAt=LAST_WEEK), True),
+        (_body("2026-11-28T15:00:00Z", startedAt=LAST_WEEK, finishedAt=LAST_WEEK_DONE), True),
         ({"sources": [], "lastRun": None, "nextRunAt": "2026-11-28T15:00:00Z"}, True),
         # Still due: the slot itself is next.
-        (_body("2026-11-21T15:00:00Z", startedAt=LAST_WEEK), False),
+        (_body("2026-11-21T15:00:00Z", startedAt=LAST_WEEK, finishedAt=LAST_WEEK_DONE), False),
         # A catch-up in progress: the loop has not asked for a next run yet.
-        (_body(None, startedAt=LAST_WEEK), False),
+        (_body(None, startedAt=LAST_WEEK, finishedAt=LAST_WEEK_DONE), False),
         # Moved past the slot *because* the slot's run happened.
         (_body("2026-11-28T15:00:00Z"), False),
         (_body("2026-11-28T15:00:00Z", status="running", finishedAt=None), False),
+        # Moved past the slot because a run still going at it covered it.
+        (_body("2026-11-28T15:00:00Z", startedAt="2026-11-21T14:40:00Z", status="running",
+               finishedAt=None), False),
+        (_body("2026-11-28T15:00:00Z", startedAt="2026-11-21T14:40:00Z",
+               finishedAt="2026-11-21T15:05:00Z"), False),
+        # A ``running`` row past the runner's abandonment bound covers nothing.
+        (_body("2026-11-28T15:00:00Z", startedAt="2026-11-21T12:00:00Z", status="running",
+               finishedAt=None), True),
     ],
     ids=["moved_past_no_run", "moved_past_never_ran", "slot_next", "catch_up_pending",
-         "ran", "running"],
+         "ran", "running", "covered_running", "covered_finished", "abandoned"],
 )
 def test_whether_the_status_shows_the_slot_passed_with_no_run(
     wa: ModuleType, body: dict[str, Any], skipped: bool
 ) -> None:
-    assert wa.slot_passed_without_run(wa.parse_status(body), SLOT) is skipped
+    assert wa.slot_passed_without_run(wa.parse_status(body), SLOT, now=AFTER_SLOT) is skipped
+
+
+def test_a_run_since_the_slot_never_reads_as_a_skip_even_past_the_abandonment_bound(
+    wa: ModuleType,
+) -> None:
+    """A run that started after the slot, died, and is still marked running
+    more than two hours on: as before 2026-12-09, that is not a skip -- no
+    exit 4 saying no run started. The wait runs out its deadline instead."""
+    dead = _status(wa, "2026-11-28T15:00:00Z", startedAt="2026-11-21T15:01:00Z",
+                   status="running", finishedAt=None)
+    late = SLOT + timedelta(hours=3)
+    assert wa.slot_passed_without_run(dead, SLOT, now=late) is False
+
+
+def test_a_dead_run_since_the_slot_times_out_rather_than_exiting_skipped(
+    wa: ModuleType,
+) -> None:
+    dead = _status(wa, "2026-11-28T15:00:00Z", startedAt="2026-11-21T15:01:00Z",
+                   status="running", finishedAt=None)
+    world = World(now=SLOT + timedelta(hours=3), statuses=[dead])
+    assert wa.run_weekly_audit(world.effects(wa)) is wa.Exit.TIMED_OUT
+    assert world.server.stops == 1
 
 
 # ------------------------------------------------------------------ the flow
@@ -404,7 +460,9 @@ def test_it_waits_for_the_slots_run_then_stops_the_server(
     wa: ModuleType, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.INFO, logger="weekly_audit")
-    last_week = _status(wa, "2026-11-21T15:00:00Z", startedAt=LAST_WEEK)
+    last_week = _status(
+        wa, "2026-11-21T15:00:00Z", startedAt=LAST_WEEK, finishedAt=LAST_WEEK_DONE
+    )
     running = _status(wa, "2026-11-28T15:00:00Z", status="running", finishedAt=None)
     done = _status(wa, "2026-11-28T15:00:00Z")
     world = World(statuses=[last_week, running, done])
@@ -432,8 +490,10 @@ def test_a_slot_passed_with_no_run_exits_skipped_without_waiting_out_the_deadlin
     """A skip writes no ``audit_run`` row: without this the script waited two
     hours and then reported a timeout for what was a skip."""
     caplog.set_level(logging.INFO, logger="weekly_audit")
-    due = _status(wa, "2026-11-21T15:00:00Z", startedAt=LAST_WEEK)
-    moved_on = _status(wa, "2026-11-28T15:00:00Z", startedAt=LAST_WEEK)
+    due = _status(wa, "2026-11-21T15:00:00Z", startedAt=LAST_WEEK, finishedAt=LAST_WEEK_DONE)
+    moved_on = _status(
+        wa, "2026-11-28T15:00:00Z", startedAt=LAST_WEEK, finishedAt=LAST_WEEK_DONE
+    )
     world = World(statuses=[due, moved_on, moved_on])
     assert wa.run_weekly_audit(world.effects(wa)) is wa.Exit.SKIPPED
     assert int(wa.Exit.SKIPPED) == 4
@@ -445,11 +505,31 @@ def test_a_slot_passed_with_no_run_exits_skipped_without_waiting_out_the_deadlin
     assert skipped[0].fields["next_run_at"] == NEXT_SLOT.isoformat()  # type: ignore[attr-defined]
 
 
+def test_a_catch_up_run_that_overran_the_slot_is_the_slots_run(
+    wa: ModuleType, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The slot skips for a catch-up audit still running at it, so the
+    scheduler moves past the slot while ``lastRun`` started before it. That is
+    the slot's run, not a skip: wait for it, and exit on its outcome."""
+    caplog.set_level(logging.INFO, logger="weekly_audit")
+    before = _status(wa, "2026-11-21T15:00:00Z", startedAt="2026-11-21T14:40:00Z",
+                     status="running", finishedAt=None)
+    covering = _status(wa, "2026-11-28T15:00:00Z", startedAt="2026-11-21T14:40:00Z",
+                       status="running", finishedAt=None)
+    done = _status(wa, "2026-11-28T15:00:00Z", startedAt="2026-11-21T14:40:00Z",
+                   finishedAt="2026-11-21T15:20:00Z")
+    world = World(statuses=[before] * 31 + [covering, covering, covering, done])
+    assert wa.run_weekly_audit(world.effects(wa)) is wa.Exit.OK
+    assert _events(caplog) == ["launching", "healthy", "run_finished", "stopped"]
+
+
 def test_one_skip_shaped_read_is_confirmed_before_exiting(wa: ModuleType) -> None:
     """``lastRun`` is read before ``nextRunAt`` in one request, so a run that
     opened and finished between the two looks like a skip once. A second read,
     made after ``nextRunAt`` had moved, sees the run."""
-    looks_skipped = _status(wa, "2026-11-28T15:00:00Z", startedAt=LAST_WEEK)
+    looks_skipped = _status(
+        wa, "2026-11-28T15:00:00Z", startedAt=LAST_WEEK, finishedAt=LAST_WEEK_DONE
+    )
     done = _status(wa, "2026-11-28T15:00:00Z")
     world = World(statuses=[looks_skipped, done])
     assert wa.run_weekly_audit(world.effects(wa)) is wa.Exit.OK

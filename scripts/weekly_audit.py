@@ -36,15 +36,23 @@ halts or resumes the engine. What it does, in order:
    the keys (rule 6). ``sys.executable -m uvicorn``, because the uvicorn
    console shim is blocked on this machine.
 5. Wait, bounded, for health.
-6. Poll ``GET /api/settings/sentiment`` until ``lastRun`` is a run that
-   started at or after this week's Saturday 10:00 ET slot and has finished.
-   The run is the scheduled job's, or its start-up catch-up's -- never a
-   manual POST from here. The deadline is two hours, counted from the
+6. Poll ``GET /api/settings/sentiment`` until ``lastRun`` is this week's
+   Saturday 10:00 ET slot's run and has finished. "The slot's run" is the
+   engine's own definition, imported rather than restated
+   (:func:`corollary.engine.scheduler.audit_run_covers_slot`): a run that
+   started at or after the slot, or one started before it that is still
+   running or went on through it and succeeded -- a start-up catch-up's audit
+   that overran 10:00, which the slot then skips for (2026-12-09). Before
+   that, such a run made this script exit 4. A pre-slot run that failed is
+   not the slot's: the slot runs its own audit, and this waits for it. The run is
+   the scheduled job's, or its start-up catch-up's -- never a manual POST
+   from here. The deadline is two hours, counted from the
    **latest** of now, the slot, and today's session close: a launch before
    08:00 ET would otherwise give up before the 10:00 slot.
 7. **Stop early when the slot passed with no run** (exit 4): ``nextRunAt``
-   has moved past the slot and ``lastRun`` started before it, seen on two
-   consecutive reads. A skip writes no ``audit_run`` row, so without this the
+   has moved past the slot and ``lastRun`` is absent, or started before the
+   slot and is not the slot's run (step 6), seen on two consecutive reads. A
+   run that started at or after the slot is never read as a skip. A skip writes no ``audit_run`` row, so without this the
    wait ran out its deadline and reported a timeout. The route reads
    ``lastRun`` before ``nextRunAt``, so one read can show a run that opened
    and finished between the two as a skip; the second read, made after
@@ -143,6 +151,7 @@ from corollary.engine.scheduler import (
     SENTIMENT_AUDIT_AT,
     SENTIMENT_AUDIT_DAYS,
     SENTIMENT_AUDIT_LOCK_WAIT,
+    audit_run_covers_slot,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -338,15 +347,31 @@ def parse_status(body: object) -> AuditStatus:
     )
 
 
-def run_state(last_run: LastRun | None, slot: datetime) -> RunState:
+def _is_slots_run(last_run: LastRun, slot: datetime, now: datetime) -> bool:
+    """``last_run`` is ``slot``'s run, by the engine's one definition.
+
+    ``lastRun`` is the newest **non-voided** run, so the voided exclusion the
+    definition leaves to its caller is the route's, already applied.
+    """
+    return audit_run_covers_slot(
+        status=last_run.status,
+        started_at=last_run.started_at,
+        finished_at=last_run.finished_at,
+        slot=slot,
+        now=now,
+    )
+
+
+def run_state(last_run: LastRun | None, slot: datetime, *, now: datetime) -> RunState:
     """Whether ``last_run`` is a finished run for ``slot``.
 
-    It must have started **at or after** the slot -- last week's run is not
-    this week's -- and be finished: ``succeeded`` or ``failed`` with a
-    ``finishedAt``. Any trigger counts; a manual run since the slot graded
-    the same labels.
+    It must be the slot's run (:func:`_is_slots_run`: started at or after
+    the slot, or a pre-slot run still going at it or that went on through it
+    and succeeded -- last week's run is not this week's)
+    and be finished: ``succeeded`` or ``failed`` with a ``finishedAt``. Any
+    trigger counts; a manual run since the slot graded the same labels.
     """
-    if last_run is None or last_run.started_at < _require_utc(slot):
+    if last_run is None or not _is_slots_run(last_run, slot, now):
         return RunState.WAITING
     if last_run.finished_at is None:
         return RunState.WAITING
@@ -357,19 +382,30 @@ def run_state(last_run: LastRun | None, slot: datetime) -> RunState:
     return RunState.WAITING
 
 
-def slot_passed_without_run(status: AuditStatus, slot: datetime) -> bool:
-    """The scheduler has moved past ``slot`` and no run started at or after it.
+def slot_passed_without_run(status: AuditStatus, slot: datetime, *, now: datetime) -> bool:
+    """The scheduler has moved past ``slot`` and no run is the slot's.
 
     ``nextRunAt`` strictly after the slot means the slot's turn -- the
     scheduled run, or the start-up catch-up that precedes the loop -- is
-    over; ``lastRun`` older than the slot (or absent) means it wrote nothing.
-    ``nextRunAt`` ``None`` is a catch-up still in progress, never a skip.
-    One read is not enough to act on: see the module docstring, step 7.
+    over; no ``lastRun``, or one that started before the slot and is not the
+    slot's run (:func:`_is_slots_run`), means nothing ran for it. A pre-slot
+    run that covers the slot -- one still going at it, or that went on
+    through it and succeeded -- is the slot's: the slot skips for it. A run
+    that started at or after the slot is never a skip, as before 2026-12-09,
+    even one still marked running past the runner's abandonment bound: that
+    one waits out the deadline (exit 2), since a run did start. ``nextRunAt``
+    ``None`` is a catch-up still in progress, never a skip. One read is not
+    enough to act on: see the module docstring, step 7.
     """
     bound = _require_utc(slot)
     if status.next_run_at is None or status.next_run_at <= bound:
         return False
-    return status.last_run is None or status.last_run.started_at < bound
+    last_run = status.last_run
+    if last_run is None:
+        return True
+    if last_run.started_at >= bound:
+        return False
+    return not _is_slots_run(last_run, bound, now)
 
 
 # ---------------------------------------------------------- the side effects
@@ -478,14 +514,14 @@ def _wait(effects: Effects, server: Server, slot: datetime, deadline: datetime) 
         else:
             last_seen = status
             last_run = status.last_run
-            state = run_state(last_run, slot)
+            state = run_state(last_run, slot, now=now)
             if state is not RunState.WAITING:
                 assert last_run is not None
                 _log("run_finished", f"the audit run finished {state.value}",
                      **_run_fields(last_run), slot=slot, at=now,
                      level=logging.INFO if state is RunState.SUCCEEDED else logging.ERROR)
                 return Exit.OK if state is RunState.SUCCEEDED else Exit.RUN_FAILED
-            if slot_passed_without_run(status, slot):
+            if slot_passed_without_run(status, slot, now=now):
                 if skip_seen:
                     _log("run_skipped",
                          "the scheduler moved past the slot and no audit run started for "
