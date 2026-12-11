@@ -14,6 +14,11 @@ marker added. Nothing is blocked on a question.
 merged, and U0 is in progress. See *Where it stands* directly below.
 *Amended 2026-12-08:* U0 is **done**, U4 is merged and ran live, and U5 is
 in review (#42).
+*Amended 2026-12-11:* U0 item 8 is recorded and answered (the 11:15 slot
+stays), and U0's spent tasks are deleted. U6 is merged (#53) and **live from
+Mon 12-14**: the main checkout the Weekday Session runs from was still at
+#50 until 2026-12-11, so U6 wrote no row on Dec 9–11. Item 1 closes with
+U6's first live row.
 **Parent spec:** `2026-09-23-phase-3-context-design.md`. This spec carries its
 step 8: decision 5 (the composite), decision 16 (the real halt), decision 19's
 FRED client, owner decision Q2 (the seven proxies), and the PRD §8.3 and §8.5
@@ -29,11 +34,12 @@ job.
 
 ---
 
-## Where it stands — 2026-12-08, 21:30 ET
+## Where it stands — 2026-12-11, 18:50 ET
 
 *A snapshot, rewritten in place each time it is updated. Each unit's own
 **Status** under *Order of work* holds the detail and the evidence.* `master`
-is at `266cb4b` (#49).
+is at `f68670c` (#55), and so is the main checkout the Weekday Session runs
+from (fast-forwarded from `e970a2f`, #50, on 2026-12-11 at 18:40 ET).
 
 | Unit | State | Where |
 |---|---|---|
@@ -42,10 +48,10 @@ is at `266cb4b` (#49).
 | U1 components | **Merged** 2026-11-23 | #29 |
 | U2 composite | **Merged** 2026-11-24 | #30 |
 | U3 store, migration 0021 | **Merged** 2026-11-29 (22:03 ET) | #31 |
-| U0 probes | **Done 2026-12-08, apart from items 1 and 8.** Tasks 1–6 ran and are recorded. Item 3: **no pre-open catch-up** for put/call. Item 6: `RECHECK_SESSIONS` stays 5. Item 8 waits on task 7 (`fred`, Dec 8 and 9 at 18:15 ET); item 1's 17:00 read waits on U6's first live run | #32, #46 |
+| U0 probes | **Done 2026-12-11, apart from item 1.** Tasks 1–7 ran and are recorded, and were deleted 2026-12-11. Item 3: **no pre-open catch-up** for put/call. Item 6: `RECHECK_SESSIONS` stays 5. **Item 8: the 11:15 slot stays** (junk posted after it on 2 of 9 full sessions). Item 1's 17:00 read waits on U6's first live run, with task 8 (`chain-eth`, Dec 14–16 at 18:15 ET) as the probe's half | #32, #46 |
 | U4 FRED job | **Merged** 2026-12-07 (#38, INFO follow-up #41). **First live run Tue 12-08 at 11:15 ET:** 253 `volatility` rows through Dec 7 and 252 `junk_bond` through Dec 4. Dec 7's junk had not posted by 11:15 (it posted at 12:19); U5's after-close refetch stored it at 17:00. The 11:15 run's own check waits on Wed 12-09's run | #38, #41 |
 | U5 prices job | **Merged 2026-12-08 (#42; correlation ids #48).** Live the same day: 253 sessions of each of the four, then the 17:00 run wrote Dec 8 and rechecked six, and its FRED refetch stored Dec 7's junk. Live Done-when met | #42, #48 |
-| U6 put/call job | **Built and gated 2026-12-08** on `feat/phase3-step8-u6-put-call-job`; not yet merged. No pre-open catch-up (C4). A read counts only before **midnight ET ending the session's date**, and until then the job retries a *failed* read every 15 min and reads at start-up; an empty chain or zero call volume is final for the session, while no contract dated on the session retries quietly; a session the window closes on with no row is logged as a gap once (C4, C13, amended 2026-12-09). Live *Done when* pending: three consecutive rows, and item 1's 17:00 check against the evening `chain-eth` | branch |
+| U6 put/call job | **Merged 2026-12-09** (21:13 ET, #53). No pre-open catch-up (C4). A read counts only before **midnight ET ending the session's date**, and until then the job retries a *failed* read every 15 min and reads at start-up; an empty chain or zero call volume is final for the session, while no contract dated on the session retries quietly; a session the window closes on with no row is logged as a gap once (C4, C13, amended 2026-12-09). **Not live until Mon 12-14:** the Weekday Session's checkout did not carry #53 until 2026-12-11, after that day's run, so Dec 9–11 are gaps with no log line. Live *Done when* pending: three consecutive rows (Dec 14–16), and item 1's 17:00 check against task 8's `chain-eth` | #53 |
 | U7 routes | **Merged** 2026-11-30 (#33–#36). Live check waits on U4–U6 writing rows | #36 |
 | U8 News gauge, U9 Market Pulse | Not started. Follow U7 | — |
 | U11 doc amendments | Not started. Last | — |
@@ -71,6 +77,9 @@ request, not a guarantee.** Read the log's timestamp, never the schedule.
 | 4 | Mon 12-07 18:10 | `chain-eth` `fred` `bars-close` | **Done** (18:11–18:13). Items 1, 2, 4, 5, 7, 8, 9, 10 re-read; item 3's close half; **item 6's evening fetch** |
 | 5 | Tue 12-08 07:15 | `chain-preopen` `bars-morning` | **Done** (07:15–07:17). **Item 3 answered** (unsafe), **item 6 answered** |
 | 6 | Tue 12-08 07:50 | `chain-preopen` | **Done** (07:50). Item 3 again, after GTH opened: same verdict, 0 contracts dated today |
+| 7 | Dec 8–9, 18:15 | `fred` | **Done** (Dec 8 at 18:15, Dec 9 at 18:24). Item 8: Dec 7's junk posted 12:19, Dec 8's 10:38 |
+| — (by hand) | Fri 12-11, 18:39 | `fred` | **Done.** Item 8: Dec 10's junk posted 09:09 |
+| 8 | Dec 14–16, 18:15 | `chain-eth` | **Scheduled** 2026-12-11. The probe's half of item 1, beside U6's 17:00 row on each of its first three live sessions |
 
 The tasks write logs to the worktree's
 `.claude/scratch/phase3_step8_probe/runs/`. No session watches that folder,
@@ -78,8 +87,12 @@ because the background watcher was stopped for low memory on 2026-11-30. So
 **each batch's results go into this spec when someone processes them**, not
 on their own. ~~**U0's *Done when* is met after tasks 4 and 5 are recorded**
 (items 3 and 6, in place of the lost task 2), apart from item 4's
-follow-up.~~ **Met 2026-12-08:** tasks 4–6 are recorded below. Delete
-the tasks after 2026-12-08, and keep the worktree until then.
+follow-up.~~ **Met 2026-12-08:** tasks 4–6 are recorded below. ~~Delete
+the tasks after 2026-12-08, and keep the worktree until then.~~ Tasks 1–7
+were **deleted 2026-12-11**, after task 7 was recorded. Task 8 runs the same
+runner, so **keep the `phase3-step8-u0-probes` worktree until task 8's
+three runs are recorded under U6**, then delete task 8 and the
+`\Corollary\U0\` folder.
 
 ---
 
@@ -472,6 +485,13 @@ plus the FRED and sectors fixtures.
    it does, 17:00 holds the whole session. If not, U6's slot moves later
    and the item records by how much the 17:00 read was short (U6, *Done
    when*).
+   *Moved to Mon 12-14 (2026-12-11).* U6 merged on Dec 9 (#53), but the
+   checkout the Weekday Session runs from stayed at #50 until Dec 11, so
+   no 17:00 row exists for Dec 9–11. Task 8 runs `chain-eth` at 18:15 ET
+   on Dec 14, 15 and 16, so each of U6's first three rows has a probe
+   read of the same session beside it. The comparison is the probe's
+   `chain_<session>_eth.json` fixture against the stored `put_call` row,
+   `raw_value` and `members`.
    *Partly answered (2026-11-29, Nov 27 read two days late):*
    - The chain is **12,288 contracts in 13 pages** of 1,000, not ~9, so the
      budget row is ~13 a day. That is still far under `_MAX_PAGES = 50`.
@@ -649,10 +669,23 @@ plus the FRED and sectors fixtures.
    - *Dec 7:* the 501-name request answered 200 with **499** back, and the
      200-name one with 199. Two names had no bar for that range, not a cap:
      neither request paginated or failed.
-8. **FRED's posting times**, beyond the one sample above. *Changes:* the
+8. ~~**FRED's posting times**, beyond the one sample above. *Changes:* the
    11:15 ET slot, if junk often posts later. The close-hour refetch bounds the
-   damage either way.
-   **Open (reopened 2026-12-08, owner).** ~~Answered (2026-12-08, eight
+   damage either way.~~
+   **Answered (2026-12-11): the 11:15 slot stays, and the after-close
+   refetch is load-bearing.** Nine full-session junk times are recorded
+   (table below): seven between **09:09 and 10:38 ET**, two late, at
+   **11:28** (Nov 30's) and **12:19** (Dec 7's). With the half-day's 12:46,
+   that is 3 late of 10. Late posts are the exception, so by the rule set
+   when the item was reopened the slot does not move. A slot that caught
+   both late ones would be 12:20, an hour later on every morning to win
+   two days in nine, and those two days are already filled by U5's
+   after-close refetch (live: Dec 7's junk was stored at 17:00 on Dec 8).
+   `VIXCLS` posted at 09:37–09:38 on every one. U4's own log agrees: its
+   Dec 9 11:15 run stored Dec 8's junk (posted 10:38). Dec 9's posting time
+   is the one not recorded: no run read FRED on Dec 10, and by Dec 11
+   Dec 10's value had replaced it as the latest.
+   ~~**Open (reopened 2026-12-08, owner).**~~ ~~Answered (2026-12-08, eight
    samples): the slot stays, and the refetch is load-bearing.~~ The Dec 8
    sample is a miss with no time: U4's 11:15 run found Dec 7's junk absent,
    but nothing read when it did post. Task 7 (`fred` at 18:15 ET on Dec 8
@@ -684,9 +717,11 @@ plus the FRED and sectors fixtures.
    | Wed 12-02 | Tue 12-01 | 12-02 09:38 | 12-02 10:20 |
    | Thu 12-03 | Wed 12-02 | 12-03 09:38 | 12-03 10:28 |
    | Fri 12-04 | Thu 12-03 | 12-04 09:37 | 12-04 10:21 |
-| Mon 12-07 | Fri 12-04 | 12-07 09:38 | 12-07 10:15 |
-| Tue 12-08 | Mon 12-07 | by 11:15 | **not by 11:15** (U4's live run); the time comes from task 7 on Dec 8 |
-| Wed 12-09 | Tue 12-08 | task 7 on Dec 9 | task 7 on Dec 9 |
+   | Mon 12-07 | Fri 12-04 | 12-07 09:38 | 12-07 10:15 |
+   | Tue 12-08 | Mon 12-07 | 12-08 09:37 | **12-08 12:19** (task 7, Dec 8; U4's 11:15 run found it absent) |
+   | Wed 12-09 | Tue 12-08 | 12-09 09:37 | 12-09 10:38 (task 7, Dec 9) |
+   | Thu 12-10 | Wed 12-09 | not read | not read |
+   | Fri 12-11 | Thu 12-10 | 12-11 09:37 | 12-11 09:09 (by hand, 18:39 ET) |
 
    - **VIX posts at 09:37–09:38 ET**, every time.
    - **Junk posts at 10:20–10:28 ET, once at 11:28.** So the 11:15 slot
@@ -1653,8 +1688,13 @@ is option (b), with the provisional marker (Q28, C8).
   and 10 re-read. ~~Items 1 and 8 are struck through as answered for the
   hours the probe can run.~~ *Reopened 2026-12-08 (owner):* item 1's 17:00
   ET read is closed by U6's first live run, and item 8 by task 7 (`fred`,
-  Dec 8 and 9 at 18:15 ET). Tasks 1–6 are spent. The `\Corollary\U0\` folder is
-  deleted once task 7's two runs are recorded.
+  Dec 8 and 9 at 18:15 ET). Tasks 1–6 are spent. ~~The `\Corollary\U0\` folder is
+  deleted once task 7's two runs are recorded.~~
+  **Item 8 answered 2026-12-11** from task 7 (Dec 8 and 9) and one run by
+  hand on Dec 11: the 11:15 slot stays (*Not verified* 8). Tasks 1–7 are
+  deleted. **Only item 1 is left**, and it closes under U6: task 8 runs
+  `chain-eth` at 18:15 ET on Dec 14–16 for comparison with U6's 17:00
+  rows. U0 is done when U6's first live row is recorded against it.
 - *Run schedule (2026-11-29).* **The weekday runner holds port 8000 from
   08:30 to 18:05 ET on every trading day** (`scripts/weekday_session.py`,
   Task Scheduler *Weekday Session*), and the probe refuses while anything
@@ -2228,7 +2268,20 @@ is option (b), with the provisional marker (Q28, C8).
 
 **U6. The put/call job.**
 - *Status:* ~~not started.~~ **Built and gated 2026-12-08** on
-  `feat/phase3-step8-u6-put-call-job`; not yet merged. ~~Blocked on Q27.~~
+  `feat/phase3-step8-u6-put-call-job`; ~~not yet merged~~ **merged
+  2026-12-09 at 21:13 ET (#53)**. ~~Blocked on Q27.~~
+  *Not live until Mon 12-14 (2026-12-11).* The Weekday Session runs from
+  the main checkout, which stayed at `e970a2f` (#50) through Dec 11's run.
+  So the job never ran: `logs/app.log` has no `composite_put_call` line
+  and no `put_call` row is stored. Dec 9, 10 and 11 are gaps, and since
+  C4 has no catch-up they stay gaps. The checkout was fast-forwarded to
+  `f68670c` at 18:40 ET on Dec 11, after that day's 18:05 stop (no
+  migration and no dependency change in between). The first live slot is
+  **Mon 12-14 at 17:00 ET**, and task 8 (`chain-eth`, 18:15 ET on Dec
+  14–16) supplies item 1's comparison for each of the three *Done when*
+  sessions. *To record:* each session's stored `raw_value` and `members`
+  against the probe's `chain_<session>_eth.json`, then delete task 8 and
+  the `\Corollary\U0\` folder.
   Released 2026-11-17, to follow U10 (Q27). *Unblocked 2026-12-08:* U0
   answered item 3, so the form of the catch-up is settled: there is none.
   Its first live run also closes item 1's 17:00 question (*Done when*).
