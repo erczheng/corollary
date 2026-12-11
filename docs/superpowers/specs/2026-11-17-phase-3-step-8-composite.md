@@ -49,7 +49,7 @@ from (fast-forwarded from `e970a2f`, #50, on 2026-12-11 at 18:40 ET).
 | U2 composite | **Merged** 2026-11-24 | #30 |
 | U3 store, migration 0021 | **Merged** 2026-11-29 (22:03 ET) | #31 |
 | U0 probes | **Done 2026-12-11, apart from item 1.** Tasks 1–7 ran and are recorded, and were deleted 2026-12-11. Item 3: **no pre-open catch-up** for put/call. Item 6: `RECHECK_SESSIONS` stays 5. **Item 8: the 11:15 slot stays** (junk posted after it on 2 of 9 full sessions). Item 1's 17:00 read waits on U6's first live run, with task 8 (`chain-eth`, Dec 14–16 at 18:15 ET) as the probe's half | #32, #46 |
-| U4 FRED job | **Merged** 2026-12-07 (#38, INFO follow-up #41). **First live run Tue 12-08 at 11:15 ET:** 253 `volatility` rows through Dec 7 and 252 `junk_bond` through Dec 4. Dec 7's junk had not posted by 11:15 (it posted at 12:19); U5's after-close refetch stored it at 17:00. The 11:15 run's own check waits on Wed 12-09's run | #38, #41 |
+| U4 FRED job | **Merged** 2026-12-07 (#38, INFO follow-up #41). **First live run Tue 12-08 at 11:15 ET:** 253 `volatility` rows through Dec 7 and 252 `junk_bond` through Dec 4. Dec 7's junk had not posted by 11:15 (it posted at 12:19); U5's after-close refetch stored it at 17:00. ~~The 11:15 run's own check waits on Wed 12-09's run~~ **Met Wed 12-09:** the 11:15 run stored Dec 8's junk (posted 10:38). *Not yet recorded under U4:* the Dec 9 after-close FRED refetch failed (`composite_prices_part_failed`), Dec 10's 11:15 slot never ran (the session launched at 15:08), and Dec 11's ran late, at 13:44 ET, and failed with `database is locked` | #38, #41 |
 | U5 prices job | **Merged 2026-12-08 (#42; correlation ids #48).** Live the same day: 253 sessions of each of the four, then the 17:00 run wrote Dec 8 and rechecked six, and its FRED refetch stored Dec 7's junk. Live Done-when met | #42, #48 |
 | U6 put/call job | **Merged 2026-12-09** (21:13 ET, #53). No pre-open catch-up (C4). A read counts only before **midnight ET ending the session's date**, and until then the job retries a *failed* read every 15 min and reads at start-up; an empty chain or zero call volume is final for the session, while no contract dated on the session retries quietly; a session the window closes on with no row is logged as a gap once (C4, C13, amended 2026-12-09). **Not live until Mon 12-14:** the Weekday Session's checkout did not carry #53 until 2026-12-11, after that day's run, so Dec 9–11 are gaps with no log line. Live *Done when* pending: three consecutive rows (Dec 14–16), and item 1's 17:00 check against task 8's `chain-eth` | #53 |
 | U7 routes | **Merged** 2026-11-30 (#33–#36). Live check waits on U4–U6 writing rows | #36 |
@@ -683,8 +683,10 @@ plus the FRED and sectors fixtures.
    after-close refetch (live: Dec 7's junk was stored at 17:00 on Dec 8).
    `VIXCLS` posted at 09:37–09:38 on every one. U4's own log agrees: its
    Dec 9 11:15 run stored Dec 8's junk (posted 10:38). Dec 9's posting time
-   is the one not recorded: no run read FRED on Dec 10, and by Dec 11
-   Dec 10's value had replaced it as the latest.
+   is the one not recorded: no probe ran on Dec 10, and the app's only FRED
+   read that day (U5's after-close refetch, which stored Dec 9's value)
+   keeps no `last_updated`. By Dec 11 Dec 10's value had replaced it as
+   the latest.
    ~~**Open (reopened 2026-12-08, owner).**~~ ~~Answered (2026-12-08, eight
    samples): the slot stays, and the refetch is load-bearing.~~ The Dec 8
    sample is a miss with no time: U4's 11:15 run found Dec 7's junk absent,
@@ -707,8 +709,10 @@ plus the FRED and sectors fixtures.
    - More samples come from the evening `fred` runs, Nov 30–Dec 4 (tasks 1
      and 3).
 
-   *Five full-session samples (2026-11-30 to 12-04), each for the previous
-   session:*
+   *Full-session samples, each for the previous session* (five,
+   2026-11-30 to 12-04, extended to 12-11 on 2026-12-11; the bullets just
+   below the table are as written at each date, and the answer above
+   supersedes them):
 
    | Read | Session | `VIXCLS` updated (ET) | `BAMLH0A0HYM2` updated (ET) |
    |---|---|---|---|
@@ -724,7 +728,7 @@ plus the FRED and sectors fixtures.
    | Fri 12-11 | Thu 12-10 | 12-11 09:37 | 12-11 09:09 (by hand, 18:39 ET) |
 
    - **VIX posts at 09:37–09:38 ET**, every time.
-   - **Junk posts at 10:20–10:28 ET, once at 11:28.** So the 11:15 slot
+   - *(2026-12-04, five samples)* **Junk posts at 10:20–10:28 ET, once at 11:28.** So the 11:15 slot
      catches it on four of five full sessions, and the close-hour refetch
      catches the fifth. With the half-day's 12:46, that is two late samples
      out of six. The slot stays; the refetch is load-bearing, not a
@@ -734,6 +738,9 @@ plus the FRED and sectors fixtures.
      that is three late samples out of eight, one of them with no time
      yet. U5's after-close refetch (#42) is what fills such a day's junk
      before the next morning.
+   - *(2026-12-11, nine samples)* That missing time is 12:19, Dec 8's is
+     10:38 and Dec 10's 09:09: 2 late of 9 full sessions, 3 of 10 with the
+     half-day. See the answer above.
    - Each series is one session behind at any read on the next day before
      it posts. Nov 27's half-day value posted on Mon 11-30, not over the
      weekend.
@@ -2281,7 +2288,12 @@ is option (b), with the provisional marker (Q28, C8).
   14–16) supplies item 1's comparison for each of the three *Done when*
   sessions. *To record:* each session's stored `raw_value` and `members`
   against the probe's `chain_<session>_eth.json`, then delete task 8 and
-  the `\Corollary\U0\` folder.
+  the `\Corollary\U0\` folder. *If a session is lost* (the machine
+  asleep through 17:00, as on Dec 10, or the app still up at 18:15, which
+  task 8 retries for 30 min and then gives up on): that session is a gap
+  under C4, item 1 is checked on the first of Dec 14–16 that has both
+  reads, and the three consecutive rows start again from the next
+  session. Task 8 gets a trigger for each added evening.
   Released 2026-11-17, to follow U10 (Q27). *Unblocked 2026-12-08:* U0
   answered item 3, so the form of the catch-up is settled: there is none.
   Its first live run also closes item 1's 17:00 question (*Done when*).
