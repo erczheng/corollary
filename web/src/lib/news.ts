@@ -11,6 +11,8 @@
 import {
   MACRO_SECTOR,
   type CalendarEvent,
+  type Composite,
+  type CompositeComponent,
   type DiscoveryEvaluation,
   type DiscoveryFeedName,
   type NewsItem,
@@ -21,27 +23,102 @@ import {
   type NewsMoverReason,
   type NewsSourceStatus,
   type SectorConsensus,
-  type SentimentComponent,
   type SocialAttentionItem,
 } from './types'
-import { formatDateTimeET, formatSessionDateTimeET, formatTimeET } from './format'
+import {
+  formatDateTimeET,
+  formatSessionDateTimeET,
+  formatSessionDay,
+  formatTimeET,
+} from './format'
 
 // ---------------------------------------------------------------------- //
 // Market sentiment composite
 // ---------------------------------------------------------------------- //
 
-/** The 0-100 composite, as the equally-weighted mean of its components.
+/* The composite itself is the server's (`GET /api/news/composite`, spec
+ * C10). It used to be derived here from fixture scores; it is not derived
+ * on the client at all now, because one server function feeds both News
+ * and Research's Pulse, and a second derivation is how they would come to
+ * disagree. What stays here is wording: a served integer mapped to a band,
+ * and a served row or verdict put into a sentence. Nothing below does
+ * arithmetic on a served figure. */
+
+/** What a component row prints in place of its bar when it is not in the
+ * average, or `null` when it is.
  *
- * **Derived, never stored.** PRD.md §8.3 specifies seven components, each
- * z-scored on a trailing window and equally weighted, with the breakdown
- * visible on hover — which means the headline number and the seven rows
- * under it are two renderings of one fact. A stored composite is the
- * version of this that can drift, and a gauge reading 58 above components
- * averaging 61 discredits both figures at once. Same rule `activityStats`
- * follows on Activity: compute the header from the rows beneath it. */
-export function compositeScore(components: SentimentComponent[]): number {
-  if (components.length === 0) return 0
-  return Math.round(components.reduce((sum, c) => sum + c.score, 0) / components.length)
+ * Short, because it sits on the row: the server's full sentence
+ * (`excludedDetail`, which names the window and the load) is in the row's
+ * *Sources* expansion. Forming carries its count (parent decision 5:
+ * *"forming, 23 of 60 sessions"*), and a stale row says how old its value
+ * is — the reader's next question in both cases. */
+export function componentExclusion(component: CompositeComponent): string | null {
+  switch (component.excludedReason) {
+    case null:
+      return null
+    case 'forming':
+      return `forming, ${component.observations} of ${component.formingNeeds} sessions`
+    case 'stale':
+      return component.valueDate === null
+        ? 'stale'
+        : component.lagSessions === null
+          ? `stale: last value ${formatSessionDay(component.valueDate)}`
+          : `stale: last value ${formatSessionDay(component.valueDate)}, ${component.lagSessions} sessions behind`
+    case 'no_variance':
+      return 'no variance in the window'
+    case 'no_value':
+      return 'no value stored yet'
+  }
+}
+
+/** C14's sentence: the newest composite is older than the newest close that
+ * should have one. `null` when it is current, or when there is no composite
+ * to be stale (that is a different state, with its own wording). */
+export function compositeStaleNote(
+  composite: Pick<Composite, 'stale' | 'asOf' | 'expectedAsOf'>,
+): string | null {
+  if (!composite.stale || composite.asOf === null) return null
+  return `Stale: as of the ${formatSessionDay(composite.asOf)} close; ${formatSessionDay(
+    composite.expectedAsOf,
+  )}’s close is not computed yet.`
+}
+
+/** C9's change line, as something to render. The server decides which
+ * applies; this only picks the words.
+ *
+ * - `points`: both days average the same components, so the move is a move.
+ * - `no-previous`: the session before had no composite to compare with.
+ *   Checked before the note: the server sends "component set changed" in
+ *   this case too (no composite averages no set), and "nothing to compare
+ *   with" is the truer sentence.
+ * - `set-changed`: they do not, and the server says so instead of a number
+ *   (a 6-of-7 against a 7-of-7 is a different claim, not a move).
+ *
+ * `null` when there is no composite today, or no previous session at all:
+ * a change line under a dash would be a claim about nothing. */
+export type CompositeChange =
+  | { kind: 'points'; change: number; since: string }
+  | { kind: 'set-changed'; note: string; since: string; previousAveraged: number }
+  | { kind: 'no-previous'; since: string }
+
+export function compositeChange(
+  composite: Pick<Composite, 'composite' | 'previous' | 'change' | 'changeNote'>,
+): CompositeChange | null {
+  const previous = composite.previous
+  if (composite.composite === null || previous === null) return null
+  if (composite.change !== null) {
+    return { kind: 'points', change: composite.change, since: previous.asOf }
+  }
+  if (previous.composite === null) return { kind: 'no-previous', since: previous.asOf }
+  if (composite.changeNote !== null) {
+    return {
+      kind: 'set-changed',
+      note: composite.changeNote,
+      since: previous.asOf,
+      previousAveraged: previous.componentsAveraged,
+    }
+  }
+  return { kind: 'no-previous', since: previous.asOf }
 }
 
 /** CNN's five published bands, which the composite mirrors.

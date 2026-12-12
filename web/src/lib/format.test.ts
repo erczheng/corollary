@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
+  formatComposite,
   asSentence,
   formatDateET,
   formatTenthsPct,
@@ -236,5 +237,37 @@ describe('asSentence', () => {
 
   it('leaves the text itself verbatim', () => {
     expect(asSentence('Mixed Case, kept (Q6)')).toBe('Mixed Case, kept (Q6).')
+  })
+})
+
+/** Spec C10: the one formatter News and Pulse print the composite through,
+ * so the two agree to the digit. It formats; it never computes. */
+describe('formatComposite', () => {
+  it('prints the served integer as it is, with no count when all seven are in', () => {
+    expect(
+      formatComposite({ asOf: '2026-12-11', composite: 58, componentsAveraged: 7, componentsTotal: 7 }),
+    ).toEqual({ value: '58', count: null })
+  })
+
+  /** Parent decision 5: "N of 7" whenever fewer than all are averaged. */
+  it('says how many components it averages when that is fewer than all', () => {
+    expect(
+      formatComposite({ asOf: '2026-12-11', composite: 61, componentsAveraged: 6, componentsTotal: 7 }),
+    ).toEqual({ value: '61', count: '6 of 7 components' })
+  })
+
+  /** A blank or a 0 would read as a figure. */
+  it('prints a dash, never a 0, when there is no composite', () => {
+    expect(
+      formatComposite({ asOf: null, composite: null, componentsAveraged: 0, componentsTotal: 7 }),
+    ).toEqual({ value: '—', count: '0 of 7 components' })
+  })
+
+  it('prints the extremes of the scale', () => {
+    const at = (composite: number) =>
+      formatComposite({ asOf: '2026-12-11', composite, componentsAveraged: 7, componentsTotal: 7 })
+        .value
+    expect(at(0)).toBe('0')
+    expect(at(100)).toBe('100')
   })
 })

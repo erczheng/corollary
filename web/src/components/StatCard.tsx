@@ -21,6 +21,9 @@ interface StatCardProps {
   /** Percentage points, not percent, when the value is itself a percentage:
    * 71% against a 68% baseline is +3 pts, not +3%. */
   changeUnit?: '%' | 'pts'
+  /** Places on the change figure. One by default; the VIX moves in
+   * hundredths of a point, and at one place a 0.45 move prints as 0.5. */
+  changeDigits?: number
   /** Whether up is good.
    *
    * `directional` (the default) colours a rise `bullish` and a fall
@@ -32,6 +35,9 @@ interface StatCardProps {
   trendTone?: 'directional' | 'neutral'
   /** Shown in place of the trend line when `changePct` is omitted. */
   note?: string
+  /** A caption under the trend line or note: where the figure came from and
+   * when. Market Pulse sets one on all three cards, so the row stays even. */
+  footnote?: ReactNode
 }
 
 /** A header stat as a card: label + icon, a large tabular-numeral value,
@@ -47,12 +53,21 @@ export function StatCard({
   changePct,
   comparedTo,
   changeUnit = '%',
+  changeDigits = 1,
   trendTone = 'directional',
   note,
+  footnote,
 }: StatCardProps) {
-  const positive = changePct !== undefined && changePct >= 0
+  // Zero is flat, not a rise: no arrow, no sign, no colour. `>= 0` printed
+  // an unchanged VIX as "↑ +0.00 pts".
+  const flat = changePct === 0
+  const positive = changePct !== undefined && changePct > 0
   const toneClass =
-    trendTone === 'neutral' ? 'text-on-surface-variant' : positive ? 'text-bullish' : 'text-bearish'
+    trendTone === 'neutral' || flat
+      ? 'text-on-surface-variant'
+      : positive
+        ? 'text-bullish'
+        : 'text-bearish'
 
   return (
     <div
@@ -67,12 +82,14 @@ export function StatCard({
       <p className={`mt-1 text-data-xl ${valueClassName ?? 'text-on-surface'}`}>{value}</p>
       {changePct !== undefined ? (
         <div className="mt-1 flex items-center gap-2 text-label-md">
-          <span className={toneClass}>
-            {positive ? <ArrowUpIcon /> : <ArrowDownIcon />}
-          </span>
+          {flat ? null : (
+            <span className={toneClass}>
+              {positive ? <ArrowUpIcon /> : <ArrowDownIcon />}
+            </span>
+          )}
           <span className={`whitespace-nowrap ${toneClass}`}>
-            {positive ? '+' : '−'}
-            {Math.abs(changePct).toFixed(1)}
+            {flat ? '' : positive ? '+' : '−'}
+            {Math.abs(changePct).toFixed(changeDigits)}
             {changeUnit === '%' ? '%' : ' pts'}
           </span>
           <span className="text-on-surface-variant">{comparedTo}</span>
@@ -82,6 +99,9 @@ export function StatCard({
         // the row of cards ragged.
         <p className="mt-1 text-label-md text-on-surface-variant">{note ?? ' '}</p>
       )}
+      {footnote !== undefined ? (
+        <p className="mt-1 text-caption text-on-surface-variant">{footnote}</p>
+      ) : null}
     </div>
   )
 }

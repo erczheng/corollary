@@ -63,6 +63,8 @@ import {
   addWatch,
   removeWatch,
   fetchCalendar,
+  fetchComposite,
+  fetchMarketPulse,
   addCalendarEntry,
   editCalendarEntry,
   removeCalendarEntry,
@@ -189,6 +191,11 @@ export const queryKeys = {
   /** Under `['news']`, so a watch change — which moves who is off-watch —
    * invalidates it with the feed. */
   newsMovers: (lookback: NewsLookback) => ['news', 'movers', lookback] as const,
+
+  /** Its own root, not under `['news']`: a watch-list change invalidates
+   * `['news']`, and nothing about the watch list moves the composite. */
+  composite: () => ['composite'] as const,
+  marketPulse: () => ['markets', 'pulse'] as const,
 }
 
 /** Which book a hook is asking about: the caller's, or the selected one.
@@ -835,5 +842,41 @@ export function useRemoveCalendarEntry() {
   return useMutation({
     mutationFn: (id: string) => removeCalendarEntry(id),
     onSuccess: () => onCalendarChanged(client),
+  })
+}
+
+/* -------------------------------------------------------------------------
+ * The sentiment composite and Market Pulse (Phase 3 step 8, U8 and U9)
+ * ---------------------------------------------------------------------- */
+
+/** How often the composite and Market Pulse re-read: a minute, the spec's
+ * cadence for Pulse (U9). The composite is a daily number, so this is not
+ * about new figures arriving every minute; it is about a page left open
+ * across the 17:00 ET job showing the new close without a reload, and about
+ * VIX and the top sector, which do move. TanStack pauses the interval while
+ * the tab is hidden (`refetchIntervalInBackground` stays off): unlike the
+ * engine's halt, nothing here has to reach an unwatched screen. */
+export const COMPOSITE_POLL_MS = 60_000
+
+/** `GET /api/news/composite`: the composite, its seven rows, and the as-of
+ * rule's verdicts. Every figure is the server's; the gauge formats it and
+ * derives nothing (spec C10). */
+export function useComposite() {
+  return useQuery({
+    queryKey: queryKeys.composite(),
+    queryFn: ({ signal }) => fetchComposite({ signal }),
+    refetchInterval: COMPOSITE_POLL_MS,
+  })
+}
+
+/** `GET /api/markets/pulse`: VIX, the composite's head and the top sector.
+ * Each card is independently available; narrow with `isPulseUnavailable`.
+ * The composite is built by the same server function as `useComposite`'s,
+ * so the two agree to the digit without the client reconciling them. */
+export function useMarketPulse() {
+  return useQuery({
+    queryKey: queryKeys.marketPulse(),
+    queryFn: ({ signal }) => fetchMarketPulse({ signal }),
+    refetchInterval: COMPOSITE_POLL_MS,
   })
 }

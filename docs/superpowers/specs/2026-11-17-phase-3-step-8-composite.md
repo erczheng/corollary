@@ -53,7 +53,7 @@ from (fast-forwarded from `e970a2f`, #50, on 2026-12-11 at 18:40 ET).
 | U5 prices job | **Merged 2026-12-08 (#42; correlation ids #48).** Live the same day: 253 sessions of each of the four, then the 17:00 run wrote Dec 8 and rechecked six, and its FRED refetch stored Dec 7's junk. Live Done-when met | #42, #48 |
 | U6 put/call job | **Merged 2026-12-09** (21:13 ET, #53). No pre-open catch-up (C4). A read counts only before **midnight ET ending the session's date**, and until then the job retries a *failed* read every 15 min and reads at start-up; an empty chain or zero call volume is final for the session, while no contract dated on the session retries quietly; a session the window closes on with no row is logged as a gap once (C4, C13, amended 2026-12-09). **Not live until Mon 12-14:** the Weekday Session's checkout did not carry #53 until 2026-12-11, after that day's run, so Dec 9–11 are gaps with no log line. Live *Done when* pending: three consecutive rows (Dec 14–16), and item 1's 17:00 check against task 8's `chain-eth` | #53 |
 | U7 routes | **Merged** 2026-11-30 (#33–#36). Live check waits on U4–U6 writing rows | #36 |
-| U8 News gauge, U9 Market Pulse | Not started. Follow U7 | — |
+| U8 News gauge, U9 Market Pulse | **Built 2026-12-11** on `feat/news-composite-market-pulse`, one branch for both; not yet merged. Gate green. Live check at the API only (see U8 and U9) | — |
 | U11 doc amendments | Not started. Last | — |
 
 *Not a step 8 unit, but it changes where U4–U6 leave a record:* #44 (merged
@@ -2500,8 +2500,42 @@ is option (b), with the provisional marker (Q28, C8).
   both routes serve the stored composite.
 
 **U8. News: the real gauge.**
-- *Status:* not started. ~~Blocked on Q27 and Q28 (through U7).~~ Released
-  2026-11-17, to follow U10 (Q27). Q28 is answered.
+- *Status:* ~~not started.~~ ~~Blocked on Q27 and Q28 (through U7).~~ Released
+  2026-11-17, to follow U10 (Q27). Q28 is answered. **Built 2026-12-11** on
+  `feat/news-composite-market-pulse`, together with U9; not yet merged.
+  - *Evidence, 2026-12-11:* `scripts/gate.py` over the changed files is
+    green for both parts. Web: rules lint clean, `npm run typecheck` clean,
+    `npm run test` 1,518 passed in 47 files. Backend (pulled in by
+    `types.ts`): 8,600 + 21 passed, mypy clean, `-m risk` collects 754.
+    `SentimentGauge.test.tsx` (15 tests) renders each designed state from a
+    stubbed response: loading, populated, forming (put/call's count, 6 of 7),
+    `no_rows`, `no_usable_components`, stale (C14's sentence), provisional
+    (the server's note verbatim), a failed request, a failed refresh over a
+    composite already shown, C9's note, the footer from served dates, no
+    marker, and the *Sources* toggle (a native button that takes focus).
+  - *As built, where it adds to the text above:*
+    - `formatComposite(summary)` returns `{ value, count }`: the served
+      integer as text (an em dash when there is none), and *"6 of 7
+      components"* whenever fewer than all are averaged.
+    - `news.ts` keeps only wording: `componentExclusion`,
+      `compositeStaleNote` (C14) and `compositeChange` (C9). None does
+      arithmetic on a served figure; a test pins that the change is the
+      served one, not the difference of the two composites.
+    - `useComposite()` is keyed `['composite']`, not under `['news']`, so a
+      watch-list change does not refetch it, and polls at 60 s while the
+      tab is visible (`COMPOSITE_POLL_MS`).
+    - The no-rows state reads *"the first composite is computed after a
+      session's close, at 17:00 ET"*, not *"after today's close"*: on a
+      weekend or holiday there is no close today. The server's reason is
+      printed beneath it verbatim.
+    - The *Sources* block shows each row's proxy, what it is a proxy of, its
+      source, value date (and *"1 session behind the composite"* when
+      lagged), raw label, z, universe, window count and, when excluded, the
+      server's `excludedDetail`.
+    - The `/api/news/composite` and `/api/markets/pulse` test builders live
+      in `web/src/test/compositeFixtures.ts`, not `mockData.ts`: the app
+      holds no composite fixture any more, and a test-only module cannot be
+      read by a page.
 - *Depends on:* U7. Runs in parallel with U9.
 - *What it does:*
   - `useComposite()`.
@@ -2530,8 +2564,49 @@ is option (b), with the provisional marker (Q28, C8).
   - `typecheck` and `test` pass.
 
 **U9. Research: the real Market Pulse.**
-- *Status:* not started. ~~Blocked on Q27 and Q28 (through U7).~~ Released
-  2026-11-17, to follow U10 (Q27). Q28 is answered.
+- *Status:* ~~not started.~~ ~~Blocked on Q27 and Q28 (through U7).~~ Released
+  2026-11-17, to follow U10 (Q27). Q28 is answered. **Built 2026-12-11** with
+  U8 (same branch and evidence); not yet merged.
+  - *Evidence, 2026-12-11:* `Research.test.tsx`'s Pulse block (12 tests):
+    each card's loading, failed and unavailable states (a reason costs only
+    its card), VIX's served change in points with its date and source and
+    no bullish/bearish tone, the top sector's fund, change, session and
+    answered count, *"6 of 7 components"*, the provisional note, and
+    **agreement with the gauge to the digit** for three served composites,
+    with Pulse and the gauge rendered side by side through
+    `formatComposite`. The title marker's tests pin the narrowed wording.
+  - *Live check, 2026-12-11, at the API only:* `corollary.api:dev_app` on
+    port 8765, keyless, over a backup copy of the main checkout's database
+    (not the live file: U6 reads put/call at start-up and would have
+    written a row). Both routes answered 200. Pulse's composite (12, 6 of 7,
+    as of Dec 11) equals `/api/news/composite`'s head field for field; the
+    composite is provisional on `volatility` and `junk_bond` (Dec 10), and
+    put/call is `no_value`. The top sector said no provider is configured,
+    as it should without keys. **The visual side-by-side on the live app is
+    not done** and is the owner's to make.
+  - *As built, where it adds to the text above:*
+    - **Pulse's summary carries no provisional or stale verdict** (U7's
+      `CompositeSummary` is the four head fields), so the composite card
+      reads them from `useComposite()`, and only when that query answers
+      for the **same** `asOf`: the two requests can straddle the 17:00
+      job, and a note for one session under another session's number would
+      look right and be wrong. A test pins the mismatch. *Amended after
+      PR #58's review:* when that query has failed, or answered for another
+      session, the card says *"Whether this is provisional or stale could
+      not be read — see News"* rather than nothing, since silence printed a
+      provisional composite as final (C8). Only the first read in flight
+      passes silently. The same round made a zero `StatCard` change flat
+      (no arrow, no sign; it printed "↑ +0.00 pts"), worded Pulse's
+      no-usable-component state apart from no-rows, dated the gauge's
+      failed-refresh note, and made `compositeChange` report *no previous
+      composite* ahead of the server's "component set changed", which the
+      server also sends when yesterday had no composite.
+    - `StatCard` gained `footnote` (a caption line; all three cards set
+      one, so the row stays even) and `changeDigits` (VIX moves in
+      hundredths; at one place −0.45 printed as −0.5).
+    - The client computes nothing: VIX's change is the served points (no
+      client percent), and the top sector's percent is the served
+      `changePct`.
 - *Depends on:* U7. Runs in parallel with U8.
 - *What it does:*
   - `useMarketPulse()`, polled at 60 s while visible.

@@ -4,7 +4,9 @@ import {
   LOOKBACKS,
   SENTIMENT_BAND_TONE,
   attentionVelocity,
-  compositeScore,
+  compositeChange,
+  compositeStaleNote,
+  componentExclusion,
   consensusNet,
   etDate,
   filterNews,
@@ -31,7 +33,6 @@ import {
   NEWS_INCOMING,
   NEWS_ITEMS,
   SECTOR_CONSENSUS,
-  SENTIMENT_COMPONENTS,
   SOCIAL_ATTENTION,
 } from './mockData'
 import {
@@ -42,33 +43,122 @@ import {
   type NewsMoverReason,
   type NewsMovers,
 } from './types'
+import {
+  PUT_CALL_FORMING,
+  composite,
+  compositeRow,
+  noRowsComposite,
+} from '../test/compositeFixtures'
 
 /** The feed's own clock. Every lookback and the calendar are measured
  * against this, never the wall clock — see the note in `News.tsx`. */
 const NOW = NEWS_ITEMS[0].time
 
-describe('compositeScore', () => {
-  it('is the equally-weighted mean of its components', () => {
-    expect(compositeScore([{ name: 'a', description: '', score: 40 }])).toBe(40)
+/* The composite itself is the server's (spec C10): nothing here derives
+ * it. These are the wordings the gauge puts on what was served. */
+
+describe('componentExclusion', () => {
+  it('is null for an averaged row, so the row draws its bar', () => {
+    expect(componentExclusion(compositeRow('momentum'))).toBeNull()
+  })
+
+  /** Parent decision 5: a forming component shows its count. */
+  it('says a forming row is forming, with its count', () => {
+    expect(componentExclusion(PUT_CALL_FORMING)).toBe('forming, 23 of 60 sessions')
+  })
+
+  it('says how old a stale row’s value is', () => {
+    const stale = compositeRow('junk_bond', {
+      valueDate: '2026-12-08',
+      lagSessions: 3,
+      score: null,
+      z: null,
+      excludedReason: 'stale',
+    })
+    expect(componentExclusion(stale)).toBe('stale: last value Tue, Dec 8, 3 sessions behind')
+  })
+
+  it('words no variance and no value', () => {
     expect(
-      compositeScore([
-        { name: 'a', description: '', score: 40 },
-        { name: 'b', description: '', score: 60 },
-      ]),
-    ).toBe(50)
+      componentExclusion(compositeRow('breadth', { score: null, excludedReason: 'no_variance' })),
+    ).toBe('no variance in the window')
+    expect(
+      componentExclusion(compositeRow('breadth', { score: null, excludedReason: 'no_value' })),
+    ).toBe('no value stored yet')
+  })
+})
+
+describe('compositeStaleNote', () => {
+  /** C14: the newest composite is older than the newest close that should
+   * have one, and the sentence names both. */
+  it('names the as-of close and the close not yet computed', () => {
+    expect(
+      compositeStaleNote({ stale: true, asOf: '2026-11-13', expectedAsOf: '2026-11-16' }),
+    ).toBe('Stale: as of the Fri, Nov 13 close; Mon, Nov 16’s close is not computed yet.')
   })
 
-  /** The reason the composite is derived rather than stored: a headline
-   * number that can drift from the seven rows printed underneath it
-   * discredits both at once. */
-  it('agrees with the breakdown the page renders beneath it', () => {
-    const mean =
-      SENTIMENT_COMPONENTS.reduce((sum, c) => sum + c.score, 0) / SENTIMENT_COMPONENTS.length
-    expect(compositeScore(SENTIMENT_COMPONENTS)).toBe(Math.round(mean))
+  it('is null when current, and when there is no composite to be stale', () => {
+    expect(
+      compositeStaleNote({ stale: false, asOf: '2026-12-11', expectedAsOf: '2026-12-11' }),
+    ).toBeNull()
+    expect(compositeStaleNote({ stale: true, asOf: null, expectedAsOf: '2026-12-11' })).toBeNull()
+  })
+})
+
+describe('compositeChange', () => {
+  it('passes the served move through, with the session it is measured from', () => {
+    expect(compositeChange(composite())).toEqual({
+      kind: 'points',
+      change: 3,
+      since: '2026-12-10',
+    })
   })
 
-  it('does not divide by zero on an empty set', () => {
-    expect(compositeScore([])).toBe(0)
+  /** C9: a different component set is a different claim, not a move. */
+  it('carries the server’s note when the component set changed', () => {
+    expect(
+      compositeChange(
+        composite({
+          change: null,
+          changeNote: 'component set changed',
+          previous: { asOf: '2026-12-10', composite: 61, componentsAveraged: 6 },
+        }),
+      ),
+    ).toEqual({
+      kind: 'set-changed',
+      note: 'component set changed',
+      since: '2026-12-10',
+      previousAveraged: 6,
+    })
+  })
+
+  /** The server's shape for this day: no change, and "component set
+   * changed" (yesterday averaged no set). Nothing to compare with is the
+   * truer sentence, so it wins over the note. */
+  it('says there was nothing to compare with when the session before had no composite', () => {
+    expect(
+      compositeChange(
+        composite({
+          change: null,
+          changeNote: 'component set changed',
+          previous: { asOf: '2026-12-10', composite: null, componentsAveraged: 0 },
+        }),
+      ),
+    ).toEqual({ kind: 'no-previous', since: '2026-12-10' })
+  })
+
+  it('is null with no composite today, or no previous session', () => {
+    expect(compositeChange(noRowsComposite())).toBeNull()
+    expect(compositeChange(composite({ previous: null, change: null }))).toBeNull()
+  })
+
+  /** The client never subtracts: a served change of 3 over a previous of 50
+   * and a composite of 58 prints 3, because the server's is the number. */
+  it('never recomputes the change from the two composites', () => {
+    const change = compositeChange(
+      composite({ previous: { asOf: '2026-12-10', composite: 50, componentsAveraged: 7 } }),
+    )
+    expect(change).toEqual({ kind: 'points', change: 3, since: '2026-12-10' })
   })
 })
 
