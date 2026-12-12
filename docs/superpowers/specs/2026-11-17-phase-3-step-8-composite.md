@@ -493,8 +493,10 @@ plus the FRED and sectors fixtures.
    *Moved to Mon 12-14 (2026-12-11).* U6 merged on Dec 9 (#53), but the
    checkout the Weekday Session runs from stayed at #50 until Dec 11, so
    no 17:00 row exists for Dec 9–11. Task 8 runs `chain-eth` at 18:15 ET
-   on Dec 14, 15 and 16, so each of U6's first three rows has a probe
-   read of the same session beside it. The comparison is the probe's
+   on Dec 14, 15 and 16, so each of U6's first three 17:00 rows has a
+   probe read of the same session beside it. (Its first row of all is
+   Dec 11's, read at 19:59 ET with no probe beside it; it is not one of
+   the three.) The comparison is the probe's
    `chain_<session>_eth.json` fixture against the stored `put_call` row,
    `raw_value` and `members`.
    *Partly answered (2026-11-29, Nov 27 read two days late):*
@@ -2380,8 +2382,9 @@ is option (b), with the provisional marker (Q28, C8).
 - *Done when:*
   - on fixtures, a contract with a stale `dailyBar` is excluded and a
     missed session is a gap.
-  - live, three consecutive trading days write three rows.
-  - live, on the first of them, U6's 17:00 row equals the probe's
+  - live, three consecutive trading days write three rows at the 17:00
+    slot (Dec 11's start-up read at 19:59 ET does not count).
+  - live, on the first of those three, U6's 17:00 row equals the probe's
     `chain-eth` read of the same session after 18:05 ET, value and
     `members`. That closes *Not verified* 1. A mismatch moves the slot
     later before U6 counts as done.
