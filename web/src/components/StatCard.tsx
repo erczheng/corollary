@@ -58,9 +58,16 @@ export function StatCard({
   note,
   footnote,
 }: StatCardProps) {
-  const positive = changePct !== undefined && changePct >= 0
+  // Zero is flat, not a rise: no arrow, no sign, no colour. `>= 0` printed
+  // an unchanged VIX as "↑ +0.00 pts".
+  const flat = changePct === 0
+  const positive = changePct !== undefined && changePct > 0
   const toneClass =
-    trendTone === 'neutral' ? 'text-on-surface-variant' : positive ? 'text-bullish' : 'text-bearish'
+    trendTone === 'neutral' || flat
+      ? 'text-on-surface-variant'
+      : positive
+        ? 'text-bullish'
+        : 'text-bearish'
 
   return (
     <div
@@ -75,11 +82,13 @@ export function StatCard({
       <p className={`mt-1 text-data-xl ${valueClassName ?? 'text-on-surface'}`}>{value}</p>
       {changePct !== undefined ? (
         <div className="mt-1 flex items-center gap-2 text-label-md">
-          <span className={toneClass}>
-            {positive ? <ArrowUpIcon /> : <ArrowDownIcon />}
-          </span>
+          {flat ? null : (
+            <span className={toneClass}>
+              {positive ? <ArrowUpIcon /> : <ArrowDownIcon />}
+            </span>
+          )}
           <span className={`whitespace-nowrap ${toneClass}`}>
-            {positive ? '+' : '−'}
+            {flat ? '' : positive ? '+' : '−'}
             {Math.abs(changePct).toFixed(changeDigits)}
             {changeUnit === '%' ? '%' : ' pts'}
           </span>

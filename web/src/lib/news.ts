@@ -87,9 +87,12 @@ export function compositeStaleNote(
  * applies; this only picks the words.
  *
  * - `points`: both days average the same components, so the move is a move.
+ * - `no-previous`: the session before had no composite to compare with.
+ *   Checked before the note: the server sends "component set changed" in
+ *   this case too (no composite averages no set), and "nothing to compare
+ *   with" is the truer sentence.
  * - `set-changed`: they do not, and the server says so instead of a number
  *   (a 6-of-7 against a 7-of-7 is a different claim, not a move).
- * - `no-previous`: the session before had no composite to compare with.
  *
  * `null` when there is no composite today, or no previous session at all:
  * a change line under a dash would be a claim about nothing. */
@@ -106,6 +109,7 @@ export function compositeChange(
   if (composite.change !== null) {
     return { kind: 'points', change: composite.change, since: previous.asOf }
   }
+  if (previous.composite === null) return { kind: 'no-previous', since: previous.asOf }
   if (composite.changeNote !== null) {
     return {
       kind: 'set-changed',

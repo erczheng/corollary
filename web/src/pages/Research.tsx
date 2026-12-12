@@ -241,15 +241,6 @@ export function Research() {
   )
 }
 
-/** Is the LLM layer earning its place? (PRD.md §8.5, §6.4.)
- *
- * Its own bucket, on its own page. §6.4 says LLM-originated trades are tracked
- * separately, and §8.5 keeps this off the Dashboard on purpose — a headline win
- * rate blended with a bucket of third-size unvalidated trades answers neither
- * question well.
- *
- * The validated/unvalidated split is the number that matters: a bucket that is
- * mostly unvalidated is mostly trades no backtest ever justified. */
 /** Market Pulse (PRD §8.5), from `GET /api/markets/pulse` (Phase 3 step 8,
  * U9), polled every minute while the page is visible.
  *
@@ -265,7 +256,13 @@ export function Research() {
  * them from that query, and only when it answers for the **same** as-of
  * session: across a recompute the two requests can straddle the 17:00 job,
  * and a note about one session under another session's number would be
- * wrong in a way that looks right. */
+ * wrong in a way that looks right.
+ *
+ * **When that verdict cannot be read, the card says so.** C8 requires the
+ * provisional state in words; a card that drops the note because the second
+ * request failed (or answered for another session) would print a
+ * provisional composite as final. Only the first read in flight passes
+ * silently, for a moment. */
 function MarketPulse() {
   const pulse = useMarketPulse()
   const news = useComposite()
@@ -312,10 +309,15 @@ function MarketPulse() {
   const { vix, topSector } = data
   const composite = formatComposite(data.composite)
   const asOf = data.composite.asOf
-  const sameSession = news.data !== undefined && asOf !== null && news.data.asOf === asOf
+  const sameSession =
+    !news.isError && news.data !== undefined && asOf !== null && news.data.asOf === asOf
   const provisionalNote =
     sameSession && news.data?.provisional ? news.data.provisionalNote : null
   const stale = sameSession && news.data?.stale === true
+  // A composite is on the card, and its verdict could not be read for it:
+  // the request failed, or it answered for a different session.
+  const verdictUnknown =
+    data.composite.composite !== null && !sameSession && !news.isPending
 
   return (
     <div className="mt-8">
@@ -355,9 +357,11 @@ function MarketPulse() {
           valueClassName={data.composite.composite === null ? 'text-on-surface-variant' : undefined}
           icon={<TargetIcon />}
           note={
-            data.composite.composite === null
-              ? 'Not computed yet — see News'
-              : (composite.count ?? '0–100 · all seven components')
+            data.composite.composite !== null
+              ? (composite.count ?? '0–100 · all seven components')
+              : asOf === null
+                ? 'Not computed yet — see News'
+                : 'No usable component — see News'
           }
           footnote={
             <>
@@ -367,6 +371,11 @@ function MarketPulse() {
               {stale ? <span className="text-caution"> · stale, see News</span> : null}
               {provisionalNote !== null ? (
                 <span className="block">{provisionalNote}</span>
+              ) : null}
+              {verdictUnknown ? (
+                <span className="block text-caution">
+                  Whether this is provisional or stale could not be read — see News.
+                </span>
               ) : null}
             </>
           }
@@ -414,6 +423,15 @@ function MarketPulse() {
   )
 }
 
+/** Is the LLM layer earning its place? (PRD.md §8.5, §6.4.)
+ *
+ * Its own bucket, on its own page. §6.4 says LLM-originated trades are tracked
+ * separately, and §8.5 keeps this off the Dashboard on purpose — a headline win
+ * rate blended with a bucket of third-size unvalidated trades answers neither
+ * question well.
+ *
+ * The validated/unvalidated split is the number that matters: a bucket that is
+ * mostly unvalidated is mostly trades no backtest ever justified. */
 function OriginationPanel() {
   const validatedShare = Math.round((LLM_ORIGINATION.validated / LLM_ORIGINATION.count) * 100)
 

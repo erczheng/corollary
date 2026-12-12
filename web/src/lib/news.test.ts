@@ -132,11 +132,15 @@ describe('compositeChange', () => {
     })
   })
 
+  /** The server's shape for this day: no change, and "component set
+   * changed" (yesterday averaged no set). Nothing to compare with is the
+   * truer sentence, so it wins over the note. */
   it('says there was nothing to compare with when the session before had no composite', () => {
     expect(
       compositeChange(
         composite({
           change: null,
+          changeNote: 'component set changed',
           previous: { asOf: '2026-12-10', composite: null, componentsAveraged: 0 },
         }),
       ),

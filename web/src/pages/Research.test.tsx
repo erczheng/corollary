@@ -268,6 +268,56 @@ describe('Market Pulse', () => {
     )
     expect(within(card('Sentiment composite')).queryByText(note)).not.toBeInTheDocument()
     expect(within(card('Sentiment composite')).getByText('As of the Fri, Dec 11 close')).toBeInTheDocument()
+    // …and says the verdict for the number on screen is unknown, rather
+    // than letting it read as final.
+    expect(
+      within(card('Sentiment composite')).getByText(/could not be read — see News/),
+    ).toBeInTheDocument()
+  })
+
+  /** C8 requires "provisional" in words. With the composite query failed,
+   * silence would print a provisional composite as final. */
+  it('says the verdict could not be read when the composite query fails', async () => {
+    compositeAnswer = 'fail'
+    await loaded()
+    await waitFor(
+      () =>
+        expect(
+          within(card('Sentiment composite')).getByText(
+            'Whether this is provisional or stale could not be read — see News.',
+          ),
+        ).toBeInTheDocument(),
+      { timeout: 4000 },
+    )
+    expect(within(card('Sentiment composite')).getByText('58')).toBeInTheDocument()
+  })
+
+  it('stays quiet about the verdict while it is still being read', async () => {
+    compositeAnswer = 'never'
+    await loaded()
+    expect(within(card('Sentiment composite')).queryByText(/could not be read/)).not.toBeInTheDocument()
+  })
+
+  /** The server serves an `asOf` with no usable component, so "not
+   * computed yet" would contradict the date under it. */
+  it('says no component is usable when there is a session but no composite', async () => {
+    pulseAnswer = pulse({
+      composite: { asOf: '2026-12-11', composite: null, componentsAveraged: 0, componentsTotal: 7 },
+    })
+    await loaded()
+    expect(within(card('Sentiment composite')).getByText('No usable component — see News')).toBeInTheDocument()
+  })
+
+  /** Zero is flat: no arrow, no sign. It used to print "↑ +0.00 pts". */
+  it('prints an unchanged VIX as flat', async () => {
+    pulseAnswer = pulse({
+      vix: { close: 16.8, previousClose: 16.8, change: 0, date: '2026-12-11', intraday: false, source: 'last close, FRED (CBOE)' },
+    })
+    await loaded()
+    const vix = card('VIX')
+    expect(within(vix).getByText('0.00 pts')).toBeInTheDocument()
+    expect(within(vix).queryByText(/\+0\.00/)).not.toBeInTheDocument()
+    expect(vix.querySelectorAll('svg')).toHaveLength(1) // the card's icon only
   })
 
   /** Spec C10 and U9's Done-when: Pulse agrees with News to the digit on

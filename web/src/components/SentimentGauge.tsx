@@ -13,7 +13,6 @@ import {
   formatDateTimeET,
   formatSessionDay,
   formatSignedNumber,
-  formatTimeET,
 } from '../lib/format'
 import { useComposite } from '../lib/queries'
 import type { Composite, CompositeComponent } from '../lib/types'
@@ -370,7 +369,7 @@ export function SentimentGauge() {
           <RequestFailed error={query.error} what="the sentiment composite" />
           <p className="mt-1 text-caption text-on-surface-variant">
             Showing the composite as last read at{' '}
-            {formatTimeET(new Date(query.dataUpdatedAt).toISOString())} ET.
+            {formatDateTimeET(new Date(query.dataUpdatedAt).toISOString())} ET.
           </p>
         </div>
       ) : null}

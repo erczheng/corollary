@@ -2590,7 +2590,17 @@ is option (b), with the provisional marker (Q28, C8).
       reads them from `useComposite()`, and only when that query answers
       for the **same** `asOf`: the two requests can straddle the 17:00
       job, and a note for one session under another session's number would
-      look right and be wrong. A test pins the mismatch.
+      look right and be wrong. A test pins the mismatch. *Amended after
+      PR #58's review:* when that query has failed, or answered for another
+      session, the card says *"Whether this is provisional or stale could
+      not be read — see News"* rather than nothing, since silence printed a
+      provisional composite as final (C8). Only the first read in flight
+      passes silently. The same round made a zero `StatCard` change flat
+      (no arrow, no sign; it printed "↑ +0.00 pts"), worded Pulse's
+      no-usable-component state apart from no-rows, dated the gauge's
+      failed-refresh note, and made `compositeChange` report *no previous
+      composite* ahead of the server's "component set changed", which the
+      server also sends when yesterday had no composite.
     - `StatCard` gained `footnote` (a caption line; all three cards set
       one, so the row stays even) and `changeDigits` (VIX moves in
       hundredths; at one place −0.45 printed as −0.5).
