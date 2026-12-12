@@ -19,6 +19,8 @@ on the owner. Q17–Q19, recorded the same day, are under *Owner decisions*.
 under Q20.
 **Resumed 2026-11-17 (Q27) for step 8**, carried by
 `2026-11-17-phase-3-step-8-composite.md`. Step 9 stays paused under Q20.
+**Step 8 built 2026-12-11** (U0–U10 merged); its U11 records the last live
+checks and its doc amendments. See step 8 under *Order of work*.
 **Amended 2026-11-09 (Q23) and 2026-11-11 (Q24)** by
 `2026-11-09-phase-3-steps-5-7-remainder.md`, which carries what was left of
 steps 5–7. It amends decision 13 (a five-session eligibility floor) and Q6
@@ -2223,12 +2225,12 @@ the protocol stays where it is so the halt path's imports do not move. No
 | Earnings | Finnhub `/calendar/earnings`, 3-week window | daily 07:00 ET | `finnhub.io` | 1/day |
 | Consensus | Finnhub `/stock/recommendation` — sector leaders only (decision 11) | weekly, off-hours, spread across the minute | `finnhub.io` | 55/week |
 | Dividends | Alpaca corporate actions | daily | `data.alpaca.markets` | ≤2/day |
-| FRED series and release dates | `VIXCLS`, `BAMLH0A0HYM2`, `DGS3MO`, `/releases/dates` + per-release observations | daily 10:00 ET, and ~10 min after each scheduled release for its actual | `api.stlouisfed.org` 120/min | ≤20/day |
-| Composite prices | SPY, TLT, sector ETFs, ~500-name universe daily bars | EOD, 16:30 ET | `data.alpaca.markets` | ~1–2 pages/day; ~26 pages once, on the first run's history load |
-| Put/call | SPY chain snapshots | EOD | `data.alpaca.markets` | ~9 pages/day |
+| FRED series and release dates | `VIXCLS`, `BAMLH0A0HYM2`, `DGS3MO`, `/releases/dates` + per-release observations | daily 10:00 ET, and ~10 min after each scheduled release for its actual. *Amended 2026-12-11 (step 8, U11):* `VIXCLS` and `BAMLH0A0HYM2` are fetched at **11:15 ET**, not 10:00, because junk posts mid-morning; they are fetched again with the close-hour composite run | `api.stlouisfed.org` 120/min | ≤20/day |
+| Composite prices | SPY, TLT, sector ETFs, ~500-name universe daily bars | EOD, 16:30 ET. *Amended 2026-12-11 (step 8, U11):* **close + 60 min** (17:00 ET; 14:00 on a half-day), not 16:30 | `data.alpaca.markets` | ~1–2 pages/day; ~26 pages once, on the first run's history load. *Amended 2026-12-11 (step 8, U11):* **~15 a day, ~27 once.** Each recomputed session's strength needs the 252-session lookback for every name, and step 8 stores no bars |
+| Put/call | SPY chain snapshots | EOD. *Amended 2026-12-11 (step 8, U11):* close + 60 min, once per session, no catch-up | `data.alpaca.markets` | ~9 pages/day |
 | Audit prices | SIP 1Min bars, the week: watch universe (uncapped) + ≤250 tradeable discovery tickers (decision 12) | Saturday | `data.alpaca.markets` | ~40 pages watch + ≤~150 discovery ≈ **≤190 pages/week** |
 | Retention prune | local only | nightly 03:00 ET | — | none |
-| Top sector (Pulse) | sector ETF snapshots | with the Markets poll's cadence when Research is open | `data.alpaca.markets` | shares the Markets request |
+| Top sector (Pulse) | sector ETF snapshots | with the Markets poll's cadence when Research is open. *Amended 2026-12-11 (step 8, U11):* per `GET /api/markets/pulse`, cached 60 s, polled at 60 s while Research is open | `data.alpaca.markets` | shares the Markets request. *Amended 2026-12-11 (step 8, U11):* **one request for the eleven funds, not shared**: the Markets universe holds only one of them |
 
 **Massive at 5/min is not the binding constraint on label volume.** One
 untickered call every 15 minutes returns every article Massive published in
@@ -2582,7 +2584,7 @@ by this spec; these are the amendments it owes.
     vendor decision (Benzinga Pro, or Marketaux, which is already on the
     deferred list).
 - **PRD §8.3** — the composite's proxies stated, its daily cadence and *"N of 7
-  components"*; social baseline forms over 30 sessions; earnings carry a
+  components"* *(applied 2026-12-11 by step 8, U11, with its as-of rule)*; social baseline forms over 30 sessions; earnings carry a
   session, not a time; consensus as counts; economic releases show no
   consensus.
   - **Live feed** defaults to the watch list plus `MARKET`, with an
@@ -2595,7 +2597,8 @@ by this spec; these are the amendments it owes.
     price move, and nothing is promoted to the watch list automatically.
   - Social attention and consensus stay on their own sets.
 - **PRD §8.5** — VIX on Market Pulse is the last close unless an intraday
-  source is confirmed in step 0.
+  source is confirmed in step 0. *Applied 2026-12-11 by step 8 (U11), with
+  Pulse's other two cards.*
 - **PRD §8.7** — the accuracy readout carries sample sizes and eligibility,
   both thresholds and the dead band, and re-promotion progress for a demoted
   source.
@@ -2647,7 +2650,8 @@ by this spec; these are the amendments it owes.
 - **`.env.example`** — nothing added. No StockTwits key (it is keyless), no
   sentiment-model variable (decision 18).
 - **Phase 2 spec, carried items** — the `SentimentTier` follow-up is closed by
-  decision 17; the Research/`isHalted` item by decision 16.
+  decision 17; the Research/`isHalted` item by decision 16. *(The
+  `isHalted` half applied 2026-11-17 by step 8's U10.)*
 
 ---
 
@@ -3087,6 +3091,12 @@ geopolitical.**
   2026-10-01 (Q17), so the only block is Q20.
   *Amended 2026-11-17, later:* **released.** Q27 lifts Q20 for step 8, with
   U10 first, and Q28 sets the as-of rule. Nothing is blocked on a question.
+  *Amended 2026-12-11 (U11):* **built.** U0–U10 are merged (#25–#58), and
+  News and Research printed the same live composite side by side on
+  2026-12-11. What remains is live evidence, not code: U6's first three
+  17:00 put/call rows (Dec 14–16) and U0 item 1's check of the 17:00 read
+  against the evening chain. Step 8 reads done when U11 records them.
+  `2026-11-17-phase-3-step-8-composite.md` is its record.
 - *Files:* `corollary/data/macro/{components,composite}.py`, migration for
   `composite_component_value`, `/api/news/composite`, `/api/markets/pulse`,
   `SentimentGauge`, `web/src/pages/Research.tsx`,
@@ -3109,6 +3119,11 @@ geopolitical.**
 
 **10. Doc amendments.** Last, so they describe what was built.
 - *Status:* not started. *Depends on:* 1–9.
+  *Amended 2026-12-11:* **step 8's share is already applied**, by its own
+  U11: PRD §8.3's composite bullet and §8.5's Market Pulse, the four
+  composite rows of *Feeds and budgets* above (as dated notes), CLAUDE.md's
+  `data/macro/` layout entry, and the Research/`isHalted` carried item
+  (with U10, 2026-11-17). Step 10 does not re-apply them.
 - *Files:* `PRD.md`, `CLAUDE.md`, this file.
 - *Done when:* every item under *Doc amendments* is applied or struck with a
   reason.

@@ -223,7 +223,12 @@ corollary/
 │   │   ├── finnhub.py       # market cap
 │   │   └── fundamentals.py
 │   ├── news/                # ingest, watch universe, tradeability, two-tier sentiment labelling
-│   └── macro/               # FRED series, the market sentiment composite
+│   └── macro/               # FRED series and the market sentiment composite (Phase 3 step 8)
+│       ├── risk_free.py     # DGS3MO, the risk-free rate
+│       ├── components.py    # the seven raw values, one per session — pure
+│       ├── composite.py     # window, z, scores, the as-of rule, the composite — pure
+│       ├── store.py         # composite_component_value: the only writer, raw values only
+│       └── fred_macro.py, prices.py, put_call.py  # the three jobs that fill it, in scheduler.py
 ├── pricing/blackscholes.py  # IV and greeks where the feed leaves them empty
 ├── backtest/                # separate worker, SimBroker only (stub)
 │   └── spread.py            # the explicit spread model — see market data below (stub)
@@ -231,6 +236,7 @@ corollary/
 │   ├── app.py               # FastAPI app, lifespan; `app` and the streamless `dev_app`
 │   ├── deps.py              # DI: provider, broker, session, engine handle
 │   ├── schemas.py           # Pydantic response models — the API contract
+│   ├── composite.py         # the one stored-composite reader both News and Pulse serve
 │   ├── fanout.py            # one published frame to every connected browser
 │   └── routes/              # account, activity, engine, markets, positions, settings, ws
 ├── db/                      # models, session, Money type, seed, Alembic migrations
@@ -458,6 +464,17 @@ expect.** Every item below produced working-looking code that was wrong:
   `isHalted`. Engine state and the bell poll every 15 s **while the window
   is unfocused too**, because they are local reads and the halt must reach
   a visible screen. Dismiss is never gated.
+- **The sentiment composite is server state, and the client derives none of
+  it.** `useComposite()` (News' `SentimentGauge`) and `useMarketPulse()`
+  (Research's Pulse) both read one server function, so the two pages cannot
+  disagree; `formatComposite()` in `format.ts` is the one formatter both
+  print through, and `news.ts`'s `componentExclusion`, `compositeStaleNote`
+  and `compositeChange` only *word* served fields. Pulse's provisional and
+  stale notes come from `useComposite()` **only when it answers for the same
+  `asOf`** — the two requests can straddle the 17:00 job. The app holds no
+  composite fixture: the response builders are in
+  `web/src/test/compositeFixtures.ts`, a test-only module, so a page has no
+  fixture composite to fall back to.
 - `web/src/lib/theme.ts` — the **only** state that survives a reload, and
   the boundary is the point: rule 5 requires every cold start to come up in
   Paper, so a general "persist the store" helper is exactly the change that

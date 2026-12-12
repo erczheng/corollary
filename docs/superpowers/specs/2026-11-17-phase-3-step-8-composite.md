@@ -23,6 +23,10 @@ live **17:00** row.
 *Amended 2026-12-11, 20:15 ET:* U8 and U9 are **merged (#58)** and checked
 side by side on the live app by the owner. Starting that app wrote U6's
 first row, for Dec 11, at 19:59 ET (see U6).
+*Amended 2026-12-11, later:* **U11 is in progress** on
+`docs/u11-start-and-docs-sync`: every item under *Doc amendments* is
+applied or struck. Its pull request opens once U6's three 17:00 rows
+(Dec 14–16) and U0 item 1's comparison are recorded under U6.
 **Parent spec:** `2026-09-23-phase-3-context-design.md`. This spec carries its
 step 8: decision 5 (the composite), decision 16 (the real halt), decision 19's
 FRED client, owner decision Q2 (the seven proxies), and the PRD §8.3 and §8.5
@@ -53,12 +57,12 @@ from (at `f68670c`, #55, from 18:40 ET; at `dd55bda` by 19:58 ET).
 | U2 composite | **Merged** 2026-11-24 | #30 |
 | U3 store, migration 0021 | **Merged** 2026-11-29 (22:03 ET) | #31 |
 | U0 probes | **Done 2026-12-11, apart from item 1.** Tasks 1–7 ran and are recorded, and were deleted 2026-12-11. Item 3: **no pre-open catch-up** for put/call. Item 6: `RECHECK_SESSIONS` stays 5. **Item 8: the 11:15 slot stays** (junk posted after it on 2 of 9 full sessions). Item 1's 17:00 read waits on U6's first live 17:00 run (not Dec 11's 19:59 start-up read), with task 8 (`chain-eth`, Dec 14–16 at 18:15 ET) as the probe's half | #32, #46 |
-| U4 FRED job | **Merged** 2026-12-07 (#38, INFO follow-up #41). **First live run Tue 12-08 at 11:15 ET:** 253 `volatility` rows through Dec 7 and 252 `junk_bond` through Dec 4. Dec 7's junk had not posted by 11:15 (it posted at 12:19); U5's after-close refetch stored it at 17:00. ~~The 11:15 run's own check waits on Wed 12-09's run~~ **Met Wed 12-09:** the 11:15 run stored Dec 8's junk (posted 10:38). *Not yet recorded under U4:* the Dec 9 after-close FRED refetch failed (`composite_prices_part_failed`), Dec 10's 11:15 slot never ran (the session launched at 15:08), and Dec 11's ran late, at 13:44 ET, and failed with `database is locked`. *Cause (2026-12-11):* the machine, not the code. The lid was closed on battery at 02:40 ET, and Modern Standby froze the app. Windows woke it for six seconds at 12:34:54 to hibernate ("Standby Battery Budget Exceeded"). The news prune, due since 03:00, opened its write transaction in that window and was frozen holding the lock until the power button resumed the machine at 13:44:43. Every writer queued behind it timed out at the 5 s `busy_timeout`. It is the only `database is locked` in `logs/app.log` (from Dec 8) | #38, #41 |
+| U4 FRED job | **Merged** 2026-12-07 (#38, INFO follow-up #41). **First live run Tue 12-08 at 11:15 ET:** 253 `volatility` rows through Dec 7 and 252 `junk_bond` through Dec 4. Dec 7's junk had not posted by 11:15 (it posted at 12:19); U5's after-close refetch stored it at 17:00. ~~The 11:15 run's own check waits on Wed 12-09's run~~ **Met Wed 12-09:** the 11:15 run stored Dec 8's junk (posted 10:38). *Recorded under U4 (U11):* the Dec 9 after-close FRED refetch failed (`composite_prices_part_failed`), Dec 10's 11:15 slot never ran (the session launched at 15:08), and Dec 11's ran late, at 13:44 ET, and failed with `database is locked`. *Cause (2026-12-11):* the machine, not the code. The lid was closed on battery at 02:40 ET, and Modern Standby froze the app. Windows woke it for six seconds at 12:34:54 to hibernate ("Standby Battery Budget Exceeded"). The news prune, due since 03:00, opened its write transaction in that window and was frozen holding the lock until the power button resumed the machine at 13:44:43. Every writer queued behind it timed out at the 5 s `busy_timeout`. It is the only `database is locked` in `logs/app.log` (from Dec 8) | #38, #41 |
 | U5 prices job | **Merged 2026-12-08 (#42; correlation ids #48).** Live the same day: 253 sessions of each of the four, then the 17:00 run wrote Dec 8 and rechecked six, and its FRED refetch stored Dec 7's junk. Live Done-when met | #42, #48 |
 | U6 put/call job | **Merged 2026-12-09** (21:13 ET, #53). No pre-open catch-up (C4). A read counts only before **midnight ET ending the session's date**, and until then the job retries a *failed* read every 15 min and reads at start-up; an empty chain or zero call volume is final for the session, while no contract dated on the session retries quietly; a session the window closes on with no row is logged as a gap once (C4, C13, amended 2026-12-09). The Weekday Session's checkout did not carry #53 until 2026-12-11, after that day's run, so Dec 9 and 10 are gaps with no log line. **First row: Dec 11, read at 19:59 ET** by a `dev_app` started for U8/U9's live check (start-up read, inside C4's midnight window), not by the 17:00 slot, so it is no sample for item 1. Live *Done when* pending: three consecutive 17:00 rows (Dec 14–16), and item 1's 17:00 check against task 8's `chain-eth` | #53 |
 | U7 routes | **Merged** 2026-11-30 (#33–#36). ~~Live check waits on U4–U6 writing rows~~ **Live *Done when* met 2026-12-11:** both routes served the stored composite in U8/U9's live check | #36 |
 | U8 News gauge, U9 Market Pulse | **Merged 2026-12-11** (#58), after one review round (one Important finding, fixed). **Live check done** 2026-12-11 ~20:10 ET: the owner checked News and Research side by side; both read 12, 6 of 7, provisional on `volatility` and `junk_bond` | #58 |
-| U11 doc amendments | Not started. Last | — |
+| U11 doc amendments | **In progress** 2026-12-11 on `docs/u11-start-and-docs-sync`. Doc amendments applied (PRD §8.3, §8.5 and §7's row; the parent's budget rows, step 8 and step 10; CLAUDE.md; the two docstrings). The PR waits on U6's Dec 14–16 rows and item 1 | — |
 
 *Not a step 8 unit, but it changes where U4–U6 leave a record:* #44 (merged
 2026-12-08) gives the app a durable, redacted log (`logs/app.log`). Before it,
@@ -1612,13 +1616,15 @@ Each lands with the unit that makes it true, or in U11.
   (accepted 2026-10-01). Its status points here, made in this spec's own
   commit. Its status becomes "done" in U11. When answered, a Q27 and Q28
   entry points here, like Q23 and Q24. *(Applied 2026-11-17, with the
-  answers.)*
+  answers. Status "built, live checks pending" applied 2026-12-11 in U11;
+  "done" lands with U6's live record.)*
 - **Parent spec, *Feeds and budgets*:**
   - the composite-prices row: ~15 a day, ~27 once.
   - the top-sector row: one request for eleven funds, not shared.
   - the FRED row: junk at 11:15 ET, not 10:00.
   - the composite slot: close + 60 min, not 16:30.
-  Applied in U11 as dated notes beside the text.
+  Applied in U11 as dated notes beside the text. *(Applied 2026-12-11, with
+  the put/call slot and the top sector's cadence beside them.)*
 - **PRD §8.3, Market Sentiment.**
   - Each component is a stated proxy (C2's table, in words).
   - The composite is computed once a day after the close.
@@ -1629,12 +1635,15 @@ Each lands with the unit that makes it true, or in U11.
   - The as-of rule as Q28 settled it (option b). The composite is as of the
     latest close, a lagged component prints its own date, and the composite
     says it is provisional while any component lags.
+  *(Applied 2026-12-11 in U11, as a dated amendment under §8.3's bullet. §7's
+  composite row also names its inputs now.)*
 - **PRD §8.5, Market Pulse.**
   - VIX is FRED's last close, with its date. Step 0 found no intraday
     source on this plan.
   - The composite is the same server-derived figure News prints.
   - The top sector is ranked from the eleven sector funds' snapshots on the
     realtime feed.
+  *(Applied 2026-12-11 in U11, as a dated amendment under §8.5's bullet.)*
 - **PRD §11, Phase 4 carry-forward.** *"Research reads a different halt"* is
   recorded as resolved by step 8, together with the palette's fixture OR and
   Research's Manual-mode gap (C12). *(Applied with U10, 2026-11-17.)*
@@ -1642,6 +1651,10 @@ Each lands with the unit that makes it true, or in U11.
   decision 16 (C12). *(Applied with U10, 2026-11-17.)*
 - **CLAUDE.md, Layout.** `data/macro/` is no longer *"(stub)"*:
   `components.py`, `composite.py`, the store and the three jobs.
+  *(Applied 2026-12-11 in U11, with `api/composite.py`. The marker itself
+  had already gone; the modules are now listed. U11 also added a "Where
+  frontend logic lives" entry: the composite is server state, read through
+  `useComposite()`/`useMarketPulse()` and `formatComposite()`.)*
 - **CLAUDE.md, "Where frontend logic lives".** *(Added 2026-11-17 by U10;
   lands in U11.)* *(Applied early, 2026-11-21, at the owner's request.)* An entry for `web/src/lib/entryGate.ts`: the one
   "may a new position open now" rule, read from the engine's halt and closed
@@ -1649,8 +1662,9 @@ Each lands with the unit that makes it true, or in U11.
   `haltSource.test.ts`, so the next surface that opens a position reaches
   for it, not for `useUIStore`.
 - **Code docstrings:**
-  - `corollary/data/macro/__init__.py`.
-  - `FredObservationRecord`: the two series, and C15's wording.
+  - `corollary/data/macro/__init__.py`. *(Applied 2026-12-11 in U11.)*
+  - `FredObservationRecord`: the two series, and C15's wording. *(Applied
+    2026-12-11 in U11.)*
   - `CommandPalette.tsx`'s *"Still the fixture halt"* comment. *(Applied
     with U10, 2026-11-17.)*
 
@@ -1995,7 +2009,22 @@ is option (b), with the provisional marker (Q28, C8).
   at 12:19 ET (*Not verified* 8). So both of Dec 7's values are stored. The
   11:15 run's own share of the Done-when, as worded, ~~waits on Wed
   12-09~~ **was met on Wed 12-09** (2026-12-11): that run stored Dec 8's
-  junk, posted at 10:38, beside Dec 8's VIX. Four code commits: `f538c96` (the module), `8ef9c38` (the
+  junk, posted at 10:38, beside Dec 8's VIX.
+  *Recorded 2026-12-11 (U11), from `logs/app.log`:* three later runs did
+  not go to plan, and none is a fault in U4. (1) Dec 9's after-close FRED
+  refetch failed (`composite_prices_part_failed`). (2) Dec 10's 11:15
+  slot never ran: the Weekday Session launched at 15:08 ET. (3) Dec 11's 11:15 run fired late, at 13:44 ET, and
+  failed with `database is locked`. *Cause:* the machine. The lid was closed
+  on battery at 02:40 ET and Modern Standby froze the app. Windows woke it
+  for six seconds at 12:34:54 to hibernate ("Standby Battery Budget
+  Exceeded"); the 03:00 news prune, overdue, opened its write transaction
+  in that window and was frozen holding the lock until the power button
+  resumed the machine at 13:44:43. Every writer queued behind it timed out
+  at the 5 s `busy_timeout`. It is the only `database is locked` in
+  `logs/app.log` since Dec 8. No code change was made. Nothing stayed
+  missing: U8/U9's live check that evening read `volatility` and
+  `junk_bond` on the Dec 10 close, the newest FRED had posted. Four code
+  commits: `f538c96` (the module), `8ef9c38` (the
   depth fix), `08f349e` (the job), and `6f60e70` (not-yet-due at INFO).
   ~~The *live* Done-when, the 11:15 ET run on a trading day, is
   **pending**; it can only happen after merge.~~
@@ -2748,8 +2777,13 @@ is option (b), with the provisional marker (Q28, C8).
   - `typecheck` and `test` pass.
 
 **U11. Doc amendments and statuses.**
-- *Status:* not started. ~~Blocked on Q27.~~ Released 2026-11-17, to follow
-  U10 (Q27).
+- *Status:* ~~not started.~~ ~~Blocked on Q27.~~ Released 2026-11-17, to follow
+  U10 (Q27). **Started 2026-12-11** on `docs/u11-start-and-docs-sync`, from
+  `master` `9fe4a27`. Every item under *Doc amendments* is applied (each is
+  marked there). The parent's step 8 reads *built*, and its step 10 carries
+  step 8's items as already applied. *Left:* recording U6's Dec 14–16 17:00
+  rows and item 1 under U6 and *Not verified* 1, then the parent's step 8
+  reads done. The pull request opens after that.
 - *Depends on:* U0–U10.
 - *Files:*
   - `PRD.md`.

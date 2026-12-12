@@ -1310,9 +1310,10 @@ class NotificationDelivery(Base):
 class FredObservationRecord(Base):
     """One FRED observation of one series, as last fetched.
 
-    Phase 3 step 3; ``DGS3MO`` is the first series stored, as the risk-free
-    rate's source (decision 19), and later steps add ``VIXCLS`` and
-    ``BAMLH0A0HYM2`` beside it. Named ``...Record`` because
+    Three series: ``DGS3MO``, the risk-free rate's source (decision 19, step
+    3), and since step 8's U4 ``VIXCLS`` and ``BAMLH0A0HYM2``, the inputs to
+    the composite's ``volatility`` and ``junk_bond`` components
+    (:mod:`corollary.data.macro.fred_macro`). Named ``...Record`` because
     :class:`corollary.data.providers.fred.FredObservation` is the value this row
     records -- the :class:`NotificationRecord` convention.
 
@@ -1326,9 +1327,12 @@ class FredObservationRecord(Base):
     as current. Readers filter ``value IS NOT NULL``; that is a presence test,
     which ``Money`` permits, not a comparison of the stored text.
 
-    **Not exported.** ICE's notice on ``BAMLH0A0HYM2`` prohibits reproduction
-    of the raw series, so no route serves this table as CSV or in bulk;
-    derived figures only.
+    **Displayed, never exported** (step 8, C15). ICE's notice on
+    ``BAMLH0A0HYM2`` prohibits reproduction of the raw series, so no route
+    serves this table's history, as CSV or in bulk. What is served is each
+    series' **latest** value for display: the OAS beside the composite's junk
+    row, and the VIX close on Market Pulse with its change from the
+    observation before.
     """
 
     __tablename__ = "fred_observation"
