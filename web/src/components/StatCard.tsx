@@ -21,6 +21,9 @@ interface StatCardProps {
   /** Percentage points, not percent, when the value is itself a percentage:
    * 71% against a 68% baseline is +3 pts, not +3%. */
   changeUnit?: '%' | 'pts'
+  /** Places on the change figure. One by default; the VIX moves in
+   * hundredths of a point, and at one place a 0.45 move prints as 0.5. */
+  changeDigits?: number
   /** Whether up is good.
    *
    * `directional` (the default) colours a rise `bullish` and a fall
@@ -32,6 +35,9 @@ interface StatCardProps {
   trendTone?: 'directional' | 'neutral'
   /** Shown in place of the trend line when `changePct` is omitted. */
   note?: string
+  /** A caption under the trend line or note: where the figure came from and
+   * when. Market Pulse sets one on all three cards, so the row stays even. */
+  footnote?: ReactNode
 }
 
 /** A header stat as a card: label + icon, a large tabular-numeral value,
@@ -47,8 +53,10 @@ export function StatCard({
   changePct,
   comparedTo,
   changeUnit = '%',
+  changeDigits = 1,
   trendTone = 'directional',
   note,
+  footnote,
 }: StatCardProps) {
   const positive = changePct !== undefined && changePct >= 0
   const toneClass =
@@ -72,7 +80,7 @@ export function StatCard({
           </span>
           <span className={`whitespace-nowrap ${toneClass}`}>
             {positive ? '+' : '−'}
-            {Math.abs(changePct).toFixed(1)}
+            {Math.abs(changePct).toFixed(changeDigits)}
             {changeUnit === '%' ? '%' : ' pts'}
           </span>
           <span className="text-on-surface-variant">{comparedTo}</span>
@@ -82,6 +90,9 @@ export function StatCard({
         // the row of cards ragged.
         <p className="mt-1 text-label-md text-on-surface-variant">{note ?? ' '}</p>
       )}
+      {footnote !== undefined ? (
+        <p className="mt-1 text-caption text-on-surface-variant">{footnote}</p>
+      ) : null}
     </div>
   )
 }

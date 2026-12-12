@@ -1,21 +1,21 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, within, fireEvent, act, waitFor } from '@testing-library/react'
+import { QueryClientProvider } from '@tanstack/react-query'
 import App from '../App'
+import { SentimentGauge } from '../components/SentimentGauge'
 import { queryClient } from '../lib/queryClient'
 import { queryKeys } from '../lib/queries'
 import { useUIStore } from '../lib/store'
-import type { EngineStateResponse } from '../lib/types'
+import type { Composite, EngineStateResponse, MarketPulse } from '../lib/types'
 import {
   CHAT_FALLBACK,
   LLM_ORIGINATION,
-  MARKET_PULSE,
   RECOMMENDATIONS,
-  SENTIMENT_COMPONENTS,
   recommendationTitle,
 } from '../lib/mockData'
-import { compositeScore } from '../lib/news'
 import { GATE_THRESHOLDS } from '../lib/research'
-import { formatSignedNumber, formatStrategyName } from '../lib/format'
+import { formatComposite, formatStrategyName } from '../lib/format'
+import { composite, formingComposite, pulse, summaryOf } from '../test/compositeFixtures'
 
 const initialState = useUIStore.getState()
 
@@ -43,14 +43,32 @@ function jsonResponse(status: number, body: unknown): Response {
 /** How `GET /api/engine/state` answers: a state, a failure, or never.
  *
  * Execute reads the engine's halt (spec decision C12), so every test that
- * clicks it needs the engine to have said "running". Everything else on this
- * page is still a fixture, so every other read is refused, which keeps an
- * assertion here from depending on another page's data. */
+ * clicks it needs the engine to have said "running". Market Pulse reads
+ * `/api/markets/pulse` and `/api/news/composite` (step 8, U9), answered from
+ * `pulseAnswer` and `compositeAnswer`. Everything else on this page is still
+ * a fixture, so every other read is refused, which keeps an assertion here
+ * from depending on another page's data. */
 type EngineAnswer = EngineStateResponse | 'fail' | 'never'
+
+type Answer<T> = T | 'fail' | 'never'
+let pulseAnswer: Answer<MarketPulse>
+let compositeAnswer: Answer<Composite>
+
+function answerWith<T>(answer: Answer<T>): Promise<Response> {
+  if (answer === 'never') return new Promise<Response>(() => {})
+  if (answer === 'fail') {
+    return Promise.resolve(
+      jsonResponse(500, { error: { code: 'internal', message: 'Market Pulse could not be read.' } }),
+    )
+  }
+  return Promise.resolve(jsonResponse(200, answer))
+}
 
 function stubEngine(answer: EngineAnswer = RUNNING) {
   const fetchMock = vi.fn((input: unknown) => {
     const url = String(input)
+    if (url.includes('/markets/pulse')) return answerWith(pulseAnswer)
+    if (url.includes('/news/composite')) return answerWith(compositeAnswer)
     if (url.includes('/engine/state')) {
       if (answer === 'never') return new Promise<Response>(() => {})
       if (answer === 'fail') {
@@ -76,6 +94,8 @@ beforeEach(() => {
   window.history.pushState({}, '', '/research')
   useUIStore.setState({ ...initialState }, true)
   queryClient.clear()
+  pulseAnswer = pulse()
+  compositeAnswer = composite()
   stubEngine()
 })
 
@@ -118,51 +138,168 @@ function messageCount(): number {
   return within(section('Chat')).queryAllByText(/^(You|Corollary) ·/).length
 }
 
+/** Phase 3 step 8, U9: three cards from `GET /api/markets/pulse`, each
+ * available on its own, and nothing computed on the client. */
 describe('Market Pulse', () => {
-  it('shows VIX, the sentiment composite and the top sector', () => {
-    render(<App />)
+  function card(name: string): HTMLElement {
+    return screen.getByRole('group', { name })
+  }
 
-    expect(within(screen.getByRole('group', { name: 'VIX' })).getByText('16.80')).toBeInTheDocument()
-    expect(
-      within(screen.getByRole('group', { name: 'Top sector' })).getByText(MARKET_PULSE.topSector),
-    ).toBeInTheDocument()
+  /** Wait on the page, not on a card: the loading cards and the loaded
+   * ones are different elements, so a card found before the answer lands
+   * is not the one that shows it. */
+  async function loaded(): Promise<void> {
+    render(<App />)
+    await waitFor(() => expect(within(card('Sentiment composite')).queryByText(/^Loading/)).toBeNull())
+  }
+
+  it('shows a skeleton on each card while Pulse is read', () => {
+    pulseAnswer = 'never'
+    render(<App />)
+    for (const name of ['VIX', 'Sentiment composite', 'Top sector']) {
+      expect(within(card(name)).getByText(`Loading ${name}`)).toBeInTheDocument()
+    }
   })
 
-  /** The day's move, derived from the previous close so the level and the
-   * change cannot disagree. */
-  it('shows the VIX change against the previous close, in points and percent', () => {
+  it('says the request failed, and puts no figure on any card', async () => {
+    pulseAnswer = 'fail'
     render(<App />)
-    const card = within(screen.getByRole('group', { name: 'VIX' }))
+    // A 5xx is retried once (`shouldRetry`), so the message lands after it.
+    expect(
+      await screen.findByText('Market Pulse could not be read.', {}, { timeout: 4000 }),
+    ).toBeInTheDocument()
+    for (const name of ['VIX', 'Sentiment composite', 'Top sector']) {
+      expect(within(card(name)).getByText('—')).toBeInTheDocument()
+    }
+  })
 
-    const change = MARKET_PULSE.vix - MARKET_PULSE.vixPreviousClose
-    const pct = (change / MARKET_PULSE.vixPreviousClose) * 100
+  /** C11: FRED's last close, with its date, and the change the server
+   * derived — in points, to the hundredth the close is printed at. */
+  it('shows VIX’s last close, its date and source, and the served change in points', async () => {
+    await loaded()
+    const vix = within(card('VIX'))
 
-    expect(card.getByText(`${Math.abs(pct).toFixed(1)}%`, { exact: false })).toBeInTheDocument()
-    expect(card.getByText(/vs previous close/)).toBeInTheDocument()
-    expect(card.getByText(new RegExp(`${formatSignedNumber(change)} pts`))).toBeInTheDocument()
+    expect(vix.getByText('−0.45 pts')).toBeInTheDocument()
+    expect(vix.getByText('vs prior close')).toBeInTheDocument()
+    expect(vix.getByText('Fri, Dec 11 · last close, FRED (CBOE)')).toBeInTheDocument()
   })
 
   /** A rising VIX is not a gain. Colouring it `bullish` would report
    * risk-off as good news — the same class of error as colouring a losing
-   * position `error`. The fixture closes *down*, so the branch a naive
-   * trend line would paint green is the one on screen. */
-  it('does not colour the VIX move bullish or bearish', () => {
-    render(<App />)
-    const card = screen.getByRole('group', { name: 'VIX' })
-
-    expect(card.querySelector('.text-bullish')).toBeNull()
-    expect(card.querySelector('.text-bearish')).toBeNull()
+   * position `error`. */
+  it('does not colour the VIX move bullish or bearish', async () => {
+    await loaded()
+    expect(card('VIX').querySelector('.text-bullish')).toBeNull()
+    expect(card('VIX').querySelector('.text-bearish')).toBeNull()
   })
 
-  /** Derived from the components rather than stored, so it can never disagree
-   * with the breakdown the News page prints under the same number. */
-  it('derives the composite rather than reading a stored copy', () => {
-    render(<App />)
-    const expected = String(compositeScore(SENTIMENT_COMPONENTS))
+  it('says when there is no prior VIX close to compare with', async () => {
+    pulseAnswer = pulse({
+      vix: { close: 16.8, previousClose: null, change: null, date: '2026-12-11', intraday: false, source: 'last close, FRED (CBOE)' },
+    })
+    await loaded()
+    expect(within(card('VIX')).getByText('No prior close to compare with')).toBeInTheDocument()
+  })
 
-    expect(
-      within(screen.getByRole('group', { name: 'Sentiment composite' })).getByText(expected),
-    ).toBeInTheDocument()
+  it('shows the top sector with its fund, change, session and answered count', async () => {
+    await loaded()
+    const top = within(card('Top sector'))
+
+    expect(top.getByText('Technology')).toBeInTheDocument()
+    expect(top.getByText('XLK')).toBeInTheDocument()
+    expect(top.getByText('+1.24%')).toBeInTheDocument()
+    expect(top.getByText('Fri, Dec 11 session · 10 of 11 answered · iex')).toBeInTheDocument()
+  })
+
+  /** Each card is independently available: a reason on one costs only that
+   * card, in the server's words. */
+  it('prints an unavailable card’s reason verbatim and leaves the others alone', async () => {
+    const reason = 'The market-data provider needs ALPACA_PAPER_API_KEY and ALPACA_PAPER_SECRET_KEY.'
+    pulseAnswer = pulse({ topSector: { unavailableReason: reason } })
+    await loaded()
+
+    expect(within(card('Top sector')).getByText(reason)).toBeInTheDocument()
+    expect(within(card('Top sector')).getByText('—')).toBeInTheDocument()
+    expect(within(card('Sentiment composite')).getByText('58')).toBeInTheDocument()
+
+    pulseAnswer = pulse({ vix: { unavailableReason: 'No VIXCLS observation is stored yet.' } })
+    await act(() => queryClient.refetchQueries({ queryKey: queryKeys.marketPulse() }))
+    await waitFor(() =>
+      expect(
+        within(card('VIX')).getByText('No VIXCLS observation is stored yet.'),
+      ).toBeInTheDocument(),
+    )
+    expect(within(card('Top sector')).getByText('Technology')).toBeInTheDocument()
+  })
+
+  it('says how many components the composite averages when fewer than all', async () => {
+    const forming = formingComposite()
+    pulseAnswer = pulse({}, forming)
+    compositeAnswer = forming
+    await loaded()
+    expect(within(card('Sentiment composite')).getByText('6 of 7 components')).toBeInTheDocument()
+  })
+
+  it('says when there is no composite yet, with a dash rather than a number', async () => {
+    pulseAnswer = pulse({
+      composite: { asOf: null, composite: null, componentsAveraged: 0, componentsTotal: 7 },
+    })
+    await loaded()
+    const c = within(card('Sentiment composite'))
+    expect(c.getByText('—')).toBeInTheDocument()
+    expect(c.getByText('Not computed yet — see News')).toBeInTheDocument()
+  })
+
+  /** C8 (Q28): the same provisional note as News. Pulse's summary carries
+   * no verdicts, so the card reads News's — only for the same session. */
+  it('carries the same provisional note as News, for the same session', async () => {
+    const note = 'Provisional: as of the 2026-12-11 close, put_call uses the 2026-12-10 close'
+    compositeAnswer = composite({ provisional: true, provisionalNote: note })
+    await loaded()
+    expect(await within(card('Sentiment composite')).findByText(note)).toBeInTheDocument()
+  })
+
+  it('does not put one session’s provisional note under another session’s number', async () => {
+    const note = 'Provisional: as of the 2026-12-10 close, put_call uses the 2026-12-09 close'
+    compositeAnswer = composite({ asOf: '2026-12-10', provisional: true, provisionalNote: note })
+    await loaded()
+    await waitFor(() =>
+      expect(queryClient.getQueryData(queryKeys.composite())).toBeDefined(),
+    )
+    expect(within(card('Sentiment composite')).queryByText(note)).not.toBeInTheDocument()
+    expect(within(card('Sentiment composite')).getByText('As of the Fri, Dec 11 close')).toBeInTheDocument()
+  })
+
+  /** Spec C10 and U9's Done-when: Pulse agrees with News to the digit on
+   * the same load. The server builds both from one function (the stubs
+   * here are one object, as `summaryOf` makes them); the client prints both
+   * through `formatComposite`, so this holds for every state, not one. */
+  it('agrees with the News gauge to the digit, through one helper', async () => {
+    for (const served of [composite(), formingComposite(), composite({ composite: 100 })]) {
+      queryClient.clear()
+      pulseAnswer = pulse({}, served)
+      compositeAnswer = served
+      const { unmount } = render(
+        <>
+          <App />
+          <QueryClientProvider client={queryClient}>
+            <SentimentGauge />
+          </QueryClientProvider>
+        </>,
+      )
+      const expected = formatComposite(summaryOf(served))
+      const gauge = within(screen.getByRole('region', { name: 'Market Sentiment' }))
+
+      await waitFor(() =>
+        expect(within(card('Sentiment composite')).getByText(expected.value)).toBeInTheDocument(),
+      )
+      expect(await gauge.findByText(expected.value)).toBeInTheDocument()
+      if (expected.count !== null) {
+        expect(within(card('Sentiment composite')).getByText(expected.count)).toBeInTheDocument()
+        expect(gauge.getByText(expected.count)).toBeInTheDocument()
+      }
+      unmount()
+    }
   })
 })
 
@@ -633,6 +770,16 @@ describe('recommendation state is shared with the Dashboard', () => {
  * numbers read as invented, which is much weaker now that the pages next
  * door are the broker's own records. */
 describe('the fixture marker', () => {
+  /** Pulse is the engine's since step 8 (U9), so the marker names what is
+   * still sample data instead of claiming the whole page. */
+  it('names what is still sample data, and not Market Pulse', () => {
+    render(<App />)
+    const title = screen.getByText('Sample data — Phase 1').getAttribute('title') ?? ''
+
+    expect(title).toMatch(/^Recommendations, strategies, origination stats and the chat are sample data/)
+    expect(title).not.toMatch(/pulse/i)
+  })
+
   it('marks the page as sample data, in the same words as the scripted chat', () => {
     render(<App />)
     const marker = screen.getByText('Sample data — Phase 1')

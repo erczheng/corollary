@@ -671,13 +671,6 @@ export interface WatchList {
  * the GICS sense the consensus panel uses. */
 export const MACRO_SECTOR = 'Macro'
 
-export interface SentimentComponent {
-  name: string
-  description: string
-  /** 0-100, z-scored on a trailing window and rescaled. */
-  score: number
-}
-
 export interface SocialAttentionItem {
   ticker: string
   /** Messages in the last session. */
@@ -1939,8 +1932,8 @@ export interface CompositePrevious {
   componentsAveraged: number
 }
 
-/** One of the seven components, always present (rule 8). Named apart from
- * the Phase 1 fixture's `SentimentComponent`, which U8/U9 retire. */
+/** One of the seven components, always present (rule 8). It replaced the
+ * Phase 1 fixture's `SentimentComponent` in U8. */
 export interface CompositeComponent {
   key: string
   name: string

@@ -2,6 +2,8 @@
  * sign — color alone fails for colorblind users, screenshots, and
  * grayscale (DESIGN.md, "Color is never the only signal"). */
 
+import type { CompositeSummary } from './types'
+
 export function formatUsd(value: number, opts: { signed?: boolean } = {}): string {
   const sign = opts.signed ? (value > 0 ? '+' : value < 0 ? '−' : '') : ''
   const abs = Math.abs(value)
@@ -335,4 +337,30 @@ export function formatPriceRange(low: string | null, high: string | null): strin
  * not abbreviated, not trimmed, not re-cased. */
 export function asSentence(text: string): string {
   return /[.!?…]["'”’)\]]*\s*$/.test(text) ? text : `${text}.`
+}
+
+/** The sentiment composite's head as printed — the one formatter News and
+ * Research's Market Pulse both call (spec C10, U8 and U9).
+ *
+ * The number is the server's: one server function builds it for both
+ * routes, and this only turns it into text, so "Pulse agrees with News to
+ * the digit" holds as long as both pages go through here. No rounding and
+ * no arithmetic — the composite is already an integer, and a second
+ * derivation on the client is the disagreement C10 exists to prevent.
+ *
+ * `value` is an em dash when there is no composite: a blank or a 0 would
+ * read as a figure. `count` is *"6 of 7 components"* whenever fewer than
+ * all of them are averaged (parent decision 5: never renormalise silently),
+ * and `null` when every component is in. */
+export function formatComposite(summary: CompositeSummary): {
+  value: string
+  count: string | null
+} {
+  return {
+    value: summary.composite === null ? '—' : String(summary.composite),
+    count:
+      summary.componentsAveraged < summary.componentsTotal
+        ? `${summary.componentsAveraged} of ${summary.componentsTotal} components`
+        : null,
+  }
 }

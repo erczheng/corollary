@@ -82,15 +82,14 @@ import {
 const PAGE_SIZE = 25
 
 /** The page is mixed since Phase 3 step 4: the feed and the watch list are
- * the engine's, and since step 7 so is the market calendar
- * (`components/MarketCalendar.tsx`, unmarked); the composite, social and
- * consensus panels are still sample data. So the marker sits on each
+ * the engine's, since step 7 so is the market calendar
+ * (`components/MarketCalendar.tsx`, unmarked), and since step 8 so is the
+ * sentiment composite (`components/SentimentGauge.tsx`, unmarked); the
+ * social and consensus panels are still sample data. So the marker sits on each
  * fixture panel rather than on the title — the Settings precedent, where a
  * marker over the page would label real data as invented, which is worse
  * than no marker at all. */
 const FIXTURE_DETAIL = {
-  composite:
-    'Sample data. The sentiment composite and its seven components are PRD §9 pipeline work that has not landed — nothing here was computed from a published headline.',
   social:
     'Sample data. Social attention is not wired to StockTwits yet — these velocities and message counts are invented.',
   consensus:
@@ -1241,7 +1240,7 @@ export function News() {
           left from `lg` up and stacks above below that. */}
       <div className="mt-8 grid items-start gap-6 lg:grid-cols-[minmax(0,19rem)_minmax(0,1fr)]">
         <aside className="grid gap-4">
-          <SentimentGauge marker={<FixtureMarker detail={FIXTURE_DETAIL.composite} />} />
+          <SentimentGauge />
           <ManualWatches />
           <SocialAttention />
           <TopRatedBySector />

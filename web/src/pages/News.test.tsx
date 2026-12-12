@@ -3,8 +3,8 @@ import { render, screen, within, fireEvent, waitFor } from '@testing-library/rea
 import App from '../App'
 import { queryClient } from '../lib/queryClient'
 import { useUIStore } from '../lib/store'
-import { SECTOR_CONSENSUS, SENTIMENT_COMPONENTS, SOCIAL_ATTENTION } from '../lib/mockData'
-import { compositeScore } from '../lib/news'
+import { SECTOR_CONSENSUS, SOCIAL_ATTENTION } from '../lib/mockData'
+import { composite } from '../test/compositeFixtures'
 import type { CalendarRange, NewsFeed, NewsItem, NewsMover, NewsMovers, WatchList } from '../lib/types'
 
 /** The feed and the watch list are the engine's since Phase 3 step 4, so
@@ -275,7 +275,7 @@ function stubFetch(stub: Stub = {}) {
     calls.push({ method, path, params: url.searchParams })
 
     if (path.endsWith('/calendar')) return Promise.resolve(jsonResponse(200, CALENDAR))
-    if (path.endsWith('/calendar')) return Promise.resolve(jsonResponse(200, CALENDAR))
+    if (path.endsWith('/news/composite')) return Promise.resolve(jsonResponse(200, composite()))
     if (path.endsWith('/news/movers')) {
       if (stub.movers) return Promise.resolve(stub.movers(url.searchParams))
       const watched = new Set(served.manual.map((m) => m.ticker))
@@ -619,31 +619,35 @@ describe('the watch list', () => {
   })
 })
 
+/** Phase 3 step 8, U8: the gauge reads `GET /api/news/composite`. Its
+ * states are `SentimentGauge.test.tsx`'s; these check it is wired into the
+ * page. */
 describe('the market sentiment composite', () => {
-  /** The headline figure and the seven rows beneath it are two renderings
-   * of one fact, so they cannot be allowed to disagree. */
-  it('renders the derived composite, not a stored one', () => {
+  it('renders the served composite, not a client-side derivation', async () => {
     render(<App />)
     const panel = section('Market Sentiment')
-    const score = compositeScore(SENTIMENT_COMPONENTS)
 
-    expect(within(panel).getByText(String(score))).toBeInTheDocument()
+    expect(await within(panel).findByText('58')).toBeInTheDocument()
+    expect(
+      calls.some((c) => c.method === 'GET' && c.path.endsWith('/news/composite')),
+    ).toBe(true)
   })
 
-  it('shows all seven components inline rather than on hover only', () => {
+  it('shows all seven components inline rather than on hover only', async () => {
     render(<App />)
     const panel = section('Market Sentiment')
+    await within(panel).findByText('58')
 
-    for (const c of SENTIMENT_COMPONENTS) {
+    for (const c of composite().components) {
       expect(within(panel).getByText(c.name)).toBeInTheDocument()
     }
   })
 
   /** Points, not percent: a 0-100 index has no units to be a percentage
    * of. */
-  it('reports the one-day move in points', () => {
+  it('reports the one-day move in points', async () => {
     render(<App />)
-    expect(within(section('Market Sentiment')).getByText(/pts/)).toBeInTheDocument()
+    expect(await within(section('Market Sentiment')).findByText('+3 pts')).toBeInTheDocument()
   })
 })
 
@@ -723,16 +727,15 @@ describe('the fixture markers', () => {
     expect(within(section('Watch list')).queryByText(MARKER)).not.toBeInTheDocument()
     await within(section('Market calendar')).findByText('G20 summit')
     expect(within(section('Market calendar')).queryByText(MARKER)).not.toBeInTheDocument()
+    // The composite is the engine's since step 8 (U8).
+    await within(section('Market Sentiment')).findByText('58')
+    expect(within(section('Market Sentiment')).queryByText(MARKER)).not.toBeInTheDocument()
   })
 
   it('marks each panel that is still sample data', () => {
     render(<App />)
 
-    for (const name of [
-      'Market Sentiment',
-      'Social Attention',
-      'Top rated by sector',
-    ]) {
+    for (const name of ['Social Attention', 'Top rated by sector']) {
       expect(within(section(name)).getByText(MARKER)).toBeInTheDocument()
     }
   })
@@ -746,10 +749,10 @@ describe('the fixture markers', () => {
 
   /** On a non-focusable span the tooltip is mouse-only, so the detail rides
    * along for a screen reader in the tooltip's own words. */
-  it('puts the composite’s detail in reach without a pointer', () => {
+  it('puts a fixture panel’s detail in reach without a pointer', () => {
     render(<App />)
-    const panel = section('Market Sentiment')
-    const detail = within(panel).getByText(/nothing here was computed from a published headline/)
+    const panel = section('Social Attention')
+    const detail = within(panel).getByText(/these velocities and message counts are invented/)
 
     expect(detail).toHaveClass('sr-only')
     expect(detail.textContent).toBe(within(panel).getByText(MARKER).getAttribute('title'))

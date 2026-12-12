@@ -13,20 +13,21 @@ import {
 import { Chip } from '../components/Chip'
 import { TargetIcon, TrendingUpIcon } from '../components/icons'
 import { useUIStore } from '../lib/store'
-import { useEntryGate } from '../lib/queries'
+import { useComposite, useEntryGate, useMarketPulse } from '../lib/queries'
 import { ENTRY_BLOCK_CLASS } from '../lib/entryGate'
-import {
-  LLM_ORIGINATION,
-  MARKET_PULSE,
-  RECOMMENDATIONS,
-  SENTIMENT_COMPONENTS,
-  recommendationTitle,
-} from '../lib/mockData'
-import { type Recommendation } from '../lib/types'
-import { compositeScore } from '../lib/news'
+import { LLM_ORIGINATION, RECOMMENDATIONS, recommendationTitle } from '../lib/mockData'
+import { isPulseUnavailable, type Recommendation } from '../lib/types'
 import { dispositionOf, recommendationCsvRows, visibleRecommendations } from '../lib/research'
 import { downloadCsv } from '../lib/csv'
-import { formatExpiry, formatSignedNumber, formatUsd, signClass } from '../lib/format'
+import {
+  formatComposite,
+  formatExpiry,
+  formatSessionDay,
+  formatUsd,
+  signClass,
+} from '../lib/format'
+import { ValueSkeleton } from '../components/Skeleton'
+import { RequestFailed } from '../components/RequestFailed'
 
 const TH = 'whitespace-nowrap px-3 py-1 text-label-sm uppercase text-on-surface-variant'
 const TD = 'px-3 py-1 align-middle'
@@ -55,74 +56,26 @@ export function Research() {
 
   const visible = visibleRecommendations(RECOMMENDATIONS, dispositions)
 
-  // Derived from the components rather than stored, so this can never disagree
-  // with the breakdown the News page prints underneath the same number.
-  const composite = compositeScore(SENTIMENT_COMPONENTS)
-
-  // Day's change on the VIX, derived from the previous close so the level
-  // and the move come from one number rather than two that could drift.
-  const vixChange = MARKET_PULSE.vix - MARKET_PULSE.vixPreviousClose
-  const vixChangePct = (vixChange / MARKET_PULSE.vixPreviousClose) * 100
-
   return (
     <div className="mx-auto max-w-[1425px] px-4 py-12 lg:px-12">
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-display-lg text-on-surface">Research</h1>
-        {/* On the title: every panel here is a fixture, not just the chat.
-            The chat keeps its own `caution` chip below — that one is a
+        {/* On the title: every panel here but Market Pulse is a fixture, not
+            just the chat. Pulse is the engine's since step 8 (U9), and the
+            marker's words name what is still sample data rather than
+            claiming the whole page. The chat keeps its own `caution` chip below — that one is a
             stronger claim about a narrower thing (a fluent sentence reads
             as a considered answer), and it is the one surface in the app
             that could mislead on its own wording. This says the quieter,
             wider thing about the numbers. */}
-        <FixtureMarker detail="Recommendations, strategies, origination stats and the market pulse on this page are sample data. The scanner and the LLM layer arrive in Phase 4 — no model produced anything here." />
+        <FixtureMarker detail="Recommendations, strategies, origination stats and the chat are sample data. The scanner and the LLM layer arrive in Phase 4 — no model produced anything here." />
       </div>
       <p className="mt-2 max-w-prose text-body-md text-on-surface-variant">
         Today’s full candidate set, the strategies behind it, and how the LLM layer is earning its
         place. The chat is scoped to this account and its data.
       </p>
 
-      {/* Market Pulse (§8.5). VIX carries the day's change; the other two do
-          not, because neither has a baseline on this page to compare against
-          and StatCard's own note says inventing one is worse than showing
-          none. */}
-      <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {/* Derived from the previous close rather than read from a stored
-            change, so the level and the move cannot disagree.
-
-            `neutral` tone: a rising VIX is not a gain. Colouring it green
-            would report risk-off as good news, and the fixture closes
-            *down* precisely so that branch is the one on screen.
-
-            The change displaces the "implied 30-day volatility" note —
-            StatCard shows one line or the other, and a second would make
-            this card taller than the two beside it. Today's move is the
-            more useful of the two on a page you read each morning. */}
-        <StatCard
-          label="VIX"
-          value={MARKET_PULSE.vix.toFixed(2)}
-          icon={<TrendingUpIcon />}
-          changePct={vixChangePct}
-          trendTone="neutral"
-          comparedTo={`${formatSignedNumber(vixChange)} pts vs previous close`}
-        />
-        {/* The note is kept to one line at every three-column width. That
-            slot is ~294px wide here and only ~266px at the `lg` breakpoint,
-            where the cards are narrowest; the full sentence wanted 394px, so
-            it wrapped and made this the one card in the row two lines taller
-            than the other two. */}
-        <StatCard
-          label="Sentiment composite"
-          value={`${composite}`}
-          icon={<TargetIcon />}
-          note="0–100 · seven components · News"
-        />
-        <StatCard
-          label="Top sector"
-          value={MARKET_PULSE.topSector}
-          icon={<TrendingUpIcon />}
-          note="Leading sector this session"
-        />
-      </div>
+      <MarketPulse />
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[1.6fr_1fr]">
         <ResearchChat />
@@ -297,6 +250,170 @@ export function Research() {
  *
  * The validated/unvalidated split is the number that matters: a bucket that is
  * mostly unvalidated is mostly trades no backtest ever justified. */
+/** Market Pulse (PRD §8.5), from `GET /api/markets/pulse` (Phase 3 step 8,
+ * U9), polled every minute while the page is visible.
+ *
+ * Three cards, each available on its own: the server answers 200 with a
+ * reason for a card it cannot fill, and the card prints that reason rather
+ * than a number. **The client computes nothing** — VIX's change, the top
+ * sector's percent and the composite are the server's.
+ *
+ * The composite is `formatComposite` over the route's summary, the same
+ * helper and the same server function News uses, so the two agree to the
+ * digit (spec C10). Pulse's summary carries no provisional or stale
+ * verdict — those are on `/api/news/composite` only — so the card reads
+ * them from that query, and only when it answers for the **same** as-of
+ * session: across a recompute the two requests can straddle the 17:00 job,
+ * and a note about one session under another session's number would be
+ * wrong in a way that looks right. */
+function MarketPulse() {
+  const pulse = useMarketPulse()
+  const news = useComposite()
+  const data = pulse.data
+
+  if (pulse.isPending) {
+    return (
+      <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {(['VIX', 'Sentiment composite', 'Top sector'] as const).map((label) => (
+          <StatCard
+            key={label}
+            label={label}
+            value={<ValueSkeleton label={`Loading ${label}`} />}
+            icon={label === 'Sentiment composite' ? <TargetIcon /> : <TrendingUpIcon />}
+            note="Reading Market Pulse…"
+          />
+        ))}
+      </div>
+    )
+  }
+
+  if (!data) {
+    return (
+      <div className="mt-8">
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {(['VIX', 'Sentiment composite', 'Top sector'] as const).map((label) => (
+            <StatCard
+              key={label}
+              label={label}
+              value="—"
+              valueClassName="text-on-surface-variant"
+              icon={label === 'Sentiment composite' ? <TargetIcon /> : <TrendingUpIcon />}
+              note="Not read — see below"
+            />
+          ))}
+        </div>
+        <div className="mt-2">
+          <RequestFailed error={pulse.error} what="Market Pulse" />
+        </div>
+      </div>
+    )
+  }
+
+  const { vix, topSector } = data
+  const composite = formatComposite(data.composite)
+  const asOf = data.composite.asOf
+  const sameSession = news.data !== undefined && asOf !== null && news.data.asOf === asOf
+  const provisionalNote =
+    sameSession && news.data?.provisional ? news.data.provisionalNote : null
+  const stale = sameSession && news.data?.stale === true
+
+  return (
+    <div className="mt-8">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {/* `neutral` tone: a rising VIX is not a gain, and colouring it
+            green would report risk-off as good news. The change is in
+            points, to the hundredth the close is printed at. */}
+        {isPulseUnavailable(vix) ? (
+          <StatCard
+            label="VIX"
+            value="—"
+            valueClassName="text-on-surface-variant"
+            icon={<TrendingUpIcon />}
+            note="Unavailable"
+            footnote={vix.unavailableReason}
+          />
+        ) : (
+          <StatCard
+            label="VIX"
+            value={vix.close.toFixed(2)}
+            icon={<TrendingUpIcon />}
+            {...(vix.change !== null
+              ? {
+                  changePct: vix.change,
+                  changeUnit: 'pts' as const,
+                  changeDigits: 2,
+                  trendTone: 'neutral' as const,
+                  comparedTo: 'vs prior close',
+                }
+              : { note: 'No prior close to compare with' })}
+            footnote={`${formatSessionDay(vix.date)} · ${vix.source}`}
+          />
+        )}
+        <StatCard
+          label="Sentiment composite"
+          value={composite.value}
+          valueClassName={data.composite.composite === null ? 'text-on-surface-variant' : undefined}
+          icon={<TargetIcon />}
+          note={
+            data.composite.composite === null
+              ? 'Not computed yet — see News'
+              : (composite.count ?? '0–100 · all seven components')
+          }
+          footnote={
+            <>
+              {asOf !== null
+                ? `As of the ${formatSessionDay(asOf)} close`
+                : 'First computed after a session’s close, 17:00 ET'}
+              {stale ? <span className="text-caution"> · stale, see News</span> : null}
+              {provisionalNote !== null ? (
+                <span className="block">{provisionalNote}</span>
+              ) : null}
+            </>
+          }
+        />
+        {isPulseUnavailable(topSector) ? (
+          <StatCard
+            label="Top sector"
+            value="—"
+            valueClassName="text-on-surface-variant"
+            icon={<TrendingUpIcon />}
+            note="Unavailable"
+            footnote={topSector.unavailableReason}
+          />
+        ) : (
+          <StatCard
+            label="Top sector"
+            value={topSector.sector}
+            icon={<TrendingUpIcon />}
+            changePct={topSector.changePct}
+            changeDigits={2}
+            comparedTo={topSector.etf}
+            footnote={[
+              topSector.sessionDate !== null
+                ? `${formatSessionDay(topSector.sessionDate)} session`
+                : null,
+              `${topSector.answered} of ${topSector.of} answered`,
+              topSector.feed,
+            ]
+              .filter((part) => part !== null)
+              .join(' · ')}
+          />
+        )}
+      </div>
+      {pulse.isError ? (
+        // A failed refresh over cards already on screen: keep them, and say
+        // so. Blanking them would read as three unavailable figures.
+        <div className="mt-2" role="status">
+          <RequestFailed error={pulse.error} what="Market Pulse" />
+          <p className="mt-1 text-caption text-on-surface-variant">
+            Showing Market Pulse as last read; it may be stale.
+          </p>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 function OriginationPanel() {
   const validatedShare = Math.round((LLM_ORIGINATION.validated / LLM_ORIGINATION.count) * 100)
 

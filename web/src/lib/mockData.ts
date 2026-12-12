@@ -44,7 +44,6 @@ import type {
   SentimentWindowAccuracy,
   AuditRunSummary,
   VoidedAuditRun,
-  SentimentComponent,
   SentimentTier,
   SocialAttentionItem,
   StockQuote,
@@ -1136,37 +1135,6 @@ export const NEWS_INCOMING: NewsItem[] = (() => {
 })()
 
 // ---------------------------------------------------------------------- //
-// Market sentiment composite (News page)
-// ---------------------------------------------------------------------- //
-
-/** The seven components of PRD.md §8.3, mirroring CNN's published
- * methodology. Equally weighted, so the headline number is their mean —
- * `compositeScore` in `lib/news.ts` derives it rather than storing it. A
- * stored composite is a number that can drift from the breakdown printed
- * directly underneath it. */
-export const SENTIMENT_COMPONENTS: SentimentComponent[] = [
-  { name: 'Momentum', description: 'S&P 500 against its 125-day moving average', score: 64 },
-  { name: 'Strength', description: '52-week highs against 52-week lows', score: 55 },
-  { name: 'Breadth', description: 'Advancing against declining volume', score: 51 },
-  { name: 'Put/call ratio', description: 'CBOE equity put/call, 5-day average', score: 60 },
-  { name: 'Volatility', description: 'VIX against its 50-day moving average', score: 62 },
-  { name: 'Safe-haven demand', description: '20-day equity return minus Treasury return', score: 57 },
-  { name: 'Junk bond demand', description: 'High-yield spread, FRED BAMLH0A0HYM2', score: 57 },
-]
-
-/** When the composite was last computed. Daily, after the close: every
- * input is a daily series, so a figure restamped every minute would claim a
- * freshness it does not have. This is why the live pill on this page covers
- * the *feed* and nothing else. */
-export const SENTIMENT_AS_OF = '2026-08-07T20:15:00Z'
-
-/** The prior session's composite, for the one-day delta. Stored rather than
- * derived because yesterday's seven components are not carried — the
- * breakdown on screen is today's, and reconstructing a second one would be
- * inventing data to fill a column. */
-export const SENTIMENT_PREVIOUS = 51
-
-// ---------------------------------------------------------------------- //
 // Social attention (News page)
 // ---------------------------------------------------------------------- //
 
@@ -1550,26 +1518,6 @@ export const LLM_ORIGINATION = {
   standalonePnl: 1284.5,
   validated: 12,
   unvalidated: 22,
-}
-
-/** The composite is deliberately **not** a field here. It is the mean of
- * `SENTIMENT_COMPONENTS`, and `compositeScore` in `lib/news.ts` derives it
- * — a copy stored on this object is a number that can disagree with the
- * breakdown the News page prints underneath it, which is the same failure
- * `activityStats` exists to avoid one page over. Research reads it from
- * `news.ts` when it is built. */
-export const MARKET_PULSE = {
-  vix: 16.8,
-  /** Yesterday's close, so the day's change is **derived** on the page
-   * rather than stored beside the level.
-   *
-   * Same reasoning as the sentiment composite: a stored change is a second
-   * number that can disagree with the two it sits between. Above the level,
-   * so the fixture exercises a *falling* VIX — the direction that would be
-   * coloured green by a naive trend line, which is exactly the case worth
-   * having on screen. */
-  vixPreviousClose: 17.25,
-  topSector: 'Technology',
 }
 
 // ---------------------------------------------------------------------- //
