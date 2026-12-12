@@ -1986,8 +1986,9 @@ is option (b), with the provisional marker (Q28, C8).
   after #42 merged and the session was restarted on it) re-fetched FRED and
   stored Dec 7's junk, 3.63, and FRED's own `last_updated` puts that value
   at 12:19 ET (*Not verified* 8). So both of Dec 7's values are stored. The
-  11:15 run's own share of the Done-when, as worded, waits on Wed
-  12-09. Four code commits: `f538c96` (the module), `8ef9c38` (the
+  11:15 run's own share of the Done-when, as worded, ~~waits on Wed
+  12-09~~ **was met on Wed 12-09** (2026-12-11): that run stored Dec 8's
+  junk, posted at 10:38, beside Dec 8's VIX. Four code commits: `f538c96` (the module), `8ef9c38` (the
   depth fix), `08f349e` (the job), and `6f60e70` (not-yet-due at INFO).
   ~~The *live* Done-when, the 11:15 ET run on a trading day, is
   **pending**; it can only happen after merge.~~
