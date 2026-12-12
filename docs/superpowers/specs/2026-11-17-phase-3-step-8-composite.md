@@ -19,6 +19,9 @@ stays), and U0's spent tasks are deleted. U6 is merged (#53) and **live from
 Mon 12-14**: the main checkout the Weekday Session runs from was still at
 #50 until 2026-12-11, so U6 wrote no row on Dec 9–11. Item 1 closes with
 U6's first live row.
+*Amended 2026-12-11, 20:15 ET:* U8 and U9 are **merged (#58)** and checked
+side by side on the live app by the owner. Starting that app wrote U6's
+first row, for Dec 11, at 19:59 ET (see U6).
 **Parent spec:** `2026-09-23-phase-3-context-design.md`. This spec carries its
 step 8: decision 5 (the composite), decision 16 (the real halt), decision 19's
 FRED client, owner decision Q2 (the seven proxies), and the PRD §8.3 and §8.5
@@ -34,12 +37,12 @@ job.
 
 ---
 
-## Where it stands — 2026-12-11, 18:50 ET
+## Where it stands — 2026-12-11, 20:15 ET
 
 *A snapshot, rewritten in place each time it is updated. Each unit's own
 **Status** under *Order of work* holds the detail and the evidence.* `master`
-is at `f68670c` (#55), and so is the main checkout the Weekday Session runs
-from (fast-forwarded from `e970a2f`, #50, on 2026-12-11 at 18:40 ET).
+is at `dd55bda` (#58), and so is the main checkout the Weekday Session runs
+from (at `f68670c`, #55, from 18:40 ET; at `dd55bda` by 19:58 ET).
 
 | Unit | State | Where |
 |---|---|---|
@@ -51,9 +54,9 @@ from (fast-forwarded from `e970a2f`, #50, on 2026-12-11 at 18:40 ET).
 | U0 probes | **Done 2026-12-11, apart from item 1.** Tasks 1–7 ran and are recorded, and were deleted 2026-12-11. Item 3: **no pre-open catch-up** for put/call. Item 6: `RECHECK_SESSIONS` stays 5. **Item 8: the 11:15 slot stays** (junk posted after it on 2 of 9 full sessions). Item 1's 17:00 read waits on U6's first live run, with task 8 (`chain-eth`, Dec 14–16 at 18:15 ET) as the probe's half | #32, #46 |
 | U4 FRED job | **Merged** 2026-12-07 (#38, INFO follow-up #41). **First live run Tue 12-08 at 11:15 ET:** 253 `volatility` rows through Dec 7 and 252 `junk_bond` through Dec 4. Dec 7's junk had not posted by 11:15 (it posted at 12:19); U5's after-close refetch stored it at 17:00. ~~The 11:15 run's own check waits on Wed 12-09's run~~ **Met Wed 12-09:** the 11:15 run stored Dec 8's junk (posted 10:38). *Not yet recorded under U4:* the Dec 9 after-close FRED refetch failed (`composite_prices_part_failed`), Dec 10's 11:15 slot never ran (the session launched at 15:08), and Dec 11's ran late, at 13:44 ET, and failed with `database is locked`. *Cause (2026-12-11):* the machine, not the code. The lid was closed on battery at 02:40 ET, and Modern Standby froze the app. Windows woke it for six seconds at 12:34:54 to hibernate ("Standby Battery Budget Exceeded"). The news prune, due since 03:00, opened its write transaction in that window and was frozen holding the lock until the power button resumed the machine at 13:44:43. Every writer queued behind it timed out at the 5 s `busy_timeout`. It is the only `database is locked` in `logs/app.log` (from Dec 8) | #38, #41 |
 | U5 prices job | **Merged 2026-12-08 (#42; correlation ids #48).** Live the same day: 253 sessions of each of the four, then the 17:00 run wrote Dec 8 and rechecked six, and its FRED refetch stored Dec 7's junk. Live Done-when met | #42, #48 |
-| U6 put/call job | **Merged 2026-12-09** (21:13 ET, #53). No pre-open catch-up (C4). A read counts only before **midnight ET ending the session's date**, and until then the job retries a *failed* read every 15 min and reads at start-up; an empty chain or zero call volume is final for the session, while no contract dated on the session retries quietly; a session the window closes on with no row is logged as a gap once (C4, C13, amended 2026-12-09). **Not live until Mon 12-14:** the Weekday Session's checkout did not carry #53 until 2026-12-11, after that day's run, so Dec 9–11 are gaps with no log line. Live *Done when* pending: three consecutive rows (Dec 14–16), and item 1's 17:00 check against task 8's `chain-eth` | #53 |
+| U6 put/call job | **Merged 2026-12-09** (21:13 ET, #53). No pre-open catch-up (C4). A read counts only before **midnight ET ending the session's date**, and until then the job retries a *failed* read every 15 min and reads at start-up; an empty chain or zero call volume is final for the session, while no contract dated on the session retries quietly; a session the window closes on with no row is logged as a gap once (C4, C13, amended 2026-12-09). The Weekday Session's checkout did not carry #53 until 2026-12-11, after that day's run, so Dec 9 and 10 are gaps with no log line. **First row: Dec 11, read at 19:59 ET** by a `dev_app` started for U8/U9's live check (start-up read, inside C4's midnight window), not by the 17:00 slot, so it is no sample for item 1. Live *Done when* pending: three consecutive 17:00 rows (Dec 14–16), and item 1's 17:00 check against task 8's `chain-eth` | #53 |
 | U7 routes | **Merged** 2026-11-30 (#33–#36). Live check waits on U4–U6 writing rows | #36 |
-| U8 News gauge, U9 Market Pulse | **Built 2026-12-11** on `feat/news-composite-market-pulse`, one branch for both; not yet merged. Gate green. Live check at the API only (see U8 and U9) | — |
+| U8 News gauge, U9 Market Pulse | **Merged 2026-12-11** (#58), after one review round (one Important finding, fixed). **Live check done** 2026-12-11 ~20:10 ET: the owner checked News and Research side by side; both read 12, 6 of 7, provisional on `volatility` and `junk_bond` | #58 |
 | U11 doc amendments | Not started. Last | — |
 
 *Not a step 8 unit, but it changes where U4–U6 leave a record:* #44 (merged
@@ -2287,7 +2290,18 @@ is option (b), with the provisional marker (Q28, C8).
   migration and no dependency change in between). The first live slot is
   **Mon 12-14 at 17:00 ET**, and task 8 (`chain-eth`, 18:15 ET on Dec
   14–16) supplies item 1's comparison for each of the three *Done when*
-  sessions. *To record:* each session's stored `raw_value` and `members`
+  sessions.
+  *Amended 2026-12-11, 20:15 ET:* **the first row is Dec 11, not Dec 14.**
+  A `corollary.api:dev_app` started at 19:59 ET from the main checkout (now
+  `dd55bda`, #58) for U8/U9's live check runs the context scheduler, and
+  the job read at start-up, inside C4's window (before midnight ET ending
+  the session's date): `composite_put_call after_close: written for
+  2026-12-11`. Stored: `raw_value` 1.0754094348, `source`
+  `alpaca_option_snapshot:indicative`, `members` 5410, `computed_at`
+  2026-12-12 00:59:12 UTC. **It is not a sample for item 1**, which
+  compares the 17:00 read with the extended-hours chain: this one was read
+  three hours into extended hours. Dec 9 and 10 stay gaps. The *Done when*
+  still counts three consecutive 17:00 rows, Dec 14–16. *To record:* each session's stored `raw_value` and `members`
   against the probe's `chain_<session>_eth.json`, then delete task 8 and
   the `\Corollary\U0\` folder. *If a session is lost* (the machine
   asleep through 17:00, as on Dec 10, or the app still up at 18:15, which
@@ -2582,8 +2596,18 @@ is option (b), with the provisional marker (Q28, C8).
     as of Dec 11) equals `/api/news/composite`'s head field for field; the
     composite is provisional on `volatility` and `junk_bond` (Dec 10), and
     put/call is `no_value`. The top sector said no provider is configured,
-    as it should without keys. **The visual side-by-side on the live app is
-    not done** and is the owner's to make.
+    as it should without keys. ~~**The visual side-by-side on the live app is
+    not done** and is the owner's to make.~~
+  - *Merged 2026-12-11 (#58)*, after the review's one Important finding and
+    four lesser ones were fixed in `86a596d` and re-reviewed clean.
+  - ***Live Done when* met, 2026-12-11 ~20:10 ET.** The owner checked News
+    and Research side by side on the live app (`dev_app` with `.env`, main
+    checkout at `dd55bda`). Both pages printed 12, *"6 of 7 components"*,
+    as of the Fri, Dec 11 close, with the same provisional note
+    (`volatility` and `junk_bond` on the Dec 10 close). Put/call read
+    *"forming, 1 of 60 sessions"*. VIX 26.23, +5.50 pts, Thu, Dec 10. Top
+    sector Industrials (XLI) +1.41%, Fri, Dec 11 session, 11 of 11
+    answered on `iex`. The title marker no longer names Pulse.
   - *As built, where it adds to the text above:*
     - **Pulse's summary carries no provisional or stale verdict** (U7's
       `CompositeSummary` is the four head fields), so the composite card
