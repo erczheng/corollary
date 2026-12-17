@@ -585,10 +585,13 @@ plus the FRED and sectors fixtures.
      volume and print a different ratio with nothing to show it. That is
      the series C4's rejected "re-derive from `prevDailyBar`" warned of, now
      measured. C4's catch-up is therefore **not built** (C4, U6).
-4. **Whether extended-hours option trades (from Dec 4) count in
+4. ~~**Whether extended-hours option trades (from Dec 4) count in
    `dailyBar.v`.** *Changes:* nothing in the code. If they do, the put/call
    row's description gains a dated note that the series includes GTH volume
-   from that date. Re-probed in the first week after go-live.
+   from that date. Re-probed in the first week after go-live.~~
+   **Answered, and its dated note applied in C4 (2026-12-16, U11):** GTH and
+   curb volume count from 2026-11-27 at the latest, except for contracts
+   that traded only before the open. The evidence follows.
    *Re-probe owner (2026-11-29):* **the owner**, `chain-eth` on **Mon
    2026-12-07** after 18:05 ET. The script refuses `chain-eth` before
    2026-12-04. If go-live slips, the date moves with it. *Scheduled* as
@@ -1003,6 +1006,13 @@ the mean, not a sign error.
   *Settled 2026-12-08:* at 07:50 ET on Dec 8, after GTH opened, 0 contracts
   carried a `dailyBar` dated that day, so the GTH hazard is moot. Item 3's
   overnight answer (unsafe) removes the catch-up anyway.
+- **What the volume includes** (*Not verified* 4's dated note, added
+  2026-12-16 in U11). From **2026-11-27 at the latest**, the series includes
+  pre-open (GTH, 07:30–09:25 ET) and curb (16:00–16:15 ET) volume for every
+  contract that also traded in the regular session, because `dailyBar.v`
+  carries it. It excludes contracts whose only trades that day were before
+  the open, which open no daily bar for the session. Measured on Nov 27,
+  Nov 30, Dec 7 and Dec 8, before and after the Dec 4 go-live.
 - **Forming** for its first 60 sessions (parent decision 5). That is about
   three months at one session a day, longer for every gap.
 
@@ -1364,7 +1374,7 @@ computation.
 | VIX and junk | FRED `VIXCLS`, `BAMLH0A0HYM2`, `limit=10` (`400` on first load) | 11:15 ET trading days, plus the close-hour refetch | `api.stlouisfed.org` 120/min | 4 a day |
 | Composite prices: SPY, TLT | Alpaca daily, `split` (SPY, 130 sessions) and `all` (SPY and TLT, 25 sessions) | close + 60 min | `data.alpaca.markets` 200/min | 2 a day |
 | Composite prices: universe | Alpaca daily `split`, ~503 names in ≤200-symbol batches, 252 + recheck sessions | close + 60 min | `data.alpaca.markets` | **~15 a day** (≈131,000 points); **~27 once** for the history load (≈253,000 points, 504 sessions) |
-| Put/call | Alpaca SPY chain snapshot, whole chain | close + 60 min | `data.alpaca.markets` | **~9 a day, unverified** (*Not verified* 1) |
+| Put/call | Alpaca SPY chain snapshot, whole chain | close + 60 min | `data.alpaca.markets` | ~~**~9 a day, unverified** (*Not verified* 1)~~ **~13 a day** (U11, 2026-12-16). Every read from Nov 27 to Dec 16 was 13 pages of 1,000 (12,288–12,968 contracts). An evening whose read fails retries it, at most 5 times under the weekday launcher (17 on a half-day) (U6) |
 | Top sector | `stock_snapshots`, 11 sector funds, realtime feed | per `GET /api/markets/pulse`, cached 60 s, polled at 60 s while Research is open | `data.alpaca.markets` | ≤1/min, and only while Research is open |
 
 Against the parent's row: **the universe fetch is ~15 a day, not ~1–2.**
