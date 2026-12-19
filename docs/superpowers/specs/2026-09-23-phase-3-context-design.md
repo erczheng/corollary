@@ -2229,7 +2229,7 @@ the protocol stays where it is so the halt path's imports do not move. No
 | Dividends | Alpaca corporate actions | daily | `data.alpaca.markets` | ≤2/day |
 | FRED series and release dates | `VIXCLS`, `BAMLH0A0HYM2`, `DGS3MO`, `/releases/dates` + per-release observations | daily 10:00 ET, and ~10 min after each scheduled release for its actual. *Amended 2026-12-11 (step 8, U11):* `VIXCLS` and `BAMLH0A0HYM2` are fetched at **11:15 ET**, not 10:00, because junk posts mid-morning; they are fetched again with the close-hour composite run | `api.stlouisfed.org` 120/min | ≤20/day |
 | Composite prices | SPY, TLT, sector ETFs, ~500-name universe daily bars | EOD, 16:30 ET. *Amended 2026-12-11 (step 8, U11):* **close + 60 min** (17:00 ET; 14:00 on a half-day), not 16:30 | `data.alpaca.markets` | ~1–2 pages/day; ~26 pages once, on the first run's history load. *Amended 2026-12-11 (step 8, U11):* **~15 a day, ~27 once.** Each recomputed session's strength needs the 252-session lookback for every name, and step 8 stores no bars |
-| Put/call | SPY chain snapshots | EOD. *Amended 2026-12-11 (step 8, U11):* close + 60 min, once per session, no catch-up | `data.alpaca.markets` | ~9 pages/day. *Amended 2026-12-16 (step 8, U11):* **~13 a day.** Every read from Nov 27 to Dec 16 was 13 pages of 1,000 (12,288–12,968 contracts). An evening whose read fails retries it, at most 5 times under the weekday launcher (17 on a half-day) |
+| Put/call | SPY chain snapshots | EOD. *Amended 2026-12-11 (step 8, U11):* close + 60 min, once per session, no catch-up | `data.alpaca.markets` | ~9 pages/day. *Amended 2026-12-16 (step 8, U11):* **~13 a day.** Every read from Nov 27 to Dec 16 was 13 pages of 1,000 (12,288–12,968 contracts). Under the weekday launcher a failing evening is read at most 5 times, the 17:00 read included (17 on a half-day), so at most 4 retries (16) |
 | Audit prices | SIP 1Min bars, the week: watch universe (uncapped) + ≤250 tradeable discovery tickers (decision 12) | Saturday | `data.alpaca.markets` | ~40 pages watch + ≤~150 discovery ≈ **≤190 pages/week** |
 | Retention prune | local only | nightly 03:00 ET | — | none |
 | Top sector (Pulse) | sector ETF snapshots | with the Markets poll's cadence when Research is open. *Amended 2026-12-11 (step 8, U11):* per `GET /api/markets/pulse`, cached 60 s, polled at 60 s while Research is open | `data.alpaca.markets` | shares the Markets request. *Amended 2026-12-11 (step 8, U11):* **one request for the eleven funds, not shared**: the Markets universe holds only one of them |
@@ -2674,7 +2674,8 @@ and sector column wait on Q17's guard decision, and Q20 pauses step 5 and
 everything after it until the owner says to go on. *Since 2026-10-10 (Q22):*
 the sector leaders landed with step 4 (Q21, Q17), and steps 5, 6 and 7 are
 released. Steps 8 and 9 remain paused under Q20. *Since 2026-11-17 (Q27):*
-step 8 is released, U10 first. Step 9 remains paused under Q20.
+step 8 is released, U10 first. Step 9 remains paused under Q20. *Since
+2026-12-18:* step 8 is done (U11).
 
 **0. Keyed probes.** One script, run with the launcher's `--env-file .env` so no
 agent reads the file, recording redacted fixtures. Checks: Finnhub's premium

@@ -62,13 +62,13 @@ from is at `dd55bda` (#58), which carries every line of step 8's code.
 | U1 components | **Merged** 2026-11-23 | #29 |
 | U2 composite | **Merged** 2026-11-24 | #30 |
 | U3 store, migration 0021 | **Merged** 2026-11-29 (22:03 ET) | #31 |
-| U0 probes | **Done 2026-12-18.** **Item 1 closed on Dec 16:** U6's 17:00 row equals task 8's 18:15 ET `chain-eth` read exactly (1.1503503953 over 5,860 members), so 17:00 holds the whole session; Dec 18 matched again. Task 8, the `\Corollary\U0\` folder and the probes worktree are deleted. ~~**Done 2026-12-11, apart from item 1.**~~ Tasks 1–7 ran and are recorded, and were deleted 2026-12-11. Item 3: **no pre-open catch-up** for put/call. Item 6: `RECHECK_SESSIONS` stays 5. **Item 8: the 11:15 slot stays** (junk posted after it on 2 of 9 full sessions). Item 1's 17:00 read waits on U6's first live 17:00 run (not Dec 11's 19:59 start-up read), with task 8 (`chain-eth`, Dec 14–16 at 18:15 ET) as the probe's half | #32, #46 |
+| U0 probes | **Done 2026-12-18.** **Item 1 closed on Dec 16:** U6's 17:00 row equals task 8's 18:15 ET `chain-eth` read exactly (1.1503503953 over 5,860 members), so 17:00 holds the whole session; Dec 18 matched again. Task 8, the `\Corollary\U0\` folder and the probes worktree are deleted. ~~**Done 2026-12-11, apart from item 1.**~~ Tasks 1–7 ran and are recorded, and were deleted 2026-12-11. Item 3: **no pre-open catch-up** for put/call. Item 6: `RECHECK_SESSIONS` stays 5. **Item 8: the 11:15 slot stays** (junk posted after it on 2 of 9 full sessions). ~~Item 1's 17:00 read waits on U6's first live 17:00 run (not Dec 11's 19:59 start-up read), with task 8 (`chain-eth`, Dec 14–16 at 18:15 ET) as the probe's half~~ (closed on Dec 16, above) | #32, #46 |
 | U4 FRED job | **Merged** 2026-12-07 (#38, INFO follow-up #41). **First live run Tue 12-08 at 11:15 ET:** 253 `volatility` rows through Dec 7 and 252 `junk_bond` through Dec 4. Dec 7's junk had not posted by 11:15 (it posted at 12:19); U5's after-close refetch stored it at 17:00. ~~The 11:15 run's own check waits on Wed 12-09's run~~ **Met Wed 12-09:** the 11:15 run stored Dec 8's junk (posted 10:38). *Recorded under U4 (U11):* the Dec 9 after-close FRED refetch failed (`composite_prices_part_failed`), Dec 10's 11:15 slot never ran (the session launched at 15:08), and Dec 11's ran late, at 13:44 ET, and failed with `database is locked`. *Cause (2026-12-11):* the machine, not the code. The lid was closed on battery at 02:40 ET, and Modern Standby froze the app. Windows woke it for six seconds at 12:34:54 to hibernate ("Standby Battery Budget Exceeded"). The news prune, due since 03:00, opened its write transaction in that window and was frozen holding the lock until the power button resumed the machine at 13:44:43. Every writer queued behind it timed out at the 5 s `busy_timeout`. It is the only `database is locked` in `logs/app.log` (from Dec 8) | #38, #41 |
 | U5 prices job | **Merged 2026-12-08 (#42; correlation ids #48).** Live the same day: 253 sessions of each of the four, then the 17:00 run wrote Dec 8 and rechecked six, and its FRED refetch stored Dec 7's junk. Live Done-when met | #42, #48 |
 | U6 put/call job | **Merged 2026-12-09** (21:13 ET, #53). No pre-open catch-up (C4). A read counts only before **midnight ET ending the session's date**, and until then the job retries a *failed* read every 15 min and reads at start-up; an empty chain or zero call volume is final for the session, while no contract dated on the session retries quietly; a session the window closes on with no row is logged as a gap once (C4, C13, amended 2026-12-09). The Weekday Session's checkout did not carry #53 until 2026-12-11, after that day's run, so Dec 9 and 10 are gaps with no log line. **First row: Dec 11, read at 19:59 ET** by a `dev_app` started for U8/U9's live check (start-up read, inside C4's midnight window), not by the 17:00 slot, so it is no sample for item 1. ~~Live *Done when* pending: three consecutive 17:00 rows (Dec 14–16), and item 1's 17:00 check against task 8's `chain-eth`~~ **Done 2026-12-18.** Three consecutive 17:00 rows: **Dec 16, 17 and 18**, each written at 22:00:05–07Z. Item 1 closed on Dec 16 (an exact match). Dec 14 and 15 were lost to the laptop, not the code: Modern Standby through 17:00 on Dec 14, and crashes and a Windows Update restart on Dec 15 | #53 |
 | U7 routes | **Merged** 2026-11-30 (#33–#36). ~~Live check waits on U4–U6 writing rows~~ **Live *Done when* met 2026-12-11:** both routes served the stored composite in U8/U9's live check | #36 |
 | U8 News gauge, U9 Market Pulse | **Merged 2026-12-11** (#58), after one review round (one Important finding, fixed). **Live check done** 2026-12-11 ~20:10 ET: the owner checked News and Research side by side; both read 12, 6 of 7, provisional on `volatility` and `junk_bond` | #58 |
-| U11 doc amendments | **Done 2026-12-18** on `docs/u11-start-and-docs-sync`. Doc amendments applied (PRD §8.3, §8.5 and §7's row; the parent's budget rows, step 8 and step 10; CLAUDE.md; the two docstrings). U6's three 17:00 rows and item 1 are recorded, and the parent's step 8 reads done | this PR |
+| U11 doc amendments | **Done 2026-12-18** on `docs/u11-start-and-docs-sync`. Doc amendments applied (PRD §8.3, §8.5 and §7's row; the parent's budget rows, step 8 and step 10; CLAUDE.md; the two docstrings). U6's three 17:00 rows and item 1 are recorded, and the parent's step 8 reads done | #60 |
 
 *Not a step 8 unit, but it changes where U4–U6 leave a record:* #44 (merged
 2026-12-08) gives the app a durable, redacted log (`logs/app.log`). Before it,
@@ -108,7 +108,7 @@ runner, so ~~**keep the `phase3-step8-u0-probes` worktree until task 8's
 three runs are recorded under U6**, then delete task 8 and the
 `\Corollary\U0\` folder~~ **task 8 is recorded under U6, and task 8, the
 `\Corollary\U0\` folder and the `phase3-step8-u0-probes` worktree were
-deleted 2026-12-18**, in that order.
+deleted 2026-12-18**, in that order. Before that, the runner's `runs/` logs, its chain summaries and the uncommitted `p8_*` fixtures were copied to an archive on the owner's machine, outside the repository, since they are the raw record behind item 1.
 
 ---
 
@@ -1391,7 +1391,7 @@ computation.
 | VIX and junk | FRED `VIXCLS`, `BAMLH0A0HYM2`, `limit=10` (`400` on first load) | 11:15 ET trading days, plus the close-hour refetch | `api.stlouisfed.org` 120/min | 4 a day |
 | Composite prices: SPY, TLT | Alpaca daily, `split` (SPY, 130 sessions) and `all` (SPY and TLT, 25 sessions) | close + 60 min | `data.alpaca.markets` 200/min | 2 a day |
 | Composite prices: universe | Alpaca daily `split`, ~503 names in ≤200-symbol batches, 252 + recheck sessions | close + 60 min | `data.alpaca.markets` | **~15 a day** (≈131,000 points); **~27 once** for the history load (≈253,000 points, 504 sessions) |
-| Put/call | Alpaca SPY chain snapshot, whole chain | close + 60 min | `data.alpaca.markets` | ~~**~9 a day, unverified** (*Not verified* 1)~~ **~13 a day** (U11, 2026-12-16). Every read from Nov 27 to Dec 16 was 13 pages of 1,000 (12,288–12,968 contracts). An evening whose read fails retries it, at most 5 times under the weekday launcher (17 on a half-day) (U6) |
+| Put/call | Alpaca SPY chain snapshot, whole chain | close + 60 min | `data.alpaca.markets` | ~~**~9 a day, unverified** (*Not verified* 1)~~ **~13 a day** (U11, 2026-12-16). Every read from Nov 27 to Dec 16 was 13 pages of 1,000 (12,288–12,968 contracts). Under the weekday launcher a failing evening is read at most 5 times, the 17:00 read included (17 on a half-day), so at most 4 retries (16) (U6) |
 | Top sector | `stock_snapshots`, 11 sector funds, realtime feed | per `GET /api/markets/pulse`, cached 60 s, polled at 60 s while Research is open | `data.alpaca.markets` | ≤1/min, and only while Research is open |
 
 Against the parent's row: **the universe fetch is ~15 a day, not ~1–2.**
@@ -1644,7 +1644,7 @@ Each lands with the unit that makes it true, or in U11.
   commit. Its status becomes "done" in U11. When answered, a Q27 and Q28
   entry points here, like Q23 and Q24. *(Applied 2026-11-17, with the
   answers. Status "built, live checks pending" applied 2026-12-11 in U11;
-  "done" lands with U6's live record.)*
+  "done" lands with U6's live record.)* *("Done" applied 2026-12-18 in U11.)*
 - **Parent spec, *Feeds and budgets*:**
   - the composite-prices row: ~15 a day, ~27 once.
   - the top-sector row: one request for eleven funds, not shared.
