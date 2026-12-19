@@ -19,8 +19,10 @@ on the owner. Q17–Q19, recorded the same day, are under *Owner decisions*.
 under Q20.
 **Resumed 2026-11-17 (Q27) for step 8**, carried by
 `2026-11-17-phase-3-step-8-composite.md`. Step 9 stays paused under Q20.
-**Step 8 built 2026-12-11** (U0–U10 merged); its U11 records the last live
-checks and its doc amendments. See step 8 under *Order of work*.
+~~**Step 8 built 2026-12-11** (U0–U10 merged); its U11 records the last live
+checks and its doc amendments.~~ **Step 8 done 2026-12-18:** U0–U10 merged
+2026-12-11, and U11 recorded the last live checks and the doc amendments.
+See step 8 under *Order of work*.
 **Amended 2026-11-09 (Q23) and 2026-11-11 (Q24)** by
 `2026-11-09-phase-3-steps-5-7-remainder.md`, which carries what was left of
 steps 5–7. It amends decision 13 (a five-session eligibility floor) and Q6
@@ -3097,6 +3099,13 @@ geopolitical.**
   17:00 put/call rows (Dec 14–16) and U0 item 1's check of the 17:00 read
   against the evening chain. Step 8 reads done when U11 records them.
   `2026-11-17-phase-3-step-8-composite.md` is its record.
+  *Amended 2026-12-18 (U11):* **done.** U6 wrote three consecutive 17:00
+  put/call rows, for Dec 16, 17 and 18. Dec 14 and 15 were lost to the
+  laptop (Modern Standby, then power-offs), not the code, so the three
+  moved two sessions later under that spec's rule. U0 item 1 closed on
+  Dec 16: the 17:00 row equals the evening chain's read exactly, value and
+  member count, so the 17:00 slot holds the whole session. The record is
+  `2026-11-17-phase-3-step-8-composite.md` (U6, *Not verified* 1).
 - *Files:* `corollary/data/macro/{components,composite}.py`, migration for
   `composite_component_value`, `/api/news/composite`, `/api/markets/pulse`,
   `SentimentGauge`, `web/src/pages/Research.tsx`,
