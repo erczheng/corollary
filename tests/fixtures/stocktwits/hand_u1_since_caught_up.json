@@ -1,0 +1,40 @@
+{
+  "provenance": "Hand-built for step 9 U1, not recorded. The spec's Constraints record that since=672082300 on AAPL returned the 3 newer messages with more: false; the ids and times here are invented in that shape. U0's recordings replace it when they land.",
+  "request": "https://api.stocktwits.com/api/2/streams/symbol/AAPL.json?since=672082300",
+  "status_code": 200,
+  "content_type": "application/json; charset=utf-8",
+  "payload": {
+    "symbol": {
+      "id": 686,
+      "symbol": "AAPL",
+      "symbol_display": "AAPL",
+      "instrument_class": "Stock"
+    },
+    "cursor": {
+      "more": false,
+      "since": 672082417,
+      "max": 672082305
+    },
+    "messages": [
+      {
+        "id": 672082417,
+        "created_at": "2026-12-20T05:38:12Z",
+        "entities": {"sentiment": null},
+        "symbols": [{"symbol": "AAPL"}]
+      },
+      {
+        "id": 672082362,
+        "created_at": "2026-12-20T05:36:40Z",
+        "entities": {"sentiment": {"basic": "Bullish"}},
+        "symbols": [{"symbol": "AAPL"}]
+      },
+      {
+        "id": 672082305,
+        "created_at": "2026-12-20T05:35:01Z",
+        "entities": {"sentiment": null},
+        "symbols": [{"symbol": "AAPL"}, {"symbol": "TSLA"}]
+      }
+    ],
+    "response": {"status": 200}
+  }
+}

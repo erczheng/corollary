@@ -1,0 +1,63 @@
+{
+  "provenance": "Hand-built for step 9 U1, not recorded. Shape from the step 9 spec's Constraints (StockTwits, probed 2026-12-20) and the redacted step 0 sample: a since= page, cursor {more, since, max} with since the newest id and max the oldest. One message per label shape the parser must take: Bullish, Bearish, sentiment null, entities missing, entities without sentiment, an unknown basic value, and the parent spec's wrong reading (the string in entities.sentiment). U0's recordings replace it when they land.",
+  "request": "https://api.stocktwits.com/api/2/streams/symbol/AAPL.json?since=672036330",
+  "status_code": 200,
+  "content_type": "application/json; charset=utf-8",
+  "payload": {
+    "symbol": {
+      "id": 686,
+      "symbol": "AAPL",
+      "symbol_display": "AAPL",
+      "instrument_class": "Stock"
+    },
+    "cursor": {
+      "more": true,
+      "since": 672036910,
+      "max": 672036572
+    },
+    "messages": [
+      {
+        "id": 672036910,
+        "created_at": "2026-12-18T18:24:51Z",
+        "entities": {"sentiment": "Bullish"},
+        "symbols": [{"symbol": "AAPL"}]
+      },
+      {
+        "id": 672036871,
+        "created_at": "2026-12-18T18:24:10Z",
+        "entities": {"sentiment": {"basic": "Neutral"}},
+        "symbols": [{"symbol": "AAPL"}]
+      },
+      {
+        "id": 672036805,
+        "created_at": "2026-12-18T18:23:37Z",
+        "entities": {"media": []},
+        "symbols": [{"symbol": "AAPL"}, {"symbol": "MSFT"}]
+      },
+      {
+        "id": 672036744,
+        "created_at": "2026-12-18T18:23:02Z",
+        "symbols": [{"symbol": "AAPL"}]
+      },
+      {
+        "id": 672036690,
+        "created_at": "2026-12-18T18:22:29Z",
+        "entities": {"sentiment": null},
+        "symbols": [{"symbol": "SPY"}, {"symbol": "AAPL"}]
+      },
+      {
+        "id": 672036631,
+        "created_at": "2026-12-18T18:21:48Z",
+        "entities": {"sentiment": {"basic": "Bearish"}},
+        "symbols": [{"symbol": "AAPL"}]
+      },
+      {
+        "id": 672036572,
+        "created_at": "2026-12-18T18:21:04Z",
+        "entities": {"sentiment": {"basic": "Bullish"}},
+        "symbols": [{"symbol": "AAPL"}, {"symbol": "NVDA"}]
+      }
+    ],
+    "response": {"status": 200}
+  }
+}
