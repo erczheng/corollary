@@ -39,6 +39,7 @@ from typing import Any, Mapping, NamedTuple
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     CheckConstraint,
     Date,
@@ -135,6 +136,9 @@ __all__ = [
     "SentimentAccuracy",
     "SentimentLabelRow",
     "SentimentSourceStatus",
+    "SocialBucket",
+    "SocialCoverage",
+    "SocialCursor",
     "TickerIpoDate",
     "TickerTradeability",
     "WatchSymbol",
@@ -2835,3 +2839,92 @@ class CompositeComponentValue(Base):
     universe_as_of: Mapped[dt.date | None] = mapped_column(Date, nullable=True)
     #: The last write, UTC.
     computed_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+
+
+# --------------------------------------------------------------------- #
+# Step 9, U3: social counting's raw counts, cursors and coverage
+# --------------------------------------------------------------------- #
+
+
+class SocialBucket(Base):
+    """One symbol's StockTwits counts for one 30-minute UTC bucket (step 9, U3; migration ``*_social_tables``).
+
+    Spec ``2026-12-20-phase-3-step-9-social-consensus.md``, S3 and *Database*.
+    Raw counts only (parent decision 5): windows, statuses, velocities and
+    bull shares are derived on read by ``corollary.data.news.social``. A
+    bucket with no messages has no row, so ``mentions`` is at least 1.
+
+    **Written through one module.** ``corollary.data.news.social_store``
+    refuses a ``bucket_start`` off the 30-minute UTC grid; no CHECK can see
+    that, so nothing else should write here. ``first_id`` is the smallest
+    message id counted in the bucket across every page, and S4's anchor is
+    its minimum over all symbols in one bucket.
+    """
+
+    __tablename__ = "social_bucket"
+    __table_args__ = (
+        CheckConstraint(_positive_count("mentions"), name="ck_social_bucket_mentions"),
+        CheckConstraint(_non_negative_count("bullish"), name="ck_social_bucket_bullish"),
+        CheckConstraint(_non_negative_count("bearish"), name="ck_social_bucket_bearish"),
+        CheckConstraint("bullish + bearish <= mentions", name="ck_social_bucket_labelled"),
+        CheckConstraint(_positive_count("first_id"), name="ck_social_bucket_first_id"),
+    )
+
+    #: Normalised (``BRK.B``).
+    ticker: Mapped[str] = mapped_column(String(16), primary_key=True)
+    #: On the 30-minute UTC grid; the store refuses anything else.
+    bucket_start: Mapped[datetime] = mapped_column(UtcDateTime, primary_key=True)
+    mentions: Mapped[int] = mapped_column(Integer, nullable=False)
+    bullish: Mapped[int] = mapped_column(Integer, nullable=False)
+    bearish: Mapped[int] = mapped_column(Integer, nullable=False)
+    first_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class SocialCursor(Base):
+    """One symbol's walk position and poll bookkeeping (step 9, U3; S2, S5).
+
+    ``last_id`` is the largest message id counted -- never the vendor's
+    ``cursor.since`` -- and the store never lowers it; an empty page does not
+    write it, so ``CHECK last_id > 0`` cannot fail on one. ``more`` is the
+    last counted answer's ``cursor.more`` (an absent one on a non-empty page
+    is stored as behind). ``no_progress`` counts consecutive polls that made
+    no progress; ``stalled_since`` is the fifth's time, and both clear on
+    progress in the same transaction as the page.
+    """
+
+    __tablename__ = "social_cursor"
+    __table_args__ = (
+        CheckConstraint(_positive_count("last_id"), name="ck_social_cursor_last_id"),
+        CheckConstraint(_non_negative_count("no_progress"), name="ck_social_cursor_no_progress"),
+    )
+
+    ticker: Mapped[str] = mapped_column(String(16), primary_key=True)
+    last_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    more: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    #: Every poll's time, progress or not: for least-recently-polled (S5).
+    last_polled_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+    no_progress: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    stalled_since: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+
+
+class SocialCoverage(Base):
+    """One stretch ``[start_at, end_at]`` a symbol's walk has seen completely (step 9, U3; S6).
+
+    The newest interval per ticker (by ``start_at``, then ``id``) is open and
+    each page extends its ``end_at``, which is the walk's front: S4's 96-hour
+    cap is measured from it. A restart past the cap opens a new interval;
+    nothing is ever deleted or shortened.
+    """
+
+    __tablename__ = "social_coverage"
+    __table_args__ = (
+        CheckConstraint("start_at <= end_at", name="ck_social_coverage_order"),
+        Index("ix_social_coverage_ticker", "ticker"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ticker: Mapped[str] = mapped_column(String(16), nullable=False)
+    start_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+    end_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)

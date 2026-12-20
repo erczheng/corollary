@@ -2212,7 +2212,34 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   - the gate is green.
 
 **U3. Social schema and store.**
-- *Status:* not started.
+- *Status:* ~~not started.~~ **Built and gated 2026-12-20** on
+  `feat/step9-u3-social-store`: migration `0022` (down to `0021`; the
+  number may change at merge), the three models, and `social_store.py`.
+  Choices for U4 to honour:
+  - The caller owns the transaction (`with session.begin():`), as in the
+    macro store. Everything checkable is checked before the first write.
+  - **Two log lines move to U4.** `stocktwits_cursor_mismatch` and
+    `stocktwits_empty_more` are once per symbol per day, and that needs
+    state the store does not keep, so the store returns
+    `PageOutcome.since_mismatch` and `PageResult.EMPTY_MORE` instead. The
+    store itself logs the refused page, the stall and the resume.
+  - A no-progress poll for a symbol with no walk yet raises `NoWalk`: the
+    cursor row exists only once `open_walk` creates it.
+  - `open_walk` never lowers a cursor and returns `WalkStart` (`NEW`,
+    `RESTARTED` or `CONTINUED`). A `start_at` at or before the walk's
+    front **continues** the walk: no new interval, no gap, stall state
+    untouched, and **the cursor never moves**: a larger cursor offered
+    there names a message at or before the front that was never counted
+    (a late arrival), and `since` is exclusive, so raising past it would
+    lose it. The next poll drains from the stored cursor instead. That is S4 case 3 for a symbol that posted nothing since
+    its front, which is lossless because ids are time-ordered. Only
+    `RESTARTED` records a gap.
+  - **A page with any id at or below the cursor is refused whole**, not
+    only one wholly below it (S2: no answer can cause a recount).
+  - Coverage never moves backwards.
+  - An empty page saying `more: true` stores `more = True` (S2: the symbol
+    stays behind); every other no-progress poll leaves `more` alone.
+  - `close_at_or_before` looks back 10 days, then keeps the cursor.
 - *Depends on:* U2's dataclasses.
 - *What it does:*
   - the migration (number at merge) for `social_bucket`, `social_cursor`
