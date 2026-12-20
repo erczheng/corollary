@@ -1202,7 +1202,11 @@ Recorded in full, with the owner's words, under *Owner decisions — 2026-11-11
   exactly as that run wrote it (amends the remainder's R4).
 - **Q24d:** the weekday runner runs from 08:30 ET to the later of the close +
   30 minutes and 18:05 ET, so economic first prints are fetched on their
-  release day.
+  release day. *Amended 2026-12-20 (Phase 3 step 9, Q33 (b)):* it now starts
+  at 07:00 ET (`StartBoundary` `YYYY-MM-DDT07:00:00`) so step 9's overnight
+  drain is done before an 08:00 read, with the stop, the runway and the
+  at-logon trigger unchanged (`2026-12-20-phase-3-step-9-social-consensus.md`,
+  U12).
 
 **Q27 and Q28 — Step 8 is released, and its as-of rule is set (2026-11-17).**
 Recorded in full, with the owner's words, under *Owner decisions — 2026-11-17

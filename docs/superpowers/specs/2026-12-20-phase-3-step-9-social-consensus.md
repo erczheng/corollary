@@ -1912,7 +1912,14 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     sessions. Each completion is a dated note added here when it happens.
 
 **U12. The weekday launcher starts at 07:00 ET (Q33 (b)).**
-- *Status:* not started.
+- *Status:* ~~not started.~~ **Built and gated 2026-12-20** on
+  `feat/step9-u12-launcher-0700`: items 1–4 done, plus PR #61's review's two
+  minor items. The half-day, EDT and Good Friday launch instants in the
+  tests moved to 07:00 too, and the trigger procedure checks that exactly one
+  time trigger matches before changing it, in the docstring and below. The
+  one `T08:30:00` left under `tests/scripts/` is the docstring test's own
+  `not in` assertion. **Pending:** the trigger's re-registration, the last
+  *Done when*, by the main session after merge.
 - *Depends on:* nothing. **It shares no code or test file with U0–U11**
   (only the specs, which every unit updates), so it runs
   first (*Order of work*), beside U0 and U1. Its last step must be done
@@ -2046,15 +2053,17 @@ into `master`, and each is sized for one `corollary-engine-dev` or
 
     ```powershell
     $task = Get-ScheduledTask -TaskName '<the weekday task>'
-    $t = $task.Triggers | Where-Object { $_.CimClass.CimClassName -ne 'MSFT_TaskLogonTrigger' }
-    $t.StartBoundary = $t.StartBoundary.Substring(0, 10) + 'T07:00:00'
+    $t = @($task.Triggers | Where-Object { $_.CimClass.CimClassName -ne 'MSFT_TaskLogonTrigger' })
+    if ($t.Count -ne 1) { throw "expected exactly one time trigger, found $($t.Count)" }
+    $t[0].StartBoundary = $t[0].StartBoundary.Substring(0, 10) + 'T07:00:00'
     Set-ScheduledTask -InputObject $task
     (Get-ScheduledTask -TaskName '<the weekday task>').Triggers |
         Select-Object @{n='Class';e={$_.CimClass.CimClassName}}, StartBoundary, DaysOfWeek
     ```
 
-    If `$t` holds more than one trigger, stop and report: the task is not
-    the one the docstring describes. The read-back shows the time trigger's
+    If the check throws (no time trigger, or more than one), stop and
+    report: the task is not the one the docstring describes, and nothing has
+    been changed. The read-back shows the time trigger's
     `StartBoundary` as
     `YYYY-MM-DDT07:00:00` with nothing after the seconds, its weekdays
     unchanged, and the at-logon trigger still present. No launcher code

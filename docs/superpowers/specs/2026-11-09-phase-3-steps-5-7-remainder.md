@@ -298,6 +298,13 @@ assumptions**. Q24a, Q24b and Q24c are built on `phase3-rem-grading`
   step 4.** Built in `corollary/data/news/audit_void.py`.
 - **Q24d — Widen the weekday runner's hours to cover R8.** Answer: *"winden
   the hours"* [sic]. Built in `scripts/weekday_session.py`:
+
+  > *Amended 2026-12-20 (Phase 3 step 9, Q33 (b)):* the weekday trigger
+  > is **07:00 local**, `StartBoundary` `YYYY-MM-DDT07:00:00`, so step 9's
+  > overnight drain is done before an 08:00 read. Only the start moves:
+  > the stop, the runway and the at-logon trigger are as below. See
+  > `2026-12-20-phase-3-step-9-social-consensus.md`, U12.
+
   - **Trigger:** Task Scheduler at 08:30 local on weekdays (the machine is on
     Eastern time), plus at logon.
   - **Stop:** the later of the calendar close + 30 min and **18:05 ET**
@@ -433,6 +440,11 @@ the daily refresh write a verdict for every off-watch label's ticker.
     without the script. Saturday's headless window (`weekly_audit.py`) adds
     about **none**: it is up only around the 10:00 slot, which the clearance
     above keeps the job out of.
+    *Amended 2026-12-20 (Q33 (b), see the note under Q24d):* the app is up
+    from 07:00 ET, so the pre-open runs are **07:15 through 09:15, nine**,
+    and 07:00 only when the scheduler is already up: **18 or 19 runs** a
+    weekday rather than 12 or 13, up to about **1800-1900 pairs a trading
+    day**.
 - **b once, not c, and not a permanent raise.** Built as
   `scripts/backfill_verdicts.py --max-pairs N [--dry-run]`, run once
   off-hours. It writes no `audit_run` row and no grade; the next audit run
@@ -450,6 +462,8 @@ the daily refresh write a verdict for every off-watch label's ticker.
     because `weekday_session.py` (08:30 ET) and `weekly_audit.py` (Saturday
     09:45 ET) can launch the headless app mid-drain: the drain then stops,
     keeps what it stored, prints the partial counts and exits 5.
+    *Amended 2026-12-20 (Q33 (b), see the note under Q24d):*
+    `weekday_session.py` now launches at 07:00 ET.
   - **No Alpaca keys** (exit 6), naming the variables only (rule 6).
   - **No IPO-date source** (exit 7, audit L6): without `FINNHUB_API_KEY` a
     partial window is stored `ipo_date_unavailable` for a past session,

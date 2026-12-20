@@ -6,10 +6,12 @@ needs a month of them. The ``econ_first_prints`` job (R8, in
 runs only while the backend does: each economic release is first tried at its
 ET release time plus 10 minutes -- 08:40, 09:25 and 10:10 for the 08:30,
 09:15 and 10:00 releases -- then every 30 minutes until 18:00 ET, with a daily
-10:00 ET catch-up. So, per owner decision Q24d, Windows Task Scheduler runs
-this from the repo root at **08:30 local on weekdays** ("wake the computer to
-run this task") and again **at logon** (the machine is on Eastern time, and
-the trigger must carry no UTC offset -- *Task Scheduler settings*, below)::
+10:00 ET catch-up. So, per owner decisions Q24d and Q33 (b), Windows Task
+Scheduler runs this from the repo root at **07:00 local on weekdays** ("wake
+the computer to run this task"), so step 9's overnight social drain is done
+before an 08:00 read, and again **at logon** (the machine is on Eastern time,
+and the trigger must carry no UTC offset -- *Task Scheduler settings*,
+below)::
 
     uv run python scripts/weekday_session.py
 
@@ -76,7 +78,7 @@ a thread's execution state when the thread ends, so a killed runner cannot
 leave the machine awake. Off Windows it does nothing. Both are logged, with
 ``applied``.
 
-**Stopping it, to run the full terminal.** While this runs -- from 08:30 ET,
+**Stopping it, to run the full terminal.** While this runs -- from 07:00 ET,
 or from an earlier logon, to 18:05 ET on a trading day -- it holds port 8000, so
 ``uvicorn corollary.api:app`` (the one with sockets) cannot bind. Either:
 
@@ -90,21 +92,26 @@ or from an earlier logon, to 18:05 ET on a trading day -- it holds port 8000, so
   graceful stop can reach it); if 8000 still answers afterwards, kill that
   process too, as above.
 
-The next 08:30 or logon trigger starts a fresh run as usual; a run that finds
+The next 07:00 or logon trigger starts a fresh run as usual; a run that finds
 the owner's app up exits ``already_running``.
 
-**Task Scheduler settings this assumes:** the weekday trigger at **08:30**,
-so the server is up for the 08:40 first attempts rather than reaching them
-late through the job's start-up catch-up; that trigger's ``StartBoundary`` a
-local time with **no UTC offset** -- ``YYYY-MM-DDT08:30:00``, which is
+**Task Scheduler settings this assumes:** the weekday trigger at **07:00**,
+so the server is up well before the 08:40 first attempts rather than reaching
+them late through the job's start-up catch-up, and step 9's overnight drain is
+done before an 08:00 read (Q33 (b)); that trigger's ``StartBoundary`` a
+local time with **no UTC offset** -- ``YYYY-MM-DDT07:00:00``, which is
 "Synchronize across time zones" cleared -- because
 ``New-ScheduledTaskTrigger -At`` writes an offset on registration, and with
 one the trigger fires at a fixed UTC instant, an hour late under EDT if it
 was registered under EST; set it with ``$task = Get-ScheduledTask -TaskName
-<name>``, that trigger's ``StartBoundary = 'YYYY-MM-DDT08:30:00'``, then
-``Set-ScheduledTask -InputObject $task``, or untick "Synchronize across time
+<name>``, then select the time trigger (the one whose class is not
+``MSFT_TaskLogonTrigger``) and check that **exactly one** matches before
+changing anything -- more than one means this is not the task described
+here, so stop -- then set that trigger's
+``StartBoundary = 'YYYY-MM-DDT07:00:00'`` and run
+``Set-ScheduledTask -InputObject $task``; or untick "Synchronize across time
 zones" on the trigger in the GUI; "If the task is already running:
-Do not start a new instance" (the 08:30 and at-logon triggers can coincide);
+Do not start a new instance" (the 07:00 and at-logon triggers can coincide);
 "Start the task only if the computer is on AC power" *cleared*, or a laptop
 on battery collects nothing; "Stop if the computer switches to battery
 power" *cleared* too (``New-ScheduledTaskSettingsSet`` defaults it on, and a
@@ -127,7 +134,7 @@ deadline, which no 18:05 stop cuts short. If ``weekly_audit``'s server is
 up first, this runner logs ``already_running`` and, once that server stops,
 collects nothing more that day (*Known limits*, below).
 
-**Two things the owner should know while it runs.** From 08:30 ET, or an
+**Two things the owner should know while it runs.** From 07:00 ET, or an
 earlier logon, to 18:05 ET on a trading day, a browser on the Vite dev
 server reaches
 *this* app, which has no live vendor stream and nothing feeding rule 9's
@@ -165,9 +172,9 @@ here; the next launch checks again. Nothing about either needs a human.
 
 **Known limits, accepted:**
 
-* **Port 8000 is held from 08:30 ET, or from an earlier logon, to 18:05 ET
-  on every trading day**, half-days included -- some nine and a half hours
-  from the 08:30 trigger and longer after an earlier logon, two of them
+* **Port 8000 is held from 07:00 ET, or from an earlier logon, to 18:05 ET
+  on every trading day**, half-days included -- some eleven hours from the
+  07:00 trigger and longer after an earlier logon, two of them
   after a normal close and five after a half-day's -- so the owner's own
   ``uvicorn corollary.api:app`` cannot bind meanwhile. Stop this runner
   first (*Stopping it*, above). The evening hours are for R8's release-day

@@ -388,7 +388,7 @@ def test_the_backfills_own_lines_are_emitted_as_json(
 def test_an_app_that_starts_mid_drain_stops_it_before_the_next_session(
     database: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Q25 re-audit 5: weekday_session.py (08:30) or weekly_audit.py can launch mid-drain.
+    """Q25 re-audit 5: weekday_session.py (07:00) or weekly_audit.py can launch mid-drain.
 
     Nothing answers at launch; the app answers once Monday's refresh has
     asked its bars. Monday's pairs are kept, Tuesday's refresh is never

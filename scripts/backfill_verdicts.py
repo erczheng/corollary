@@ -13,7 +13,7 @@ script cannot see an app's audit run either. So it **refuses** when anything
 answers ``GET /api/health`` on 127.0.0.1:8000 (exit 5), the same check
 ``scripts/weekly_audit.py`` makes before it launches. It asks again **before
 each session's refresh** -- once a session, never once a pair -- because
-``scripts/weekday_session.py`` (08:30 ET) and ``scripts/weekly_audit.py``
+``scripts/weekday_session.py`` (07:00 ET) and ``scripts/weekly_audit.py``
 (Saturday 09:45 ET) launch the headless app on their own schedules and can
 do so mid-drain: it then stops there, prints what was stored so far, logs
 the refusal with its rule, inputs and timestamp, and exits 5. What it stored
