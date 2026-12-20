@@ -531,9 +531,11 @@ what its answer changes.
    id on Monday morning, a 61-hour-old cursor. **The cap alone does not
    bound the age of the id a quiet walk sends** (PR #61's re-review),
    because it is measured from the coverage end; **S4's cursor refresh
-   does**, to about 90.5 hours at most under the cap. U0 item 6 asks HD
-   from ids about 4, 8 and 30 days old. *Changes:* if a 4-day id fails, the
-   cap is lowered to the oldest age that worked (and the refresh with it);
+   does**, to about 90.5 hours at most for a caught-up walk under the cap
+   (a draining walk's bound is S4's longer one). U0 item 6 asks HD from
+   ids about 1, 3.5, 4, 8 and 30 days old, so the refresh's own 90.5-hour
+   worst case is tested. *Changes:* if an id is refused, the cap is lowered
+   to the oldest tested age that worked (and the refresh with it);
    meanwhile a refused old cursor makes no-progress polls, which stall the
    walk with a log line and an `incomplete` (`stalled`) reason rather than
    looping (S5).
@@ -774,28 +776,34 @@ re-review, *planner assumption*). Measuring from the coverage end means
 the 96-hour cap no longer bounds the age of the id a quiet walk sends: HD
 after the 84.9-hour Thursday-half-day break may still hold Thursday
 morning's id, and after a quiet fortnight in the set, older. So **at every
-job start, a walk that is within the cap and whose front is at or after
-the previous session's close has its cursor raised to the anchor** (case
-2's id, from the last half hour before that close) **when the anchor is
-the larger id.**
+job start, a walk that is within the cap has its cursor raised to the
+anchor of the latest session close at or before its front** (case 2's id,
+from the last half hour before that close) **when that anchor is the
+larger id.** *Amended after PR #61's third review:* this was first written
+only for a walk whose front is at or after the *previous* close, which
+left a hole. HD with its last message Monday 10:00 and the app stopped
+Tuesday noon would send Wednesday a ~45-hour-old id, not a ~19-hour one.
+Taking the latest close at or before the front closes it, and it is
+lossless on the same argument.
 - **It is lossless.** The walk's coverage proves the symbol has no message
   between its cursor and its front, and the anchor's messages were
   created before that close, which is at or before the front. So
   `since=anchor` returns exactly what `since=cursor` would.
 - **It bounds the age** of every `since` the job sends at start to the
-  time since the previous close plus 30 minutes: under the cap, at most
-  about 90.5 hours (Thursday 12:30 to Monday 07:00 across the half-day
-  break), about 63.5 hours on a Monday, and about 15.5 hours on an
-  ordinary weekday morning.
-- A walk whose front is before the previous close (behind, draining) keeps
-  its own cursor, which is as old as its front and so within the cap
-  already.
-- No anchor (the very first start, or no bucket in that half hour): the
-  cursor is kept.
+  time since that close plus 30 minutes. For a caught-up walk (front at or
+  after the previous close) that is, under the cap, at most about 90.5
+  hours (Thursday 12:30 to Monday 07:00 across the half-day break), about
+  63.5 hours on a Monday, and about 15.5 hours on an ordinary weekday
+  morning. For a draining walk (front before the previous close) it is its
+  distance behind (at most the 96-hour cap) plus the gap from its front
+  back to the close before it, so it can be older. U0 item 6 tests ages
+  past both.
+- No anchor (the very first start, or no stored bucket in that close's
+  last half hour): the cursor is kept.
 - U0 item 6 probes ids of several ages on a quiet name (*Not verified* 7).
-  If even a 4-day id is refused, the walk's polls become no-progress polls
-  (S5), it stalls with a log line rather than looping, and the cap is
-  lowered to the oldest age that worked.
+  If an id is refused, the walk's polls become no-progress polls (S5), it
+  stalls with a log line rather than looping, and the cap is lowered to
+  the oldest tested age that worked.
 - *Rejected:* relying on the probe alone. A probe of today's behaviour
   does not bound what the job sends; the refresh does, structurally.
 
@@ -869,17 +877,26 @@ comes within 96 hours.
     - **Progress** means the poll advanced the cursor or extended
       coverage. **No progress** is an empty page with `more: true`, a page
       refused for not advancing the cursor, or a shape error (S2, S15). A
-      transport error (timeout, connection reset) is not progress either,
-      but it is not counted toward the bound below, since it is about the
-      network, not this symbol. Job-wide refusals (429, 403, HTML) are the
-      **Refusals** rule below and pause every symbol alike.
+      transport error (timeout, connection reset) is not progress either.
+      It counts toward the bound below **only when another symbol's poll
+      succeeded since this symbol's previous poll**, so the failure is
+      this symbol's and not the network's. *Amended after PR #61's third
+      review:* uncounted, a symbol that always times out would rotate but
+      never stall, staying "behind" forever, holding the 20-second pace and
+      blocking the close condition. A network-wide outage fails every
+      symbol, so nothing counts and nothing stalls. Job-wide refusals (429,
+      403, HTML) are the **Refusals** rule below and pause every symbol
+      alike.
     - **Rotation.** A symbol whose last poll made no progress goes to the
       back: it is eligible again only after every other symbol in the set
       has been polled once since. So it takes at most one request per
       cycle, and the others drain.
     - **The bound: 5 consecutive no-progress polls** (counted in
       `social_cursor.no_progress`, reset by any progress) **stall the
-      walk**: `stalled_since` is set to the first of the five, one WARNING
+      walk**: `stalled_since` is set to the time of the fifth, when the
+      stall is declared (no earlier time is stored, since every poll
+      overwrites `last_polled_at`; amended after PR #61's third review),
+      one WARNING
       `social_walk_stalled` is logged with the symbol, the cursor, the kind
       of answer and the count, and the walk **leaves "behind"**. A stalled
       walk is polled at most once an hour; it does not hold the 20-second
@@ -889,7 +906,8 @@ comes within 96 hours.
       nothing has been skipped: the cursor has not moved. Every window
       ending after the walk's front is `incomplete`, reason **`stalled`**,
       while `stalled_since` is set (derived, S6), and the row says
-      *"StockTwits has returned nothing usable for HD since 09:12"*.
+      *"HD stalled at 09:12: StockTwits returned nothing usable five times
+      running"*.
       Settings' StockTwits row reads `degraded`.
     - **Recovery.** The first hourly poll that makes progress clears
       `stalled_since` and the counter and logs `social_walk_resumed`. The
@@ -1467,7 +1485,7 @@ no column is money, so no column is `Money`.
 | `more` | `Boolean` | the last answer's `cursor.more`: behind (S5) |
 | `last_polled_at` | `UtcDateTime` | for least-recently-polled; set by every poll, progress or not |
 | `no_progress` | `Integer` | consecutive polls that made no progress (S5); reset by any progress. CHECK ≥ 0, default 0 |
-| `stalled_since` | `UtcDateTime`, nullable | set when `no_progress` reaches 5, to the first of them; cleared on progress (S5) |
+| `stalled_since` | `UtcDateTime`, nullable | set when `no_progress` reaches 5, to that fifth poll's time; cleared on progress (S5) |
 
 `social_coverage` (U3):
 
@@ -1753,7 +1771,7 @@ already `risk`-marked and pick up the new jobs from `context_jobs`.
   is refused whole.
 - **No-progress bookkeeping:** a no-progress poll sets `last_polled_at`
   and increments `no_progress` without touching the cursor or coverage;
-  the fifth sets `stalled_since` to the first's time; any progress resets
+  the fifth sets `stalled_since` to its own time; any progress resets
   both in the same transaction as the page.
 - A misaligned `bucket_start` is refused.
 - `first_id` keeps the minimum across pages.
@@ -1788,15 +1806,19 @@ already `risk`-marked and pick up the new jobs from `context_jobs`.
   pace drops to 60 seconds outside the 20-second stretch, and the close
   condition is met without A. The same holds with A's answers replaced by
   a page refused for not advancing the cursor, and by a repeated shape
-  error. A transport error rotates A to the back but does not count
-  toward the five. A's first answer that makes progress clears the stall,
-  logs `social_walk_resumed`, and its windows can still complete with no
-  gap.
-- **The cursor refresh** (S4): at start, a walk whose front is after the
-  previous close and whose cursor is below the anchor sends `since=anchor`
-  and counts exactly what `since=cursor` would on the same fake stream; a
-  walk whose front is before that close keeps its own cursor; with no
-  anchor the cursor is kept.
+  error. A transport error on A counts toward the five while B's polls
+  succeed (A stalls, and the pace and close condition release), and does
+  not count when B's polls fail too (a network-wide outage: neither
+  stalls). A's first answer that makes progress clears the stall, logs
+  `social_walk_resumed`, and its windows can still complete with no gap.
+  `stalled_since` is the fifth poll's time.
+- **The cursor refresh** (S4): at start, a walk whose cursor is below the
+  anchor of the latest close at or before its front sends `since=anchor`
+  and counts exactly what `since=cursor` would on the same fake stream.
+  This covers a caught-up walk, and HD with its last message Monday 10:00
+  and the app stopped Tuesday noon, which on Wednesday sends the anchor of
+  Tuesday's close (or Monday's, if Tuesday's front predates it), not
+  Monday 10:00's id. With no anchor the cursor is kept.
 - **Stopped mid-drain** (the Saturday app's stop): cancelling the job
   between two pages, and during a request, leaves every committed page
   intact, writes nothing for the request in flight, logs the stopped-while-
@@ -2095,9 +2117,13 @@ into `master`, and each is sized for one `corollary-engine-dev` or
      redacted fixture, `tests/fixtures/stocktwits/p9_empty_page*.json`,
      for U1 and U3. If either is not empty (a message arrived in between),
      it asks again, up to three times.
-  6. **`stocktwits-old-cursor`** (keyless, about four requests; added
-     after PR #61's re-review): one backward `max` walk on HD to find ids
-     about 4, 8 and 30 days old, then one `since` request from each. Each
+  6. **`stocktwits-old-cursor`** (keyless, about 7–8 requests; added
+     after PR #61's re-review, ages widened after its third review): a
+     backward `max` walk on HD (two or three pages) to find ids about 1,
+     3.5, 4, 8 and 30 days old, then one `since` request from each. The
+     4-day (96-hour) id tests past the refresh's own 90.5-hour worst case,
+     and the 1- and 3.5-day ids give the cap a tested age to fall back to
+     if it fails. Each
      should return the 30 (or fewer) HD messages after that id, in order,
      with a sensible `more`. It records, per age, the status, whether the
      first returned id follows the cursor, and the cursor fields
