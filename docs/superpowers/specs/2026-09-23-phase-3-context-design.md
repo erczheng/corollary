@@ -23,6 +23,13 @@ under Q20.
 checks and its doc amendments.~~ **Step 8 done 2026-12-18:** U0–U10 merged
 2026-12-11, and U11 recorded the last live checks and the doc amendments.
 See step 8 under *Order of work*.
+**Step 9 scoped 2026-12-20 and released 2026-12-20 (Q30)**, by
+`2026-12-20-phase-3-step-9-social-consensus.md`, which carries it as units
+U0–U12. Q30 released it from Q20 in full, social units first. Q31 and Q32
+were answered the same day: social counts every message at all hours in
+30-minute buckets, with a regular-hours velocity and an overnight figure
+beside it. Q33 moves the weekday launcher's start from 08:30 to 07:00 ET
+(that spec's U12). Nothing in Phase 3 is paused under Q20 any more.
 **Amended 2026-11-09 (Q23) and 2026-11-11 (Q24)** by
 `2026-11-09-phase-3-steps-5-7-remainder.md`, which carries what was left of
 steps 5–7. It amends decision 13 (a five-session eligibility floor) and Q6
@@ -1208,6 +1215,29 @@ In short:
 - **Q28:** the composite is as of the latest close. VIX and junk, which FRED
   posts mid-morning, may lag it by one session, and each prints its own date.
   While any component lags, the composite says it is provisional.
+
+**Q30–Q33: Step 9 is released, its social count and mid-session display
+are set, and the weekday launcher starts at 07:00 (2026-12-20).**
+Recorded in full, with the owner's words, under *Owner decisions —
+2026-12-20 (Q30, Q33)* and *(Q31, Q32)* in
+`2026-12-20-phase-3-step-9-social-consensus.md`, which carries step 9. In
+short:
+- **Q30:** *"yes step 9 right now"*: step 9 is released from Q20 in full,
+  U0–U12, social units first.
+- **Q31** was delegated by the owner and chosen in the main session.
+  Every StockTwits message is counted, at all hours, into 30-minute ET
+  buckets, and windows are derived from the calendar. The headline
+  velocity is regular hours. An overnight figure (previous close to open,
+  per hour, with its own baseline) sits beside it.
+- **Q32:** option (a). Today's session shows its count so far with no
+  velocity. A same-time velocity stays out of scope, and the buckets mean
+  it could be added later without a new forming period.
+- **Q33:** *"yes on q33"*: the weekday launcher starts at **07:00 ET**
+  instead of 08:30, so the overnight social figure is ready before an
+  08:00 read on a weekday. This supersedes Q24d's start time only; the
+  stop (the later of close + 30 minutes and 18:05 ET) is unchanged. The
+  launcher's logic does not change; its docstring, its tests and the Task
+  Scheduler trigger do (that spec's U12).
 
 ---
 
@@ -3120,6 +3150,24 @@ geopolitical.**
 - *Status:* not started. *Depends on:* 0 (the StockTwits terms read can stop
   the social half), 2, the holdings seed (no accepted snapshot until Q17's
   guard decision lands). Paused by Q20.
+  *Amended 2026-12-20:* **released 2026-12-20 (Q30), not started.** The
+  work is broken into units U0–U12 by
+  `2026-12-20-phase-3-step-9-social-consensus.md`. Q30 released it from
+  Q20 in full, social units first. Q31 and Q32 were answered the same day
+  (see *Owner decisions* above): every StockTwits message is counted at
+  all hours into 30-minute buckets, the headline velocity stays regular
+  hours, and an overnight figure with its own baseline sits beside it.
+  Q33 moves the weekday launcher's start to 07:00 ET (U12, which runs
+  first). The seed dependency above is stale: the 2026-06-30 N-PORT
+  snapshot was accepted on 2026-10-01 (Q17), and the weekly
+  `spdr_holdings` job keeps it current, so the only block was Q20, now
+  lifted.
+  The StockTwits terms read is done (step 0, 2026-09-24). That spec amends
+  decision 10 on evidence probed for it and on Q31: `since` returns the 30
+  messages after the cursor, so the walk is contiguous, and `truncated`
+  becomes `complete`/`counting`/`incomplete`, derived from coverage. It
+  also corrects the label shape in *Constraints*
+  (`entities.sentiment.basic`).
 - *Files:* `corollary/data/providers/stocktwits.py`,
   `corollary/data/news/social.py`, `corollary/data/providers/finnhub.py`,
   migrations, `/api/news/{social,consensus}`, the two panels,
