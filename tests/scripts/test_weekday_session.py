@@ -227,9 +227,8 @@ def test_a_close_plus_30_later_than_1805_is_the_stop(
         # Friday 3 July 2026, Independence Day observed.
         (datetime(2026, 7, 3, 13, 0, tzinfo=UTC), "NO_SESSION"),
         # Good Friday, 3 Apr 2026: NYSE is shut though economic releases may
-        # land. Still nothing launches at 07:00 EDT (11:00 UTC); R8's catch-up
-        # takes them next session.
-        (datetime(2026, 4, 3, 11, 0, tzinfo=UTC), "NO_SESSION"),
+        # land. Still nothing launches; R8's catch-up takes them next session.
+        (datetime(2026, 4, 3, 12, 30, tzinfo=UTC), "NO_SESSION"),
         # At the stop exactly there is nothing left to run.
         (MON_END, "AFTER_STOP"),
         # 18:06 ET.
@@ -421,7 +420,7 @@ def test_the_exit_codes(ws: ModuleType) -> None:
     [
         (datetime(2026, 11, 21, 14, 0, tzinfo=UTC), "not_a_trading_day"),
         (datetime(2026, 11, 26, 14, 0, tzinfo=UTC), "not_a_trading_day"),
-        (datetime(2026, 4, 3, 11, 0, tzinfo=UTC), "not_a_trading_day"),
+        (datetime(2026, 4, 3, 12, 30, tzinfo=UTC), "not_a_trading_day"),
         (MON_END, "after_stop"),
         (MON_END + timedelta(minutes=1), "after_stop"),
         (HALF_DAY_END + timedelta(minutes=1), "after_stop"),

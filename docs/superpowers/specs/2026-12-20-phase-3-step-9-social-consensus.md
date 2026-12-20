@@ -2251,8 +2251,9 @@ into `master`, and each is sized for one `corollary-engine-dev` or
 **U12. The weekday launcher starts at 07:00 ET (Q33 (b)).**
 - *Status:* ~~not started.~~ **Built and gated 2026-12-20** on
   `feat/step9-u12-launcher-0700`: items 1–4 done, plus PR #61's review's two
-  minor items. The half-day, EDT and Good Friday launch instants in the
-  tests moved to 07:00 too, and the trigger procedure checks that exactly one
+  minor items. The half-day and EDT launch instants and the half-day
+  window test moved to 07:00; the two Good Friday no-session cases stay at
+  08:30, as the entry now says. The trigger procedure checks that exactly one
   time trigger matches before changing it, in the docstring and below. The
   one `T08:30:00` left under `tests/scripts/` is the docstring test's own
   `not in` assertion. **Pending:** the trigger's re-registration, the last
