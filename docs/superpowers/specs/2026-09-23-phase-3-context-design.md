@@ -29,7 +29,9 @@ U0–U12. Q30 released it from Q20 in full, social units first. Q31 and Q32
 were answered the same day: social counts every message at all hours in
 30-minute buckets, with a regular-hours velocity and an overnight figure
 beside it. Q33 moves the weekday launcher's start from 08:30 to 07:00 ET
-(that spec's U12). Nothing in Phase 3 is paused under Q20 any more.
+(that spec's U12). **Step 10 (doc amendments) has not been released by
+name** and stays under Q20 until the owner says so; steps 8 and 9 apply
+their own shares of it.
 **Amended 2026-11-09 (Q23) and 2026-11-11 (Q24)** by
 `2026-11-09-phase-3-steps-5-7-remainder.md`, which carries what was left of
 steps 5–7. It amends decision 13 (a five-session eligibility floor) and Q6
@@ -2709,7 +2711,11 @@ everything after it until the owner says to go on. *Since 2026-10-10 (Q22):*
 the sector leaders landed with step 4 (Q21, Q17), and steps 5, 6 and 7 are
 released. Steps 8 and 9 remain paused under Q20. *Since 2026-11-17 (Q27):*
 step 8 is released, U10 first. Step 9 remains paused under Q20. *Since
-2026-12-18:* step 8 is done (U11).
+2026-12-18:* step 8 is done (U11). *Since 2026-12-20 (Q30):* step 9 is
+released in full, carried by `2026-12-20-phase-3-step-9-social-consensus.md`
+as U0–U12, U12 (the 07:00 weekday launcher, Q33) and the social units
+first. Step 10 has not been released by name and remains under Q20; step
+9, like step 8, applies its own share of step 10's list.
 
 **0. Keyed probes.** One script, run with the launcher's `--env-file .env` so no
 agent reads the file, recording redacted fixtures. Checks: Finnhub's premium

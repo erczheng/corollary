@@ -18,6 +18,14 @@ decisions — 2026-12-20 (Q30, Q33)*). Q30 (a) releases step 9. Q33 (b) moves
 the weekday launcher's start from 08:30 to **07:00 ET**, which adds **U12**
 and re-states S5's timing and *Feeds and budgets* for a 07:00 start. The
 18:05 ET / close + 30 min stop is unchanged.
+*Amended 2026-12-20, after PR #61's review:* the Saturday audit app runs
+the social job and the consensus catch-up (*Constraints*, S5, S9); every
+panel row is pinned to one session and one overnight window (S7, *API*);
+S4's 96-hour cap is measured from the coverage end and its cases are one
+rule; S2 computes the cursor from the messages and keeps it on an empty
+page; U8's live *Done when*, S11's weight lookup, U12's test list and
+PowerShell, and the PRD wording are corrected. Each change is labelled
+where it lands.
 **Parent spec:** `2026-09-23-phase-3-context-design.md`. This spec carries
 its step 9: decision 10 (social attention), decision 11 (analyst consensus),
 decision 6's consensus roll-up, decision 15's StockTwits bucket, and the PRD
@@ -83,6 +91,12 @@ Planning it does not release it.
   requests an hour: about 1,400–1,700 on each trading day the app runs
   (*Feeds and budgets*). The owner read StockTwits' terms on 2026-09-24 and
   raised no objection.
+  *[Corrected after PR #61's review; the words above are as asked.]* The
+  as-asked figure was the 08:30 design's, and it overstated even that:
+  under 08:30 it comes to about 1,475 at most. Under the 07:00 start the
+  owner then chose (Q33 (b)) it is **about 1,700–1,750 on a full trading
+  day, about 1,300–1,400 on a half-day, and about 45 on a Saturday**
+  (*Feeds and budgets*, S5). The hourly ceiling, 180, is unchanged.
 - **Social has a clock and consensus does not.** The session velocity is
   not printed until a symbol has 30 complete sessions, and the overnight
   velocity until 30 complete overnights. Neither count starts until U4
@@ -112,8 +126,10 @@ overnight figure is ready for an 08:00 read?**
     - The provisional overnight prints from **07:45**, not from the end of
       the drain at about 07:15–07:40: S7's 90% rule holds the figure until
       90% of a 17.5-hour overnight has passed. It is still ready before an
-      08:00 read on a weekday. After a weekend it is not: about 08:15–08:50
-      (S5).
+      08:00 read on a weekday. After a weekend it is not: about 08:00–08:35
+      in the ordinary week, when the Saturday audit app has drained part
+      of Friday night, and 08:15–08:50 when it has not (S5, as corrected
+      after PR #61's review).
     - "Every other job is unaffected" holds for what each job does, but the
       start moves which morning jobs run on their own slot and which reach
       it through a start-up catch-up. See U12's *What it found*, which
@@ -266,7 +282,7 @@ limiter's bucket: `ratelimit.py` defines `STOCKTWITS_HOST =
 
 **2. Both News panels are fixtures.** `News.tsx` renders `SocialAttention`
 from `SOCIAL_ATTENTION` and `TopRatedBySector` from `SECTOR_CONSENSUS`, each
-with a `FixtureMarker` (`FIXTURE_DETAIL`, `News.tsx` ~line 88). The client
+with a `FixtureMarker` (`FIXTURE_DETAIL`, `News.tsx` line 92). The client
 derives the velocity (`attentionVelocity`), the labelled share
 (`labeledShare`), the net rating (`consensusNet`) and both orderings, in
 `web/src/lib/news.ts`. `SectorConsensus` models one `leader` and
@@ -429,12 +445,25 @@ StockTwits' terms on 2026-09-24 and raised no objection.**
   - The weekday launcher (`scripts/weekday_session.py`) runs trading days
     from 08:30 ET to 18:05 ET (Q24d). **Q33 (b) moves the start to 07:00
     ET** (U12); every figure in this spec from S4 on assumes 07:00.
-  - The Saturday launcher (`scripts/weekly_audit.py`) stops once the audit
-    is done.
-  - **No launcher runs the app on weekends, holidays or weekday nights**,
-    so in the ordinary week the app is down about 14.4 hours each weeknight
-    and about 62.4 hours over a weekend at 08:30, and **12.9 and 60.9
-    hours** once U12's 07:00 trigger is registered.
+  - **The Saturday launcher** (`scripts/weekly_audit.py`, read 2026-12-20
+    after PR #61's review) is triggered at **Saturday 09:45 local** and
+    launches `corollary.api:headless_app`, the same entry point the weekday
+    launcher uses: `create_app(scheduler=build_context_scheduler,
+    discord=True)`, so **every context job runs in it**, start-up catch-ups
+    included. It polls `GET /api/settings/sentiment` every 30 seconds
+    (`RUN_POLL`) until the 10:00 slot's audit has finished, then stops the
+    server (a graceful signal, `STOP_GRACE` 60 s). Run 10 on 2026-12-19 ran
+    15:00:00–15:00:20Z, so in the ordinary week the app is up from about
+    **09:45 to about 10:01 ET, some 15 minutes**. It also launches on a
+    weekday holiday or after a trading day's close when its Saturday run
+    was missed (its step 2), but the trigger itself is Saturday only.
+  - **No launcher runs the app on weekday nights, Sundays or a weekday
+    holiday's daytime**, so the app is down about 14.4 hours each weeknight
+    at 08:30 and **12.9 hours** once U12's 07:00 trigger is registered.
+    Over a weekend it is down **Fri 18:05 → Sat ~09:45 (15.7 h)** and
+    **Sat ~10:01 → Mon 07:00 (45 h)**, with the Saturday app's quarter-hour
+    between; 60.9 hours only when the Saturday run does not happen (the
+    machine asleep or off). S5 takes both cases.
 - **The vendor-surface guard** (`tests/test_hard_rules.py`) walks
   `corollary/data/providers/` whole, so a new `stocktwits.py` is under the
   GET-only rule the day it exists. Rule 3's MCP scan covers every module
@@ -491,8 +520,9 @@ what its answer changes.
    restored, is missed. **Accepted, not probed:** the count is of what the
    stream showed at the time.
 7. **How far back a `since` cursor still works.** AAPL paged back two days
-   without trouble, and S4 drains up to 96 hours. U0 item 2's Monday run is
-   a 62-hour drain. *Changes:* S4's 96-hour cap, if an old cursor errors.
+   without trouble, and S4 drains up to 96 hours. U0 item 2 (iii) asks once
+   from Friday 18:05's id on Monday morning, a 61-hour-old cursor. *Changes:*
+   S4's 96-hour cap, if an old cursor errors.
 8. **Finnhub's 30-calls-a-second ceiling** is not enforced by the shared
    limiter (parent *Not verified*). The consensus job paces one call every
    5 seconds (S9), so it cannot approach it.
@@ -511,6 +541,16 @@ what its answer changes.
    *"less than 1 day ago; the start-up catch-up does not fetch again"*.
    *Changes:* nothing in step 9. It is reported to the coordinator as a
    separate engine fix (U12).
+10. **What an empty page looks like** (raised by PR #61's review). The
+    probe saw pages of 30 and of 3, never 0, so `cursor.since` on an empty
+    page (`null`, `0`, absent, or the request's own `since`) and whether
+    `more` is present are unknown. Empty pages will be most polls for quiet
+    names. S2 is written to be safe for every one of those shapes: an empty
+    page never writes the cursor, and the cursor never moves backwards. U0
+    item 5 records the real shape. *Changes:* nothing in S2 unless the
+    answer is a shape S2 does not list, such as a non-200 status or a
+    missing `messages` array, in which case U1's typed result gains a case
+    and S2 says how it is read.
 
 ---
 
@@ -554,13 +594,43 @@ candidates.
 
 Each request is `GET /api/2/streams/symbol/{SYMBOL}.json?since={cursor}`.
 The cursor is the symbol's last-seen id, stored in the database. A response
-does three things **in one transaction**, so a crash between them can
-neither double-count nor skip:
-- it advances the cursor to `cursor.since`;
+does three things **in one transaction**, so a crash, or the app being
+stopped mid-request (the Saturday app's stop, S5), can neither double-count
+nor skip:
+- it advances the cursor to **the largest message id on the page**;
 - it folds its messages into their buckets (S3);
 - it extends the symbol's coverage (S6).
 
 `more: true` means the symbol has a backlog (S5).
+
+**The cursor never moves backwards, and it is computed from the messages,
+not read from `cursor.since`** (added after PR #61's review; *planner
+assumption*, because an empty page has not been probed, *Not verified*
+10):
+- **A page with messages** sets the cursor to the largest id on it. When
+  `cursor.since` is present it should equal that id; a disagreement is
+  logged once per symbol per day at WARNING as
+  `stocktwits_cursor_mismatch`, with both ids, and the computed one is
+  kept.
+- **An empty page** (HTTP 200, a well-formed body, `messages: []`) means
+  nothing exists after the cursor at the response time. **The stored cursor
+  is kept as it is**, whatever `cursor.since` holds (`null`, `0`, absent or
+  a number), no bucket is written, and coverage extends to the response
+  time. Empty pages will be most polls for a quiet name such as HD, so this
+  is the common case, not an edge. The one exception is an empty page that
+  says `more: true`, which would contradict itself: the cursor is kept,
+  coverage is **not** extended, the symbol stays behind, and it is logged
+  once per symbol per day as `stocktwits_empty_more`.
+- **Coverage extends to the response time** only on an empty page (as
+  above) or an explicit `more: false`. On `more: true`, or when `more` is
+  absent from a non-empty page, it extends to the newest `created_at`
+  counted, and the symbol is treated as behind.
+- **A computed cursor at or below the stored one is refused** with the
+  whole page (U3's stale-cursor check), so no answer can rewind the walk
+  into a recount. A body without a `messages` array is a shape error
+  (S15): nothing is written and the cursor is untouched.
+- `last_id` therefore keeps its `CHECK > 0` and never fails it, because an
+  empty page never writes it.
 
 This is the probe's result (*Constraints*): `since` returns the 30
 messages right after the cursor, so the walk visits every message once.
@@ -630,22 +700,44 @@ Since messages are counted at all hours, a walk normally never jumps: it
 drains whatever accumulated while the app was stopped. Three cases start a
 walk somewhere other than its own cursor.
 
-1. **The drain cap: 96 hours.** If a symbol's cursor is more than **96
-   hours** behind when the job starts, the walk does not drain it. It
-   starts afresh (case 3), and the time skipped becomes a **gap** in
-   coverage (S6).
+**How far behind a walk is** is measured from **the end of its open
+coverage interval** (`social_coverage.end_at`, S6), never from the cursor
+message's own `created_at` (settled after PR #61's review, *planner
+assumption*). The coverage end is the walk's front: after `more: false` or
+an empty page it is that response's time, so a quiet name that was polled
+and found nothing is current however old its newest message is. HD, at
+about 0.2 messages an hour, routinely has a newest message days old; measured
+from that, every long weekend would give it a false gap. `social_cursor`
+gains no column: the cursor and the coverage end are written in the same
+transaction (S2), so they cannot disagree.
+
+*Rejected:* the cursor message's `created_at` (the false gap above), and
+`last_polled_at` (a refused poll would make a walk that has not moved look
+current).
+
+1. **The drain cap: 96 hours.** If a symbol's walk is more than **96
+   hours** behind, measured as above, when the job starts or when the
+   symbol joins the set, the walk does not drain it. It restarts **from the
+   anchor (case 2) if there is one, and fresh (case 3) if not**, and the
+   time between its old front and the restart point becomes a **gap** in
+   coverage (S6). The same rule covers a symbol already in the set and one
+   coming back to it, so cases 1 and 2 cannot disagree: case 2 is how a
+   restart is placed, and case 1 is when one happens.
    - 96 hours covers the longest ordinary break the launchers leave. A
      Thursday half-day before a Friday holiday (2026-12-24), or a Monday
      holiday, runs 84.9 hours from the 18:05 stop to the 07:00 start (86.4
-     to the old 08:30 one). Only the calendar's rare two-holiday break
-     (113.5 hours close to open, about 109 stop to start, twice in 21
-     years) exceeds it.
+     to the old 08:30 one), and the Saturday app usually splits it (S5).
+     Only the calendar's rare two-holiday break (113.5 hours close to open,
+     about 109 stop to start, twice in 21 years) exceeds it, and then only
+     if the Saturday run inside it is also missed.
    - A longer outage would spend hours draining days whose figures are
      already past reading. *Planner assumption.*
-2. **A symbol joining the set** (a new position, or one away for over 96
-   hours) starts from an **anchor**: the smallest message id stored in
-   any symbol's bucket for **the 30 minutes before the previous session's
-   close** (15:30–16:00, or 12:30–13:00 after a half-day).
+2. **A symbol joining the set** (a new position, or a symbol coming back
+   with no walk or one more than 96 hours behind) starts from an
+   **anchor**: the smallest message id stored in any symbol's bucket for
+   **the 30 minutes before the previous session's close** (15:30–16:00, or
+   12:30–13:00 after a half-day). A symbol coming back within 96 hours
+   resumes its own walk instead and leaves no gap (S1).
    - Ids are global and ordered by time, so every message created at or
      after that close has a larger id. The joining symbol's coverage
      therefore starts exactly at the previous close.
@@ -653,8 +745,10 @@ walk somewhere other than its own cursor.
    - This needs no table of its own: each bucket row stores its smallest
      id (`first_id`), and the anchor is their minimum. *Planner
      assumption:* the previous close as the anchor point.
-3. **No cursor and no anchor** (the very first start, or an anchor older
-   than 96 hours): one plain request (no `since`). Its newest message sets
+3. **No usable cursor and no anchor** (the very first start, or a restart
+   under case 1 when the previous close is itself more than 96 hours ago,
+   or no bucket holds that close's last half hour): one plain request (no
+   `since`). Its newest message sets
    the cursor, and coverage starts at that message's `created_at`. Windows
    already under way are then `incomplete`, reason `started_late`.
 
@@ -685,13 +779,18 @@ comes within 96 hours.
 - **The pace.**
   - **One request every 20 seconds** (180 an hour, the parent's budget)
     while any symbol has a backlog, **or from 90% of the overnight window
-    until the close**: the stretch in which the provisional overnight
-    (S7) and then the session are being formed. After a weekday that is
-    07:45–16:00 ET; after a weekend it starts at about 03:00 Monday, so in
-    practice from the launch.
+    until every walk has passed the close**: the stretch in which the
+    provisional overnight (S7) and then the session are being formed.
+    After a weekday that is 07:45 ET to one cycle after 16:00 (about 9
+    minutes at 26 symbols); after a weekend it starts at about 03:00
+    Monday, so in practice from the launch. Holding it past the close until
+    every walk is through means the panel's session (S7) turns over within
+    one 20-second cycle rather than one 60-second one. *Planner
+    assumption*, added after PR #61's review.
   - **One every 60 seconds** otherwise, while the app runs: caught up and
     outside that stretch, which is the evening tail, a weekday's few
-    minutes between the end of the drain and 07:45, and any weekend run.
+    minutes between the end of the drain and 07:45, and a weekend run once
+    it is caught up (the Saturday app rarely is, below).
     Overnight volume is about 3–8 pages an hour, so 60 an hour keeps up.
     *Planner assumption:* 60 seconds.
   - **Why the 20-second stretch starts at the 90% point, not the open**
@@ -727,6 +826,37 @@ comes within 96 hours.
     keep current a figure that prints no velocity until the close anyway
     (Q32 (a)).
 
+**The Saturday app (settled after PR #61's review).** `weekly_audit.py`
+runs `headless_app`, the full context scheduler, from about 09:45 to about
+10:01 ET each Saturday (*Constraints*). **The social job runs in it, like
+every other context job.** *Planner assumption.*
+- It starts behind, with Friday night's backlog (Fri 18:05 → Sat 09:45,
+  15.7 h, about 52–130 pages at 100–250 messages an hour), so it runs at
+  the 20-second pace for the app's quarter-hour: **about 45 requests**,
+  which drains part or most of it. Oldest-first (below) moves every
+  symbol's front together.
+- The app's stop cancels the job mid-walk. That is safe: each page commits
+  in one transaction (S2), so at most the request in flight is lost and is
+  asked again from the stored cursor on Monday. The job logs an INFO
+  summary when it is stopped while behind (S13), so the Saturday drain is
+  visible in `logs/app.log`.
+- **What it costs:** about 45 StockTwits requests from the owner's IP each
+  Saturday, at the same 180-an-hour pace as a weekday. Nothing else
+  changes: the audit uses neither StockTwits nor the social tables.
+- **What it buys:** Monday's backlog is about 45 pages shorter, so the
+  weekend overnight is provisional about 15 minutes sooner (the table
+  below), and it costs no code.
+- *Rejected:*
+  - **Excluding the social job from the Saturday app.** Both launchers use
+    the one `headless_app`, so it would need a second entry point or a
+    launcher flag, and a change to `weekly_audit.py`. A "trading days
+    only" rule inside the job would also stop an owner's own weekend
+    session from counting. It buys only a simpler Monday estimate, since
+    the walk loses nothing either way.
+  - **Making the Saturday app wait until the drain catches up.** It would
+    hold port 8000 and the machine longer for a figure nobody reads before
+    Monday.
+
 **When the overnight figure is ready, under the 07:00 ET launcher (Q33
 (b)).** These are estimates: they rest on *Not verified* 4, and U0 item 2
 and U11 replace them with measured ones.
@@ -739,8 +869,10 @@ and U11 replace them with measured ones.
 | Case | Backlog at start | Pages (est.) | Caught up | Overnight provisional | Overnight complete | Session counts current |
 |---|---|---|---|---|---|---|
 | A weekday after a weekday (18:05 → 07:00, 12.9 h) | ~1,300–3,200 messages at 100–250 an hour | ~45–110 | ~07:15–07:40 | **07:45** (the 90% rule, not the drain, sets it) | **~09:40** | ~09:40, with the open |
-| Monday after a weekend (Fri 18:05 → Mon 07:00, 60.9 h) | ~6,100–9,100 at 100–150 an hour | ~205–305 | ~08:15–08:50 | **when caught up, ~08:15–08:50** | **~09:40** | ~09:40 |
-| After a long weekend (Thu 18:05 → Mon 07:00, or Fri 18:05 → Tue 07:00; 84.9 h) | ~8,500–12,700 | ~285–425 | ~08:40–09:30 | **when caught up, ~08:40–09:30** | **~09:40–10:00** | ~09:40–10:10 |
+| **Monday, the ordinary week** (Fri 18:05 → Mon 07:00, less the Saturday app's ~45 pages) | ~6,100–9,100 at 100–150 an hour, less ~1,350 | ~160–260 | ~08:00–08:35 | **when caught up, ~08:00–08:35** | **~09:40** | ~09:40 |
+| Monday with no Saturday run (60.9 h) | ~6,100–9,100 | ~205–305 | ~08:15–08:50 | **when caught up, ~08:15–08:50** | **~09:40** | ~09:40 |
+| **After a long weekend, the ordinary case** (Thu 18:05 → Mon 07:00, or Fri 18:05 → Tue 07:00; 84.9 h, less the Saturday app's ~45 pages) | ~8,500–12,700, less ~1,350 | ~240–380 | ~08:25–09:15 | **when caught up, ~08:25–09:15** | **~09:40** | ~09:40 |
+| A long weekend with no Saturday run (84.9 h) | ~8,500–12,700 | ~285–425 | ~08:40–09:30 | **when caught up, ~08:40–09:30** | **~09:40–10:00** | ~09:40–10:10 |
 
 How the numbers are built:
 - **Pages** = backlog ÷ 30.
@@ -749,9 +881,14 @@ How the numbers are built:
   arriving during the drain (about 5–13 pages an hour on a Monday). After
   09:30 the backlog that matters for the overnight figure no longer grows,
   since the overnight window has closed.
-- Every case but the slowest long weekend finishes before the open, so
-  the overnight is complete one cycle after 09:30. The slowest reaches the
-  open still draining and meets the open's burst, hence ~10:00.
+- **The Saturday app's share** is its quarter-hour at 180 an hour, about
+  45 pages; when Friday night's backlog is smaller than that, it is all of
+  it. The figures assume the app is up 09:45–10:01 and that every request
+  in it is a full page, so they are a best case for the Saturday drain.
+- Every case but the slowest long weekend with no Saturday run finishes
+  before the open, so the overnight is complete one cycle after 09:30. That
+  one reaches the open still draining and meets the open's burst, hence
+  ~10:00.
 - **For an 08:00 read:** a weekday's overnight is provisional and current;
   a Monday's or a long weekend's is not yet, and the panel shows the walk's
   *"counted through"* time instead (*Frontend*).
@@ -817,9 +954,44 @@ window's definition never needs a migration.
 
 ### S7. Two velocities: the session's, per minute, and the overnight's, per hour
 
+**One session and one overnight for the whole panel; every row is pinned
+to them** (settled after PR #61's review, *planner assumption*). A row
+never shows a figure for a different window from the one the panel's
+header names, because a 17.5-hour number under a *"65.5 h"* label is a
+wrong number with a confident label, the failure the length labels exist
+to prevent.
+- **The panel's session** (`asOf`) is the newest session window that is
+  `complete` for at least one row. Every row shows **its own figures for
+  that session**: `complete` with its velocity, or `counting` or
+  `incomplete` with its reason and **no velocity**. It never falls back to
+  an older session of its own.
+- **The panel's overnight** is chosen from the clock and the calendar,
+  not from any row: the overnight **in progress** once 90% of it has
+  elapsed and until its open (the provisional stretch), and otherwise the
+  **most recent overnight that has ended**, which is the one that ended at
+  the latest open. Every row shows its own figures for that window:
+  - `complete`, with its velocity;
+  - **provisional**, with its rate so far, when the window is in progress
+    and that row's walk is within 30 minutes of now (below);
+  - `counting` with its front (*"through Sat 09:58"*) and **no number**,
+    when its walk has not reached the window's end, or, in progress, is
+    more than 30 minutes behind;
+  - `incomplete`, with its reason and no number.
+- **So during a Monday drain** SPY, caught up, shows a provisional velocity
+  for the 65.5-hour weekend, while AAPL, still draining, shows *"counting ·
+  through Sat 09:58"* under the same header. Neither shows Thursday's
+  overnight.
+- *Rejected:*
+  - **Per-row window metadata** (each row naming its own window). It makes
+    the table compare different windows row against row, which is the
+    confusion itself, and every row would need its own length label.
+  - **Each row's latest complete window**, as first written. That is the
+    contradiction the review found.
+
 **The session velocity** is the headline, regular hours, as the main
 session kept it under Q31:
-- **The shown session** is the symbol's latest `complete` session window.
+- **The shown session** is the panel's session (`asOf`, above), for every
+  row.
 - **Its baseline** is the mean, over the **30 most recent `complete`
   sessions before it, found within the 45 sessions before it**, of mentions
   per minute of the window. *Planner assumption:* 45.
@@ -830,8 +1002,9 @@ session kept it under Q31:
   the panel can print *"780 vs 260"*.
 
 **The overnight velocity** is the figure Q31 added:
-- **The shown overnight** is the latest `complete` overnight window.
-  Before the open, it is the one in progress, provisionally (below).
+- **The shown overnight** is the panel's overnight (above), for every row:
+  provisional while it is in progress, complete once the row's walk has
+  passed its end.
 - **Its baseline** is the mean, over the **30 most recent `complete`
   overnights before it, within the 45 before it**, of mentions **per
   hour**. *Main-session choice:* 30 of 45, to match the session's.
@@ -920,10 +1093,23 @@ possible later from the buckets (*Owner decisions*).
   launcher's window and before the open. Each run fetches only the leaders
   whose last *successful* fetch is **7 or more days old, or missing**. So
   the steady state is 55 calls once a week. A missed day is made up on the
-  next one. A **seed change** (the Monday 09:00 `spdr_holdings` job, or an
-  amendment under Q18) brings new leaders in at the next trading day's
-  08:45. The start-up catch-up runs the same body. *Planner assumption:*
-  08:45 and 7 days.
+  next one. *Planner assumption:* 08:45 and 7 days.
+- **The start-up catch-up runs the same body, at every app start**, and
+  under U12 every trading day's start is the 07:00 launch, before 08:45.
+  So **in practice the 07:00 catch-up does the fetching**, and the 08:45
+  slot usually finds nothing due. The slot is still needed: it retries,
+  the same morning, any leader the catch-up failed on (a failure is never
+  recorded as a fetch, S10), and it covers a day the app was started
+  before 07:00 and kept running. The Saturday app (S5) runs the catch-up
+  too, so a week's due leaders may be fetched there, and a Saturday stop
+  partway through leaves the rest due for the next start. *Clarified after
+  PR #61's review*: this is the catch-up working, not a slot that failed,
+  and **the catch-up must not be made a no-op or deferred to 08:45**, which
+  would break "a missed day is made up".
+- A **seed change** (the Monday 09:00 `spdr_holdings` job, or an amendment
+  under Q18) brings new leaders in at the next run after it: the 08:45
+  slot if the change lands before it, otherwise the next app start's
+  catch-up or the next trading day's slot, whichever comes first.
 - **Pacing:** one call every 5 seconds, about 4.6 minutes for all 55. That
   is 12 a minute on top of the watch tier's ≤8.2, under the 60-a-minute
   bucket and far under Finnhub's 30 a second.
@@ -951,7 +1137,8 @@ possible later from the buckets (*Owner decisions*).
   and its outcome: `ok`, or `no_coverage` for an empty answer, whatever
   shape U0 finds that takes. A `no_coverage` symbol is not re-asked for 7
   days. **A failure is never recorded as a fetch**, so it is retried on the
-  next trading day. This is Q12's rule for Finnhub failures.
+  next run: the 08:45 slot the same morning after a 07:00 catch-up, or the
+  next start or trading day. This is Q12's rule for Finnhub failures.
 - A period whose five counts are all zero is stored and treated as no
   coverage for the roll-up.
 
@@ -969,6 +1156,17 @@ For one fund:
    leader's fund weight**, renormalised over the leaders with coverage.
    Decision 6 says *"weighted by weight"*. *Planner reading:* each company
    counts by how much of the fund it is, not by how many analysts cover it.
+   - **Where the weights come from.** `SpdrSeed.leaders()` returns symbols
+     only (`dict[etf, tuple[symbol, ...]]`). The weights are joined back
+     from `seed.rows` (`SpdrHolding.weight`, a `Decimal`) by a pure helper
+     in `consensus.py`, **`leader_holdings(seed, per_fund=LEADERS_PER_FUND)
+     -> dict[str, tuple[SpdrHolding, ...]]`**, keyed by **`(etf, symbol)`**,
+     never by symbol alone, because a symbol can be held by two funds
+     (`SpdrSeed`'s docstring) and would otherwise take the wrong fund's
+     weight. It calls `leaders()` for the membership and order, so the tie
+     rule stays `SpdrSeed`'s. *Planner assumption:* a helper beside the
+     roll-up rather than a new `SpdrSeed` method, so the seed module is not
+     touched (U7).
 3. They are printed as **integer percentages summing to 100**, by largest
    remainder, with ties going to buy, then hold, then sell. *Planner
    assumption.* `net` = buy − sell, in points, and it orders the sectors.
@@ -1012,12 +1210,13 @@ months.
 
 | Job | Slot | Catch-up at start | Writes |
 |---|---|---|---|
-| `social_attention` | `SocialCadence`: every 20 s while any walk is behind or from 90% of the overnight window to the close, every 60 s otherwise (S5) | the drain: each cursor within 96 h resumes, joiners start at the anchor, and the rest start fresh (S4) | `social_cursor`, `social_coverage`, `social_bucket` |
-| `analyst_consensus` | `AtTime(08:45, trading_days)` | the same body: stale or missing leaders only | `analyst_consensus`, `analyst_consensus_fetch` |
+| `social_attention` | `SocialCadence`: every 20 s while any walk is behind or from 90% of the overnight window until every walk has passed the close, every 60 s otherwise (S5) | the drain: each walk whose coverage ends within 96 h resumes; one further behind, or a joiner, restarts at the anchor, or fresh with no anchor (S4) | `social_cursor`, `social_coverage`, `social_bucket` |
+| `analyst_consensus` | `AtTime(08:45, trading_days)` | the same body, at every start (the 07:00 launch, the Saturday app): stale or missing leaders only. On a launcher day it, not 08:45, normally fetches (S9) | `analyst_consensus`, `analyst_consensus_fetch` |
 
 - **`SocialCadence`** is a schedule beside `WatchTierCadence`. It is not a
-  grid. Each `next_run` asks the job's state (behind or caught up) and the
-  calendar (whether a session window is open). It gets tests across a
+  grid. Each `next_run` asks the job's state (behind or caught up, and
+  whether every walk has passed the latest close) and the calendar
+  (whether 90% of the overnight has elapsed, or a session window is open). It gets tests across a
   half-day, a holiday, a weekend, and the clock change.
 - **Rule 9.** Both are context jobs (parent decision 1).
   - Neither module imports the runtime, `engine.state`, a socket, or
@@ -1031,8 +1230,10 @@ months.
 - **Rule 8.** A failure is logged by the scheduler with the job's `rule`
   and `inputs`, which carry host, endpoint and symbol, never a body. Each
   job also logs an INFO summary with its correlation id:
-  - social, once per drain that catches up and once per closed session
-    window: requests, messages counted, windows completed, refusals;
+  - social, once per drain that catches up, once per closed session
+    window, and **once when the job is stopped while behind** (the Saturday
+    app's stop, S5, or any shutdown mid-drain): requests, messages counted,
+    windows completed, refusals, and on a stop the oldest front;
   - consensus, once per run: fetched, `no_coverage`, failed.
 - **No notification.** Neither panel failing is an alert. Each says so on
   its own panel, which is step 8's C13 reasoning. So there is no
@@ -1121,7 +1322,7 @@ consensus is not news.
 
 | Feed | Source | Cadence | Bucket | Spend |
 |---|---|---|---|---|
-| Social | StockTwits `/api/2/streams/symbol/{S}.json?since=`, social set only (S1) | whenever the app runs: every 20 s while a walk is behind or from 90% of the overnight window to the close, every 60 s otherwise (S5) | `api.stocktwits.com` 200 / 3,600 s | **≤180 an hour.** Under the weekday launcher (07:00–18:05, Q33 (b)), about **1,700–1,750 on a full trading day**: the 20-second pace from 07:00 to the close (9 hours, less up to 30 minutes at 60 an hour between a weekday's drain and 07:45), then about 2 hours at 60 an hour. **About 1,300–1,400 on a half-day**: 20 seconds to 13:00, then about 5 hours at 60. The ceiling, 180 an hour for 11 hours, is about 2,000. None on days the app does not run, and that time is drained at the next start. *Superseded:* about 1,400–1,700 under the old 08:30 start |
+| Social | StockTwits `/api/2/streams/symbol/{S}.json?since=`, social set only (S1) | whenever the app runs: every 20 s while a walk is behind or from 90% of the overnight window to the close, every 60 s otherwise (S5) | `api.stocktwits.com` 200 / 3,600 s | **≤180 an hour.** Under the weekday launcher (07:00–18:05, Q33 (b)), about **1,700–1,750 on a full trading day**: the 20-second pace from 07:00 to the close (9 hours, less up to 30 minutes at 60 an hour between a weekday's drain and 07:45), then about 2 hours at 60 an hour. **About 1,300–1,400 on a half-day**: 20 seconds to 13:00, then about 5 hours at 60. The ceiling, 180 an hour for 11 hours, is about 2,000. **About 45 on a Saturday**, in the audit app's quarter-hour (S5). None on days the app does not run, and that time is drained at the next start. *Superseded:* about 1,400–1,700 under the old 08:30 start |
 | Consensus | Finnhub `/stock/recommendation`, current seed's leaders only (S9) | 08:45 ET trading days, stale (≥7 days) or missing leaders only, one call every 5 s | `finnhub.io` 60/min | **55 a week** in steady state, at 12/min for ~4.6 minutes; up to 55 the day after a seed change |
 
 **Real volume against the budget.**
@@ -1164,7 +1365,7 @@ no column is money, so no column is `Money`.
 | Column | Type | Notes |
 |---|---|---|
 | `ticker` | `String(16)`, PK | |
-| `last_id` | `BigInteger` | the walk's position. CHECK > 0 |
+| `last_id` | `BigInteger` | the walk's position: the largest id counted, never `cursor.since` and never lower than before; an empty page does not write it (S2). CHECK > 0 |
 | `more` | `Boolean` | the last answer's `cursor.more`: behind (S5) |
 | `last_polled_at` | `UtcDateTime` | for least-recently-polled |
 
@@ -1174,7 +1375,7 @@ no column is money, so no column is `Money`.
 |---|---|---|
 | `id` | `Integer`, PK | |
 | `ticker` | `String(16)` | indexed |
-| `start_at`, `end_at` | `UtcDateTime` | CHECK `start_at ≤ end_at`. The newest per ticker is open and extends with each page (S6) |
+| `start_at`, `end_at` | `UtcDateTime` | CHECK `start_at ≤ end_at`. The newest per ticker is open and extends with each page (S6). Its `end_at` is the walk's front, which S4's 96-hour cap is measured from |
 
 - **Size.** At the measured rates (Friday midday for session buckets, the
   weekend night for the rest), about **657 bucket rows a weekday and 589 a
@@ -1212,18 +1413,18 @@ are `CalendarDate`. Missing data is never a refusal: an empty store answers
 **`GET /api/news/social`:**
 
 ```
-asOf: date | null                 # the newest complete session among the rows
+asOf: date | null                 # the panel's session: the newest session complete for at least one row (S7); every row's `session` is this one
 expectedAsOf: date                # the latest session whose close passed by 2 h (S13)
 stale: bool                       staleNote: str | null
 overnight: {start: datetime, end: datetime, hours: number,
-            afterSessionDate: date, provisional: bool} | null   # the window the rows' overnight figures describe; one for all symbols
+            afterSessionDate: date, inProgress: bool} | null   # the panel's overnight (S7), from the clock and calendar; every row's `overnight` is this one
 inSession: date | null            # today, while the session window is open
 refusedUntil: datetime | null     # S5
 baselineNeeds: 30                 baselineWindow: 45
 rows: [{                          # server order: session velocity desc, then forming, then none; ticker breaks ties
   ticker, reasons: ["markets" | "position"], unknownSymbol: bool,
-  session: Window | null,         # latest complete session (S7)
-  overnight: Window | null,       # latest complete overnight, or the provisional one before the open
+  session: Window | null,         # this row's figures for `asOf`, whatever its status; null only when `asOf` is null
+  overnight: Window | null,       # this row's figures for the top-level `overnight`, whatever its status; null only when that is null
   today: {date, mentions, bullish, bearish, labeled, countedThrough, status} | null,   # Q32 (a): no velocity
   countedThrough: datetime | null # the walk's front: lag is visible
 }]
@@ -1234,6 +1435,17 @@ Window = {start, end, unit: "minute" | "hour", length: number,
           baseline: {complete: int, incomplete: int, forming: bool, perWindow: number | null},
           velocity: number | null, provisional: bool}
 ```
+
+- **Rows are pinned to the two panel windows** (S7). A row's `session` and
+  `overnight` always carry the top-level windows' `start` and `end`; a
+  row whose walk has not reached one has `status: "counting"` with
+  `velocity: null`, or `"incomplete"` with its reason. No row carries an
+  older window. U5 asserts this, including the Monday mixed case.
+- **`provisional`** is per row: true only while the top-level overnight is
+  `inProgress` and that row's walk is within 30 minutes of now. Its
+  `velocity` is then the rate so far. *Renamed after PR #61's review:* the
+  top-level flag is `inProgress`, because whether a *row* is provisional
+  depends on its own walk.
 
 **`GET /api/news/consensus`:**
 
@@ -1276,8 +1488,8 @@ sectors: [{                       # server order: net desc, sectors without cove
     to the overnight's counts, labelled count and bull share, and to
     today's session so far (*"today 412 · through 10:58"*, Q32 (a)).
   - **The meta line** names the overnight window once for the whole panel,
-    since it is the same for every symbol: *"overnight since Fri close,
-    65.5 h"*. A weekend or holiday window adds *"includes quiet weekend
+    and every row's O/N cell describes that window and no other (S7):
+    *"overnight since Fri close, 65.5 h"*. A weekend or holiday window adds *"includes quiet weekend
     hours, so its rate reads low"* (S7).
   - **Bull %:** shown with the labelled count, or *"too few labels"*. It is
     not coloured `bullish`/`bearish` (S8).
@@ -1289,7 +1501,10 @@ sectors: [{                       # server order: net desc, sectors without cove
     - nothing counted yet: *"counting started HH:MM ET; the first session
       completes at today's close"*;
     - draining: *"catching up on messages since Fri 18:05 · counted
-      through 07:12"*, with the overnight column empty until provisional;
+      through 07:12"*. Each row's O/N cell says *"counting · through
+      Sat 09:58"* in words, with no number, until its own walk reaches
+      the panel's window; a caught-up row beside it shows its provisional
+      figure. The Vel. column follows the same rule for `asOf`;
     - forming: every row says it;
     - stale: S13's sentence;
     - refused: S5's sentence;
@@ -1305,7 +1520,9 @@ sectors: [{                       # server order: net desc, sectors without cove
   - **Designed states:**
     - loading;
     - no seed: *"sector leaders appear once the SPDR seed is built"*;
-    - not fetched yet: *"first fetch 08:45 ET on the next trading day"*;
+    - not fetched yet: *"first fetch at the app's next start, or 08:45 ET
+      on a trading day if it is already running"* (S9: the start-up
+      catch-up normally fetches first);
     - partial;
     - refused;
     - stale;
@@ -1355,6 +1572,10 @@ already `risk`-marked and pick up the new jobs from `context_jobs`.
   a 200 with `text/html` each raise `Refused`. Malformed JSON raises the
   shape error.
 - `since` is sent exactly when given. The `max` parameter is never sent.
+- **An empty page** parses to no messages with its cursor fields as given:
+  U0 item 5's recorded fixture, plus hand-made variants with
+  `cursor.since` `null`, `0`, absent, and `cursor` absent altogether. None
+  of them raises; a body with no `messages` array raises the shape error.
 - The limiter's StockTwits bucket is the one drawn on.
 - The redacted fixtures contain no `body` and no `user` key. A test walks
   them.
@@ -1402,6 +1623,11 @@ already `risk`-marked and pick up the new jobs from `context_jobs`.
   - every value is `Decimal`, quantized to 0.01.
 - **Bull share:** 19 labelled is withheld and 20 is shown. The share is an
   integer percentage. `labeled = bullish + bearish`.
+- **Panel windows (S7):** before 07:45 on a weekday the overnight is the
+  one that ended at the latest open, and from 07:45 the one in progress; on
+  Monday it is the weekend's from launch. `asOf` is the newest session
+  complete for any row. A row whose walk is behind gets `counting` for
+  those windows, never an older one.
 - **Determinism:** the same rows in any order give the same output.
 
 **U3, the store:**
@@ -1409,6 +1635,16 @@ already `risk`-marked and pick up the new jobs from `context_jobs`.
   between them leaves none written.
 - A page from a stale cursor is refused: the stored cursor is already past
   it.
+- **The cursor is the page's largest id, never `cursor.since`**: a page
+  whose `cursor.since` disagrees with its messages stores the largest id
+  and logs `stocktwits_cursor_mismatch` once.
+- **An empty page keeps the cursor** for every `cursor.since` variant U1
+  parses (`null`, `0`, absent, a number), writes no bucket, passes
+  `CHECK last_id > 0`, commits, and extends coverage to the response time.
+  An empty page with `more: true` keeps the cursor and does not extend
+  coverage.
+- **No rewind:** a page whose largest id is at or below the stored cursor
+  is refused whole.
 - A misaligned `bucket_start` is refused.
 - `first_id` keeps the minimum across pages.
 - The anchor is the minimum `first_id` over all symbols in the requested
@@ -1417,18 +1653,35 @@ already `risk`-marked and pick up the new jobs from `context_jobs`.
   head.
 
 **U4, the job** (a fake provider, a wound clock):
-- **Resuming and starting:**
-  - a cursor 62 hours old drains and its coverage stays one interval;
-  - a cursor 97 hours old starts fresh and leaves a gap;
-  - a joiner starts at the previous close's anchor, and its overnight and
-    session complete;
+- **Resuming and starting** (behind is measured from the open coverage
+  interval's end, S4):
+  - a walk whose coverage ends 62 hours ago drains, and its coverage stays
+    one interval;
+  - **HD's case:** a walk whose newest message is five days old but whose
+    coverage ends 20 minutes ago (an empty page then) resumes with no gap,
+    after an 84.9-hour break too;
+  - a walk whose coverage ends 97 hours ago, with an anchor at the
+    previous close, restarts at the anchor and leaves a gap from its old
+    end to that close; with no anchor it starts fresh, with a gap and then
+    `started_late` windows. A symbol already in the set and one rejoining
+    take the same path;
+  - a joiner with no walk starts at the previous close's anchor, and its
+    overnight and session complete;
+  - a symbol that left and rejoins within 96 hours resumes its own walk;
   - a first start with no anchor is `started_late`.
+- **Stopped mid-drain** (the Saturday app's stop): cancelling the job
+  between two pages, and during a request, leaves every committed page
+  intact, writes nothing for the request in flight, logs the stopped-while-
+  behind INFO summary, and the next start resumes from the stored cursor
+  with coverage still one interval.
 - **Priority:** the oldest `counted_through` goes first, and an overnight
   completes before the session's counts are walked.
 - **Pace:** 20 seconds while behind, and from 90% of the overnight window
-  to the close even when caught up (07:45 after a weekday, with 07:44 at
-  60 seconds and 07:45 at 20); 60 seconds caught up outside that stretch,
-  including the evening tail and a weekend run.
+  until every walk has passed the close even when caught up (07:45 after a
+  weekday, with 07:44 at 60 seconds and 07:45 at 20; 20 seconds at 16:03
+  while one walk is still before 16:00, 60 once all are past it); 60
+  seconds caught up outside that stretch, including the evening tail and a
+  caught-up weekend run.
 - **Refusals:** a 429 pauses 15 minutes, and three in an hour stop the job
   until the resume time.
 - **Unknown and leaving symbols:** a 404 symbol is dropped and logged once.
@@ -1444,6 +1697,16 @@ already `risk`-marked and pick up the new jobs from `context_jobs`.
   forming, provisional overnight, draining, in-session, stale, refused,
   empty and unknown-symbol.
 - The overnight's length and window are served once.
+- **Every row is pinned to the panel's windows** (S7): each row's
+  `session` and `overnight` carry the top-level `asOf` and `overnight`
+  edges, whatever its status.
+- **The Monday mixed case:** at 08:10 Monday, SPY caught up (provisional,
+  rate so far, `provisional: true`) beside AAPL still draining (front Sat
+  09:58: `status: "counting"`, `velocity: null`, `provisional: false`),
+  both under one 65.5-hour `overnight` with `inProgress: true`. AAPL's row
+  carries no Thursday-night figure.
+- A row whose `asOf` session is `incomplete` (`gap`) shows that reason and
+  no velocity, never its own older complete session.
 - The rows come back in the server's order.
 - No message text is served, and no route serves a history.
 
@@ -1465,7 +1728,12 @@ already `risk`-marked and pick up the new jobs from `context_jobs`.
 
 **U8, the consensus job:**
 - Only leaders that are stale (7 days or more) or missing are fetched.
-- A failure is not recorded and is retried the next trading day.
+- **The start-up catch-up fetches the due leaders, and the same morning's
+  08:45 slot then fetches none** (on a fake clock: start at 07:00, slot at
+  08:45). A leader the catch-up failed on is fetched at 08:45.
+- A catch-up stopped partway (the Saturday app's stop) leaves the unfetched
+  leaders due for the next run.
+- A failure is not recorded and is retried on the next run.
 - `no_coverage` is not re-asked within 7 days.
 - A seed change fetches only the new leaders.
 - The 5-second spacing is honoured on a fake clock.
@@ -1479,6 +1747,9 @@ order.
 - Each designed state renders from a mocked response.
 - Both velocity columns, *forming* text, the provisional overnight
   marking, and the withheld share.
+- **The Monday mixed case** from U5's response: one meta line naming the
+  65.5-hour window, SPY's provisional O/N figure with its dagger, and
+  AAPL's O/N cell reading *"counting · through Sat 09:58"* with no number.
 - The weekend overnight's quiet-hours note appears exactly when the window
   spans a non-session day.
 - The month renders in UTC: `2026-12-01` prints *Dec 2026* under a New
@@ -1532,8 +1803,9 @@ it.
 - **PRD §7.**
   - The Analyst consensus row: *"top five holdings of each SPDR sector ETF
     by weight, from the SEC N-PORT seed, rolled up weighted by fund weight;
-    Finnhub's latest monthly period, checked weekly"*. This replaces *"top
-    holding"*.
+    Finnhub's latest monthly period, checked daily, each leader refetched
+    after 7 days"*. This replaces *"top holding"*. *(Corrected after PR
+    #61's review: the draft said "checked weekly", but S9 checks daily.)*
   - The Social attention row: the 200 an hour is unpublished, and 180 an
     hour drew no refusal (2026-09-24, 2026-12-20).
   - Applied in U11.
@@ -1558,7 +1830,8 @@ it.
 - **PRD §8.3, Top rated by sector.** Five leaders per sector, weighted by
   fund weight. Counts are shown with derived shares. Both as-of dates
   appear. *"refreshes monthly"* becomes *"Finnhub's monthly figure, checked
-  weekly"*. Applied in U11.
+  daily and refetched after 7 days"* (S9; corrected after PR #61's
+  review). Applied in U11.
 - **CLAUDE.md, Layout.** `providers/stocktwits.py`, `data/news/social.py`,
   `data/news/social_store.py`, `data/consensus.py` (U11). **The
   vendor-surface paragraph** naming the Phase 3 vendor files stays step
@@ -1660,8 +1933,18 @@ into `master`, and each is sized for one `corollary-engine-dev` or
        open, and each name's overnight count. *Planner choice:* 07:00,
        so the probe measures the drain the launcher will actually run,
        whether or not U12's trigger is registered yet.
-     - **(iii)** It repeats (i) and (ii) over one weekend, Friday 18:05 to
-       Monday **07:00**.
+     - **(iii)** It repeats (i) and (ii) over one weekend **as the
+       launchers will actually run it** (corrected after PR #61's review):
+       it records ids at Friday 18:05; drains at Saturday **09:45** at S5's
+       pace and **stops at 10:01** wherever it is, recording the pages and
+       each name's front, as the Saturday app would; then drains the rest
+       from Monday **07:00**, recording the pages and the caught-up time
+       for S5's "ordinary week" Monday row. It also asks once, for one
+       name, from Friday 18:05's id on Monday morning, for *Not verified* 7.
+       If the Saturday drain cannot run (the machine asleep), the Monday
+       drain is recorded against the "no Saturday run" row instead and
+       says so. If U4 has merged before that weekend, the probe refuses
+       (below) and U4's live Monday record stands in for (iii).
      - **(iv)** It runs through one full session, and records the peak
        backlog and whether the walk kept up.
      - **It may run while the weekday session runs, until U4 is merged**,
@@ -1674,11 +1957,22 @@ into `master`, and each is sized for one `corollary-engine-dev` or
      walk over one mid-volume name's session (RDDT or AAPL). It must equal
      item 2's forward count for that name. It also re-checks id and time
      order over the day.
+  5. **`stocktwits-empty`** (keyless, two requests; added after PR #61's
+     review): `since` = HD's own newest id, and `since` = the newest id
+     seen on SPY's stream a moment earlier, given to HD. Each should be an
+     empty page. It records the full response shape (status, content type,
+     `messages`, and every `cursor` field, present or absent) as a
+     redacted fixture, `tests/fixtures/stocktwits/p9_empty_page*.json`,
+     for U1 and U3. If either is not empty (a message arrived in between),
+     it asks again, up to three times.
 - *Files:* `scripts/probe_phase3_step9.py`, its tests (no network),
   `tests/fixtures/{finnhub,stocktwits}/p9_*`.
 - *Done when:*
-  - each item's `RESULT` lines are struck into *Not verified* 1–4, with S5's
-    drain table re-stated from item 2's measured pages;
+  - each item's `RESULT` lines are struck into *Not verified* 1–4, 7 and
+    10, with S5's drain table re-stated from item 2's measured pages,
+    including the Saturday drain's;
+  - item 5's empty-page fixture is committed, and if its shape is one S2
+    does not list, S2 and U1 are amended before U1 merges;
   - item 4's recount equals item 2's count exactly;
   - if item 1 shows a `BRK.B` spelling other than the dot, that spelling
     is recorded for U7.
@@ -1689,7 +1983,10 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   they land.
 - *What it does:* S15: `stream(symbol, *, since=None)`, its typed page and
   errors, the limiter bucket, and a redacted replacement for step 0's
-  fixture.
+  fixture. **The typed page carries the cursor fields as optional**
+  (`since: int | None`, `more: bool | None`), so an empty page with any of
+  them missing parses (S2, *Not verified* 10); the provider decides
+  nothing about the cursor, which is the store's job (U3).
 - *Rule 9:* a provider. It imports nothing from `engine` or `api`.
 - *Rule 8:* errors carry the status, the content type and the symbol,
   never a body.
@@ -1707,6 +2004,10 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   - status from coverage;
   - both baselines and both velocities, including the provisional
     overnight;
+  - **the panel's two windows** (S7, added after PR #61's review): the
+    `asOf` session from the rows' coverage, the overnight from the clock
+    and the calendar, and each row's figures for exactly those two,
+    whatever its status. Pure, so U5 only serialises it;
   - the bull share.
 - *Decimal:* velocities and baseline means in `Decimal`, quantized to
   0.01.
@@ -1716,7 +2017,9 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   - U2's tests pass, including every boundary listed under *Testing*: the
     09:30, 16:00 and 13:00 bucket edges, both clock changes, the 35-, 131-,
     133-, 137- and 179-bucket overnights, 29/30 and 15/16-lost baselines, the 89/90%
-    provisional rule, and the 19/20 label threshold;
+    provisional rule, the 19/20 label threshold, and the panel windows'
+    choice (07:44 vs 07:45 for the in-progress overnight, the Monday mixed
+    case with every row on one window);
   - the gate is green.
 
 **U3. Social schema and store.**
@@ -1727,8 +2030,10 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     and `social_coverage`;
   - the models;
   - `social_store.py`: apply a page (buckets, coverage end and cursor in
-    one transaction), open a coverage interval, read an anchor, and load
-    the buckets and coverage a response needs.
+    one transaction, under S2's rules: the cursor is the page's largest id,
+    an empty page keeps it, nothing rewinds), open a coverage interval,
+    read an anchor, read a walk's front (the open interval's end, for S4's
+    cap), and load the buckets and coverage a response needs.
 - *Rule 9:* imports only `corollary.db`, `corollary.calendars` and the
   pure sibling.
 - *Files:* `corollary/db/models.py`, a migration,
@@ -1745,8 +2050,10 @@ into `master`, and each is sized for one `corollary-engine-dev` or
 - *Depends on:* U1, U2, U3.
 - *What it does:* S1, S4, S5, S13:
   - `SocialCadence` and the `social_attention` job;
-  - its start-up catch-up: the drain, the 96-hour cap, anchors and fresh
-    starts;
+  - its start-up catch-up: the drain, the 96-hour cap measured from the
+    coverage end, restarts at the anchor or fresh, and joiners (S4);
+  - its behaviour when cancelled mid-drain (the Saturday app's stop, S5),
+    with the stopped-while-behind INFO summary (S13);
   - the set built from Markets ∪ paper positions;
   - the selection rule, the two paces, refusals and unknown symbols;
   - `ContextServices.stocktwits`, wired in the lifespan for `:app`,
@@ -1767,15 +2074,23 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     07:00 estimates: when the walk caught up (estimate ~07:15–07:40), when
     the provisional overnight first printed (07:45), and when it completed
     (~09:40). Every symbol's session is `complete` by 18:05 ET;
+  - **live, on the first Saturday after merge:** the audit app's
+    stopped-while-behind summary is recorded in U4's status: requests made,
+    and the oldest front at the stop (S5 estimates about 45 requests);
   - **live, on the first Monday:** the weekend overnight is `complete`, and
-    the same three times are recorded beside S5's table (estimates
-    ~08:15–08:50, the same, and ~09:40).
+    the same three times are recorded beside S5's table, against the
+    "ordinary week" row when Saturday's drain ran (estimates ~08:00–08:35,
+    the same, and ~09:40) and against the "no Saturday run" row when it
+    did not (~08:15–08:50), saying which.
 
 **U5. The social route.**
 - *Status:* not started.
 - *Depends on:* U2, U3. It can be built before U4 on a seeded store.
 - *What it does:* `GET /api/news/social` (*API*), its schemas, and
-  Settings' StockTwits row.
+  Settings' StockTwits row. **Every row is pinned to the panel's `asOf`
+  session and its one overnight window** (S7, *API*): the route takes the
+  two windows from U2's pure function first, then each row's figures for
+  them, and never a row's own latest complete window.
 - *Files:* `corollary/api/routes/news.py`, `corollary/api/schemas.py`,
   `corollary/api/routes/settings.py`, `web/src/lib/types.ts` (the backend
   tests check the API against it), tests.
@@ -1784,7 +2099,10 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   - the gate is green (backend and web parts, since `types.ts` changes);
   - once U4 has run a weekday, the live route serves that session and that
     overnight, each with its forming count, and the overnight window's
-    length.
+    length;
+  - **live, on the first Monday morning while a walk is still draining:**
+    every row's `overnight` carries the weekend window's edges, the
+    draining rows `counting` with no velocity (recorded with one example).
 
 **U6. News: the real Social Attention panel.**
 - *Status:* not started.
@@ -1801,11 +2119,14 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   `web/src/test/socialFixtures.ts`, `News.test.tsx`, `news.test.ts`.
 - *Done when:*
   - typecheck and test pass, and the gate is green;
-  - **live, on a weekday morning:** the panel shows the latest complete
-    session and the overnight (provisional before the open). Every row
+  - **live, on a weekday morning:** the panel shows its `asOf` session
+    and its one overnight window, every row on those two (provisional
+    before the open, S7). Every row
     says *"baseline forming — N of 30"* for both, and the meta line names
     the overnight's length;
-  - **live, on a Monday:** the quiet-hours note shows;
+  - **live, on a Monday:** the quiet-hours note shows, and while any walk
+    is still draining its row's O/N cell reads *"counting · through …"*
+    under the weekend header, never a weekday-night figure;
   - no marker.
 
 **U7. Finnhub recommendations and the roll-up, pure.**
@@ -1817,13 +2138,17 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   - `FinnhubProvider.recommendations(symbol)`, returning typed periods, a
     typed `no_coverage`, and the existing JSON-403 refusal;
   - `consensus.py`: the latest period, the shares, the weighted roll-up
-    and largest remainder (S10, S11).
+    and largest remainder (S10, S11), and **`leader_holdings(seed)`**, the
+    join from `SpdrSeed.leaders()`'s symbols back to `seed.rows`' weights,
+    keyed by `(etf, symbol)` (S11).
 - *Decimal:* weights from the seed are `Decimal`, and the shares stay
   `Decimal` until the integer rounding.
 - *Files:* `corollary/data/providers/finnhub.py`,
   `corollary/data/consensus.py`, tests, `tests/fixtures/finnhub/p9_*`.
-- *Done when:* U7's tests pass, including the XLC two-class case and the
-  rounding tie, and the gate is green.
+- *Done when:* U7's tests pass, including the XLC two-class case, the
+  rounding tie, and `leader_holdings` on a seed where one symbol is held by
+  two funds with different weights (each fund gets its own weight), and
+  the gate is green.
 
 **U8. Consensus schema, store and job.**
 - *Status:* not started.
@@ -1843,8 +2168,15 @@ into `master`, and each is sized for one `corollary-engine-dev` or
 - *Done when:*
   - the tests and `-m risk` pass, `alembic heads` shows one head, and the
     gate is green;
-  - **live:** the first 08:45 run fetches every current leader, and the
-    next day's run fetches none.
+  - **live** (restated after PR #61's review): **the first run after U8's
+    merge is pulled** (normally the next app start's catch-up, at the 07:00
+    launch or in the Saturday app, or the 08:45 slot if the app was already
+    running) **fetches every current leader**, and **every later run that
+    day and the next**, catch-ups and slots alike, **fetches none**. Each
+    run's INFO summary is the evidence, recorded with its phase
+    (`catch_up` or the slot). A Saturday stop partway is recorded as such,
+    with the rest fetched at the next start. The catch-up is not made a
+    no-op or deferred to make 08:45 the first fetch (S9).
 
 **U9. The consensus route.**
 - *Status:* not started.
@@ -1898,8 +2230,13 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     re-states S5's table from measurements.
   - Records one session where U0 item 4's backward recount equals the
     job's stored count for that symbol.
-  - Records the consensus panel's first fetch and the following day's
-    no-op.
+  - Records the consensus job's first fetch (whichever run made it, S9)
+    and the no-op runs that day and the next.
+  - **Records the first four Saturdays' social drains** (requests, the
+    oldest front at the stop, from the stopped-while-behind summary) beside
+    the following Monday's times, so S5's "ordinary week" Monday row is
+    re-stated from measurements. A Monday whose Saturday run did not happen
+    is recorded against the "no Saturday run" row.
   - Applies every item under *Doc amendments* and sets the parent's step 9
     to done.
 - *Files:* this spec, the parent, `PRD.md`, `CLAUDE.md`.
@@ -1960,7 +2297,8 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   2. **`tests/scripts/test_weekday_session.py`.**
      - The module docstring (~line 11): *"the docstring naming the 08:30
        trigger"* becomes *"07:00"*.
-     - `MON_0830` (~line 51, 24 uses) becomes **`MON_0700`** =
+     - `MON_0830` (~line 51, **22 uses**; corrected after PR #61's review)
+       becomes **`MON_0700`** =
        `datetime(2026, 11, 23, 12, 0, tzinfo=UTC)`, its comment *"The 07:00
        ET launch is 12:00 UTC"*, and the parametrize id `monday_0830`
        (~line 118) becomes `monday_0700`; ~line 97's comment likewise. The
@@ -1971,6 +2309,24 @@ into `master`, and each is sized for one `corollary-engine-dev` or
        its comment *"07:00 New York time on that day"*. It is what proves
        the new trigger still decides `RUN` with the right UTC stop on both
        sides of both clock changes.
+     - **Three more 08:30 ET launches that are not named `MON_0830`**
+       (found by PR #61's review), each the trigger's own instant on its
+       day, so each moves to 07:00 with its comment:
+       - the parametrized `half_day` case (~line 111),
+         `datetime(2026, 11, 27, 13, 30, tzinfo=UTC)` (08:30 EST), becomes
+         `datetime(2026, 11, 27, 12, 0, tzinfo=UTC)`;
+       - the parametrized `edt` case (~line 115),
+         `datetime(2026, 7, 6, 12, 30, tzinfo=UTC)` (08:30 EDT), becomes
+         `datetime(2026, 7, 6, 11, 0, tzinfo=UTC)`, so the EDT case also
+         proves the 07:00 trigger's UTC instant moves with the offset;
+       - `test_the_half_day_window_ends_at_1805_et_not_its_close_plus_30`
+         (~line 518), `World(now=datetime(2026, 11, 27, 13, 30, ...))`,
+         becomes 12:00 UTC.
+
+       Their expected stops (`HALF_DAY_END`, 22:05 UTC in July) do not
+       change, since the stop does not depend on the start. The implementer
+       greps the file for `13, 30` and `12, 30` afterwards, and for any
+       `time(8, 30)`, to confirm no other launch-time literal is left.
      - The docstring test (~lines 537–544) becomes
        `test_the_docstring_names_the_0700_trigger_and_the_1805_stop`, its
        docstring adding *"Q33 (b) moved it to 07:00, so step 9's overnight
@@ -2054,16 +2410,18 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     ```powershell
     $task = Get-ScheduledTask -TaskName '<the weekday task>'
     $t = @($task.Triggers | Where-Object { $_.CimClass.CimClassName -ne 'MSFT_TaskLogonTrigger' })
-    if ($t.Count -ne 1) { throw "expected exactly one time trigger, found $($t.Count)" }
+    if ($t.Count -ne 1) { throw "expected exactly one time trigger, found $($t.Count); nothing changed" }
     $t[0].StartBoundary = $t[0].StartBoundary.Substring(0, 10) + 'T07:00:00'
     Set-ScheduledTask -InputObject $task
     (Get-ScheduledTask -TaskName '<the weekday task>').Triggers |
         Select-Object @{n='Class';e={$_.CimClass.CimClassName}}, StartBoundary, DaysOfWeek
     ```
 
-    If the check throws (no time trigger, or more than one), stop and
-    report: the task is not the one the docstring describes, and nothing has
-    been changed. The read-back shows the time trigger's
+    **The count is checked before anything is changed** (corrected after
+    PR #61's review, which found the first draft set the trigger and called
+    `Set-ScheduledTask` before checking). If the `throw` fires, nothing has
+    been written: stop and report, because the task is not the one the
+    docstring describes. The read-back shows the time trigger's
     `StartBoundary` as
     `YYYY-MM-DDT07:00:00` with nothing after the seconds, its weekdays
     unchanged, and the at-logon trigger still present. No launcher code
