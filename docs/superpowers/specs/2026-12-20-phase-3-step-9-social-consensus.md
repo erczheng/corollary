@@ -26,6 +26,13 @@ rule; S2 computes the cursor from the messages and keeps it on an empty
 page; U8's live *Done when*, S11's weight lookup, U12's test list and
 PowerShell, and the PRD wording are corrected. Each change is labelled
 where it lands.
+*Amended 2026-12-20, after PR #61's re-review:* a poll that makes no
+progress goes to the back of the selection and five in a row stall the
+walk, labelled `incomplete` (`stalled`) and logged (S5); S4 gains a
+lossless cursor refresh that bounds the age of every `since` id, and U0
+probes old ids (item 6); U8's Done-when names its two expected
+exceptions; *Feeds and budgets*, the `leader_holdings` type, the Monday
+example and U12's Good Friday cases are corrected.
 **Parent spec:** `2026-09-23-phase-3-context-design.md`. This spec carries
 its step 9: decision 10 (social attention), decision 11 (analyst consensus),
 decision 6's consensus roll-up, decision 15's StockTwits bucket, and the PRD
@@ -94,8 +101,8 @@ Planning it does not release it.
   *[Corrected after PR #61's review; the words above are as asked.]* The
   as-asked figure was the 08:30 design's, and it overstated even that:
   under 08:30 it comes to about 1,475 at most. Under the 07:00 start the
-  owner then chose (Q33 (b)) it is **about 1,700–1,750 on a full trading
-  day, about 1,300–1,400 on a half-day, and about 45 on a Saturday**
+  owner then chose (Q33 (b)) it is **about 1,700–1,765 on a full trading
+  day, about 1,350–1,400 on a half-day, and about 45 on a Saturday**
   (*Feeds and budgets*, S5). The hourly ceiling, 180, is unchanged.
 - **Social has a clock and consensus does not.** The session velocity is
   not printed until a symbol has 30 complete sessions, and the overnight
@@ -519,10 +526,17 @@ what its answer changes.
    stays counted. A message hidden when the walk passed it, and later
    restored, is missed. **Accepted, not probed:** the count is of what the
    stream showed at the time.
-7. **How far back a `since` cursor still works.** AAPL paged back two days
-   without trouble, and S4 drains up to 96 hours. U0 item 2 (iii) asks once
-   from Friday 18:05's id on Monday morning, a 61-hour-old cursor. *Changes:*
-   S4's 96-hour cap, if an old cursor errors.
+7. **How old a `since` id StockTwits still honours.** AAPL paged back two
+   days without trouble, and U0 item 2 (iii) asks once from Friday 18:05's
+   id on Monday morning, a 61-hour-old cursor. **The cap alone does not
+   bound the age of the id a quiet walk sends** (PR #61's re-review),
+   because it is measured from the coverage end; **S4's cursor refresh
+   does**, to about 90.5 hours at most under the cap. U0 item 6 asks HD
+   from ids about 4, 8 and 30 days old. *Changes:* if a 4-day id fails, the
+   cap is lowered to the oldest age that worked (and the refresh with it);
+   meanwhile a refused old cursor makes no-progress polls, which stall the
+   walk with a log line and an `incomplete` (`stalled`) reason rather than
+   looping (S5).
 8. **Finnhub's 30-calls-a-second ceiling** is not enforced by the shared
    limiter (parent *Not verified*). The consensus job paces one call every
    5 seconds (S9), so it cannot approach it.
@@ -620,7 +634,8 @@ assumption*, because an empty page has not been probed, *Not verified*
   is the common case, not an edge. The one exception is an empty page that
   says `more: true`, which would contradict itself: the cursor is kept,
   coverage is **not** extended, the symbol stays behind, and it is logged
-  once per symbol per day as `stocktwits_empty_more`.
+  once per symbol per day as `stocktwits_empty_more`. The poll counts as
+  **no progress** (S5), so it cannot be chosen again ahead of the others.
 - **Coverage extends to the response time** only on an empty page (as
   above) or an explicit `more: false`. On `more: true`, or when `more` is
   absent from a non-empty page, it extends to the newest `created_at`
@@ -628,7 +643,8 @@ assumption*, because an empty page has not been probed, *Not verified*
 - **A computed cursor at or below the stored one is refused** with the
   whole page (U3's stale-cursor check), so no answer can rewind the walk
   into a recount. A body without a `messages` array is a shape error
-  (S15): nothing is written and the cursor is untouched.
+  (S15): nothing is written and the cursor is untouched. Both are **no
+  progress** polls (S5).
 - `last_id` therefore keeps its `CHECK > 0` and never fails it, because an
   empty page never writes it.
 
@@ -706,9 +722,10 @@ message's own `created_at` (settled after PR #61's review, *planner
 assumption*). The coverage end is the walk's front: after `more: false` or
 an empty page it is that response's time, so a quiet name that was polled
 and found nothing is current however old its newest message is. HD, at
-about 0.2 messages an hour, routinely has a newest message days old; measured
-from that, every long weekend would give it a false gap. `social_cursor`
-gains no column: the cursor and the coverage end are written in the same
+about 0.2 messages an hour, has a newest message about 5 hours old on a
+weekday and a day or more old over a weekend or holiday; measured from
+that, a long weekend would give it a false gap. `social_cursor` gains no
+column for this: the cursor and the coverage end are written in the same
 transaction (S2), so they cannot disagree.
 
 *Rejected:* the cursor message's `created_at` (the false gap above), and
@@ -751,6 +768,36 @@ current).
    `since`). Its newest message sets
    the cursor, and coverage starts at that message's `created_at`. Windows
    already under way are then `incomplete`, reason `started_late`.
+
+**How old a `since` id can be: the cursor refresh** (added after PR #61's
+re-review, *planner assumption*). Measuring from the coverage end means
+the 96-hour cap no longer bounds the age of the id a quiet walk sends: HD
+after the 84.9-hour Thursday-half-day break may still hold Thursday
+morning's id, and after a quiet fortnight in the set, older. So **at every
+job start, a walk that is within the cap and whose front is at or after
+the previous session's close has its cursor raised to the anchor** (case
+2's id, from the last half hour before that close) **when the anchor is
+the larger id.**
+- **It is lossless.** The walk's coverage proves the symbol has no message
+  between its cursor and its front, and the anchor's messages were
+  created before that close, which is at or before the front. So
+  `since=anchor` returns exactly what `since=cursor` would.
+- **It bounds the age** of every `since` the job sends at start to the
+  time since the previous close plus 30 minutes: under the cap, at most
+  about 90.5 hours (Thursday 12:30 to Monday 07:00 across the half-day
+  break), about 63.5 hours on a Monday, and about 15.5 hours on an
+  ordinary weekday morning.
+- A walk whose front is before the previous close (behind, draining) keeps
+  its own cursor, which is as old as its front and so within the cap
+  already.
+- No anchor (the very first start, or no bucket in that half hour): the
+  cursor is kept.
+- U0 item 6 probes ids of several ages on a quiet name (*Not verified* 7).
+  If even a 4-day id is refused, the walk's polls become no-progress polls
+  (S5), it stalls with a log line rather than looping, and the cap is
+  lowered to the oldest age that worked.
+- *Rejected:* relying on the probe alone. A probe of today's behaviour
+  does not bound what the job sends; the refresh does, structurally.
 
 **So a lost day is handled like this:**
 - An app stopped for a weekday night or a weekend loses nothing. The
@@ -802,7 +849,8 @@ comes within 96 hours.
     an 08:00 read. Under the old 08:30 start the morning drain ran into the
     open at 20 seconds anyway, so this only formalises what it did. *Cost:*
     about 1.75 hours a weekday at 180 rather than 60 an hour, some 210
-    requests, inside the same hourly ceiling.
+    requests, plus about 18 for the 9 minutes held past the close, all
+    inside the same hourly ceiling.
   - The shared limiter's 200-per-3,600-second bucket is the backstop,
     never the pace. `SOCIAL_REQUEST_INTERVAL` and `SOCIAL_IDLE_INTERVAL`
     are constants.
@@ -812,6 +860,44 @@ comes within 96 hours.
     `counted_through` first**. So a drain advances every symbol's front
     together, and the quiet names finish early.
   - Otherwise, the least recently polled symbol, ties broken by symbol.
+  - **A poll that made no progress does not win the next selection**
+    (added after PR #61's re-review, *planner assumption*). Without this,
+    a behind symbol whose front cannot move stays the oldest front and is
+    chosen on every poll, and every other symbol starves: their fronts
+    freeze, the overnight never turns provisional, and the 20-second pace
+    never ends.
+    - **Progress** means the poll advanced the cursor or extended
+      coverage. **No progress** is an empty page with `more: true`, a page
+      refused for not advancing the cursor, or a shape error (S2, S15). A
+      transport error (timeout, connection reset) is not progress either,
+      but it is not counted toward the bound below, since it is about the
+      network, not this symbol. Job-wide refusals (429, 403, HTML) are the
+      **Refusals** rule below and pause every symbol alike.
+    - **Rotation.** A symbol whose last poll made no progress goes to the
+      back: it is eligible again only after every other symbol in the set
+      has been polled once since. So it takes at most one request per
+      cycle, and the others drain.
+    - **The bound: 5 consecutive no-progress polls** (counted in
+      `social_cursor.no_progress`, reset by any progress) **stall the
+      walk**: `stalled_since` is set to the first of the five, one WARNING
+      `social_walk_stalled` is logged with the symbol, the cursor, the kind
+      of answer and the count, and the walk **leaves "behind"**. A stalled
+      walk is polled at most once an hour; it does not hold the 20-second
+      pace, and it does not count toward "every walk has passed the
+      close".
+    - **What the panel says.** The coverage interval is left open, because
+      nothing has been skipped: the cursor has not moved. Every window
+      ending after the walk's front is `incomplete`, reason **`stalled`**,
+      while `stalled_since` is set (derived, S6), and the row says
+      *"StockTwits has returned nothing usable for HD since 09:12"*.
+      Settings' StockTwits row reads `degraded`.
+    - **Recovery.** The first hourly poll that makes progress clears
+      `stalled_since` and the counter and logs `social_walk_resumed`. The
+      walk continues from the same cursor, so its windows can still
+      complete with no gap.
+    - *Rejected:* closing the interval on a stall (it would record a gap
+      where nothing was missed), and dropping the symbol until restart
+      (a held name would vanish for the day on a vendor hiccup).
 - **How the drain shares the budget with in-session polling.**
   - A walk is sequential per symbol, so a symbol's in-session messages are
     reached only after its backlog. The oldest-first rule gives the whole
@@ -940,7 +1026,10 @@ A window `[a, b)` for a symbol is:
   progress, or still draining.
 - **`incomplete`** otherwise, with its reason derived:
   - `started_late`: the window began before the earliest interval;
-  - `gap`: the window spans the space between two intervals.
+  - `gap`: the window spans the space between two intervals;
+  - `stalled`: the walk is stalled (`social_cursor.stalled_since` set, S5)
+    and the window ends after its front. This one clears by itself when
+    the walk recovers, because the interval was never closed.
 
 Nothing about a window is stored, so a change to the calendar or to a
 window's definition never needs a migration.
@@ -977,10 +1066,15 @@ to prevent.
     when its walk has not reached the window's end, or, in progress, is
     more than 30 minutes behind;
   - `incomplete`, with its reason and no number.
-- **So during a Monday drain** SPY, caught up, shows a provisional velocity
+- **So during a Monday drain** HD, a quiet name whose one page spans the
+  whole weekend and so is caught up early, shows a provisional velocity
   for the 65.5-hour weekend, while AAPL, still draining, shows *"counting ·
   through Sat 09:58"* under the same header. Neither shows Thursday's
-  overnight.
+  overnight. Under oldest-first (S5) the busy names' fronts advance
+  together, so **most busy rows read "counting" until close to the end
+  of the drain** and then turn provisional within a cycle or two; only
+  the quiet names get ahead. *(Example corrected after PR #61's re-review:
+  the first draft had SPY caught up, which oldest-first cannot produce.)*
 - *Rejected:*
   - **Per-row window metadata** (each row naming its own window). It makes
     the table compare different windows row against row, which is the
@@ -1160,11 +1254,15 @@ For one fund:
      only (`dict[etf, tuple[symbol, ...]]`). The weights are joined back
      from `seed.rows` (`SpdrHolding.weight`, a `Decimal`) by a pure helper
      in `consensus.py`, **`leader_holdings(seed, per_fund=LEADERS_PER_FUND)
-     -> dict[str, tuple[SpdrHolding, ...]]`**, keyed by **`(etf, symbol)`**,
-     never by symbol alone, because a symbol can be held by two funds
-     (`SpdrSeed`'s docstring) and would otherwise take the wrong fund's
-     weight. It calls `leaders()` for the membership and order, so the tie
-     rule stays `SpdrSeed`'s. *Planner assumption:* a helper beside the
+     -> dict[str, tuple[SpdrHolding, ...]]`**: keyed by **ETF**, each
+     value that fund's leaders as its own `SpdrHolding` rows, heaviest
+     first, so each carries its own `etf` and `weight`. It finds each row
+     by `(etf, symbol)` while it builds the answer, **never by symbol
+     alone**, because a symbol can be held by two funds (`SpdrSeed`'s
+     docstring) and would otherwise take the other fund's weight. It calls
+     `leaders()` for the membership and order, so the tie rule stays
+     `SpdrSeed`'s. *(Type and wording reconciled after PR #61's
+     re-review.)* *Planner assumption:* a helper beside the
      roll-up rather than a new `SpdrSeed` method, so the seed module is not
      touched (U7).
 3. They are printed as **integer percentages summing to 100**, by largest
@@ -1322,7 +1420,7 @@ consensus is not news.
 
 | Feed | Source | Cadence | Bucket | Spend |
 |---|---|---|---|---|
-| Social | StockTwits `/api/2/streams/symbol/{S}.json?since=`, social set only (S1) | whenever the app runs: every 20 s while a walk is behind or from 90% of the overnight window to the close, every 60 s otherwise (S5) | `api.stocktwits.com` 200 / 3,600 s | **≤180 an hour.** Under the weekday launcher (07:00–18:05, Q33 (b)), about **1,700–1,750 on a full trading day**: the 20-second pace from 07:00 to the close (9 hours, less up to 30 minutes at 60 an hour between a weekday's drain and 07:45), then about 2 hours at 60 an hour. **About 1,300–1,400 on a half-day**: 20 seconds to 13:00, then about 5 hours at 60. The ceiling, 180 an hour for 11 hours, is about 2,000. **About 45 on a Saturday**, in the audit app's quarter-hour (S5). None on days the app does not run, and that time is drained at the next start. *Superseded:* about 1,400–1,700 under the old 08:30 start |
+| Social | StockTwits `/api/2/streams/symbol/{S}.json?since=`, social set only (S1) | whenever the app runs: every 20 s while a walk is behind or from 90% of the overnight window until every walk has passed the close, every 60 s otherwise; a stalled walk at most hourly (S5) | `api.stocktwits.com` 200 / 3,600 s | **≤180 an hour.** Under the weekday launcher (07:00–18:05, Q33 (b)), about **1,700–1,765 on a full trading day**: the 20-second pace from 07:00 until every walk has passed the close (9 hours plus about 9 minutes at 26 symbols, less up to 30 minutes at 60 an hour between a weekday's drain and 07:45), then about 2 hours at 60 an hour. **About 1,350–1,400 on a half-day**: 20 seconds until about 13:09, then about 5 hours at 60. *(Restated after PR #61's re-review: the 9 minutes past the close add about 18 requests.)* The ceiling, 180 an hour for 11 hours, is about 2,000. **About 45 on a Saturday**, in the audit app's quarter-hour (S5). None on days the app does not run, and that time is drained at the next start. *Superseded:* about 1,400–1,700 under the old 08:30 start |
 | Consensus | Finnhub `/stock/recommendation`, current seed's leaders only (S9) | 08:45 ET trading days, stale (≥7 days) or missing leaders only, one call every 5 s | `finnhub.io` 60/min | **55 a week** in steady state, at 12/min for ~4.6 minutes; up to 55 the day after a seed change |
 
 **Real volume against the budget.**
@@ -1367,7 +1465,9 @@ no column is money, so no column is `Money`.
 | `ticker` | `String(16)`, PK | |
 | `last_id` | `BigInteger` | the walk's position: the largest id counted, never `cursor.since` and never lower than before; an empty page does not write it (S2). CHECK > 0 |
 | `more` | `Boolean` | the last answer's `cursor.more`: behind (S5) |
-| `last_polled_at` | `UtcDateTime` | for least-recently-polled |
+| `last_polled_at` | `UtcDateTime` | for least-recently-polled; set by every poll, progress or not |
+| `no_progress` | `Integer` | consecutive polls that made no progress (S5); reset by any progress. CHECK ≥ 0, default 0 |
+| `stalled_since` | `UtcDateTime`, nullable | set when `no_progress` reaches 5, to the first of them; cleared on progress (S5) |
 
 `social_coverage` (U3):
 
@@ -1431,7 +1531,7 @@ rows: [{                          # server order: session velocity desc, then fo
 Window = {start, end, unit: "minute" | "hour", length: number,
           mentions, bullish, bearish, labeled, bullShare: int | null,
           status: "complete" | "counting" | "incomplete",
-          incompleteReason: null | "started_late" | "gap",
+          incompleteReason: null | "started_late" | "gap" | "stalled",
           baseline: {complete: int, incomplete: int, forming: bool, perWindow: number | null},
           velocity: number | null, provisional: bool}
 ```
@@ -1468,7 +1568,8 @@ sectors: [{                       # server order: net desc, sectors without cove
 
 **`GET /api/settings/sources`:**
 - The StockTwits row stops being hard-coded. It reports `connected` once a
-  window has completed, `degraded` while refused, stale or draining past
+  window has completed, `degraded` while refused, stale, any walk is
+  stalled (S5), or draining past
   the open, and `disconnected` before the first request, with its detail
   in words.
 - The Finnhub row's detail names consensus beside news and the calendar.
@@ -1506,6 +1607,9 @@ sectors: [{                       # server order: net desc, sectors without cove
       the panel's window; a caught-up row beside it shows its provisional
       figure. The Vel. column follows the same rule for `asOf`;
     - forming: every row says it;
+    - a stalled row (S5): its cells say *"StockTwits has returned nothing
+      usable for HD since 09:12"* in words, with no number, in `error`
+      text only for that sentence (a vendor failure, not a market move);
     - stale: S13's sentence;
     - refused: S5's sentence;
     - error: the request failed, and it says so;
@@ -1602,6 +1706,8 @@ already `risk`-marked and pick up the new jobs from `context_jobs`.
   - `counting` while the open interval's end is inside it;
   - `started_late` when the first interval starts inside it;
   - `gap` across a closed interval and its successor;
+  - `stalled` for a window ending after the front while `stalled_since`
+    is set, and back to `counting`/`complete` once it is cleared;
   - an empty bucket inside coverage is a zero, and outside it is no
     information.
 - **Session baseline:**
@@ -1645,6 +1751,10 @@ already `risk`-marked and pick up the new jobs from `context_jobs`.
   coverage.
 - **No rewind:** a page whose largest id is at or below the stored cursor
   is refused whole.
+- **No-progress bookkeeping:** a no-progress poll sets `last_polled_at`
+  and increments `no_progress` without touching the cursor or coverage;
+  the fifth sets `stalled_since` to the first's time; any progress resets
+  both in the same transaction as the page.
 - A misaligned `bucket_start` is refused.
 - `first_id` keeps the minimum across pages.
 - The anchor is the minimum `first_id` over all symbols in the requested
@@ -1669,6 +1779,24 @@ already `risk`-marked and pick up the new jobs from `context_jobs`.
     overnight and session complete;
   - a symbol that left and rejoins within 96 hours resumes its own walk;
   - a first start with no anchor is `started_late`.
+- **No progress cannot starve the others** (PR #61's re-review): two
+  symbols, A always answering an empty page with `more: true`, B with a
+  ten-page backlog. B is polled on every cycle and drains to `complete`;
+  A takes at most one request per cycle (it goes to the back); after A's
+  fifth consecutive no-progress poll it is stalled, `social_walk_stalled`
+  is logged once, A is polled at most hourly, and once B is caught up the
+  pace drops to 60 seconds outside the 20-second stretch, and the close
+  condition is met without A. The same holds with A's answers replaced by
+  a page refused for not advancing the cursor, and by a repeated shape
+  error. A transport error rotates A to the back but does not count
+  toward the five. A's first answer that makes progress clears the stall,
+  logs `social_walk_resumed`, and its windows can still complete with no
+  gap.
+- **The cursor refresh** (S4): at start, a walk whose front is after the
+  previous close and whose cursor is below the anchor sends `since=anchor`
+  and counts exactly what `since=cursor` would on the same fake stream; a
+  walk whose front is before that close keeps its own cursor; with no
+  anchor the cursor is kept.
 - **Stopped mid-drain** (the Saturday app's stop): cancelling the job
   between two pages, and during a request, leaves every committed page
   intact, writes nothing for the request in flight, logs the stopped-while-
@@ -1700,13 +1828,15 @@ already `risk`-marked and pick up the new jobs from `context_jobs`.
 - **Every row is pinned to the panel's windows** (S7): each row's
   `session` and `overnight` carry the top-level `asOf` and `overnight`
   edges, whatever its status.
-- **The Monday mixed case:** at 08:10 Monday, SPY caught up (provisional,
+- **The Monday mixed case:** at 08:10 Monday, HD caught up (provisional,
   rate so far, `provisional: true`) beside AAPL still draining (front Sat
   09:58: `status: "counting"`, `velocity: null`, `provisional: false`),
   both under one 65.5-hour `overnight` with `inProgress: true`. AAPL's row
   carries no Thursday-night figure.
 - A row whose `asOf` session is `incomplete` (`gap`) shows that reason and
   no velocity, never its own older complete session.
+- A stalled row serves `incompleteReason: "stalled"` for both windows past
+  its front, and Settings' StockTwits row is `degraded`.
 - The rows come back in the server's order.
 - No message text is served, and no route serves a history.
 
@@ -1748,7 +1878,7 @@ order.
 - Both velocity columns, *forming* text, the provisional overnight
   marking, and the withheld share.
 - **The Monday mixed case** from U5's response: one meta line naming the
-  65.5-hour window, SPY's provisional O/N figure with its dagger, and
+  65.5-hour window, HD's provisional O/N figure with its dagger, and
   AAPL's O/N cell reading *"counting · through Sat 09:58"* with no number.
 - The weekend overnight's quiet-hours note appears exactly when the window
   spans a non-session day.
@@ -1965,6 +2095,13 @@ into `master`, and each is sized for one `corollary-engine-dev` or
      redacted fixture, `tests/fixtures/stocktwits/p9_empty_page*.json`,
      for U1 and U3. If either is not empty (a message arrived in between),
      it asks again, up to three times.
+  6. **`stocktwits-old-cursor`** (keyless, about four requests; added
+     after PR #61's re-review): one backward `max` walk on HD to find ids
+     about 4, 8 and 30 days old, then one `since` request from each. Each
+     should return the 30 (or fewer) HD messages after that id, in order,
+     with a sensible `more`. It records, per age, the status, whether the
+     first returned id follows the cursor, and the cursor fields
+     (*Not verified* 7).
 - *Files:* `scripts/probe_phase3_step9.py`, its tests (no network),
   `tests/fixtures/{finnhub,stocktwits}/p9_*`.
 - *Done when:*
@@ -2001,7 +2138,7 @@ into `master`, and each is sized for one `corollary-engine-dev` or
 - *What it does:* S3, S6, S7, S8:
   - bucketing on the UTC grid;
   - the session and overnight windows from the calendar;
-  - status from coverage;
+  - status from coverage, including `stalled` (S5, S6);
   - both baselines and both velocities, including the provisional
     overnight;
   - **the panel's two windows** (S7, added after PR #61's review): the
@@ -2033,7 +2170,9 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     one transaction, under S2's rules: the cursor is the page's largest id,
     an empty page keeps it, nothing rewinds), open a coverage interval,
     read an anchor, read a walk's front (the open interval's end, for S4's
-    cap), and load the buckets and coverage a response needs.
+    cap), raise a cursor to the anchor (S4's refresh), record a
+    no-progress poll and a stall (`no_progress`, `stalled_since`, S5), and
+    load the buckets and coverage a response needs.
 - *Rule 9:* imports only `corollary.db`, `corollary.calendars` and the
   pure sibling.
 - *Files:* `corollary/db/models.py`, a migration,
@@ -2051,7 +2190,10 @@ into `master`, and each is sized for one `corollary-engine-dev` or
 - *What it does:* S1, S4, S5, S13:
   - `SocialCadence` and the `social_attention` job;
   - its start-up catch-up: the drain, the 96-hour cap measured from the
-    coverage end, restarts at the anchor or fresh, and joiners (S4);
+    coverage end, restarts at the anchor or fresh, joiners, and the cursor
+    refresh (S4);
+  - the no-progress rule: rotation to the back, the five-poll stall, the
+    hourly retry, and the two log lines (S5);
   - its behaviour when cancelled mid-drain (the Saturday app's stop, S5),
     with the stopped-while-behind INFO summary (S13);
   - the set built from Markets ∪ paper positions;
@@ -2140,7 +2282,7 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   - `consensus.py`: the latest period, the shares, the weighted roll-up
     and largest remainder (S10, S11), and **`leader_holdings(seed)`**, the
     join from `SpdrSeed.leaders()`'s symbols back to `seed.rows`' weights,
-    keyed by `(etf, symbol)` (S11).
+    keyed by ETF, each fund's leaders as its own rows (S11).
 - *Decimal:* weights from the seed are `Decimal`, and the shares stay
   `Decimal` until the integer rounding.
 - *Files:* `corollary/data/providers/finnhub.py`,
@@ -2168,11 +2310,17 @@ into `master`, and each is sized for one `corollary-engine-dev` or
 - *Done when:*
   - the tests and `-m risk` pass, `alembic heads` shows one head, and the
     gate is green;
-  - **live** (restated after PR #61's review): **the first run after U8's
-    merge is pulled** (normally the next app start's catch-up, at the 07:00
-    launch or in the Saturday app, or the 08:45 slot if the app was already
-    running) **fetches every current leader**, and **every later run that
-    day and the next**, catch-ups and slots alike, **fetches none**. Each
+  - **live** (restated after PR #61's review and re-review): **the first
+    run after U8's merge is pulled** (normally the next app start's
+    catch-up, at the 07:00 launch or in the Saturday app, or the 08:45 slot
+    if the app was already running) **fetches every current leader**, and
+    **every later run that day and the next**, catch-ups and slots alike,
+    **fetches none, except exactly two kinds of leader, each recorded as
+    such:** one the earlier run **failed on**, which S9 retries at the next
+    run (the 08:45 slot the same morning); and one **new to the seed**,
+    which a seed change brings in at the next run after it (a Monday 09:00
+    `spdr_holdings` change lands after 08:45, so Tuesday's 07:00 catch-up
+    fetches it). Anything else fetched is a failure of the Done-when. Each
     run's INFO summary is the evidence, recorded with its phase
     (`catch_up` or the slot). A Saturday stop partway is recorded as such,
     with the rest fetched at the next start. The catch-up is not made a
@@ -2320,6 +2468,15 @@ into `master`, and each is sized for one `corollary-engine-dev` or
        change, since the stop does not depend on the start. The implementer
        greps the file for `13, 30` and `12, 30` afterwards, and for any
        `time(8, 30)`, to confirm no other launch-time literal is left.
+     - **Left as they are, deliberately** (raised by PR #61's re-review):
+       the two Good Friday cases, `datetime(2026, 4, 3, 12, 30,
+       tzinfo=UTC)` at ~line 230 (`NO_SESSION`) and ~line 422
+       (`not_a_trading_day`), are 08:30 EDT instants but test a day with no
+       session, whose outcome does not depend on the hour. They are the
+       only `12, 30` hits the grep should leave; the July 3 `13, 0` and the
+       November `14, 0` no-session instants are the old 09:00 trigger's and
+       stay for the same reason. Moving them would change nothing a test
+       asserts, and leaving them keeps U12's diff to the cases that do.
      - The docstring test (~lines 537–544) becomes
        `test_the_docstring_names_the_0700_trigger_and_the_1805_stop`, its
        docstring adding *"Q33 (b) moved it to 07:00, so step 9's overnight
