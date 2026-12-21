@@ -334,7 +334,17 @@ class ConsensusProviderError(RuntimeError):
 
     S10 / Q12: **a failure is never recorded as a fetch**, so the job retries
     it on the next run. Never read as "no coverage".
+
+    ``status`` is the HTTP code when a response carried one (set by
+    :meth:`FinnhubProvider._refuse_status`), else ``None``: a transport
+    failure or a 200 whose body did not parse. It is what the job logs, so
+    a 401 (key) is told from a 403 (plan) and a 429 from a 5xx without
+    logging the message, which quotes the body.
     """
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class ConsensusAccessDenied(ConsensusProviderError):
@@ -343,6 +353,17 @@ class ConsensusAccessDenied(ConsensusProviderError):
     S9: logged by the job as ``consensus_refused`` with the status; the rows
     already stored stay.
     """
+
+
+def _with_status(exc: Exception, status: int) -> Exception:
+    """``exc``, carrying ``status`` when it is a consensus error.
+
+    The calendar and news errors share :meth:`FinnhubProvider._refuse_status`
+    but carry no status, so they pass through unchanged.
+    """
+    if isinstance(exc, ConsensusProviderError):
+        exc.status = status
+    return exc
 
 
 #: The consensus endpoint, as recorded on 2026-09-24.
@@ -373,7 +394,9 @@ def is_no_coverage(payload: Any) -> bool:
     recorded list shape: ``[]``. Any other shape that is not a list of
     periods is a :class:`ConsensusProviderError` -- a failure, retried on the
     next run (Q12) -- which is the safe way for this guess to be wrong: a
-    misread "no coverage" would not be re-asked for 7 days.
+    misread "no coverage" is recorded as a fetch, so it would not be
+    re-asked until the next ET day, and would sit as "no coverage" until
+    then.
     """
     return isinstance(payload, list) and not payload
 
@@ -613,21 +636,30 @@ class FinnhubProvider(FundamentalsProvider):
         key alone.
         """
         if response.status_code in (401, 403):
-            raise denied(
-                f"GET {path} returned {response.status_code}: "
-                f"{self._detail(response)}. Either the key was refused -- check "
-                f"{FINNHUB_API_KEY_ENV} -- or the endpoint is not on this plan "
-                "(Finnhub answers a premium endpoint with a JSON 403)."
+            raise _with_status(
+                denied(
+                    f"GET {path} returned {response.status_code}: "
+                    f"{self._detail(response)}. Either the key was refused -- check "
+                    f"{FINNHUB_API_KEY_ENV} -- or the endpoint is not on this plan "
+                    "(Finnhub answers a premium endpoint with a JSON 403)."
+                ),
+                response.status_code,
             )
         if response.status_code == 429:
-            raise error(
-                f"GET {path} returned 429 despite the local budget of 60/min. "
-                "Another process may be sharing this key."
+            raise _with_status(
+                error(
+                    f"GET {path} returned 429 despite the local budget of 60/min. "
+                    "Another process may be sharing this key."
+                ),
+                response.status_code,
             )
         if response.status_code >= 400:
-            raise error(
-                f"GET {path} returned {response.status_code}: "
-                f"{self._detail(response)}"
+            raise _with_status(
+                error(
+                    f"GET {path} returned {response.status_code}: "
+                    f"{self._detail(response)}"
+                ),
+                response.status_code,
             )
 
     # ------------------------------------------------------------ the field
