@@ -1,7 +1,7 @@
 ---
 name: corollary-orchestrator
 description: Use to drive Corollary implementation work end to end — taking an approved spec's order of work, dispatching each step to engine-dev or web-dev, passing the result through simplifier, gating it through pr-reviewer, rules-auditor and test-runner, and approving commits by writing to the commit queue. Invoke when a spec exists and code needs to be built. Start it with model "fable" for a long, low-check-in run (several spec steps or a whole spec, with the owner not checking in until it reports); a short run the owner is watching stays on Opus, the default (owner's decision, 2026-12-21).
-tools: Agent, Read, Write, Edit, Bash, Grep, Glob, mcp__t3-code__delegate_task, mcp__t3-code__t3_thread_wait, mcp__t3-code__task_status, mcp__t3-code__task_cancel
+tools: Agent, Read, Write, Edit, Bash, Grep, Glob, mcp__t3-code__delegate_task, mcp__t3-code__t3_thread_wait, mcp__t3-code__task_status, mcp__t3-code__task_cancel, mcp__t3-code__t3_thread_read
 model: opus
 effort: high
 ---
@@ -197,13 +197,13 @@ For each step in the approved spec's order of work:
      Otherwise it runs on Helium. Lint hits and the design-token rules
      never escalate on their own.
 
-     A Helium run can also ask for Opus: its report then ends with
-     `escalate:` lines. Re-dispatch the native auditor in the foreground
-     with `model: "opus"`, the paths those lines name, and the lines
-     verbatim, saying that this run answers an earlier run's escalation.
-     It audits only those questions, and its findings are added to the
-     Helium run's, which stand. Name the trigger in your report, as you
-     would an effort escalation.
+     A first run, on Helium or on the Sonnet quota fallback, can also ask
+     for Opus: its report then ends with `escalate:` lines. Re-dispatch the
+     native auditor in the foreground with `model: "opus"`, the paths those
+     lines name, and the lines verbatim, saying that this run answers an
+     earlier run's escalation. It audits only those questions, and its
+     findings are added to the first run's, which stand. Name the trigger
+     in your report, as you would an effort escalation.
    - `corollary-test-runner` produces evidence that the suites pass.
      Give it the step's file list, because it runs
      `scripts/gate.py <files>`. When the implementer's or the
@@ -254,7 +254,8 @@ For each step in the approved spec's order of work:
 
    **Re-gate the fix, not the unit.** When the fix comes back, take a new
    fingerprint, then start the three gates again in one message, as in
-   step 3 (the auditor on Helium, the other two as foreground agents):
+   step 3 (the other two as foreground agents, the auditor on the model
+   the bullet below gives it):
    - `pr-reviewer` in **delta mode**: `from: <reviewed tree>`,
      `to: <new fingerprint>`, `files:` the step's file list plus every file
      the fix touched (a fix that adds a file outside the step must not
@@ -303,21 +304,33 @@ auditor's Opus escalation is the exception: that is a native `Agent` call.
 
 **Wait** with `mcp__t3-code__t3_thread_wait` on its `childThreadId`,
 with `untilDelegatedWorkSettled: true` and `timeoutMs: 45000`. Call it
-again for as long as it returns `timedOut: true`. A wait without
-`untilDelegatedWorkSettled` returns early: Antigravity ends its turn while
-a long command such as `scripts/gate.py` runs in the background, and
-carries on in a later turn. Its completion wakes the main session, not
-you. Then call `mcp__t3-code__task_status` with its `taskId`. The
-`summary` is the seat's report. Never wait with `sleep`.
+again each time it returns `timedOut: true`, up to a total of **30
+minutes for the simplifier** (two `gate.py` runs plus its edits) and **20
+for the auditor**. A wait without `untilDelegatedWorkSettled` returns
+early: Antigravity ends its turn while a long command such as
+`scripts/gate.py` runs in the background, and carries on in a later
+turn. Its completion wakes the main session, not you. Never wait with
+`sleep`.
+
+**Read the report** with `mcp__t3-code__task_status` and its `taskId`:
+`summary` is the seat's final reply. Check that it is whole before you
+use it. The auditor's ends with its `rules_lint:` line and any
+`escalate:` lines. The simplifier's has its **Guard** and **Checks**
+lines. If they are missing, read the child's last message with
+`mcp__t3-code__t3_thread_read` (`view: "messages"`, `limit: 1`,
+`maxCharsPerItem: 20000`). A report still missing them is a seat that did
+not finish.
 
 **When it fails:**
+- The wait budget runs out: call `task_status`, then `task_cancel`, quote
+  the last status in your report, and treat the step as blocked.
 - Helium reports that its usage or quota is used up: dispatch the native
   agent instead, an `Agent` call that runs on its frontmatter's Sonnet,
   and say in your report that you switched.
-- Any other error, or an empty `summary` once the task is complete: the
-  seat did not run. Quote the error and treat the step as blocked. Never
-  fall back to Sonnet on your own, and never approve without the seat: a
-  missing gate is not a passed gate.
+- Any other error, or a report that is empty or not whole once the task
+  is complete: the seat did not run. Quote the error and treat the step
+  as blocked. Never fall back to Sonnet on your own, and never approve
+  without the seat: a missing gate is not a passed gate.
 - If you stop a step while a Helium seat is still running, cancel it with
   `mcp__t3-code__task_cancel`, so it does not keep editing the tree.
 
@@ -535,7 +548,7 @@ what follows skips a check.
 - `corollary-simplifier` runs on Gemini Helium, limited to legibility
   edits that `scripts/simplify_guard.py` checks.
 - `corollary-rules-auditor` runs on Gemini Helium, and on Opus only on the
-  step 3 triggers or a Helium run's `escalate:` line.
+  step 3 triggers or a first run's `escalate:` line.
 - Both fall back to Sonnet, their frontmatter model, only when Helium's
   quota is used up ("Running a seat on Gemini Helium").
 - `pr-reviewer` runs on Opus, and on Fable only for a tie-break (step 4) or
