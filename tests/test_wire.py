@@ -13,8 +13,9 @@ handler, every traceback holding the object that raised, and rule 9's watchdog
 path.
 """
 
+import json
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 import msgpack
 import pytest
@@ -362,6 +363,60 @@ def test_json_non_finite_arrives_as_a_float_and_is_refused_by_type() -> None:
         as_decimal(decoded["price"])
     with pytest.raises(TypeError):
         as_int(decoded["qty"])
+
+
+# --------------------------------------------------------------------------
+# decode_json -- every way the decoder refuses a body is a WireFormatError
+# --------------------------------------------------------------------------
+
+#: Bodies ``json.loads`` refuses with something other than ``JSONDecodeError``,
+#: each with the exception it raises. ``decode_json`` must convert all three,
+#: or every caller that catches ``WireFormatError`` lets them escape untyped.
+_REFUSED_OUTRIGHT: dict[str, tuple[str, type[BaseException]]] = {
+    # Past Python's 4,300-digit int conversion limit: a plain ValueError.
+    "5000-digit-integer": ('{"n": ' + "9" * 5_000 + "}", ValueError),
+    # Past the recursion limit: RecursionError.
+    "nested-100000-deep": ("[" * 100_000 + "]" * 100_000, RecursionError),
+    # Every JSON float is parsed as a Decimal, and an exponent past what a
+    # Decimal can hold raises decimal.InvalidOperation, an ArithmeticError.
+    # ``1e999999999999`` is *not* past it: on a 64-bit build a Decimal holds an
+    # exponent of up to 18 digits, so that body decodes to
+    # ``Decimal('1E+999999999999')``.
+    "overflowing-exponent": ('{"n": 1e999999999999999999999}', InvalidOperation),
+}
+
+
+@pytest.mark.parametrize("kind", list(_REFUSED_OUTRIGHT))
+def test_a_body_the_decoder_cannot_hold_is_a_wire_error_that_quotes_none_of_it(
+    kind: str,
+) -> None:
+    body, raised = _REFUSED_OUTRIGHT[kind]
+    with pytest.raises(WireFormatError) as caught:
+        decode_json(body)
+    # The original is chained, not lost: a log keyed on the cause still tells
+    # the three apart.
+    cause = caught.value.__cause__
+    assert isinstance(cause, raised)
+    assert not isinstance(cause, json.JSONDecodeError)
+    # Rule 6: the message names the failure, and quotes no part of the body.
+    message = str(caught.value)
+    assert type(cause).__name__ in message
+    quoted = {body[i : i + 4] for i in range(len(body) - 3)} & {
+        message[i : i + 4] for i in range(len(message) - 3)
+    }
+    assert not quoted, f"{kind}: the message quotes {sorted(quoted)!r} from the body"
+
+
+def test_a_body_that_is_not_json_is_still_a_wire_error() -> None:
+    """The one failure ``decode_json`` always converted, as the control."""
+    with pytest.raises(WireFormatError, match="not JSON") as caught:
+        decode_json("<html>")
+    assert isinstance(caught.value.__cause__, json.JSONDecodeError)
+
+
+def test_wire_format_error_is_a_value_error() -> None:
+    """Why a caller's ``except ValueError`` still catches every conversion."""
+    assert issubclass(WireFormatError, ValueError)
 
 
 # --------------------------------------------------------------------------

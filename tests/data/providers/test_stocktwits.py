@@ -454,7 +454,7 @@ async def test_anything_else_raises_the_shape_error(
 
 
 #: Bodies the JSON decoder refuses with something other than
-#: ``JSONDecodeError`` -- the one failure ``wire.decode_json`` converts. An
+#: ``JSONDecodeError``; ``wire.decode_json`` converts these too. An
 #: integer past Python's 4,300-digit conversion limit raises a plain
 #: ``ValueError``; nesting past the recursion limit raises ``RecursionError``;
 #: an exponent too large for ``Decimal`` (every JSON float is parsed as one)
