@@ -8,7 +8,7 @@ decision Q24d, so R8's ``econ_first_prints`` release-day retries, which run to
 and on both sides of each DST change; a start after the close launching only
 with at least an hour of runway before that stop -- 17:05 ET exactly launches,
 a second later does not, on a half-day too -- and one at or after the stop
-starting nothing; the docstring naming the 08:30 trigger, the runway and the
+starting nothing; the docstring naming the 07:00 trigger, the runway and the
 offset-free ``StartBoundary``; the already-running branch; a missing ``.env``
 failing fast without being read;
 the keep-awake flag set before the launch and cleared after the stop -- on a
@@ -45,10 +45,10 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "weekday_session.py"
 UTC = timezone.utc
 NEW_YORK = ZoneInfo("America/New_York")
 
-#: Monday 23 Nov 2026 (EST). The 08:30 ET launch is 13:30 UTC; the calendar's
+#: Monday 23 Nov 2026 (EST). The 07:00 ET launch is 12:00 UTC; the calendar's
 #: close is 16:00 ET = 21:00 UTC. Close + 30 is 21:30 UTC, and 18:05 ET --
 #: 23:05 UTC -- is later, so the window ends there.
-MON_0830 = datetime(2026, 11, 23, 13, 30, tzinfo=UTC)
+MON_0700 = datetime(2026, 11, 23, 12, 0, tzinfo=UTC)
 MON_CLOSE = datetime(2026, 11, 23, 21, 0, tzinfo=UTC)
 MON_END = datetime(2026, 11, 23, 23, 5, tzinfo=UTC)
 #: The half-day after Thanksgiving: the calendar closes it at 13:00 ET =
@@ -94,8 +94,8 @@ def test_the_1805_stop_covers_r8s_last_possible_retry(ws: ModuleType) -> None:
 @pytest.mark.parametrize(
     ("now", "close", "end"),
     [
-        # The 08:30 ET launch, before the open: the window is the whole day.
-        (MON_0830, MON_CLOSE, MON_END),
+        # The 07:00 ET launch, before the open: the window is the whole day.
+        (MON_0700, MON_CLOSE, MON_END),
         # A logon in the middle of the session.
         (datetime(2026, 11, 23, 18, 0, tzinfo=UTC), MON_CLOSE, MON_END),
         # At the close exactly: R8's retries still have until 18:00 ET.
@@ -106,16 +106,17 @@ def test_the_1805_stop_covers_r8s_last_possible_retry(ws: ModuleType) -> None:
         (datetime(2026, 11, 23, 22, 0, tzinfo=UTC), MON_CLOSE, MON_END),
         # The last launch: exactly the hour's runway before the stop.
         (MON_END - timedelta(minutes=60), MON_CLOSE, MON_END),
-        # The half-day closes at 13:00 ET -- the calendar's -- and still stops
-        # at 18:05 ET, not 13:30.
-        (datetime(2026, 11, 27, 13, 30, tzinfo=UTC), HALF_DAY_CLOSE, HALF_DAY_END),
+        # The half-day's 07:00 ET launch (12:00 UTC): it closes at 13:00 ET --
+        # the calendar's -- and still stops at 18:05 ET, not 13:30.
+        (datetime(2026, 11, 27, 12, 0, tzinfo=UTC), HALF_DAY_CLOSE, HALF_DAY_END),
         # The half-day, at its close: launches.
         (HALF_DAY_CLOSE, HALF_DAY_CLOSE, HALF_DAY_END),
-        # July is EDT: the close is 20:00 UTC and 18:05 ET is 22:05 UTC.
-        (datetime(2026, 7, 6, 12, 30, tzinfo=UTC), datetime(2026, 7, 6, 20, 0, tzinfo=UTC),
+        # July is EDT: the 07:00 ET launch is 11:00 UTC, the close is 20:00 UTC
+        # and 18:05 ET is 22:05 UTC.
+        (datetime(2026, 7, 6, 11, 0, tzinfo=UTC), datetime(2026, 7, 6, 20, 0, tzinfo=UTC),
          datetime(2026, 7, 6, 22, 5, tzinfo=UTC)),
     ],
-    ids=["monday_0830", "mid_session", "at_close", "inside_post_close", "start_1700",
+    ids=["monday_0700", "mid_session", "at_close", "inside_post_close", "start_1700",
          "last_launch", "half_day", "half_day_at_close", "edt"],
 )
 def test_a_trading_day_before_its_stop_runs_until_1805_et(
@@ -149,8 +150,8 @@ def test_a_trading_day_before_its_stop_runs_until_1805_et(
 def test_the_1805_stop_is_the_right_utc_instant_across_a_dst_change(
     ws: ModuleType, day: date, stop: datetime
 ) -> None:
-    # 08:30 New York time on that day, whichever offset it carries.
-    launch = datetime.combine(day, time(8, 30), tzinfo=NEW_YORK).astimezone(UTC)
+    # 07:00 New York time on that day, whichever offset it carries.
+    launch = datetime.combine(day, time(7, 0), tzinfo=NEW_YORK).astimezone(UTC)
     decision = ws.decide(launch)
     assert decision.kind is ws.Decision.RUN
     assert decision.window_end == stop
@@ -210,7 +211,7 @@ def test_a_close_plus_30_later_than_1805_is_the_stop(
     two and both sides of that are pinned: here close + 30 wins."""
     late_close = datetime(2026, 11, 23, 23, 0, tzinfo=UTC)  # 18:00 ET
     monkeypatch.setattr(ws, "nyse_session_close", lambda _: late_close)
-    decision = ws.decide(MON_0830)
+    decision = ws.decide(MON_0700)
     assert decision.kind is ws.Decision.RUN
     assert decision.window_end == late_close + timedelta(minutes=30)
 
@@ -264,7 +265,7 @@ def test_a_weekday_past_the_calendars_published_range_is_named(
 
     monkeypatch.setattr(ws, "nyse_session_close", lambda _: None)
     monkeypatch.setattr(ws, "nyse_next_open", ended)
-    assert ws.decide(MON_0830).kind is ws.Decision.CALENDAR_EXHAUSTED
+    assert ws.decide(MON_0700).kind is ws.Decision.CALENDAR_EXHAUSTED
 
 
 def test_the_decision_refuses_a_naive_instant(ws: ModuleType) -> None:
@@ -280,14 +281,14 @@ def test_one_failed_health_check_after_a_long_gap_is_not_a_loss(ws: ModuleType) 
     The streak counts from the first *failed* check, so the gap is not read
     as minutes of silence."""
     watch = ws.HealthWatch()
-    assert watch.observe(True, MON_0830) is False
-    assert watch.observe(False, MON_0830 + timedelta(hours=3)) is False
+    assert watch.observe(True, MON_0700) is False
+    assert watch.observe(False, MON_0700 + timedelta(hours=3)) is False
 
 
 def test_failures_spanning_the_bound_are_a_loss_and_a_success_resets(ws: ModuleType) -> None:
     bound = ws.HEALTH_LOSS_AFTER
     watch = ws.HealthWatch()
-    first = MON_0830 + timedelta(minutes=1)
+    first = MON_0700 + timedelta(minutes=1)
     assert watch.observe(False, first) is False
     assert watch.observe(False, first + bound / 2) is False
     # Recovery resets the streak.
@@ -300,9 +301,9 @@ def test_failures_spanning_the_bound_are_a_loss_and_a_success_resets(ws: ModuleT
 
 def test_a_loss_needs_more_than_two_failed_checks(ws: ModuleType) -> None:
     watch = ws.HealthWatch()
-    assert watch.observe(False, MON_0830) is False
-    assert watch.observe(False, MON_0830 + timedelta(hours=1)) is False
-    assert watch.observe(False, MON_0830 + timedelta(hours=1, seconds=1)) is True
+    assert watch.observe(False, MON_0700) is False
+    assert watch.observe(False, MON_0700 + timedelta(hours=1)) is False
+    assert watch.observe(False, MON_0700 + timedelta(hours=1, seconds=1)) is True
     assert ws.HEALTH_LOSS_MIN_FAILURES == 3
 
 
@@ -334,7 +335,7 @@ class FakeServer:
 class World:
     """Fakes for every effect. ``trace`` records the order of the side effects."""
 
-    now: datetime = MON_0830
+    now: datetime = MON_0700
     up_before_launch: bool = False
     #: Health once launched, as a function of the instant.
     healthy_at: Callable[[datetime], bool] = lambda _: True
@@ -487,7 +488,7 @@ def test_a_missing_env_file_exits_3_without_launching_or_holding_the_machine_awa
     caplog.set_level(logging.INFO, logger="weekday_session")
     world = World(env_file=False)
     assert ws.run_weekday_session(world.effects(ws)) is ws.Exit.SERVER_FAILED
-    assert world.launches == 0 and world.trace == [] and world.now == MON_0830
+    assert world.launches == 0 and world.trace == [] and world.now == MON_0700
     assert _events(caplog) == ["env_file_missing"]
 
 
@@ -496,7 +497,7 @@ def test_it_runs_until_1805_et_then_stops_and_releases(
 ) -> None:
     caplog.set_level(logging.INFO, logger="weekday_session")
     # Off the poll grid, so a final sleep that overshot the window would show.
-    world = World(now=MON_0830 + timedelta(seconds=7))
+    world = World(now=MON_0700 + timedelta(seconds=7))
     assert ws.run_weekday_session(world.effects(ws)) is ws.Exit.OK
     assert world.now == MON_END
     assert world.launches == 1
@@ -514,8 +515,9 @@ def test_it_runs_until_1805_et_then_stops_and_releases(
 
 def test_the_half_day_window_ends_at_1805_et_not_its_close_plus_30(ws: ModuleType) -> None:
     """R8's release-day retries run to 18:00 ET whatever the market did; a
-    13:00 ET close must not end them at 13:30."""
-    world = World(now=datetime(2026, 11, 27, 13, 30, tzinfo=UTC))
+    13:00 ET close must not end them at 13:30. The launch is the half-day's
+    07:00 ET trigger, 12:00 UTC."""
+    world = World(now=datetime(2026, 11, 27, 12, 0, tzinfo=UTC))
     assert ws.run_weekday_session(world.effects(ws)) is ws.Exit.OK
     assert world.now == HALF_DAY_END
     assert world.now != HALF_DAY_CLOSE + timedelta(minutes=30)
@@ -534,13 +536,20 @@ def test_a_start_at_1700_et_launches_and_runs_to_1805(
     assert _events(caplog)[:3] == ["keep_awake_set", "launching", "healthy"]
 
 
-def test_the_docstring_names_the_0830_trigger_and_the_1805_stop(ws: ModuleType) -> None:
+def test_the_docstring_names_the_0700_trigger_and_the_1805_stop(ws: ModuleType) -> None:
     """Owner decision Q24d moved the trigger from 09:00 to 08:30 so the 08:40
-    first attempts run on time. The registration notes are the docstring, so
-    a stale time there is a stale task on the next re-registration."""
+    first attempts run on time. Q33 (b) moved it to 07:00, so step 9's
+    overnight drain is done before an 08:00 read. The registration notes are
+    the docstring, so a stale time there is a stale task on the next
+    re-registration.
+
+    The docstring still says "08:30" -- R8's release times -- so the trigger
+    is pinned by its ``StartBoundary`` form, which names nothing else."""
     doc = ws.__doc__
     assert doc is not None
-    assert "08:30" in doc and "18:05" in doc
+    assert "T07:00:00" in doc
+    assert "T08:30:00" not in doc
+    assert "18:05" in doc
     assert "09:00" not in doc
 
 
@@ -571,7 +580,7 @@ def test_a_server_that_dies_mid_session_exits_5_without_a_relaunch(
     ws: ModuleType, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.INFO, logger="weekday_session")
-    dies = MON_0830 + timedelta(hours=2)
+    dies = MON_0700 + timedelta(hours=2)
     world = World(dies_at=dies)
     assert ws.run_weekday_session(world.effects(ws)) is ws.Exit.SERVER_DIED
     assert world.launches == 1
@@ -587,7 +596,7 @@ def test_a_server_that_stops_answering_health_exits_5(
     ws: ModuleType, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.INFO, logger="weekday_session")
-    silent_from = MON_0830 + timedelta(hours=1)
+    silent_from = MON_0700 + timedelta(hours=1)
     world = World(healthy_at=lambda at: at < silent_from)
     assert ws.run_weekday_session(world.effects(ws)) is ws.Exit.SERVER_DIED
     assert world.launches == 1
@@ -599,14 +608,14 @@ def test_a_server_that_stops_answering_health_exits_5(
 
 
 def test_a_brief_health_blip_does_not_end_the_session(ws: ModuleType) -> None:
-    blip = MON_0830 + timedelta(hours=1)
+    blip = MON_0700 + timedelta(hours=1)
     world = World(healthy_at=lambda at: not (blip <= at < blip + timedelta(minutes=1)))
     assert ws.run_weekday_session(world.effects(ws)) is ws.Exit.OK
     assert world.now == MON_END
 
 
 def test_a_server_that_dies_before_health_exits_3_and_still_releases(ws: ModuleType) -> None:
-    world = World(healthy_at=lambda _: False, dies_at=MON_0830)
+    world = World(healthy_at=lambda _: False, dies_at=MON_0700)
     assert ws.run_weekday_session(world.effects(ws)) is ws.Exit.SERVER_FAILED
     assert world.launches == 1
     assert world.trace == ["hold", "launch", "stop", "release"]
@@ -615,8 +624,8 @@ def test_a_server_that_dies_before_health_exits_3_and_still_releases(ws: ModuleT
 def test_a_server_that_never_answers_health_is_bounded(ws: ModuleType) -> None:
     world = World(healthy_at=lambda _: False)
     assert ws.run_weekday_session(world.effects(ws)) is ws.Exit.SERVER_FAILED
-    assert MON_0830 + ws.HEALTH_TIMEOUT <= world.now
-    assert world.now < MON_0830 + ws.HEALTH_TIMEOUT + timedelta(minutes=1)
+    assert MON_0700 + ws.HEALTH_TIMEOUT <= world.now
+    assert world.now < MON_0700 + ws.HEALTH_TIMEOUT + timedelta(minutes=1)
     assert world.trace == ["hold", "launch", "stop", "release"]
 
 
@@ -628,7 +637,7 @@ def test_a_launch_that_raises_still_releases_the_keep_awake(ws: ModuleType) -> N
 
 
 def test_an_interrupt_mid_session_stops_the_server_and_releases(ws: ModuleType) -> None:
-    world = World(sleep_raises_at=MON_0830 + timedelta(hours=1))
+    world = World(sleep_raises_at=MON_0700 + timedelta(hours=1))
     with pytest.raises(KeyboardInterrupt):
         ws.run_weekday_session(world.effects(ws))
     assert world.trace == ["hold", "launch", "stop", "release"]
@@ -760,7 +769,7 @@ def test_the_scripts_own_log_appends_to_its_own_file(
     monkeypatch.setattr(ws, "LOG_FILE", log_file)
     ws.configure_logging()
     try:
-        ws._log("today", "a line", at=MON_0830)
+        ws._log("today", "a line", at=MON_0700)
     finally:
         for handler in ws.logger.handlers:
             handler.close()
@@ -768,7 +777,7 @@ def test_the_scripts_own_log_appends_to_its_own_file(
     lines = log_file.read_text(encoding="utf-8").splitlines()
     assert json.loads(lines[0]) == {"event": "yesterday"}
     last = json.loads(lines[-1])
-    assert last["event"] == "today" and last["at"] == MON_0830.isoformat()
+    assert last["event"] == "today" and last["at"] == MON_0700.isoformat()
     assert set(last) == {"logged_at", "level", "message", "event", "at"}
 
 
