@@ -11,12 +11,13 @@ import ast
 import logging
 import sys
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine, func, select
+from sqlalchemy import Engine, event, func, select
 from sqlalchemy.orm import Session
 
 from corollary.data.news import social_store
@@ -49,7 +50,7 @@ from corollary.data.news.social_store import (
     refresh_cursor,
 )
 from corollary.db.models import Base, SocialBucket, SocialCoverage, SocialCursor
-from corollary.db.session import create_db_engine, sqlite_url
+from corollary.db.session import create_db_engine, sqlite_url, take_write_lock
 
 T0 = datetime(2026, 12, 18, 14, 0, tzinfo=UTC)  # 09:00 ET, Friday
 FRI_CLOSE = datetime(2026, 12, 18, 21, 0, tzinfo=UTC)
@@ -70,8 +71,16 @@ def _msg(id_: int, at: datetime, sentiment: str | None = None) -> Message:
     return Message(id=id_, created_at=at, sentiment=sentiment)
 
 
-def _open(engine: Engine, ticker: str = "AAPL", *, cursor: int = 100, start: datetime = T0) -> None:
+@contextmanager
+def _writing(engine: Engine) -> Iterator[Session]:
+    """The documented write pattern: one transaction, the write lock first."""
     with Session(engine) as s, s.begin():
+        take_write_lock(s)
+        yield s
+
+
+def _open(engine: Engine, ticker: str = "AAPL", *, cursor: int = 100, start: datetime = T0) -> None:
+    with _writing(engine) as s:
         open_walk(s, ticker, start_at=start, cursor=cursor, at=start)
 
 
@@ -84,14 +93,14 @@ def _apply(
     since: int | None = None,
     at: datetime = T0 + timedelta(hours=1),
 ) -> social_store.PageOutcome:
-    with Session(engine) as s, s.begin():
+    with _writing(engine) as s:
         return apply_page(s, ticker, messages, more=more, since=since, responded_at=at)
 
 
 def _no_progress(
     engine: Engine, at: datetime, ticker: str = "AAPL", kind: NoProgressKind = NoProgressKind.SHAPE_ERROR
 ) -> social_store.PollBookkeeping:
-    with Session(engine) as s, s.begin():
+    with _writing(engine) as s:
         return record_no_progress(s, ticker, polled_at=at, kind=kind)
 
 
@@ -409,7 +418,7 @@ def test_open_walk_refuses_to_rewind_the_cursor(
     _open(engine, cursor=100)
     restart = T0 + timedelta(days=5)
     with caplog.at_level(logging.WARNING, logger=social_store.__name__):
-        with Session(engine) as s, s.begin(), pytest.raises(WalkRefused):
+        with _writing(engine) as s, pytest.raises(WalkRefused):
             open_walk(s, "AAPL", start_at=restart, cursor=99, at=restart)
     assert _cursor_row(engine).last_id == 100
     assert len(_intervals(engine)) == 1
@@ -428,11 +437,11 @@ def test_open_walk_refuses_a_cursor_row_without_an_interval(
     engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
     # The store never writes one without the other; seeded through the model.
-    with Session(engine) as s, s.begin():
+    with _writing(engine) as s:
         s.add(SocialCursor(ticker="AAPL", last_id=100, more=False, last_polled_at=T0, no_progress=0))
     start = T0 + timedelta(hours=1)
     with caplog.at_level(logging.WARNING, logger=social_store.__name__):
-        with Session(engine) as s, s.begin(), pytest.raises(WalkRefused):
+        with _writing(engine) as s, pytest.raises(WalkRefused):
             open_walk(s, "AAPL", start_at=start, cursor=200, at=start)
     assert _cursor_row(engine).last_id == 100
     assert _intervals(engine) == []
@@ -463,7 +472,7 @@ def test_a_case_3_start_at_or_before_the_front_continues_the_walk(
         _no_progress(engine, front + timedelta(minutes=i + 1))
     before = _cursor_row(engine)
     with caplog.at_level(logging.INFO, logger=social_store.__name__):
-        with Session(engine) as s, s.begin():
+        with _writing(engine) as s:
             started = open_walk(
                 s, "AAPL", start_at=front + start_offset, cursor=90, at=T0 + timedelta(days=5)
             )
@@ -499,7 +508,7 @@ def test_a_behind_walk_continued_at_its_front_keeps_its_cursor(engine: Engine) -
     front = T0 + timedelta(minutes=40)
     _apply(engine, [_msg(110, front)], more=True)
     assert _cursor_row(engine).more is True
-    with Session(engine) as s, s.begin():
+    with _writing(engine) as s:
         started = open_walk(s, "AAPL", start_at=front, cursor=111, at=front + timedelta(days=5))
     assert started is WalkStart.CONTINUED
     assert _cursor_row(engine).last_id == 110
@@ -524,7 +533,7 @@ def test_a_continuation_never_moves_the_cursor(
     front = T0 + timedelta(minutes=40)
     _apply(engine, [_msg(110, front)], more=more, at=front)
     with caplog.at_level(logging.INFO, logger=social_store.__name__):
-        with Session(engine) as s, s.begin():
+        with _writing(engine) as s:
             started = open_walk(
                 s, "AAPL", start_at=front + offset, cursor=111, at=front + timedelta(days=5)
             )
@@ -544,7 +553,7 @@ def test_a_late_message_inside_complete_coverage_is_still_counted(engine: Engine
     front = T0 + timedelta(minutes=40)
     _apply(engine, [], at=front)
     late = _msg(105, front - timedelta(seconds=1), "Bullish")
-    with Session(engine) as s, s.begin():
+    with _writing(engine) as s:
         started = open_walk(s, "AAPL", start_at=late.created_at, cursor=late.id, at=front + timedelta(days=5))
     assert started is WalkStart.CONTINUED
     assert _cursor_row(engine).last_id == 100
@@ -644,7 +653,7 @@ def test_an_empty_page_is_progress_and_clears_a_stall(engine: Engine) -> None:
 
 
 def test_no_progress_without_a_walk_is_refused(engine: Engine) -> None:
-    with Session(engine) as s, s.begin(), pytest.raises(NoWalk):
+    with _writing(engine) as s, pytest.raises(NoWalk):
         record_no_progress(s, "AAPL", polled_at=T0, kind=NoProgressKind.TRANSPORT_ERROR)
 
 
@@ -667,7 +676,7 @@ def test_a_restart_that_clears_a_stall_logs_the_resolution(
     stalled_since = T0 + timedelta(minutes=5)
     restart = T0 + timedelta(days=5)
     with caplog.at_level(logging.INFO, logger=social_store.__name__):
-        with Session(engine) as s, s.begin():
+        with _writing(engine) as s:
             open_walk(s, "AAPL", start_at=restart, cursor=5000, at=restart)
     (record,) = [r for r in caplog.records if getattr(r, "event", None) == "social_walk_resumed"]
     assert (record.ticker, record.stalled_since, record.reason) == (  # type: ignore[attr-defined]
@@ -682,13 +691,13 @@ def test_a_restart_without_a_stall_logs_no_resolution(
 ) -> None:
     _open(engine, cursor=100)
     with caplog.at_level(logging.INFO, logger=social_store.__name__):
-        with Session(engine) as s, s.begin():
+        with _writing(engine) as s:
             open_walk(s, "AAPL", start_at=T0 + timedelta(days=5), cursor=5000, at=T0)
     assert not [r for r in caplog.records if getattr(r, "event", None) == "social_walk_resumed"]
 
 
 def test_open_walk_places_a_new_symbols_cursor_and_interval(engine: Engine) -> None:
-    with Session(engine) as s, s.begin():
+    with _writing(engine) as s:
         assert open_walk(s, "HD", start_at=FRI_CLOSE, cursor=777, at=FRI_CLOSE) is WalkStart.NEW
     row = _cursor_row(engine, "HD")
     assert (row.last_id, row.more, row.last_polled_at, row.no_progress, row.stalled_since) == (
@@ -711,7 +720,7 @@ def test_a_restart_opens_a_new_interval_and_the_front_follows_it(engine: Engine)
     for i in range(5):
         _no_progress(engine, T0 + timedelta(hours=2, minutes=i))
     restart = T0 + timedelta(days=5)
-    with Session(engine) as s, s.begin():
+    with _writing(engine) as s:
         started = open_walk(s, "AAPL", start_at=restart, cursor=5000, at=restart + timedelta(minutes=1))
     assert started is WalkStart.RESTARTED
     assert _intervals(engine) == [(T0, T0 + timedelta(hours=1)), (restart, restart)]
@@ -730,7 +739,7 @@ def test_a_restart_opens_a_new_interval_and_the_front_follows_it(engine: Engine)
 
 
 def _seed_buckets(engine: Engine, rows: Sequence[tuple[str, datetime, int]]) -> None:
-    with Session(engine) as s, s.begin():
+    with _writing(engine) as s:
         for ticker, start, first_id in rows:
             s.add(
                 SocialBucket(
@@ -783,7 +792,7 @@ def test_refresh_raises_the_cursor_to_the_anchor_when_larger(engine: Engine) -> 
     _open(engine, "HD", cursor=1_000, start=T0)
     _apply(engine, [], ticker="HD", at=FRI_CLOSE + timedelta(hours=2))
     _seed_buckets(engine, [("SPY", FRI_ANCHOR_BUCKET, 8_500), ("AAPL", FRI_ANCHOR_BUCKET, 9_000)])
-    with Session(engine) as s, s.begin():
+    with _writing(engine) as s:
         assert refresh_cursor(s, "HD") == 8_500
     row = _cursor_row(engine, "HD")
     assert row.last_id == 8_500
@@ -804,7 +813,7 @@ def test_refresh_uses_the_latest_close_at_or_before_the_front(engine: Engine) ->
             ("SPY", FRI_ANCHOR_BUCKET, 8_500),
         ],
     )
-    with Session(engine) as s, s.begin():
+    with _writing(engine) as s:
         assert refresh_cursor(s, "HD") == 20_000
 
 
@@ -812,7 +821,7 @@ def test_refresh_keeps_a_cursor_already_past_the_anchor(engine: Engine) -> None:
     _open(engine, "AAPL", cursor=9_500, start=T0)
     _apply(engine, [], at=FRI_CLOSE + timedelta(hours=1))
     _seed_buckets(engine, [("SPY", FRI_ANCHOR_BUCKET, 8_500)])
-    with Session(engine) as s, s.begin():
+    with _writing(engine) as s:
         assert refresh_cursor(s, "AAPL") is None
     assert _cursor_row(engine).last_id == 9_500
 
@@ -820,7 +829,7 @@ def test_refresh_keeps_a_cursor_already_past_the_anchor(engine: Engine) -> None:
 def test_refresh_keeps_the_cursor_with_no_anchor(engine: Engine) -> None:
     _open(engine, "HD", cursor=1_000, start=T0)
     _apply(engine, [], ticker="HD", at=FRI_CLOSE + timedelta(hours=1))
-    with Session(engine) as s, s.begin():
+    with _writing(engine) as s:
         assert refresh_cursor(s, "HD") is None
         assert refresh_cursor(s, "NOWALK") is None
     assert _cursor_row(engine, "HD").last_id == 1_000
@@ -849,6 +858,53 @@ def test_load_symbol_counts_returns_rows_intervals_and_stall(engine: Engine) -> 
     assert aapl.stalled_since is None
     assert hd.rows == () and hd.stalled_since == T0 + timedelta(minutes=5)
     assert (msft.rows, msft.intervals, msft.stalled_since) == ((), (), None)
+
+
+def test_a_page_committed_between_the_reads_never_completes_coverage_without_its_bucket(
+    engine: Engine,
+) -> None:
+    # Plain reads run outside any transaction, one snapshot per SELECT. The
+    # job may commit a page (bucket and coverage end together) between two of
+    # them. Read coverage first and the buckets after, and any coverage end
+    # the read sees comes with at least its own page's buckets.
+    _open(engine, cursor=100)
+    writer = create_db_engine(engine.url.render_as_string(hide_password=False))
+    fired: list[str] = []
+
+    def commit_a_page(*args: object) -> None:
+        if fired:
+            return
+        fired.append("once")
+        with _writing(writer) as w:
+            apply_page(
+                w,
+                "AAPL",
+                [_msg(150, T0 + timedelta(minutes=5), "Bullish")],
+                more=False,
+                since=None,
+                responded_at=T0 + timedelta(hours=1),
+            )
+
+    event.listen(engine, "after_cursor_execute", commit_a_page)
+    try:
+        with Session(engine) as s:
+            (loaded,) = load_symbol_counts(s, ["AAPL"], rows_from=T0 - timedelta(days=1))
+    finally:
+        event.remove(engine, "after_cursor_execute", commit_a_page)
+        writer.dispose()
+    assert fired
+    stored = _buckets(engine)
+    assert stored == [("AAPL", T0, 1, 1, 0, 150)]
+    # Pin the race: the reader saw coverage from before the commit and the
+    # bucket from after it. Without this, a reader that missed the race
+    # entirely would pass the loop below having checked nothing.
+    assert loaded.intervals == (CoverageInterval(start=T0, end=T0),)
+    assert loaded.rows == (BucketCounts(start=T0, mentions=1, bullish=1, bearish=0),)
+    loaded_starts = {row.start for row in loaded.rows}
+    for interval in loaded.intervals:
+        for _ticker, start, *_ in stored:
+            if interval.start <= start and start + timedelta(minutes=30) <= interval.end:
+                assert start in loaded_starts, (interval, start)
 
 
 # ---------------------------------------------------------------------- inputs

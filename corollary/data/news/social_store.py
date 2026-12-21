@@ -9,18 +9,42 @@ Transactions
 
 Every function takes a :class:`~sqlalchemy.orm.Session` and **does not
 commit**, the house pattern (``corollary.data.macro.store``). The caller runs
-each call in its own transaction::
+each write -- :func:`apply_page`, :func:`open_walk`,
+:func:`record_no_progress`, :func:`refresh_cursor` -- in its own transaction
+whose **first statement is** :func:`corollary.db.session.take_write_lock`,
+and **the StockTwits fetch finishes before the lock is taken**::
 
+    page = await provider.stream(ticker, since=cursor)  # no lock held
+    messages = ...  # the page adapted to U2 Messages, still no lock
     with factory() as session, session.begin():
+        take_write_lock(session)
         outcome = apply_page(session, ticker, messages, more=..., since=..., responded_at=...)
 
-so that :func:`apply_page`'s three writes -- the buckets, the coverage end and
-the cursor (S2) -- commit together or not at all. Everything that can be
-checked is checked **before the first write**; a raise after it (a database
-error, a fault) is left to the caller's ``session.begin()`` to roll back, and
-the tests prove that it does. Never apply two pages in one transaction: a
-failure in the second would take the first with it, which loses nothing but
-is not what S2 describes.
+Hold the lock only around the store calls, never across a network request.
+The lock blocks every other writer in the process for as long as it is held,
+including the watchdog's halt write (rule 9), which waits
+``SQLITE_BUSY_TIMEOUT_MS`` (5 s) and then fails with ``database is locked``;
+a slow or timed-out fetch inside the transaction would hold it that whole
+time. Read the cursor to send as ``since`` in its own short read beforehand:
+:func:`apply_page` re-reads it under the lock and refuses a page that no
+longer advances it.
+
+The transaction makes :func:`apply_page`'s three writes -- the buckets, the
+coverage end and the cursor (S2) -- commit together or not at all. The lock
+makes the cursor read that every write starts with part of that transaction:
+without it the driver begins a transaction only at the first INSERT or
+UPDATE, so another connection could move the cursor between this one's read
+and its write, and the same page would be counted twice. With it, a second
+writer on the same database (a ``dev_app`` on another port beside the
+weekday launcher) waits instead. The store does not take the lock itself:
+the caller owns the transaction, and a second ``BEGIN IMMEDIATE`` inside an
+open one fails.
+
+Everything that can be checked is checked **before the first write**; a
+raise after it (a database error, a fault) is left to the caller's
+``session.begin()`` to roll back, and the tests prove that it does. Never
+apply two pages in one transaction: a failure in the second would take the
+first with it, which loses nothing but is not what S2 describes.
 
 S2's cursor rules, as applied here
 ----------------------------------
@@ -364,6 +388,29 @@ def load_symbol_counts(
     _require_aware(rows_from, "rows_from")
     if not names:
         return ()
+    # Order matters: coverage and the stall first, the buckets after. These
+    # plain reads run outside any transaction, one snapshot per SELECT
+    # (``corollary.db.session.take_write_lock``'s docstring), so the job may
+    # commit a page between them. It writes a page's buckets and coverage end
+    # in one transaction, so any coverage end read here was committed with its
+    # buckets, and the later bucket read sees at least those. Read the other
+    # way round, a coverage end could arrive without its page's bucket, and a
+    # window would be served complete with a bucket missing. Rows newer than
+    # the end read here fall in windows that are not complete; a late arrival
+    # inside complete coverage is real data either way.
+    intervals: dict[str, list[CoverageInterval]] = {name: [] for name in names}
+    for interval in session.scalars(
+        select(SocialCoverage)
+        .where(SocialCoverage.ticker.in_(names))
+        .order_by(SocialCoverage.ticker, SocialCoverage.start_at, SocialCoverage.id)
+    ):
+        intervals[interval.ticker].append(
+            CoverageInterval(start=interval.start_at, end=interval.end_at)
+        )
+    stalled: dict[str, datetime | None] = {
+        cursor.ticker: cursor.stalled_since
+        for cursor in session.scalars(select(SocialCursor).where(SocialCursor.ticker.in_(names)))
+    }
     rows: dict[str, list[BucketCounts]] = {name: [] for name in names}
     for bucket in session.scalars(
         select(SocialBucket)
@@ -378,19 +425,6 @@ def load_symbol_counts(
                 bearish=bucket.bearish,
             )
         )
-    intervals: dict[str, list[CoverageInterval]] = {name: [] for name in names}
-    for interval in session.scalars(
-        select(SocialCoverage)
-        .where(SocialCoverage.ticker.in_(names))
-        .order_by(SocialCoverage.ticker, SocialCoverage.start_at, SocialCoverage.id)
-    ):
-        intervals[interval.ticker].append(
-            CoverageInterval(start=interval.start_at, end=interval.end_at)
-        )
-    stalled: dict[str, datetime | None] = {
-        cursor.ticker: cursor.stalled_since
-        for cursor in session.scalars(select(SocialCursor).where(SocialCursor.ticker.in_(names)))
-    }
     return tuple(
         SymbolCounts(
             ticker=name,
@@ -451,6 +485,11 @@ def open_walk(
     symbol has a cursor row without a coverage interval or the reverse
     (:data:`WALK_INCONSISTENT_RULE`; this module never writes one without
     the other).
+
+    The caller runs this alone in a transaction whose first statement is
+    :func:`~corollary.db.session.take_write_lock`, taken only after any
+    network request has finished, and held only around the store calls
+    (module docstring).
     """
     _require_ticker(ticker)
     _require_aware(start_at, "start_at")
@@ -569,8 +608,14 @@ def apply_page(
     ``messages`` is the whole page (any order); ``more`` and ``since`` are
     the vendor's ``cursor.more`` and ``cursor.since`` as served (``None`` for
     null or absent); ``responded_at`` is the response time, which is also
-    the poll's ``last_polled_at``. See the module docstring for the rules
-    and the transaction the caller must hold.
+    the poll's ``last_polled_at``. See the module docstring for the rules.
+    The caller runs this alone in a transaction whose first statement is
+    :func:`~corollary.db.session.take_write_lock` (module docstring), so the
+    cursor read below and the writes after it cannot interleave with another
+    writer's. Fetch the page **before** taking the lock: a request in flight
+    inside the transaction would hold the lock for its whole duration, and
+    every other writer, the watchdog's halt write among them, would wait and
+    then fail.
 
     Raises before writing anything: :class:`NoWalk` with no cursor or no
     coverage interval, :class:`MisalignedBucket` for a bucket off the grid,
@@ -750,6 +795,11 @@ def record_no_progress(
     ``stalled_since`` to ``polled_at``; later ones keep it. :func:`apply_page`
     records its own no-progress pages, so do not call this for them. Raises
     :class:`NoWalk` when the symbol has no cursor row.
+
+    The caller runs this alone in a transaction whose first statement is
+    :func:`~corollary.db.session.take_write_lock`, taken only after any
+    network request has finished, and held only around the store calls
+    (module docstring).
     """
     _require_ticker(ticker)
     _require_aware(polled_at, "polled_at")
@@ -775,6 +825,11 @@ def refresh_cursor(
     cursor and its front, and the anchor's messages predate a close at or
     before it), so it is not a jump. Whether the walk is within the 96-hour
     cap, and that this runs at job start, are the caller's.
+
+    The caller runs this alone in a transaction whose first statement is
+    :func:`~corollary.db.session.take_write_lock`, taken only after any
+    network request has finished, and held only around the store calls
+    (module docstring).
     """
     _require_ticker(ticker)
     row = session.get(SocialCursor, ticker)

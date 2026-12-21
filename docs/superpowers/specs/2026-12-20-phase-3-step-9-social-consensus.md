@@ -2216,8 +2216,15 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   `feat/step9-u3-social-store`: migration `0022` (down to `0021`; the
   number may change at merge), the three models, and `social_store.py`.
   Choices for U4 to honour:
-  - The caller owns the transaction (`with session.begin():`), as in the
-    macro store. Everything checkable is checked before the first write.
+  - The caller owns the transaction, and **begins every write transaction
+    with `take_write_lock`** (`BEGIN IMMEDIATE`), so the store's cursor
+    reads and its writes are one unit even with a second process on the
+    database. **Fetch the page first, then take the lock**, and hold it
+    only around the store calls: the watchdog's halt write waits on it
+    for 5 s at most. Everything checkable is checked before the first
+    write. `load_symbol_counts` takes no lock and reads coverage before
+    buckets, so a window is never served complete without its last
+    bucket (PR #66).
   - **Two log lines move to U4.** `stocktwits_cursor_mismatch` and
     `stocktwits_empty_more` are once per symbol per day, and that needs
     state the store does not keep, so the store returns
