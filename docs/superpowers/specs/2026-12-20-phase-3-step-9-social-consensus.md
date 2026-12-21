@@ -2094,10 +2094,12 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   - **One StockTwits item at a time** (PR #67): each takes
     `.claude/scratch/phase3_step9_probe/stocktwits.lock`, and a second one
     refuses with exit 10, naming the lock to delete if no probe is
-    running. A lock whose process is gone (on Windows, also one whose PID
+    running and the holder PID to end if it is a hung probe, and recording
+    what the operating system said of the holder. A lock whose process is gone (on Windows, also one whose PID
     now belongs to another process: the lock records its holder's creation
-    time), or older than 14 hours, is taken over; an unreadable lock under
-    60 s old is held. So
+    time), or older than 14 hours when its holder cannot be confirmed, is
+    taken over; a confirmed holder is held at any age, and an unreadable
+    lock under 60 s old is held. So
     items 3, 5 and 6 cannot run during a drain:
     run them after the 18:05 snapshot finishes, or on a weekend outside
     the Saturday drain.

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import importlib.util
 import subprocess
 import json
@@ -1154,6 +1155,10 @@ def test_the_monday_line_says_it_started_from_saturdays_cursors(
     line = next(x for x in capsys.readouterr().out.splitlines()
                 if x.startswith("RESULT item 2(iii) monday"))
     assert "from Saturday's cursors" in line and "Friday's 18:05 ids" not in line
+    # Each end of the fronts' range carries its own ET date: they can fall on
+    # Friday evening and Saturday morning, and bare times would read backwards.
+    assert re.search(r"fronts Sat 12-19 09:58:40 to Sat 12-19 10:00:40 ET\)",
+                     line), line
     assert f"overnight messages {mon_count} after Saturday's fronts" in line
     assert (f"Saturday's drain counted {sat_count} (from its cursor file, as the fronts are), "
             f"so {mon_count + sat_count} since 2026-12-18 18:05") in line
@@ -1188,20 +1193,35 @@ def test_a_second_stocktwits_item_refuses_while_the_lock_is_held(
     (event,) = stderr_events(capsys.readouterr().err)
     assert event["event"] == "refused" and event["inputs"]["holder"]["pid"] == 424242
     assert json.loads(lock.read_text())["pid"] == 424242  # the holder's lock is untouched
-    assert event["inputs"]["lock"] == str(lock) and "delete" in event["inputs"]["if_stuck"]
+    assert event["inputs"]["lock"] == str(lock)
+    # Both remedies: nothing running -> delete the lock; a hung holder -> end
+    # that PID, after which the next run takes the lock over on its own.
+    stuck = event["inputs"]["if_stuck"]
+    assert f"if no probe item is running, delete {lock}" in stuck
+    assert "if PID 424242 is a hung probe item, end that process" in stuck
+    assert "the next run takes the lock over" in stuck
+    # Why it was trusted: the OS's answer, and that identity was not confirmed.
+    assert event["inputs"]["holder_process"] == {
+        "running": True, "created": None,
+        "identity": "unconfirmed: the lock records no created"}
 
 
+@pytest.mark.parametrize("recorded_created", [False, True])
 def test_a_dead_holders_lock_is_taken_over_logged_and_released(
     probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], recorded_created: bool,
 ) -> None:
     clock = FakeClock(et(2026, 12, 18, 12))
     twits = small_world(clock)
     install(probe, monkeypatch, clock, twits.handler)
     lock = tmp_path / "scratch" / "stocktwits.lock"
     lock.parent.mkdir(parents=True)
-    lock.write_text(json.dumps({"pid": 424242, "started": et(2026, 12, 18, 3).isoformat(),
-                                "item": "stocktwits-drain weekday"}), encoding="utf-8")
+    record: dict[str, Any] = {"pid": 424242, "started": et(2026, 12, 18, 3).isoformat(),
+                              "item": "stocktwits-drain weekday"}
+    if recorded_created:  # what a crashed Windows run leaves behind
+        record["created"] = (et(2026, 12, 18, 3) - timedelta(microseconds=450_123)).isoformat()
+    lock.write_text(json.dumps(record), encoding="utf-8")
+    # An exited PID gets no creation time from the OS, like a denied query.
     monkeypatch.setattr(probe, "query_process", lambda pid: (pid != 424242, None))
     held: list[dict[str, Any]] = []
     real_get = probe.StockTwits.get
@@ -1216,6 +1236,9 @@ def test_a_dead_holders_lock_is_taken_over_logged_and_released(
     events = stderr_events(capsys.readouterr().err)
     assert [e["event"] for e in events] == ["stocktwits_lock_taken_over"]
     assert events[0]["inputs"]["previous"]["pid"] == 424242
+    # Not running is its own answer -- never "query denied" or "no created".
+    assert events[0]["inputs"]["holder_process"] == {
+        "running": False, "created": None, "identity": "not running"}
     assert not lock.exists()  # released at the end
 
 
@@ -1302,6 +1325,14 @@ def test_item_1_writes_neither_u7_fixture_when_it_cannot_tell(
 # --------------------------------------------------------------------------
 
 
+def assert_no_pid_remedy(stuck: str, lock: Path) -> None:
+    """A refusal with no holder PID names none, and points at the lock file for it."""
+    assert f"if no probe item is running, delete {lock}" in stuck
+    assert "PID shown" not in stuck and "if PID" not in stuck
+    assert f"otherwise read the holder's PID from {lock}" in stuck
+    assert "end that process" in stuck
+
+
 def _locked(probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     install(probe, monkeypatch, FakeClock(et(2026, 12, 18, 12)), lambda r: pytest.fail("no request"))
     lock = tmp_path / "scratch" / "stocktwits.lock"
@@ -1321,6 +1352,7 @@ def test_a_fresh_empty_lock_is_held_not_taken_over(
     (event,) = stderr_events(capsys.readouterr().err)
     assert event["event"] == "refused" and event["inputs"]["lock"] == str(lock)
     assert lock.exists() and lock.read_text() == ""
+    assert_no_pid_remedy(event["inputs"]["if_stuck"], lock)
 
 
 def test_an_old_unreadable_lock_is_taken_over(
@@ -1367,6 +1399,8 @@ def test_a_takeover_that_cannot_remove_or_recreate_the_lock_refuses(
     events = stderr_events(capsys.readouterr().err)
     assert events[-1]["event"] == "refused" and events[-1]["inputs"]["lock"] == str(lock)
     assert "PermissionError" in events[-1]["inputs"]["error"]
+    if failing == "_create_lock":  # the failed creation names no holder
+        assert_no_pid_remedy(events[-1]["inputs"]["if_stuck"], lock)
 
 
 def test_a_reused_pid_is_not_the_holder(
@@ -1419,7 +1453,7 @@ def test_a_live_holder_is_held_whatever_second_its_lock_was_started_in(
         path = probe.acquire_lock(run)
         held = json.loads(path.read_text(encoding="utf-8"))
         assert probe.parse_iso(held["created"]) == created
-        assert probe.stale_because(held, path, started + timedelta(seconds=1)) is None, step
+        assert probe.stale_because(held, path, started + timedelta(seconds=1)).why is None, step
         probe.release_lock(path)
         assert not path.exists()
 
@@ -1481,3 +1515,83 @@ def test_u1s_message_check_skips_only_the_scalars_the_probe_writes(
     else:
         with pytest.raises((AssertionError, TypeError)):
             u1.test_every_fixture_message_holds_only_the_redacted_fields()
+
+
+
+@pytest.mark.parametrize(("recorded", "now_created", "held"), [
+    # Confirmed: running, and its creation time matches the one it recorded.
+    ("same", "same", True),
+    # Unconfirmed: nothing recorded (off Windows, old format) -- the age rule applies.
+    (None, "same", False),
+    # Unconfirmed: the query was denied, so the creation time is unknown.
+    ("same", None, False),
+])
+def test_the_age_rule_applies_only_when_the_holder_cannot_be_confirmed(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    recorded: str | None, now_created: str | None, held: bool,
+) -> None:
+    lock = _locked(probe, monkeypatch, tmp_path)  # the run starts 2026-12-18 12:00 ET
+    started = et(2026, 12, 17, 18, 0)  # 18 h earlier: past LOCK_MAX_AGE
+    created = started - timedelta(microseconds=450_123)
+    record: dict[str, Any] = {"pid": 424242, "started": started.isoformat(), "item": "x"}
+    if recorded:
+        record["created"] = created.isoformat()
+    lock.write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setattr(probe, "query_process",
+                        lambda pid: (True, created if now_created else None) if pid == 424242
+                        else (True, None))
+    monkeypatch.setattr(probe, "run_filter", lambda run, client: None)
+    if held:
+        with pytest.raises(SystemExit) as refused:
+            probe.main(["stocktwits-filter"])
+        assert refused.value.code == probe.EXIT_LOCKED
+        assert json.loads(lock.read_text())["pid"] == 424242
+        # The line says why an 18-hour-old lock was trusted: the OS confirmed it.
+        (event,) = stderr_events(capsys.readouterr().err)
+        assert event["inputs"]["holder_process"] == {
+            "running": True, "created": created.isoformat(),
+            "identity": "confirmed: matches the lock's created"}
+    else:
+        assert probe.main(["stocktwits-filter"]) == 0
+
+
+def test_a_refusal_says_when_the_os_gave_no_creation_time(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    lock = _locked(probe, monkeypatch, tmp_path)
+    started = et(2026, 12, 18, 7)
+    lock.write_text(json.dumps({"pid": 424242, "started": started.isoformat(),
+                                "created": started.isoformat()}), encoding="utf-8")
+    monkeypatch.setattr(probe, "query_process", lambda pid: (True, None))  # denied, or off Windows
+    with pytest.raises(SystemExit) as refused:
+        probe.main(["stocktwits-filter"])
+    assert refused.value.code == probe.EXIT_LOCKED
+    (event,) = stderr_events(capsys.readouterr().err)
+    assert event["inputs"]["holder_process"] == {
+        "running": True, "created": None,
+        "identity": ("unconfirmed: the operating system gave no creation time "
+                     "(off Windows, or the query was denied)")}
+
+
+def test_a_lost_takeover_race_names_no_pid(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    lock = _locked(probe, monkeypatch, tmp_path)
+    lock.write_text(json.dumps({"pid": 424242, "started": et(2026, 12, 18, 3).isoformat()}),
+                    encoding="utf-8")
+    monkeypatch.setattr(probe, "query_process", lambda pid: (False, None))
+
+    def lose(path: Path) -> int:  # another run re-creates it between our remove and create
+        raise FileExistsError(17, "exists")
+
+    monkeypatch.setattr(probe, "_remove_lock", lambda path: None)
+    monkeypatch.setattr(probe, "_create_lock", lose)
+    with pytest.raises(SystemExit) as refused:
+        probe.main(["stocktwits-filter"])
+    assert refused.value.code == probe.EXIT_LOCKED
+    event = stderr_events(capsys.readouterr().err)[-1]
+    assert event["event"] == "refused" and "during the takeover" in event["inputs"]["error"]
+    assert_no_pid_remedy(event["inputs"]["if_stuck"], lock)

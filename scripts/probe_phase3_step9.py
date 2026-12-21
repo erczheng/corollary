@@ -88,10 +88,15 @@ logged (``stocktwits_lock_taken_over``); liveness is asked of the OS
 would terminate the process, signal 0 elsewhere). On Windows a running PID
 whose process creation time (``GetProcessTimes``) differs from the one the
 holder wrote into the lock is a reused PID, not the holder, and is taken over
-too (a lock with no recorded creation time falls back to liveness); so is any lock older than
-:data:`LOCK_MAX_AGE`. An empty or unreadable lock under a minute old is a run
-still writing it, and is held. Every refusal names the lock and says to
-delete it if no probe item is running.
+too. A running PID whose creation time matches is the holder and is held at
+any age. Where identity cannot be confirmed -- no creation time recorded, off
+Windows, or the process query denied -- a running PID is held only until the
+lock is :data:`LOCK_MAX_AGE` old. An empty or unreadable lock under a minute old is a run
+still writing it, and is held. Every refusal names the lock, records what
+the operating system said about the holder (running, creation time, and
+whether that confirmed it), and gives both remedies: delete the lock if no
+probe item is running, or end the holder's PID if it is a hung probe item, after
+which the next run takes the lock over on its own.
 ``finnhub`` takes no lock: it calls no StockTwits endpoint.
 """
 
@@ -176,8 +181,11 @@ REFUSAL_PAUSE: Final = timedelta(minutes=15)
 REFUSAL_WINDOW: Final = timedelta(hours=1)
 REFUSAL_LONG_PAUSE_MAX: Final = timedelta(hours=2)
 REFUSALS_TO_STOP: Final = 3
-#: Longer than any StockTwits item can run (a weekday drain: 07:00 to the
-#: close + 2 h), so an older lock belongs to no live run of this script.
+#: The fallback only, for a running holder whose identity cannot be confirmed
+#: (no ``created`` in the lock, off Windows, or the process query denied):
+#: such a lock is taken over once it is this old. A confirmed holder is held at
+#: any age, but an unconfirmed one -- a long ``--ignore-clock`` drain included --
+#: loses its lock after this long.
 LOCK_MAX_AGE: Final = timedelta(hours=14)
 LOCK_NAME: Final = "stocktwits.lock"
 #: An empty or unparseable lock younger than this is a run still writing it.
@@ -450,33 +458,77 @@ def _lock_age_seconds(path: Path) -> float | None:
         return None
 
 
-def stale_because(held: Mapping[str, Any] | None, path: Path, now: datetime) -> str | None:
-    """Why the lock may be taken over, or ``None`` while it is (or may be) held."""
+IDENTITY_NOT_RUNNING: Final = "not running"
+IDENTITY_CONFIRMED: Final = "confirmed: matches the lock's created"
+IDENTITY_MISMATCH: Final = "mismatch: a different process reusing the PID"
+IDENTITY_NOT_RECORDED: Final = "unconfirmed: the lock records no created"
+IDENTITY_NOT_ANSWERED: Final = ("unconfirmed: the operating system gave no creation time "
+                                "(off Windows, or the query was denied)")
+
+
+@dataclass(frozen=True)
+class LockCheck:
+    """``stale_because``'s verdict, with the operating system's answer behind it.
+
+    ``why`` is the takeover reason, or ``None`` while the lock is (or may be)
+    held. ``holder_process`` is what the OS said about the lock's PID --
+    running, its creation time, and whether that confirmed the holder -- or
+    ``None`` when there was no PID to ask about. Both refusal and takeover
+    lines record it, so a confirmed live drain older than LOCK_MAX_AGE reads as
+    a live drain rather than a stuck lock.
+    """
+
+    why: str | None
+    holder_process: dict[str, Any] | None = None
+
+
+def stale_because(held: Mapping[str, Any] | None, path: Path, now: datetime) -> LockCheck:
+    """Whether the lock may be taken over, and the OS answer that decided it."""
     if held is None:
         # Empty or unparseable: a run that has just created it and not yet
         # written its PID looks exactly like this, so a fresh one is held.
         age = _lock_age_seconds(path)
         if age is None or age < LOCK_UNREADABLE_GRACE:
-            return None
-        return f"unreadable and {int(age)} s old"
+            return LockCheck(None)
+        return LockCheck(f"unreadable and {int(age)} s old")
     pid, started = held.get("pid"), parse_iso(held.get("started"))
     if not isinstance(pid, int):
-        return "no PID in it"
-    if started is not None and now - started > LOCK_MAX_AGE:
-        return f"older than {LOCK_MAX_AGE}"
+        return LockCheck("no PID in it")
     alive, created = query_process(pid)
+    recorded = parse_iso(held.get("created"))
+    # Liveness first: an exited PID gets no creation time from the OS, and
+    # would otherwise be labelled as if the query had been denied.
     if not alive:
-        return f"PID {pid} is not running"
+        identity = IDENTITY_NOT_RUNNING
+    elif recorded is None:
+        identity = IDENTITY_NOT_RECORDED
+    elif created is None:
+        identity = IDENTITY_NOT_ANSWERED
+    elif created == recorded:
+        identity = IDENTITY_CONFIRMED
+    else:
+        identity = IDENTITY_MISMATCH
+    answer: dict[str, Any] = {"running": alive,
+                              "created": None if created is None else created.isoformat(),
+                              "identity": identity}
+    if not alive:
+        return LockCheck(f"PID {pid} is not running", answer)
     # Identity, not order: the holder wrote its own creation time at full
     # precision, so a PID whose process was created at any other instant is a
     # reuse. Comparing against ``started`` instead (whole seconds, recorded a
     # fraction of a second after creation) misjudged a live holder as reused.
-    # No ``created`` (written off Windows, or the old format): liveness decides.
-    recorded = parse_iso(held.get("created"))
-    if recorded is not None and created is not None and created != recorded:
-        return (f"PID {pid} belongs to a process created at {created.isoformat()}, "
-                f"not the lock's holder (created {recorded.isoformat()})")
-    return None
+    if created is not None and recorded is not None and identity == IDENTITY_MISMATCH:
+        return LockCheck(f"PID {pid} belongs to a process created at {created.isoformat()}, "
+                         f"not the lock's holder (created {recorded.isoformat()})", answer)
+    if identity == IDENTITY_CONFIRMED:
+        # This is the holder, still running. Held whatever its age -- an
+        # --ignore-clock drain can legitimately run past LOCK_MAX_AGE.
+        return LockCheck(None, answer)
+    # Identity unconfirmed (no ``created`` recorded, off Windows, or the query
+    # was denied): a running PID may be a reuse, so age is the backstop.
+    if started is not None and now - started > LOCK_MAX_AGE:
+        return LockCheck(f"older than {LOCK_MAX_AGE} and its holder cannot be confirmed", answer)
+    return LockCheck(None, answer)
 
 
 def acquire_lock(run: Run) -> Path:
@@ -496,9 +548,18 @@ def acquire_lock(run: Run) -> Path:
         record["created"] = created.isoformat()
     mine = json.dumps(record)
 
-    def locked(**inputs: Any) -> NoReturn:
-        refuse(LOCK_RULE, {"item": run.item, "lock": str(path),
-                           "if_stuck": f"if no probe item is running, delete {path}", **inputs},
+    def locked(pid: object = None, **inputs: Any) -> NoReturn:
+        # Two remedies, because a confirmed holder that has hung is still
+        # running and the first one never applies to it. Ending the hung PID
+        # is enough: the next run finds it not running and takes the lock over.
+        # A refusal with no holder PID (a lock still being written, a failed
+        # creation, a lost takeover race) names none, and points at the file.
+        hung = (f"if PID {pid} is a hung probe item, end that process" if isinstance(pid, int)
+                else (f"otherwise read the holder's PID from {path}, and if that is a hung "
+                      "probe item, end that process"))
+        stuck = (f"if no probe item is running, delete {path}; {hung} "
+                 "and the next run takes the lock over on its own")
+        refuse(LOCK_RULE, {"item": run.item, "lock": str(path), "if_stuck": stuck, **inputs},
                at=run.now(), exit_code=EXIT_LOCKED)
 
     for _ in range(2):
@@ -506,15 +567,19 @@ def acquire_lock(run: Run) -> Path:
             fd = _create_lock(path)
         except FileExistsError:
             held = _read_lock(path)
-            why = stale_because(held, path, run.now())
-            if why is None:
-                locked(holder=held if held is not None else "a lock being written (empty or unreadable)")
+            check = stale_because(held, path, run.now())
+            held_pid = None if held is None else held.get("pid")
+            if check.why is None:
+                locked(held_pid,
+                       holder=held if held is not None else "a lock being written (empty or unreadable)",
+                       holder_process=check.holder_process)
             log_event("stocktwits_lock_taken_over", LOCK_RULE,
-                      {"item": run.item, "lock": str(path), "previous": held, "why": why}, at=run.now())
+                      {"item": run.item, "lock": str(path), "previous": held, "why": check.why,
+                       "holder_process": check.holder_process}, at=run.now())
             try:
                 _remove_lock(path)
             except OSError as exc:
-                locked(error=f"{type(exc).__name__} removing the old lock")
+                locked(held_pid, error=f"{type(exc).__name__} removing the old lock")
             continue
         except OSError as exc:
             locked(error=f"{type(exc).__name__} creating the lock")
@@ -865,11 +930,11 @@ class StockTwits:
         try:
             response = self._client.get(url, params=params)
         except httpx.HTTPError as exc:
-            error = TransportFailed(f"transport failure ({type(exc).__name__})", symbol=symbol,
-                                    status=None, content_type=None)
+            failed = TransportFailed(f"transport failure ({type(exc).__name__})", symbol=symbol,
+                                     status=None, content_type=None)
             self._run.vendor_error("stocktwits", {"symbol": symbol, "params": params,
                                                  "error": type(exc).__name__})
-            return Answer(symbol, params, at, None, error,
+            return Answer(symbol, params, at, None, failed,
                           {"request": safe_url(str(httpx.URL(url, params=params))),
                            "status_code": None, "content_type": None})
         content_type = response.headers.get("content-type")
@@ -1794,8 +1859,10 @@ def report_drain(run: Run, drain: Drain, client: StockTwits, extra: Mapping[str,
     if extra.get("saturday_ran"):
         # The walk resumed from Saturday's cursors, so this run counts only
         # what came after Saturday's fronts; Friday night is Saturday's count.
-        fronts = [w.start_front for w in walks]
-        start = f"from Saturday's cursors (fronts {hhmm(min(fronts))}-{hhmm(max(fronts))})"
+        starts = [w.start_front for w in walks]
+        # Dated ends: a range can run from Friday evening into Saturday morning.
+        start = (f"from Saturday's cursors (fronts {min(starts).astimezone(ET):%a %m-%d %H:%M:%S} "
+                 f"to {max(starts).astimezone(ET):%a %m-%d %H:%M:%S} ET)")
         sat = extra.get("saturday_overnight")
         span = (f"overnight messages {counted} after Saturday's fronts; Saturday's drain counted "
                 + (f"{sat} (from its cursor file, as the fronts are), so {counted + sat} since {since}"
