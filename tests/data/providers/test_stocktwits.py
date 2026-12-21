@@ -622,7 +622,18 @@ def test_every_fixture_message_holds_only_the_redacted_fields() -> None:
         payload = json.loads(path.read_text(encoding="utf-8")).get("payload")
         if not isinstance(payload, dict):
             continue
-        for message in payload.get("messages", []):
+        messages = payload.get("messages", [])
+        # U0 item 5 keeps an odd empty-page shape as served: ``null``, a
+        # number, or a string (an object or array it redacts to a "<dict>" or
+        # "<list>" tag). That scalar is the evidence, so it is skipped here.
+        # Anything else under ``messages`` -- an object, a list of non-objects
+        # -- is still refused. The key and credential scans above and below
+        # walk the whole payload whatever it holds.
+        if messages is None or isinstance(messages, (bool, int, float, str)):
+            continue
+        assert isinstance(messages, list), (path.name, type(messages).__name__)
+        for message in messages:
+            assert isinstance(message, dict), (path.name, type(message).__name__)
             assert set(message) <= allowed, (path.name, sorted(set(message) - allowed))
             for symbol in message.get("symbols", []):
                 assert set(symbol) == {"symbol"}, path.name

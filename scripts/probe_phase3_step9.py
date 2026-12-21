@@ -73,7 +73,26 @@ running; 6 no seed (``finnhub``) or no snapshot/drain to read (StockTwits);
 7 vendor errors (the rest still ran and is reported); 8 a fixture exists;
 9 a write was refused (a ``body``/``user`` key, a key's value or a credential
 shape in what would be written, or a fixture name without ``p9_``). Every
-refusal is one JSON line on stderr with its rule, inputs and time.
+refusal is one JSON line on stderr with its rule, inputs and time; 10 another
+StockTwits item holds the lock (below).
+
+**One StockTwits item at a time.** Each process paces itself at 180 an hour,
+so two at once could pass StockTwits' roughly 200 an hour from one IP. Every
+StockTwits item therefore takes ``.claude/scratch/phase3_step9_probe/
+stocktwits.lock`` (created exclusively, holding the PID, the start time and
+the item) before its first request and removes it at the end, however it
+ends. A second item refuses (exit 10) while the lock is held. A lock whose
+PID is no longer running -- a crashed or killed run -- is taken over and
+logged (``stocktwits_lock_taken_over``); liveness is asked of the OS
+(``OpenProcess`` and ``GetExitCodeProcess`` on Windows, where ``os.kill``
+would terminate the process, signal 0 elsewhere). On Windows a running PID
+whose process creation time (``GetProcessTimes``) differs from the one the
+holder wrote into the lock is a reused PID, not the holder, and is taken over
+too (a lock with no recorded creation time falls back to liveness); so is any lock older than
+:data:`LOCK_MAX_AGE`. An empty or unreadable lock under a minute old is a run
+still writing it, and is held. Every refusal names the lock and says to
+delete it if no probe item is running.
+``finnhub`` takes no lock: it calls no StockTwits endpoint.
 """
 
 from __future__ import annotations
@@ -136,6 +155,7 @@ EXIT_NO_INPUT: Final = 6
 EXIT_VENDOR: Final = 7
 EXIT_FIXTURE_EXISTS: Final = 8
 EXIT_UNSAFE_WRITE: Final = 9
+EXIT_LOCKED: Final = 10
 
 #: Item 1: one call every 5 seconds (S9's pace), 12 a minute of the key's 60.
 FINNHUB_INTERVAL: Final = 5.0
@@ -156,6 +176,12 @@ REFUSAL_PAUSE: Final = timedelta(minutes=15)
 REFUSAL_WINDOW: Final = timedelta(hours=1)
 REFUSAL_LONG_PAUSE_MAX: Final = timedelta(hours=2)
 REFUSALS_TO_STOP: Final = 3
+#: Longer than any StockTwits item can run (a weekday drain: 07:00 to the
+#: close + 2 h), so an older lock belongs to no live run of this script.
+LOCK_MAX_AGE: Final = timedelta(hours=14)
+LOCK_NAME: Final = "stocktwits.lock"
+#: An empty or unparseable lock younger than this is a run still writing it.
+LOCK_UNREADABLE_GRACE: Final = 60.0
 #: S5: a stalled walk is polled at most once an hour.
 STALLED_POLL_EVERY: Final = timedelta(hours=1)
 #: S5: five consecutive no-progress polls stall a walk.
@@ -230,6 +256,10 @@ STALL_RULE: Final = (
 WRITE_RULE: Final = (
     "S15 and rule 6: nothing is written that holds a body or user key, a key's value or a "
     "credential shape, or that is a fixture without the p9_ prefix"
+)
+LOCK_RULE: Final = (
+    "U0: two StockTwits items at once could pass StockTwits' ~200 an hour from one IP, so "
+    "one runs at a time; a lock whose process has gone is taken over"
 )
 U4_CHECK_RULE: Final = (
     "U0 item 2: the StockTwits items may run beside the app only while U4 is unmerged; a "
@@ -339,6 +369,169 @@ def u4_merged() -> tuple[bool, str]:
                   at=datetime.now(timezone.utc))
         return True, f"check incomplete ({sorted(unread)} unreadable), read as merged"
     return False, f"{U4_MARKER!r} not in {U4_FILE} here, on master or on origin/master"
+
+
+# --------------------------------------------------------------------------
+# One StockTwits item at a time
+# --------------------------------------------------------------------------
+
+
+def query_process(pid: int) -> tuple[bool, datetime | None]:
+    """Whether process ``pid`` is running, and (on Windows) when it was created. Never signals it.
+
+    On Windows ``os.kill(pid, 0)`` calls ``TerminateProcess``, so the process
+    is opened for query only: its exit code says whether it runs, and
+    ``GetProcessTimes`` on the same handle says when it started, which is how
+    a PID reused by another program is told apart from the lock's holder.
+    Elsewhere, signal 0 answers the first and the second is ``None``.
+    """
+    if pid <= 0:
+        return False, None
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            # ERROR_ACCESS_DENIED: it exists but is not ours, and its start is unknown.
+            return ctypes.get_last_error() == 5, None
+        try:
+            code = wintypes.DWORD()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != 259:
+                return False, None  # it has exited (259 is STILL_ACTIVE)
+            times = [wintypes.FILETIME() for _ in range(4)]
+            if not kernel32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+                return True, None
+            ticks = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime  # 100 ns since 1601
+            created = datetime(1601, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=ticks // 10)
+            return True, created
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False, None
+    except PermissionError:
+        return True, None
+    return True, None
+
+
+def pid_alive(pid: int) -> bool:
+    return query_process(pid)[0]
+
+
+def _read_lock(path: Path) -> dict[str, Any] | None:
+    try:
+        held = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return held if isinstance(held, dict) else None
+
+
+def _create_lock(path: Path) -> int:
+    return os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+
+
+def _remove_lock(path: Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _lock_age_seconds(path: Path) -> float | None:
+    """The lock file's age by the file system's clock, or ``None`` if it cannot be read."""
+    try:
+        return _time.time() - path.stat().st_mtime
+    except OSError:
+        return None
+
+
+def stale_because(held: Mapping[str, Any] | None, path: Path, now: datetime) -> str | None:
+    """Why the lock may be taken over, or ``None`` while it is (or may be) held."""
+    if held is None:
+        # Empty or unparseable: a run that has just created it and not yet
+        # written its PID looks exactly like this, so a fresh one is held.
+        age = _lock_age_seconds(path)
+        if age is None or age < LOCK_UNREADABLE_GRACE:
+            return None
+        return f"unreadable and {int(age)} s old"
+    pid, started = held.get("pid"), parse_iso(held.get("started"))
+    if not isinstance(pid, int):
+        return "no PID in it"
+    if started is not None and now - started > LOCK_MAX_AGE:
+        return f"older than {LOCK_MAX_AGE}"
+    alive, created = query_process(pid)
+    if not alive:
+        return f"PID {pid} is not running"
+    # Identity, not order: the holder wrote its own creation time at full
+    # precision, so a PID whose process was created at any other instant is a
+    # reuse. Comparing against ``started`` instead (whole seconds, recorded a
+    # fraction of a second after creation) misjudged a live holder as reused.
+    # No ``created`` (written off Windows, or the old format): liveness decides.
+    recorded = parse_iso(held.get("created"))
+    if recorded is not None and created is not None and created != recorded:
+        return (f"PID {pid} belongs to a process created at {created.isoformat()}, "
+                f"not the lock's holder (created {recorded.isoformat()})")
+    return None
+
+
+def acquire_lock(run: Run) -> Path:
+    """Create the lock exclusively, taking over one whose holder is gone; else refuse (exit 10).
+
+    Every way of not getting it -- held, a takeover that cannot remove or
+    re-create the file, a lost race -- is the same exit-10 refusal line,
+    never an exception.
+    """
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    path = SCRATCH / LOCK_NAME
+    record: dict[str, Any] = {"pid": os.getpid(), "started": iso(run.started), "item": run.item}
+    _, created = query_process(os.getpid())
+    if created is not None:
+        # Full precision (isoformat keeps the microseconds), compared for
+        # equality by the next run's stale_because.
+        record["created"] = created.isoformat()
+    mine = json.dumps(record)
+
+    def locked(**inputs: Any) -> NoReturn:
+        refuse(LOCK_RULE, {"item": run.item, "lock": str(path),
+                           "if_stuck": f"if no probe item is running, delete {path}", **inputs},
+               at=run.now(), exit_code=EXIT_LOCKED)
+
+    for _ in range(2):
+        try:
+            fd = _create_lock(path)
+        except FileExistsError:
+            held = _read_lock(path)
+            why = stale_because(held, path, run.now())
+            if why is None:
+                locked(holder=held if held is not None else "a lock being written (empty or unreadable)")
+            log_event("stocktwits_lock_taken_over", LOCK_RULE,
+                      {"item": run.item, "lock": str(path), "previous": held, "why": why}, at=run.now())
+            try:
+                _remove_lock(path)
+            except OSError as exc:
+                locked(error=f"{type(exc).__name__} removing the old lock")
+            continue
+        except OSError as exc:
+            locked(error=f"{type(exc).__name__} creating the lock")
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(mine)
+        return path
+    locked(error="taken by another run during the takeover")
+
+
+def release_lock(path: Path) -> None:
+    """Remove the lock if it is still this process's."""
+    held = _read_lock(path)
+    if held is not None and held.get("pid") == os.getpid():
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
 
 
 # --------------------------------------------------------------------------
@@ -821,6 +1014,7 @@ def run_finnhub(run: Run, args: argparse.Namespace) -> None:
     stamp = ymd(et_date(run.started))
     planned = [("finnhub", f"p9_stock_recommendation_{finnhub_slug(s)}_{stamp}") for s in recorded]
     planned.append(("finnhub", f"p9_stock_recommendation_summary_{stamp}"))
+    planned.extend(("finnhub", name) for name in (U7_BRK_FIXTURE, U7_NO_COVERAGE_FIXTURE))
     refuse_existing(run, planned)
     say(f"finnhub: {len(leaders)} leaders (seed as of {seed.as_of}) + {len(extras)} extras, "
         f"one call every {FINNHUB_INTERVAL:.0f}s")
@@ -828,6 +1022,7 @@ def run_finnhub(run: Run, args: argparse.Namespace) -> None:
     key = os.environ[FINNHUB_KEY].strip()
     pacer = Pacer(run.clock)
     rows: dict[str, dict[str, Any]] = {}
+    envelopes: dict[str, dict[str, Any]] = {}
     with httpx.Client(transport=make_transport(), timeout=30.0, follow_redirects=False) as client:
         for symbol in asked:
             pacer.wait(FINNHUB_INTERVAL)
@@ -865,12 +1060,82 @@ def run_finnhub(run: Run, args: argparse.Namespace) -> None:
                     envelope["body_text_head"] = redact(response.text)[:500]
                 save_fixture(run, "finnhub", f"p9_stock_recommendation_{finnhub_slug(symbol)}_{stamp}",
                              envelope)
+                envelopes[symbol] = envelope
 
     summary = {"recorded_at": iso(run.now()), "seed_as_of": str(seed.as_of),
                "leaders": leaders, "extras": extras, "rows": rows}
     save_fixture(run, "finnhub", f"p9_stock_recommendation_summary_{stamp}", summary)
     run.results["finnhub"] = summary
     report_finnhub(run, leaders, rows)
+    write_u7_fixtures(run, rows, envelopes)
+
+
+#: The two names U7's skipped tests read (PR #64), undated, served through
+#: ``tests/data/providers/test_finnhub_provider.py``'s ``make_provider``,
+#: which slices the file's ``"body":`` value and reads ``status_code``.
+U7_PREFIX: Final = "p9_stock_recommendation_"
+U7_BRK_FIXTURE: Final = "p9_stock_recommendation_brk_b"
+U7_NO_COVERAGE_FIXTURE: Final = "p9_stock_recommendation_no_coverage"
+BRK_SPELLINGS: Final = ("BRK.B", "BRK-B", "BRK/B")
+UNKNOWN_SYMBOL: Final = "ZZZZQ"
+
+
+def is_no_coverage_answer(row: Mapping[str, Any]) -> bool:
+    """Whether ZZZZQ's answer reads as "no coverage" rather than as a fault.
+
+    A JSON 200 without periods (``[]``, or an object), or a JSON 404. A 401,
+    403 or 429 is about the key or the plan, a 5xx or a transport failure is
+    a fault, and none of them says anything about coverage.
+    """
+    status, kind = row.get("status"), row.get("kind")
+    if kind in ("not_json", "transport_error", "periods"):
+        return False
+    return status == 200 or status == 404
+
+
+def _u7_envelope(envelope: Mapping[str, Any], **extra: Any) -> dict[str, Any]:
+    """The dated recording's envelope with ``extra`` before ``body``, which stays last."""
+    out = {k: v for k, v in envelope.items() if k != "body"}
+    out.update(extra)
+    out["body"] = envelope["body"]
+    return out
+
+
+def write_u7_fixtures(run: Run, rows: Mapping[str, Mapping[str, Any]],
+                      envelopes: Mapping[str, Mapping[str, Any]]) -> None:
+    """U7's ``brk_b`` and ``no_coverage`` fixtures, or neither of each and a RESULT saying why."""
+    written: list[str] = []
+    why: list[str] = []
+    with_data = [s for s in BRK_SPELLINGS if rows.get(s, {}).get("kind") == "periods"]
+    if len(with_data) == 1 and "body" in envelopes.get(with_data[0], {}):
+        spelling = with_data[0]
+        save_fixture(run, "finnhub", U7_BRK_FIXTURE, _u7_envelope(
+            envelopes[spelling], spelling=spelling,
+            provenance=f"Recorded by U0 item 1: the {spelling} answer, the one BRK spelling "
+                       "that returned coverage."))
+        written.append(f"brk_b ({spelling})")
+    elif len(with_data) == 1:
+        why.append(f"{with_data[0]} answered with data but its body was not JSON, so no brk_b")
+    else:
+        why.append(f"{len(with_data)} BRK spellings answered with data ({', '.join(with_data) or 'none'}), "
+                   f"so no brk_b")
+    unknown = rows.get(UNKNOWN_SYMBOL)
+    if unknown is None:
+        why.append(f"{UNKNOWN_SYMBOL} was not asked, so no no_coverage")
+    elif is_no_coverage_answer(unknown) and "body" in envelopes.get(UNKNOWN_SYMBOL, {}):
+        save_fixture(run, "finnhub", U7_NO_COVERAGE_FIXTURE, _u7_envelope(
+            envelopes[UNKNOWN_SYMBOL], symbol_asked=UNKNOWN_SYMBOL,
+            provenance=f"Recorded by U0 item 1: the {UNKNOWN_SYMBOL} (unknown symbol) answer, "
+                       "read as the no-coverage shape."))
+        written.append(f"no_coverage ({UNKNOWN_SYMBOL}: {unknown.get('status')} "
+                       f"{unknown.get('kind')})")
+    else:
+        why.append(f"{UNKNOWN_SYMBOL} answered {unknown.get('status')} {unknown.get('kind')}, not a "
+                   f"no-coverage shape, so no no_coverage")
+    # Short names: the full ``..._no_coverage`` is 35 characters, which the
+    # credential scan's generic 32-character shape would refuse to write.
+    run.result("1 u7-fixtures", f"U7's fixtures ({U7_PREFIX}<name> under tests/fixtures/finnhub): "
+               f"wrote {', '.join(written) or 'none'}" + (f"; {'; '.join(why)}" if why else ""))
 
 
 def _kind(rows: Mapping[str, Mapping[str, Any]], symbol: str) -> str:
@@ -919,6 +1184,8 @@ class Walk:
     start_cursor: int
     cursor: int
     front: datetime
+    #: The front the run started from (the snapshot's poll time, or a cursor file's front).
+    start_front: datetime = field(default=datetime.min.replace(tzinfo=timezone.utc))
     behind: bool = True
     last_polled: datetime | None = None
     last_seq: int = -1
@@ -945,7 +1212,9 @@ class Walk:
     seen: list[tuple[int, datetime]] = field(default_factory=list)
 
     def state(self) -> dict[str, Any]:
-        return {"start_cursor": self.start_cursor, "cursor": self.cursor, "front": iso(self.front),
+        # ``overnight`` rides in the cursor file so a later run reads this
+        # run's count and its fronts from one file written at one moment.
+        return {"overnight": self.overnight, "start_cursor": self.start_cursor, "cursor": self.cursor, "front": iso(self.front),
                 "behind": self.behind, "stalled_at": iso(self.stalled_at),
                 "first_id_after_start": self.first_id_after_start}
 
@@ -1320,7 +1589,7 @@ def walks_from(snapshot: Mapping[str, Any]) -> list[Walk]:
         if isinstance(cursor, int) and front is not None:
             start = entry.get("start_cursor", cursor)
             walk = Walk(symbol=symbol, start_cursor=start if isinstance(start, int) else cursor,
-                        cursor=cursor, front=front)
+                        cursor=cursor, front=front, start_front=front)
             first = entry.get("first_id_after_start")
             walk.first_id_after_start = first if isinstance(first, int) else None
             walks.append(walk)
@@ -1441,6 +1710,13 @@ def run_drain(run: Run, client: StockTwits, phase: str, args: argparse.Namespace
                              "walked": sorted(walked), "skipped": skipped}
     if phase == "monday":
         extra["saturday_ran"] = saturday_state is not None
+        if saturday_state is not None:
+            # From Saturday's cursor file, the file the walk's fronts came from,
+            # so the two cannot disagree (the summary is written less often).
+            counts = [v.get("overnight") for v in saturday_state["symbols"].values()
+                      if isinstance(v, dict)]
+            if counts and all(isinstance(c, int) for c in counts):
+                extra["saturday_overnight"] = sum(counts)
         extra["old_id_ask"] = ask_old_id(run, client, args.old_id_symbol, snap_symbols,
                                           saturday_state)
 
@@ -1513,9 +1789,24 @@ def report_drain(run: Run, drain: Drain, client: StockTwits, extra: Mapping[str,
     if drain.phase == "monday":
         row = "ordinary week" if extra.get("saturday_ran") else "no Saturday run"
         label = f"2(iii) monday [NV4, S5 Monday row: {row}]"
-    run.result(label, f"start {hhmm(run.started)} from {extra.get('snapshot_day')}'s 18:05 ids: {base}; "
+    counted = sum(overnight.values())
+    since = f"{extra.get('snapshot_day')} 18:05"
+    if extra.get("saturday_ran"):
+        # The walk resumed from Saturday's cursors, so this run counts only
+        # what came after Saturday's fronts; Friday night is Saturday's count.
+        fronts = [w.start_front for w in walks]
+        start = f"from Saturday's cursors (fronts {hhmm(min(fronts))}-{hhmm(max(fronts))})"
+        sat = extra.get("saturday_overnight")
+        span = (f"overnight messages {counted} after Saturday's fronts; Saturday's drain counted "
+                + (f"{sat} (from its cursor file, as the fronts are), so {counted + sat} since {since}"
+                   if isinstance(sat, int)
+                   else "an unknown number (its cursor file carries no counts)"))
+    else:
+        start = f"from {extra.get('snapshot_day')}'s 18:05 ids"
+        span = f"overnight messages {counted} since {since}"
+    run.result(label, f"start {hhmm(run.started)} {start}: {base}; "
                f"caught up {hhmm(drain.caught_up_at)}; passed the open {hhmm(drain.passed_open_at)}; "
-               f"overnight messages {sum(overnight.values())}, per name {overnight}")
+               f"{span}, per name {overnight}")
     if drain.until == "close":
         kept = drain.passed_open_at is not None and drain.lag_after_open <= KEPT_UP_LAG
         run.result("2(iv) session [NV4]",
@@ -1889,6 +2180,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.item == "finnhub":
         run_finnhub(run, args)
     else:
+        lock = acquire_lock(run)
         client = StockTwits(run, Pacer(clock))
         try:
             if args.item == "stocktwits-drain":
@@ -1903,6 +2195,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 run_old_cursor(run, client)
         finally:
             client.close()
+            release_lock(lock)
             run.results["requests"] = client.requests
     run.results["vendor_errors"] = run.vendor_errors
     stamp = run.started.astimezone(ET).strftime("%Y%m%dT%H%M")

@@ -10,6 +10,7 @@ timestamps, and a whole trading day's drain runs in seconds.
 from __future__ import annotations
 
 import hashlib
+import os
 import importlib.util
 import subprocess
 import json
@@ -1087,3 +1088,396 @@ def test_item_5_records_a_2xx_or_3xx_that_u1_rejects_as_a_shape(
     out = capsys.readouterr().out
     assert out.count("U1 REJECTED it (ShapeError") == 2 and f"'status': {status}" in out
     assert_clean(probe, tmp_path)
+
+
+# --------------------------------------------------------------------------
+# PR #67 round: odd `messages`, the Monday line, the lock, U7's two fixtures
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("messages", [None, {"a": 1}])
+def test_an_empty_page_with_odd_messages_is_kept_and_passes_u1s_checks(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, messages: Any,
+) -> None:
+    clock = FakeClock(et(2026, 12, 18, 12))
+    twits = small_world(clock)
+    install(probe, monkeypatch, clock, twits.handler)
+    twits.override = lambda symbol, params: (
+        httpx.Response(200, json={"cursor": {"more": False, "since": None, "max": None},
+                                  "messages": messages})
+        if symbol == "HD" and "since" in params else None)
+    probe.main(["stocktwits-empty"])
+    recorded = tmp_path / "fixtures" / "stocktwits"
+    own = json.loads((recorded / "p9_empty_page_hd_shape_own_id.json").read_text())
+    assert "messages" in own["payload"]  # the shape is preserved, not dropped
+    u1 = _load(monkeypatch, "u1_stocktwits_fixture_checks", U1_TESTS)
+    monkeypatch.setattr(u1, "FIXTURES", recorded)
+    u1.test_no_fixture_carries_a_body_or_a_user_key()
+    u1.test_every_fixture_message_holds_only_the_redacted_fields()
+    u1.test_no_fixture_carries_a_credential_shape_or_a_full_sha()
+
+
+def test_u1s_key_scan_still_covers_a_payload_whose_messages_is_not_a_list(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    u1 = _load(monkeypatch, "u1_stocktwits_fixture_checks", U1_TESTS)
+    monkeypatch.setattr(u1, "FIXTURES", tmp_path)
+    (tmp_path / "p9_x.json").write_text(json.dumps(
+        {"payload": {"messages": {"m": {"user": {"id": 1}}}}}), encoding="utf-8")
+    with pytest.raises(AssertionError):  # a dict under messages is not a shape the probe writes
+        u1.test_every_fixture_message_holds_only_the_redacted_fields()
+    with pytest.raises(AssertionError):  # and the key scan still walks into it
+        u1.test_no_fixture_carries_a_body_or_a_user_key()
+    (tmp_path / "p9_x.json").write_text(json.dumps(
+        {"payload": {"messages": "<dict>", "cursor": {"user": 1}}}), encoding="utf-8")
+    u1.test_every_fixture_message_holds_only_the_redacted_fields()  # the scalar is skipped...
+    with pytest.raises(AssertionError):  # ...and the key scan still covers the whole payload
+        u1.test_no_fixture_carries_a_body_or_a_user_key()
+
+
+def test_the_monday_line_says_it_started_from_saturdays_cursors(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    clock = FakeClock(et(2026, 12, 19, 9, 45))
+    twits = drain_world(clock)
+    install(probe, monkeypatch, clock, twits.handler)
+    write_snapshot(probe, twits, date(2026, 12, 18), et(2026, 12, 18, 18, 5))
+    probe.main(["stocktwits-drain", "saturday"])
+    saturday = json.loads((tmp_path / "scratch" / "drain_summary_20261219_saturday.json").read_text())
+    sat_count = sum(v["overnight"] for v in saturday["per_symbol"].values())
+    capsys.readouterr()
+    clock.at = et(2026, 12, 21, 7, 0)
+    probe.main(["stocktwits-drain", "monday", "--until", "open"])
+    monday = json.loads((tmp_path / "scratch" / "drain_summary_20261221_monday.json").read_text())
+    mon_count = sum(v["overnight"] for v in monday["per_symbol"].values())
+    line = next(x for x in capsys.readouterr().out.splitlines()
+                if x.startswith("RESULT item 2(iii) monday"))
+    assert "from Saturday's cursors" in line and "Friday's 18:05 ids" not in line
+    assert f"overnight messages {mon_count} after Saturday's fronts" in line
+    assert (f"Saturday's drain counted {sat_count} (from its cursor file, as the fronts are), "
+            f"so {mon_count + sat_count} since 2026-12-18 18:05") in line
+
+
+def test_monday_without_saturday_says_it_started_from_fridays_ids(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    clock = FakeClock(et(2026, 12, 21, 7, 0))
+    twits = drain_world(clock)
+    install(probe, monkeypatch, clock, twits.handler)
+    write_snapshot(probe, twits, date(2026, 12, 18), et(2026, 12, 18, 18, 5))
+    probe.main(["stocktwits-drain", "monday", "--until", "open"])
+    line = next(x for x in capsys.readouterr().out.splitlines()
+                if x.startswith("RESULT item 2(iii) monday"))
+    assert "from 2026-12-18's 18:05 ids" in line and "since 2026-12-18 18:05" in line
+
+
+def test_a_second_stocktwits_item_refuses_while_the_lock_is_held(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    install(probe, monkeypatch, FakeClock(et(2026, 12, 18, 12)), lambda r: pytest.fail("no request"))
+    lock = tmp_path / "scratch" / "stocktwits.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text(json.dumps({"pid": 424242, "started": et(2026, 12, 18, 11).isoformat(),
+                                "item": "stocktwits-drain weekday"}), encoding="utf-8")
+    monkeypatch.setattr(probe, "query_process", lambda pid: (pid == 424242, None))
+    with pytest.raises(SystemExit) as refused:
+        probe.main(["stocktwits-filter"])
+    assert refused.value.code == probe.EXIT_LOCKED
+    (event,) = stderr_events(capsys.readouterr().err)
+    assert event["event"] == "refused" and event["inputs"]["holder"]["pid"] == 424242
+    assert json.loads(lock.read_text())["pid"] == 424242  # the holder's lock is untouched
+    assert event["inputs"]["lock"] == str(lock) and "delete" in event["inputs"]["if_stuck"]
+
+
+def test_a_dead_holders_lock_is_taken_over_logged_and_released(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    clock = FakeClock(et(2026, 12, 18, 12))
+    twits = small_world(clock)
+    install(probe, monkeypatch, clock, twits.handler)
+    lock = tmp_path / "scratch" / "stocktwits.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text(json.dumps({"pid": 424242, "started": et(2026, 12, 18, 3).isoformat(),
+                                "item": "stocktwits-drain weekday"}), encoding="utf-8")
+    monkeypatch.setattr(probe, "query_process", lambda pid: (pid != 424242, None))
+    held: list[dict[str, Any]] = []
+    real_get = probe.StockTwits.get
+
+    def spy(self: Any, *args: Any, **kwargs: Any) -> Any:
+        held.append(json.loads(lock.read_text()))
+        return real_get(self, *args, **kwargs)
+
+    monkeypatch.setattr(probe.StockTwits, "get", spy)
+    assert probe.main(["stocktwits-filter"]) == 0
+    assert held and all(h["pid"] == os.getpid() and h["item"] == "stocktwits-filter" for h in held)
+    events = stderr_events(capsys.readouterr().err)
+    assert [e["event"] for e in events] == ["stocktwits_lock_taken_over"]
+    assert events[0]["inputs"]["previous"]["pid"] == 424242
+    assert not lock.exists()  # released at the end
+
+
+def test_the_lock_is_released_when_an_item_refuses_midway(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    install(probe, monkeypatch, FakeClock(et(2026, 12, 18, 7)), lambda r: pytest.fail("no request"))
+    with pytest.raises(SystemExit):
+        probe.main(["stocktwits-drain", "weekday"])  # no snapshot: exit 6 after taking the lock
+    assert not (tmp_path / "scratch" / "stocktwits.lock").exists()
+
+
+def test_pid_alive_is_a_real_liveness_check(probe: ModuleType) -> None:
+    assert probe.pid_alive(os.getpid()) is True
+    finished = subprocess.run([sys.executable, "-c", "pass"], check=True)
+    assert finished.returncode == 0
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    assert probe.pid_alive(child.pid) is False
+
+
+def _u7_fixture(monkeypatch: pytest.MonkeyPatch, directory: Path, name: str) -> tuple[int, Any]:
+    """What U7's ``make_provider`` would serve for ``name``: its status and body bytes."""
+    finnhub_tests = _load(monkeypatch, "u7_finnhub_fixture_reader",
+                          REPO / "tests" / "data" / "providers" / "test_finnhub_provider.py")
+    monkeypatch.setattr(finnhub_tests, "FIXTURE_DIR", directory)
+    return finnhub_tests.fixture_status(name), json.loads(finnhub_tests.fixture_body_bytes(name))
+
+
+def test_item_1_also_writes_u7s_brk_b_and_no_coverage_fixtures(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    clock = FakeClock(et(2026, 12, 21, 19, 0))
+    install(probe, monkeypatch, clock, finnhub_handler([]))
+    monkeypatch.setattr(probe, "open_seed", lambda database: FakeSeed())
+    db = tmp_path / "corollary.db"
+    db.write_bytes(b"")
+    probe.main(["finnhub", "--database", str(db)])
+    directory = tmp_path / "fixtures" / "finnhub"
+    status, body = _u7_fixture(monkeypatch, directory, "p9_stock_recommendation_brk_b")
+    assert status == 200 and body[0]["symbol"] == "BRK.B"
+    brk = json.loads((directory / "p9_stock_recommendation_brk_b.json").read_text())
+    assert brk["spelling"] == "BRK.B"
+    status, body = _u7_fixture(monkeypatch, directory, "p9_stock_recommendation_no_coverage")
+    assert status == 200 and body == []
+    assert json.loads((directory / "p9_stock_recommendation_no_coverage.json").read_text())[
+        "symbol_asked"] == "ZZZZQ"
+    out = capsys.readouterr().out
+    assert "RESULT item 1 u7-fixtures" in out and "wrote brk_b (BRK.B), no_coverage (ZZZZQ: 200 empty_list)" in out
+    assert_clean(probe, tmp_path)
+
+
+def test_item_1_writes_neither_u7_fixture_when_it_cannot_tell(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    clock = FakeClock(et(2026, 12, 21, 19, 0))
+    base = finnhub_handler([])
+
+    def two_spellings_and_a_refused_unknown(request: httpx.Request) -> httpx.Response:
+        symbol = request.url.params["symbol"]
+        if symbol == "BRK-B":
+            return base(httpx.Request("GET", "https://finnhub.io/api/v1/stock/recommendation?symbol=JPM"))
+        if symbol == "ZZZZQ":
+            return httpx.Response(403, json={"error": "You don't have access to this resource."})
+        return base(request)
+
+    install(probe, monkeypatch, clock, two_spellings_and_a_refused_unknown)
+    monkeypatch.setattr(probe, "open_seed", lambda database: FakeSeed())
+    db = tmp_path / "corollary.db"
+    db.write_bytes(b"")
+    probe.main(["finnhub", "--database", str(db)])
+    directory = tmp_path / "fixtures" / "finnhub"
+    assert not (directory / "p9_stock_recommendation_brk_b.json").exists()
+    assert not (directory / "p9_stock_recommendation_no_coverage.json").exists()
+    out = capsys.readouterr().out
+    assert "2 BRK spellings answered with data (BRK.B, BRK-B)" in out
+    assert "ZZZZQ answered 403 error_body, not a no-coverage shape" in out
+
+
+# --------------------------------------------------------------------------
+# PR #67 delta: the takeover race, PID reuse, the Monday source, U1's skip
+# --------------------------------------------------------------------------
+
+
+def _locked(probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    install(probe, monkeypatch, FakeClock(et(2026, 12, 18, 12)), lambda r: pytest.fail("no request"))
+    lock = tmp_path / "scratch" / "stocktwits.lock"
+    lock.parent.mkdir(parents=True)
+    return lock
+
+
+def test_a_fresh_empty_lock_is_held_not_taken_over(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    lock = _locked(probe, monkeypatch, tmp_path)
+    lock.write_text("", encoding="utf-8")  # created, PID not written yet
+    with pytest.raises(SystemExit) as refused:
+        probe.main(["stocktwits-filter"])
+    assert refused.value.code == probe.EXIT_LOCKED
+    (event,) = stderr_events(capsys.readouterr().err)
+    assert event["event"] == "refused" and event["inputs"]["lock"] == str(lock)
+    assert lock.exists() and lock.read_text() == ""
+
+
+def test_an_old_unreadable_lock_is_taken_over(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    lock = _locked(probe, monkeypatch, tmp_path)
+    lock.write_text("{not json", encoding="utf-8")
+    os.utime(lock, (1_000_000_000, 1_000_000_000))  # 2001: far older than 60 s
+    monkeypatch.setattr(probe, "run_filter", lambda run, client: None)
+    assert probe.main(["stocktwits-filter"]) == 0
+    events = stderr_events(capsys.readouterr().err)
+    assert [e["event"] for e in events] == ["stocktwits_lock_taken_over"]
+    assert not lock.exists()
+
+
+@pytest.mark.parametrize("failing", ["_remove_lock", "_create_lock"])
+def test_a_takeover_that_cannot_remove_or_recreate_the_lock_refuses(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str], failing: str,
+) -> None:
+    lock = _locked(probe, monkeypatch, tmp_path)
+    lock.write_text(json.dumps({"pid": 424242, "started": et(2026, 12, 18, 3).isoformat()}),
+                    encoding="utf-8")
+    monkeypatch.setattr(probe, "query_process", lambda pid: (False, None))
+    real_create = probe._create_lock
+
+    def denied(path: Path) -> int:
+        raise PermissionError(13, "in use by another process")
+
+    if failing == "_remove_lock":
+        monkeypatch.setattr(probe, "_remove_lock", denied)
+    else:
+        calls = {"n": 0}
+
+        def create_once_then_deny(path: Path) -> int:
+            calls["n"] += 1
+            return real_create(path) if calls["n"] == 1 else denied(path)
+
+        monkeypatch.setattr(probe, "_create_lock", create_once_then_deny)
+    with pytest.raises(SystemExit) as refused:
+        probe.main(["stocktwits-filter"])
+    assert refused.value.code == probe.EXIT_LOCKED
+    events = stderr_events(capsys.readouterr().err)
+    assert events[-1]["event"] == "refused" and events[-1]["inputs"]["lock"] == str(lock)
+    assert "PermissionError" in events[-1]["inputs"]["error"]
+
+
+def test_a_reused_pid_is_not_the_holder(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    lock = _locked(probe, monkeypatch, tmp_path)
+    started = et(2026, 12, 18, 7, 0)  # under LOCK_MAX_AGE before the 12:00 run
+    holder_created = started - timedelta(microseconds=450_123)
+    lock.write_text(json.dumps({"pid": 424242, "started": started.isoformat(), "item": "x",
+                                "created": holder_created.isoformat()}), encoding="utf-8")
+    # Alive, but not the process that wrote the lock: another program reusing the PID.
+    monkeypatch.setattr(probe, "query_process",
+                        lambda pid: (True, holder_created + timedelta(microseconds=1)))
+    monkeypatch.setattr(probe, "run_filter", lambda run, client: None)
+    assert probe.main(["stocktwits-filter"]) == 0
+    (event,) = stderr_events(capsys.readouterr().err)
+    assert event["event"] == "stocktwits_lock_taken_over"
+    assert "not the lock's holder" in event["inputs"]["why"]
+
+
+def test_a_running_pid_without_a_recorded_creation_time_is_held(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    lock = _locked(probe, monkeypatch, tmp_path)
+    started = et(2026, 12, 18, 7)
+    lock.write_text(json.dumps({"pid": 424242, "started": started.isoformat()}), encoding="utf-8")
+    # Off Windows, or the old format: no ``created``, so plain liveness decides,
+    # whatever the PID's creation time says.
+    monkeypatch.setattr(probe, "query_process", lambda pid: (True, started + timedelta(hours=3)))
+    with pytest.raises(SystemExit) as refused:
+        probe.main(["stocktwits-filter"])
+    assert refused.value.code == probe.EXIT_LOCKED
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="GetProcessTimes is Windows-only")
+def test_a_live_holder_is_held_whatever_second_its_lock_was_started_in(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """The reviewer's case: ``started`` is cut to whole seconds and the process is
+    created a fraction of a second before it. Each start below falls a further
+    50 ms after this process's real creation time, so the same-second case and
+    the next-second case are both exercised against the real GetProcessTimes."""
+    monkeypatch.setattr(probe, "SCRATCH", tmp_path / "scratch")
+    _, created = probe.query_process(os.getpid())
+    assert created is not None
+    for step in range(20):
+        started = created + timedelta(milliseconds=50 * step)
+        run = probe.Run(item="stocktwits-drain weekday", clock=FakeClock(started), started=started)
+        path = probe.acquire_lock(run)
+        held = json.loads(path.read_text(encoding="utf-8"))
+        assert probe.parse_iso(held["created"]) == created
+        assert probe.stale_because(held, path, started + timedelta(seconds=1)) is None, step
+        probe.release_lock(path)
+        assert not path.exists()
+
+
+def test_a_live_holder_created_before_its_lock_is_still_the_holder(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    lock = _locked(probe, monkeypatch, tmp_path)
+    started = et(2026, 12, 18, 7)
+    lock.write_text(json.dumps({"pid": 424242, "started": started.isoformat()}), encoding="utf-8")
+    monkeypatch.setattr(probe, "query_process", lambda pid: (True, started - timedelta(seconds=2)))
+    with pytest.raises(SystemExit) as refused:
+        probe.main(["stocktwits-filter"])
+    assert refused.value.code == probe.EXIT_LOCKED
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="GetProcessTimes is Windows-only")
+def test_query_process_reads_this_processs_creation_time(probe: ModuleType) -> None:
+    alive, created = probe.query_process(os.getpid())
+    assert alive is True and created is not None and created.tzinfo is not None
+    assert created < probe.Clock().now()
+
+
+def test_the_monday_line_takes_saturdays_count_from_its_cursor_file(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    clock = FakeClock(et(2026, 12, 19, 9, 45))
+    twits = drain_world(clock)
+    install(probe, monkeypatch, clock, twits.handler)
+    write_snapshot(probe, twits, date(2026, 12, 18), et(2026, 12, 18, 18, 5))
+    probe.main(["stocktwits-drain", "saturday"])
+    cursors = json.loads((tmp_path / "scratch" / "drain_cursor_20261219_saturday.json").read_text())
+    sat_count = sum(v["overnight"] for v in cursors["symbols"].values())
+    assert sat_count > 0
+    # The summary lags or is lost; the Monday line must not depend on it.
+    (tmp_path / "scratch" / "drain_summary_20261219_saturday.json").unlink()
+    capsys.readouterr()
+    clock.at = et(2026, 12, 21, 7, 0)
+    probe.main(["stocktwits-drain", "monday", "--until", "open"])
+    line = next(x for x in capsys.readouterr().out.splitlines()
+                if x.startswith("RESULT item 2(iii) monday"))
+    assert f"Saturday's drain counted {sat_count}" in line and "its cursor file" in line
+
+
+@pytest.mark.parametrize(("messages", "passes"), [
+    (None, True), (7, True), ("<dict>", True), ("<list>", True),
+    ({"a": 1}, False), (["x"], False), ([1], False),
+])
+def test_u1s_message_check_skips_only_the_scalars_the_probe_writes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, messages: Any, passes: bool,
+) -> None:
+    u1 = _load(monkeypatch, "u1_stocktwits_fixture_checks", U1_TESTS)
+    monkeypatch.setattr(u1, "FIXTURES", tmp_path)
+    (tmp_path / "p9_x.json").write_text(json.dumps({"payload": {"messages": messages}}),
+                                        encoding="utf-8")
+    if passes:
+        u1.test_every_fixture_message_holds_only_the_redacted_fields()
+    else:
+        with pytest.raises((AssertionError, TypeError)):
+            u1.test_every_fixture_message_holds_only_the_redacted_fields()
