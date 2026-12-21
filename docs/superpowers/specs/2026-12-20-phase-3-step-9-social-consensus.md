@@ -2361,7 +2361,8 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     refusal after its retry time passes. A failed social read serves a
     `degraded` StockTwits row and logs `social_source_read_failed` with its
     traceback (redacted by `logsetup`); the other sources still answer
-    (PR #66).
+    (PR #66). Every engine is built with `hide_parameters=True`, so that
+    traceback names the SQL but never a bound value (owner, 2026-12-21).
   - **Finnhub's row is true now:** `connected` with the key, naming what
     it serves (market cap, the news feed, the earnings calendar);
     `disconnected` without it. Sector consensus joins the list with U9.
