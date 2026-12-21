@@ -138,8 +138,12 @@ def create_db_engine(url: str | None = None) -> Engine:
     env, and the test fixtures all route through it — which is what makes
     attaching the guards here equivalent to attaching them globally, without
     an import-time side effect on ``sqlalchemy.Engine`` itself.
+
+    ``hide_parameters`` keeps bound values (symbols, dates, amounts) out of
+    every ``StatementError``'s text, so a failed statement logged with its
+    traceback names the SQL but never the stored values (rule 6).
     """
-    engine = create_engine(url or database_url())
+    engine = create_engine(url or database_url(), hide_parameters=True)
     _attach_sqlite_pragmas(engine)
     _attach_column_guards(engine)
     return engine
