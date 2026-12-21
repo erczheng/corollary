@@ -2041,3 +2041,126 @@ export function isPulseUnavailable<T extends object>(
 ): card is PulseUnavailable {
   return 'unavailableReason' in card
 }
+
+/* -------------------------------------------------------------------------
+ * Social attention (Phase 3 step 9, U5)
+ *
+ * Mirrors `corollary/api/schemas.py`'s `SocialAttention`, `SocialRow`,
+ * `SocialWindow`, `SocialBaseline`, `SocialOvernight` and `SocialToday`:
+ * `GET /api/news/social`. The server derives every figure, the row order
+ * included (S14); the client words them and derives nothing. Exact figures
+ * (`velocity`, `perWindow`, `hours`, `length`) arrive as JSON numbers and are
+ * **display only**. Dates are bare `YYYY-MM-DD` (format in UTC); instants
+ * are ISO UTC. No message text is ever served.
+ * ---------------------------------------------------------------------- */
+
+/** S6's derived window status. */
+export type SocialWindowStatus = 'complete' | 'counting' | 'incomplete'
+
+/** S6's reasons for `incomplete`. */
+export type SocialIncompleteReason = 'started_late' | 'gap' | 'stalled'
+
+/** S7: a session compares per minute, an overnight per hour. */
+export type SocialWindowUnit = 'minute' | 'hour'
+
+/** S1: why a symbol is in the social set. */
+export type SocialReason = 'markets' | 'position'
+
+/** S7's baseline for one shown window. */
+export interface SocialBaseline {
+  /** Complete windows the mean uses, at most 30. */
+  complete: number
+  /** Windows of the 45 that were not complete (never ones predating the walk). */
+  incomplete: number
+  forming: boolean
+  /** The mean scaled to the compared span (*"780 vs 260"*); `null` while
+   * forming or when no velocity is compared. */
+  perWindow: number | null
+}
+
+/** One row's figures for one of the panel's two windows. `start`/`end` are
+ * always the panel's window, whatever the status (S7). */
+export interface SocialWindow {
+  /** ISO instant. */
+  start: string
+  /** ISO instant. */
+  end: string
+  unit: SocialWindowUnit
+  /** In `unit`s: 390 minutes, 17.5 hours. */
+  length: number
+  mentions: number
+  bullish: number
+  bearish: number
+  labeled: number
+  /** S8: integer percentage of labelled messages; `null` below 20 labelled. */
+  bullShare: number | null
+  status: SocialWindowStatus
+  incompleteReason: SocialIncompleteReason | null
+  baseline: SocialBaseline
+  /** `null` unless complete (or a provisional overnight) with a formed baseline. */
+  velocity: number | null
+  /** The overnight's rate so far, before its open (S7). */
+  provisional: boolean
+}
+
+/** Q32 (a): today's session so far — counts only, no velocity. */
+export interface SocialToday {
+  /** Date-only — format in UTC. */
+  date: string
+  mentions: number
+  bullish: number
+  bearish: number
+  labeled: number
+  /** ISO instant: the walk's front. */
+  countedThrough: string | null
+  status: SocialWindowStatus
+}
+
+/** The panel's one overnight, from the clock and the calendar (S7). */
+export interface SocialOvernight {
+  /** ISO instant. */
+  start: string
+  /** ISO instant. */
+  end: string
+  /** Real elapsed length: 17.5 on a weeknight, 65.5 over a weekend. */
+  hours: number
+  /** Date-only — the session whose close starts it (*"since Fri close"*). */
+  afterSessionDate: string
+  /** From 90% elapsed until its open. */
+  inProgress: boolean
+}
+
+/** One symbol, pinned to the panel's two windows. A stalled row is worded
+ * from `countedThrough`, the walk's front; there is no stall-time field. */
+export interface SocialRow {
+  ticker: string
+  reasons: SocialReason[]
+  /** StockTwits answered 404 for it (S1). */
+  unknownSymbol: boolean
+  /** `null` only when `asOf` is. */
+  session: SocialWindow | null
+  /** `null` only when the top-level `overnight` is. */
+  overnight: SocialWindow | null
+  today: SocialToday | null
+  /** ISO instant: the walk's front, so lag is visible. */
+  countedThrough: string | null
+}
+
+/** `GET /api/news/social`. */
+export interface SocialAttention {
+  /** Date-only: the newest session complete for at least one row (S7). */
+  asOf: string | null
+  /** Date-only: the latest session whose close passed by 2 h (S13). */
+  expectedAsOf: string
+  stale: boolean
+  staleNote: string | null
+  overnight: SocialOvernight | null
+  /** Date-only: today, while the session window is open. */
+  inSession: string | null
+  /** ISO instant: while StockTwits' refusal pauses counting, when it resumes (S5). */
+  refusedUntil: string | null
+  baselineNeeds: number
+  baselineWindow: number
+  /** In the server's order: session velocity desc, then forming, then none. */
+  rows: SocialRow[]
+}

@@ -91,6 +91,7 @@ __all__ = [
     "CashSessionDep",
     "FundamentalsDep",
     "LIVE_CREDENTIAL_ENV_VARS",
+    "NowDep",
     "POSITION_UNDERLYINGS_TTL",
     "PaperPositionsRefresher",
     "PositionUnderlyings",
@@ -113,6 +114,7 @@ __all__ = [
     "position_underlying",
     "scheduler_status",
     "position_underlyings",
+    "request_now",
     "service_registry",
     "spdr_seed",
 ]
@@ -1249,6 +1251,20 @@ def scheduler_status(request: Request) -> Mapping[str, JobStatus] | None:
     return scheduler.status()
 
 
+def request_now() -> datetime:
+    """The request's clock, aware UTC. A dependency so a test can fix it.
+
+    Moved here from ``corollary.api.routes.news`` (step 9, U5) so Settings
+    takes its clock from the shared request dependencies rather than from
+    the News route module. (Settings still reaches ``routes.markets``
+    indirectly, through ``corollary.api.social``'s use of the Markets
+    universe; the move is about the clock's home, not the import graph.)
+    ``routes.news`` re-exports the same function, so an override keyed on
+    either name is the same override.
+    """
+    return datetime.now(timezone.utc)
+
+
 AccountModeDep = Annotated[AccountMode, Depends(account_mode)]
 BrokerDep = Annotated[BrokerAccount, Depends(broker_for_account)]
 ProviderDep = Annotated[MarketDataProvider, Depends(market_data)]
@@ -1258,3 +1274,4 @@ AssetDirectoryDep = Annotated[AssetDirectoryHolder, Depends(asset_directory)]
 PositionUnderlyingsDep = Annotated[PositionUnderlyings, Depends(position_underlyings)]
 SpdrSeedDep = Annotated[SpdrSeed | None, Depends(spdr_seed)]
 SchedulerStatusDep = Annotated[Mapping[str, JobStatus] | None, Depends(scheduler_status)]
+NowDep = Annotated[datetime, Depends(request_now)]

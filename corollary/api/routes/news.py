@@ -133,7 +133,7 @@ import logging
 import threading
 import uuid
 from collections.abc import Iterable, Mapping
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta
 from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request
@@ -144,11 +144,13 @@ from corollary.api.composite import composite_response, read_stored_composite
 from corollary.api.deps import (
     ApiError,
     AssetDirectoryDep,
+    NowDep,
     PositionUnderlyings,
     PositionUnderlyingsDep,
     SchedulerStatusDep,
     SessionDep,
     SpdrSeedDep,
+    request_now,
 )
 from corollary.api.operator import (
     AuditChange,
@@ -179,8 +181,10 @@ from corollary.api.schemas import (
     NewsSentiment,
     NewsSort,
     NewsSourceStatus,
+    SocialAttention,
     WatchList,
 )
+from corollary.api.social import read_social, social_response, social_unknown_symbols
 from corollary.data.news.assets import AssetDirectoryHolder
 from corollary.data.news.discovery import Candidate, discover
 from corollary.data.news.labels import SOURCE_TIER, Direction, LabelSource, SentimentTier
@@ -326,14 +330,6 @@ MAX_LIMIT: Final = 200
 
 #: See the module docstring: the ceiling check and the write are one step.
 _WATCH_WRITE_LOCK: Final = threading.Lock()
-
-
-def request_now() -> datetime:
-    """The request's clock, aware UTC. A dependency so a test can fix it."""
-    return datetime.now(timezone.utc)
-
-
-NowDep = Annotated[datetime, Depends(request_now)]
 
 
 # --------------------------------------------------------------------------
@@ -867,6 +863,41 @@ def read_composite_route(session: SessionDep, now: NowDep) -> Composite:
     function (C10).
     """
     return composite_response(read_stored_composite(session, now=now))
+
+
+@router.get(
+    "/social",
+    summary="Social attention: the panel's session and overnight, every row's figures for them",
+)
+def read_social_route(
+    session: SessionDep,
+    now: NowDep,
+    positions: PositionUnderlyingsDep,
+    status: SchedulerStatusDep,
+    unknown: Annotated[frozenset[str], Depends(social_unknown_symbols)],
+) -> SocialAttention:
+    """Step 9, U5: the stored walks, derived on read (S5-S7, S13, *API*).
+
+    Read-only and account-independent: no broker, no runtime (rule 9).
+    Missing data is never a refusal (rule 8): an empty store answers 200
+    with ``asOf`` null and a row per symbol. Every row is pinned to the
+    panel's ``asOf`` session and its one overnight, whatever its status;
+    the windows come first, then each row's figures for them, and no row
+    ever carries a window of its own (S7). ``stale`` is from the rows and
+    the calendar, never the scheduler (S13); ``refusedUntil`` and
+    ``unknownSymbol`` are what the job publishes (``corollary.api.social``).
+
+    Counts, shares and velocities only: no message text, and no history.
+    """
+    return social_response(
+        read_social(
+            session,
+            now=now,
+            positions=positions.current(),
+            status=status,
+            unknown=unknown,
+        )
+    )
 
 
 @router.get("/movers", summary="Discovery candidates: off-watch names flagged by news, ranked")

@@ -90,6 +90,10 @@ from sqlalchemy.orm import Session
 from corollary.api.deps import (
     LIVE_CREDENTIAL_ENV_VARS,
     ApiError,
+    NowDep,
+    PositionUnderlyings,
+    PositionUnderlyingsDep,
+    SchedulerStatusDep,
     ServiceRegistry,
     SessionDep,
     service_registry,
@@ -115,6 +119,12 @@ from corollary.api.schemas import (
     RiskLimitKey,
     RiskLimitUnit,
 )
+from corollary.api.social import (
+    read_social,
+    social_read_failed,
+    social_source,
+    social_unknown_symbols,
+)
 from corollary.data.providers.alpaca import (
     ALPACA_LIVE_KEY_ENV,
     ALPACA_LIVE_SECRET_ENV,
@@ -127,6 +137,7 @@ from corollary.data.providers.alpaca import (
     STOCK_HISTORICAL_FEEDS,
     STOCK_REALTIME_FEEDS,
 )
+from corollary.data.providers.finnhub import FINNHUB_API_KEY_ENV
 from corollary.data.providers.fred import FRED_API_KEY_ENV
 from corollary.db.models import (
     ENGINE_STATE_ID,
@@ -139,6 +150,7 @@ from corollary.db.models import DataFeed as DataFeedRow
 from corollary.db.models import NotificationRoute as NotificationRouteRow
 from corollary.db.models import RiskLimit as RiskLimitRow
 from corollary.db.seed import NOTIFICATION_ROUTE_DEFAULTS, risk_limits
+from corollary.engine.scheduler import JobStatus
 from corollary.pricing.rates import FALLBACK_DGS3MO_PERCENT, FALLBACK_RISK_FREE_RATE
 from corollary.wire import WireFormatError, as_decimal
 
@@ -1338,27 +1350,30 @@ def _alpaca_source(session: Session, env: Mapping[str, str]) -> DataSourceStatus
     )
 
 
-def _keyed_source(
-    env: Mapping[str, str], *, name: str, env_var: str, waiting_for: str
-) -> DataSourceStatus:
-    """A source whose key is configured and whose integration is not built yet.
+#: What ``FINNHUB_API_KEY`` serves, said once for both of the row's states.
+#: Sector analyst consensus joins this list with U9, which adds its job and
+#: route; nothing in this tree reads it yet.
+_FINNHUB_SERVES: Final = "market cap, the news feed and the earnings calendar"
 
-    Decision 8: Settings mixes real and mock within one page, so the markers
-    sit on the affected panels. **A present key is not a wired integration**,
-    and reporting one as ``connected`` would be the invented-number failure in
-    a status light — so it reads ``disconnected`` and the detail says exactly
-    which of the two is missing.
+
+def _finnhub_source(env: Mapping[str, str]) -> DataSourceStatus:
+    """Finnhub: what its one key serves.
+
+    The key is read by the Markets page's market cap, the news jobs and the
+    earnings-calendar jobs. There is no per-render probe -- each panel states its own
+    fetch failures -- so a present key reads ``connected`` on the same
+    evidence the Alpaca row uses, and an absent one ``disconnected``.
     """
-    if not _is_set(env, env_var):
+    if not _is_set(env, FINNHUB_API_KEY_ENV):
         return DataSourceStatus(
-            name=name,
+            name="Finnhub (news + calendar)",
             status="disconnected",
-            detail=f"{env_var} not set. {waiting_for}",
+            detail=f"{FINNHUB_API_KEY_ENV} not set: no {_FINNHUB_SERVES} from Finnhub.",
         )
     return DataSourceStatus(
-        name=name,
-        status="disconnected",
-        detail=f"Key present; nothing reads it yet. {waiting_for}",
+        name="Finnhub (news + calendar)",
+        status="connected",
+        detail=f"Key present. It serves {_FINNHUB_SERVES}.",
     )
 
 
@@ -1412,8 +1427,66 @@ def _fred_source(env: Mapping[str, str]) -> DataSourceStatus:
     )
 
 
+def _stocktwits_source(
+    session: Session,
+    now: datetime,
+    positions: PositionUnderlyings,
+    status: Mapping[str, JobStatus] | None,
+    unknown: frozenset[str],
+) -> DataSourceStatus:
+    """The StockTwits row, or a ``degraded`` one saying the read failed.
+
+    One source's failure must not take the whole list down: the Alpaca,
+    Finnhub and FRED rows answer regardless. Logged with the rule, the
+    inputs, the error type and the traceback (``exc_info``), so a fault on
+    this path -- which only Settings runs -- has a file and line in
+    ``logs/app.log``; ``corollary.logsetup``'s formatter scrubs every
+    traceback line (rule 6). The **response** carries the error type only:
+    a database or calendar error's message can carry stored values or
+    paths, and the browser never sees it.
+    """
+    try:
+        return social_source(
+            read_social(
+                session,
+                now=now,
+                positions=positions.current(),
+                status=status,
+                unknown=unknown,
+            )
+        )
+    except Exception as exc:
+        # A failed statement can leave the transaction unusable; the rows
+        # after this one must still read.
+        session.rollback()
+        error_type = type(exc).__name__
+        logger.error(
+            "the stored social counts could not be read; Settings reports StockTwits degraded",
+            extra={
+                "event": "social_source_read_failed",
+                "rule": "one source's failed read degrades its own row, never the sources list",
+                "inputs": {
+                    "now": now.isoformat(),
+                    "position_underlyings": len(positions.current()),
+                    "job_scheduled": status is not None and "social_attention" in status,
+                    "unknown_symbols": len(unknown),
+                },
+                "error_type": error_type,
+            },
+            exc_info=True,
+        )
+        return social_read_failed(error_type)
+
+
 @router.get("/sources", summary="What is live, and what is still a fixture")
-def read_sources(session: SessionDep, env: EnvDep) -> list[DataSourceStatus]:
+def read_sources(
+    session: SessionDep,
+    env: EnvDep,
+    now: NowDep,
+    positions: PositionUnderlyingsDep,
+    status: SchedulerStatusDep,
+    unknown: Annotated[frozenset[str], Depends(social_unknown_symbols)],
+) -> list[DataSourceStatus]:
     """Decision 8, answerable rather than asserted.
 
     *"News, Research and Settings' sentiment readout carry a small marker in
@@ -1424,27 +1497,16 @@ def read_sources(session: SessionDep, env: EnvDep) -> list[DataSourceStatus]:
     This is the route the affected panels read. Deterministic -- the same
     inputs produce the same list, in the same order -- because a status panel
     that reshuffles is one nobody trusts.
+
+    Step 9, U5: the StockTwits row is no longer hard-coded. It is stated from
+    the same read ``GET /api/news/social`` serves (``corollary.api.social``),
+    so the row and the panel cannot disagree.
     """
     return [
         _alpaca_source(session, env),
-        _keyed_source(
-            env,
-            name="Finnhub (news + calendar)",
-            env_var="FINNHUB_API_KEY",
-            waiting_for=(
-                "Market cap, the news feed and the earnings calendar are later "
-                "steps."
-            ),
-        ),
+        _finnhub_source(env),
         _fred_source(env),
-        DataSourceStatus(
-            name="StockTwits (social)",
-            status="disconnected",
-            detail=(
-                "Not configured. Social attention is a later phase; the "
-                "attention panel is sample data."
-            ),
-        ),
+        _stocktwits_source(session, now, positions, status, unknown),
         DataSourceStatus(
             name="News sentiment (PRD §9)",
             status="disconnected",

@@ -1054,15 +1054,25 @@ def test_sources_say_which_panels_are_real_and_which_are_fixtures(
     assert "sample data" in sentiment["detail"].lower()
 
 
-def test_a_source_nothing_reads_yet_does_not_claim_to_be_connected(
+def test_finnhub_says_what_its_key_serves(
     settings_client: TestClient,
 ) -> None:
-    """A present key is not a wired integration, and saying so is the point."""
-    body = settings_client.get("/api/settings/sources").json()
-    finnhub = next(row for row in body if row["name"].startswith("Finnhub"))
+    """The key is read: market cap, the news feed and the earnings calendar.
+    The row used to call all of it a later step, which stopped being true.
+    Consensus is not named until U9 adds its job and route."""
+    response = settings_client.get("/api/settings/sources")
+    finnhub = next(row for row in response.json() if row["name"].startswith("Finnhub"))
+    detail = finnhub["detail"]
 
-    assert finnhub["status"] == "disconnected"
-    assert "key present" in finnhub["detail"].lower()
+    assert finnhub["status"] == "connected"
+    assert "key present" in detail.lower()
+    for served in ("market cap", "news", "earnings calendar"):
+        assert served in detail.lower()
+    assert "consensus" not in detail.lower()
+    assert "later step" not in detail.lower()
+    assert "nothing reads it" not in detail.lower()
+    # Rule 6: the row names the variable, never its value.
+    assert "not-a-real-secret-finnhub" not in response.text
 
 
 def test_fred_names_the_three_series_it_reads(

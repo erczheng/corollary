@@ -159,6 +159,16 @@ __all__ = [
     "RiskLimit",
     "RiskLimitKey",
     "SessionState",
+    "SocialAttention",
+    "SocialBaseline",
+    "SocialIncompleteReason",
+    "SocialOvernight",
+    "SocialReason",
+    "SocialRow",
+    "SocialToday",
+    "SocialWindow",
+    "SocialWindowStatus",
+    "SocialWindowUnit",
     "StockQuote",
     "TimeInForce",
     "Trend",
@@ -2984,3 +2994,144 @@ class MarketPulse(ApiModel):
     #: The same type and the same function as News's head (C10).
     composite: CompositeSummary
     top_sector: PulseTopSector | PulseUnavailable
+
+
+# --------------------------------------------------------------------------
+# Social attention (Phase 3 step 9, U5)
+# --------------------------------------------------------------------------
+#
+# Spec ``2026-12-20-phase-3-step-9-social-consensus.md``, *API* and S5-S7,
+# S13, S14. Every figure is derived on read by ``corollary.data.news.social``
+# over the stored buckets and coverage (``corollary.api.social`` serialises
+# it); nothing here is stored. **No message text** is in any of these models,
+# and no route serves a history: counts, shares and velocities only.
+
+#: S6's derived window status.
+SocialWindowStatus: TypeAlias = Literal["complete", "counting", "incomplete"]
+#: S6's reasons for ``incomplete``.
+SocialIncompleteReason: TypeAlias = Literal["started_late", "gap", "stalled"]
+#: S7: a session compares per minute, an overnight per hour.
+SocialWindowUnit: TypeAlias = Literal["minute", "hour"]
+#: S1: why a symbol is in the social set.
+SocialReason: TypeAlias = Literal["markets", "position"]
+
+
+class SocialBaseline(ApiModel):
+    """S7's baseline for one shown window.
+
+    ``complete`` is how many complete windows the mean uses (at most 30),
+    ``incomplete`` how many of the 45 before it were not complete (windows
+    predating the walk are neither). ``per_window`` is the mean scaled to the
+    span the velocity compares (the whole window, or the provisional
+    overnight's counted span), so the panel can print *"780 vs 260"*;
+    ``None`` while forming or when no velocity is compared.
+    """
+
+    complete: int
+    incomplete: int
+    forming: bool
+    per_window: JsonMoney | None
+
+
+class SocialWindow(ApiModel):
+    """One row's figures for one of the panel's two windows (S7).
+
+    ``start``/``end`` are always the panel's window (``asOf``'s session, or
+    the top-level ``overnight``), whatever the status: a row never carries a
+    window of its own. ``velocity`` is printed only for a ``complete``
+    window, or a ``provisional`` overnight (its rate so far), with a formed
+    baseline. ``length`` is in ``unit``s.
+    """
+
+    start: datetime
+    end: datetime
+    unit: SocialWindowUnit
+    length: JsonMoney
+    mentions: int
+    bullish: int
+    bearish: int
+    labeled: int
+    #: S8: ``bullish / labeled`` as an integer percentage, ``None`` below 20 labelled.
+    bull_share: int | None
+    status: SocialWindowStatus
+    incomplete_reason: SocialIncompleteReason | None
+    baseline: SocialBaseline
+    velocity: JsonMoney | None
+    provisional: bool
+
+
+class SocialToday(ApiModel):
+    """Q32 (a): today's session so far, counts only and **no velocity**."""
+
+    date: CalendarDate
+    mentions: int
+    bullish: int
+    bearish: int
+    labeled: int
+    #: The walk's front: today's counts run to here.
+    counted_through: datetime | None
+    status: SocialWindowStatus
+
+
+class SocialOvernight(ApiModel):
+    """The panel's one overnight (S7), from the clock and the calendar.
+
+    ``hours`` is its real elapsed length (17.5 on a weeknight, 65.5 over a
+    weekend). ``after_session_date`` is the session whose close starts it
+    (*"since Fri close"*). ``in_progress`` is true from 90% elapsed until its
+    open; whether a *row* is provisional also depends on that row's walk.
+    """
+
+    start: datetime
+    end: datetime
+    hours: JsonMoney
+    after_session_date: CalendarDate
+    in_progress: bool
+
+
+class SocialRow(ApiModel):
+    """One symbol in the social set, pinned to the panel's two windows (S7).
+
+    ``session`` is ``None`` only when the panel has no ``asOf``; ``overnight``
+    only when the panel has no overnight. ``counted_through`` is the walk's
+    front, so lag is visible, and it is also what a stalled row is worded
+    from (*"nothing usable for HD since 09:12"*): a stalled walk's front is
+    where its last usable answer left it. There is deliberately no stall-time
+    field.
+    """
+
+    ticker: str
+    reasons: list[SocialReason]
+    #: S1: StockTwits answered 404 for it; it is left out until a restart.
+    unknown_symbol: bool
+    session: SocialWindow | None
+    overnight: SocialWindow | None
+    today: SocialToday | None
+    counted_through: datetime | None
+
+
+class SocialAttention(ApiModel):
+    """``GET /api/news/social``: the panel's two windows and every row's figures for them.
+
+    ``rows`` are in the server's order (session velocity descending, then
+    forming, then none; ticker breaks ties) and the client keeps it (S14).
+    ``stale`` is derived from the rows and the calendar, never the
+    scheduler's in-memory status (S13). An empty store is 200 with
+    ``as_of`` ``None``, never a refusal.
+    """
+
+    #: The newest session complete for at least one row (S7).
+    as_of: CalendarDate | None
+    #: The latest session whose close passed by 2 hours (S13).
+    expected_as_of: CalendarDate
+    stale: bool
+    #: S13's sentence, naming both sessions. ``None`` when not stale.
+    stale_note: str | None
+    overnight: SocialOvernight | None
+    #: Today, while the session window is open.
+    in_session: CalendarDate | None
+    #: S5: while StockTwits' refusal pauses the job, when counts resume.
+    refused_until: datetime | None
+    baseline_needs: int
+    baseline_window: int
+    rows: list[SocialRow]
