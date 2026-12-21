@@ -3,19 +3,16 @@ import {
   DEFAULT_NEWS_FILTER,
   LOOKBACKS,
   SENTIMENT_BAND_TONE,
-  attentionVelocity,
   compositeChange,
   compositeStaleNote,
   componentExclusion,
   consensusNet,
   etDate,
   filterNews,
-  labeledShare,
   newsPublishers,
   newsSectors,
   sentimentBand,
   sentimentTone,
-  sortAttention,
   sortConsensus,
   sortNews,
   orderSectors,
@@ -28,12 +25,38 @@ import {
   unauditedCaption,
   unauditedMoverSources,
   unauditedSources,
+  baselineNote,
+  bullShareNote,
+  countingNote,
+  drainFront,
+  drainNote,
+  formingShort,
+  nothingCompleteNote,
+  overnightLabel,
+  quietHoursNote,
+  socialRefusedNote,
+  socialStaleNote,
+  stalledNote,
 } from './news'
+import {
+  FORMING,
+  MONDAY_0810,
+  WEEKEND,
+  WEEKNIGHT,
+  WEDNESDAY_1100,
+  drainingPanel,
+  emptyPanel,
+  mondayMixed,
+  nothingCompletePanel,
+  refusedPanel,
+  sessionFigures,
+  social,
+  stalePanel,
+} from '../test/socialFixtures'
 import {
   NEWS_INCOMING,
   NEWS_ITEMS,
   SECTOR_CONSENSUS,
-  SOCIAL_ATTENTION,
 } from './mockData'
 import {
   MACRO_SECTOR,
@@ -358,81 +381,6 @@ describe('the news corpus', () => {
   })
 })
 
-describe('attentionVelocity', () => {
-  /** Velocity, not raw mentions: a name going from 260 to 780 is the
-   * signal, while SPY's 1,650 is just SPY. */
-  it('measures a name against its own baseline, not the field', () => {
-    const spy = SOCIAL_ATTENTION.find((i) => i.ticker === 'SPY')!
-    const alab = SOCIAL_ATTENTION.find((i) => i.ticker === 'ALAB')!
-
-    expect(spy.mentions).toBeGreaterThan(alab.mentions)
-    expect(attentionVelocity(alab)).toBeGreaterThan(attentionVelocity(spy))
-  })
-
-  it('reads below 1 for a name under its baseline', () => {
-    const quiet = SOCIAL_ATTENTION.filter((i) => attentionVelocity(i) < 1)
-    expect(quiet.length).toBeGreaterThan(0)
-  })
-
-  it('does not divide by zero on an absent baseline', () => {
-    expect(
-      attentionVelocity({
-        ticker: 'X',
-        mentions: 10,
-        baselineMentions: 0,
-        labeledCount: 0,
-        sampleSize: 0,
-        sentiment: 'neutral',
-      }),
-    ).toBe(0)
-  })
-
-  it('sorts most unusual first, without mutating', () => {
-    const before = [...SOCIAL_ATTENTION]
-    const sorted = sortAttention(SOCIAL_ATTENTION)
-    for (let i = 1; i < sorted.length; i += 1) {
-      expect(attentionVelocity(sorted[i - 1])).toBeGreaterThanOrEqual(attentionVelocity(sorted[i]))
-    }
-    expect(SOCIAL_ATTENTION).toEqual(before)
-  })
-})
-
-describe('labeledShare', () => {
-  it('is the labelled count over the sample', () => {
-    expect(
-      labeledShare({
-        ticker: 'X',
-        mentions: 100,
-        baselineMentions: 50,
-        labeledCount: 40,
-        sampleSize: 100,
-        sentiment: 'bullish',
-      }),
-    ).toBeCloseTo(0.4)
-  })
-
-  it('does not divide by zero on an empty sample', () => {
-    expect(
-      labeledShare({
-        ticker: 'X',
-        mentions: 0,
-        baselineMentions: 50,
-        labeledCount: 0,
-        sampleSize: 0,
-        sentiment: 'neutral',
-      }),
-    ).toBe(0)
-  })
-
-  /** Sentiment is aggregated over labelled messages only (PRD.md §8.3), so
-   * the fixture has to reach the thin-coverage case the column exists for. */
-  it('has a fixture with visibly thin coverage', () => {
-    const thin = SOCIAL_ATTENTION.filter((i) => labeledShare(i) < 0.2)
-    expect(thin.length).toBeGreaterThan(0)
-    expect(thin.every((i) => labeledShare(i) > 0)).toBe(true)
-  })
-})
-
 describe('sector consensus', () => {
   it('has each row summing to 100', () => {
     for (const c of SECTOR_CONSENSUS) {
@@ -743,5 +691,146 @@ describe('label provenance and discovery (Phase 3 step 5)', () => {
         'The tradeability check (tradeability_refresh) is not scheduled, so signalled names are not being checked.',
       )
     })
+  })
+})
+
+/** Step 9, U6: wording only. Every figure below is served; these only put
+ * one into the panel's words (S14). */
+describe('social attention wording', () => {
+  it('labels the overnight by its ET close weekday and its length', () => {
+    expect(overnightLabel(WEEKEND)).toBe('since Fri close, 65.5 h')
+    expect(overnightLabel(WEEKNIGHT)).toBe('since Tue close, 17.5 h')
+  })
+
+  /** Fri 16:00 ET is 21:00Z: still Friday in New York whatever the zone. */
+  it('takes the weekday in ET, not UTC', () => {
+    expect(overnightLabel({ ...WEEKEND, start: '2026-12-12T02:00:00Z' })).toBe(
+      'since Fri close, 65.5 h',
+    )
+  })
+
+  describe('quietHoursNote', () => {
+    it('is silent on a weeknight', () => {
+      expect(quietHoursNote(WEEKNIGHT)).toBeNull()
+    })
+
+    it('says a weekend window reads low', () => {
+      expect(quietHoursNote(WEEKEND)).toBe(
+        'This overnight includes quiet weekend hours, so its rate reads low.',
+      )
+    })
+
+    /** Thu Dec 24 (half-day) close to Mon Dec 28 open: Christmas is a
+     * weekday with no session, then the weekend. */
+    it('names a holiday inside a long weekend', () => {
+      expect(
+        quietHoursNote({
+          start: '2026-12-24T18:00:00Z',
+          end: '2026-12-28T14:30:00Z',
+          hours: 92.5,
+          afterSessionDate: '2026-12-24',
+          inProgress: false,
+        }),
+      ).toBe('This overnight includes quiet weekend and holiday hours, so its rate reads low.')
+    })
+
+    /** Wed Nov 25 close to Fri Nov 27 open: Thanksgiving between. */
+    it('names a midweek holiday on its own', () => {
+      expect(
+        quietHoursNote({
+          start: '2026-11-25T21:00:00Z',
+          end: '2026-11-27T14:30:00Z',
+          hours: 41.5,
+          afterSessionDate: '2026-11-25',
+          inProgress: false,
+        }),
+      ).toBe('This overnight includes quiet holiday hours, so its rate reads low.')
+    })
+  })
+
+  it('words a forming baseline in full and short', () => {
+    expect(baselineNote(FORMING, 30)).toBe('baseline forming — 12 of 30 (3 incomplete)')
+    expect(baselineNote({ ...FORMING, incomplete: 0 }, 30)).toBe('baseline forming — 12 of 30')
+    expect(formingShort(FORMING, 30)).toBe('forming 12/30')
+  })
+
+  it('withholds the bull share below 20 labels and says how many there were', () => {
+    expect(bullShareNote(sessionFigures({ labeled: 11, bullShare: null }))).toBe(
+      'too few labels (11)',
+    )
+    expect(bullShareNote(sessionFigures())).toBeNull()
+  })
+
+  it('words a counting cell from the front, with no figure', () => {
+    expect(countingNote('2026-12-12T14:58:00Z', MONDAY_0810)).toBe('counting · through Sat 09:58')
+  })
+
+  /** A position, not a duration: while a walk drains, its front is the
+   * newest message counted (Sat 09:58), not when StockTwits last answered
+   * (perhaps 07:20 Monday), so "since Sat 09:58" would blame StockTwits for
+   * two days it answered fine. S5's and Settings' wording. */
+  it('words a stall as where the walk stopped, never since when', () => {
+    expect(stalledNote('2026-12-12T14:58:00Z', MONDAY_0810)).toBe(
+      'Stalled at Sat 09:58: StockTwits returned nothing usable five times running.',
+    )
+    expect(stalledNote(null, MONDAY_0810)).toBe(
+      'Stalled before counting anything: StockTwits returned nothing usable five times running.',
+    )
+    expect(stalledNote('2026-12-12T14:58:00Z', MONDAY_0810)).not.toMatch(/since/)
+  })
+
+  it('words a drain from the furthest-behind front still counting', () => {
+    const panel = drainingPanel()
+    const front = drainFront(panel.rows)
+    expect(front).toBe('2026-12-09T12:12:00Z')
+    expect(drainNote(front!, WEDNESDAY_1100)).toBe('catching up on messages · counted through 07:12')
+    expect(drainNote(front!, WEDNESDAY_1100, '2026-12-05T23:05:00Z')).toBe(
+      'catching up on messages since Sat 18:05 · counted through 07:12',
+    )
+  })
+
+  /** A provisional row prints its rate so far: it is not draining. */
+  it('finds AAPL draining and not HD on the Monday', () => {
+    expect(drainFront(mondayMixed().rows)).toBe('2026-12-12T14:58:00Z')
+    expect(drainFront(social().rows)).toBeNull()
+  })
+
+  it('passes the server’s stale sentence through, and says nothing while current', () => {
+    expect(socialStaleNote(stalePanel())).toBe(stalePanel().staleNote)
+    expect(socialStaleNote(social())).toBeNull()
+  })
+
+  it('says when refused counts resume', () => {
+    expect(socialRefusedNote(refusedPanel(), WEDNESDAY_1100)).toBe(
+      'StockTwits refused requests; counts resume by 16:05 ET.',
+    )
+    expect(socialRefusedNote(social(), WEDNESDAY_1100)).toBeNull()
+  })
+
+  it('says why nothing is complete yet, and is silent once a session is', () => {
+    // Nothing served `counting` for today, so today's close completes nothing.
+    expect(nothingCompleteNote(emptyPanel(), WEDNESDAY_1100)).toBe(
+      "Nothing counted yet: StockTwits has not answered a request. The first session completes at the next session's close.",
+    )
+    expect(nothingCompleteNote(nothingCompletePanel(), WEDNESDAY_1100)).toBe(
+      "No session is complete yet; counted through 10:58 ET. The first session completes at today's close.",
+    )
+    expect(nothingCompleteNote({ ...emptyPanel(), inSession: null }, WEDNESDAY_1100)).toMatch(
+      /at the next session's close\.$/,
+    )
+    expect(nothingCompleteNote(social(), WEDNESDAY_1100)).toBeNull()
+  })
+
+  /** A first start mid-session: today began before the walk, so it is
+   * `started_late` for every row and today's close completes nothing. */
+  it('names the next close when today’s window is served incomplete', () => {
+    expect(nothingCompleteNote(nothingCompletePanel('incomplete'), WEDNESDAY_1100)).toBe(
+      "No session is complete yet; counted through 10:58 ET. The first session completes at the next session's close.",
+    )
+  })
+
+  /** No symbols means no request was ever made: StockTwits is not to blame. */
+  it('says nothing about StockTwits when the social set is empty', () => {
+    expect(nothingCompleteNote(social({ asOf: null, rows: [] }), WEDNESDAY_1100)).toBeNull()
   })
 })

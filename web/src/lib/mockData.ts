@@ -45,7 +45,6 @@ import type {
   AuditRunSummary,
   VoidedAuditRun,
   SentimentTier,
-  SocialAttentionItem,
   StockQuote,
   Strategy,
   UnderlyingQuote,
@@ -1133,28 +1132,6 @@ export const NEWS_INCOMING: NewsItem[] = (() => {
     buildItem(`news-incoming-${i}`, MARKET_TODAY, rand),
   )
 })()
-
-// ---------------------------------------------------------------------- //
-// Social attention (News page)
-// ---------------------------------------------------------------------- //
-
-export const SOCIAL_ATTENTION: SocialAttentionItem[] = [
-  { ticker: 'CRWV', mentions: 6180, baselineMentions: 1240, labeledCount: 2410, sampleSize: 6180, sentiment: 'bullish' },
-  { ticker: 'NVDA', mentions: 4820, baselineMentions: 2100, labeledCount: 1740, sampleSize: 4820, sentiment: 'bullish' },
-  { ticker: 'TSLA', mentions: 3910, baselineMentions: 3400, labeledCount: 1390, sampleSize: 3910, sentiment: 'bearish' },
-  { ticker: 'RDDT', mentions: 2960, baselineMentions: 1180, labeledCount: 905, sampleSize: 2960, sentiment: 'bullish' },
-  { ticker: 'AAPL', mentions: 2240, baselineMentions: 2000, labeledCount: 820, sampleSize: 2240, sentiment: 'bullish' },
-  // Below its own baseline. Attention *falling* is a reading too, and a
-  // panel where every row is up is a leaderboard rather than a measurement.
-  { ticker: 'SPY', mentions: 1650, baselineMentions: 1700, labeledCount: 540, sampleSize: 1650, sentiment: 'neutral' },
-  { ticker: 'XOM', mentions: 940, baselineMentions: 1450, labeledCount: 310, sampleSize: 940, sentiment: 'bearish' },
-  // Thin label coverage — 88 of 780. A direction is computable and the
-  // sample is too small to publish one, which is what `unclassified` is
-  // for here just as it is in the feed.
-  { ticker: 'ALAB', mentions: 780, baselineMentions: 260, labeledCount: 88, sampleSize: 780, sentiment: 'unclassified' },
-]
-
-export const SOCIAL_AS_OF = '2026-08-07T20:00:00Z'
 
 // ---------------------------------------------------------------------- //
 // Sector consensus (News page — "Top rated by sector")

@@ -64,6 +64,7 @@ import {
   removeWatch,
   fetchCalendar,
   fetchComposite,
+  fetchSocialAttention,
   fetchMarketPulse,
   addCalendarEntry,
   editCalendarEntry,
@@ -195,6 +196,9 @@ export const queryKeys = {
   /** Its own root, not under `['news']`: a watch-list change invalidates
    * `['news']`, and nothing about the watch list moves the composite. */
   composite: () => ['composite'] as const,
+  /** Its own root, like the composite's: the social set is the Markets
+   * universe plus position underlyings, so a watch change moves nothing. */
+  social: () => ['social'] as const,
   marketPulse: () => ['markets', 'pulse'] as const,
 }
 
@@ -866,6 +870,24 @@ export function useComposite() {
     queryKey: queryKeys.composite(),
     queryFn: ({ signal }) => fetchComposite({ signal }),
     refetchInterval: COMPOSITE_POLL_MS,
+  })
+}
+
+/** How often the Social Attention panel re-reads: a minute (step 9,
+ * *Frontend*). A local read of stored counts — the walk itself paces
+ * StockTwits, not this — so a minute keeps a drain's *"counted through"*
+ * moving on an open page without costing a vendor request. Paused while the
+ * tab is hidden, like the composite: nothing here must reach an unwatched
+ * screen. */
+export const SOCIAL_POLL_MS = 60_000
+
+/** `GET /api/news/social`: both velocities, the baseline states, the bull
+ * shares and the row order, all served (S14); the panel words them. */
+export function useSocialAttention() {
+  return useQuery({
+    queryKey: queryKeys.social(),
+    queryFn: ({ signal }) => fetchSocialAttention({ signal }),
+    refetchInterval: SOCIAL_POLL_MS,
   })
 }
 

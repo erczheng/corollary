@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest'
 import {
   formatComposite,
+  formatClockET,
+  formatVelocity,
+  formatWindowLength,
+  formatWholePct,
+  formatBaselineRate,
   asSentence,
   formatDateET,
   formatTenthsPct,
@@ -269,5 +274,58 @@ describe('formatComposite', () => {
         .value
     expect(at(0)).toBe('0')
     expect(at(100)).toBe('100')
+  })
+})
+
+describe('formatVelocity', () => {
+  it('prints the served multiple to two places with a times sign', () => {
+    expect(formatVelocity(2.41)).toBe('2.41×')
+    expect(formatVelocity(2.4)).toBe('2.40×')
+    expect(formatVelocity(0.5)).toBe('0.50×')
+    expect(formatVelocity(1)).toBe('1.00×')
+  })
+})
+
+describe('formatWindowLength', () => {
+  it('labels an overnight by its hours, one decimal when there is one', () => {
+    expect(formatWindowLength(65.5)).toBe('65.5 h')
+    expect(formatWindowLength(17.5)).toBe('17.5 h')
+    expect(formatWindowLength(66)).toBe('66 h')
+  })
+})
+
+describe('formatClockET', () => {
+  const MONDAY_0810 = new Date('2026-12-14T13:10:00Z')
+
+  it('prints a clock alone when the instant is today in ET', () => {
+    expect(formatClockET('2026-12-14T12:12:00Z', MONDAY_0810)).toBe('07:12')
+  })
+
+  it('names the weekday for any other ET day', () => {
+    expect(formatClockET('2026-12-12T14:58:00Z', MONDAY_0810)).toBe('Sat 09:58')
+  })
+
+  /** 01:30Z Tuesday is 20:30 Monday in New York: still today in ET. */
+  it('decides "today" in ET, not UTC', () => {
+    const mondayEvening = new Date('2026-12-15T02:00:00Z')
+    expect(formatClockET('2026-12-15T01:30:00Z', mondayEvening)).toBe('20:30')
+    expect(formatClockET('2026-12-14T14:30:00Z', mondayEvening)).toBe('09:30')
+  })
+})
+
+describe('formatWholePct', () => {
+  it('prints a served integer share with no invented decimals', () => {
+    expect(formatWholePct(71)).toBe('71%')
+    expect(formatWholePct(0)).toBe('0%')
+  })
+})
+
+/** The baseline's per-window mean, served to 0.01 on purpose: a quiet
+ * name's 0.40 rounded to "0" would sit beside a 5.00× velocity. */
+describe('formatBaselineRate', () => {
+  it('keeps the served hundredths, grouped', () => {
+    expect(formatBaselineRate(0.4)).toBe('0.40')
+    expect(formatBaselineRate(187.5)).toBe('187.50')
+    expect(formatBaselineRate(1701.03)).toBe('1,701.03')
   })
 })

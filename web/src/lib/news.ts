@@ -23,13 +23,20 @@ import {
   type NewsMoverReason,
   type NewsSourceStatus,
   type SectorConsensus,
-  type SocialAttentionItem,
+  type SocialAttention,
+  type SocialBaseline,
+  type SocialIncompleteReason,
+  type SocialOvernight,
+  type SocialRow,
+  type SocialWindow,
 } from './types'
 import {
+  formatClockET,
   formatDateTimeET,
   formatSessionDateTimeET,
   formatSessionDay,
   formatTimeET,
+  formatWindowLength,
 } from './format'
 
 // ---------------------------------------------------------------------- //
@@ -329,33 +336,181 @@ export function sortNews(items: NewsItem[], sort: NewsSort): NewsItem[] {
 }
 
 // ---------------------------------------------------------------------- //
-// Social attention
+// Social attention (step 9, U6)
 // ---------------------------------------------------------------------- //
 
-/** This session's mentions against the name's own 30-day baseline.
+/* Wording only (S14). `GET /api/news/social` serves both velocities, the
+ * baseline states, the bull shares, each window's status and the row order;
+ * nothing here computes any of them. What stays is putting a served field
+ * into the panel's words. The old `attentionVelocity`, `labeledShare` and
+ * `sortAttention` derived all three on the client and are gone. */
+
+/** The overnight's label — *"since Fri close, 65.5 h"* (S7).
  *
- * The same shape as `relativeVolume` on Markets, and for the same reason:
- * raw mention counts find the same handful of names every day, while a
- * multiple of a name's *own* baseline finds the one something is happening
- * to. A stock going from 260 mentions to 780 is the signal; SPY's 1,650 is
- * just SPY. */
-export function attentionVelocity(item: SocialAttentionItem): number {
-  return item.baselineMentions === 0 ? 0 : item.mentions / item.baselineMentions
+ * The weekday is the ET weekday of the window's served `start`, the close
+ * that opened it, so a Friday close is named Friday whatever the reader's
+ * zone. Every row's O/N figure describes this one window (rows are pinned
+ * to it), which is why it is printed once, on the meta line. */
+export function overnightLabel(overnight: SocialOvernight): string {
+  const day = ET_WEEKDAY_SHORT.format(new Date(overnight.start))
+  return `since ${day} close, ${formatWindowLength(overnight.hours)}`
 }
 
-/** The share of messages carrying a user-applied label, 0-1.
+const ET_WEEKDAY_SHORT = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  weekday: 'short',
+})
+
+const UTC_DAY_MS = 86_400_000
+
+/** The quiet-hours caveat, exactly when the overnight spans a non-session
+ * day, else `null` (S7).
  *
- * Displayed rather than hidden because sentiment here is aggregated over
- * labelled messages *only* (PRD.md §8.3). A direction computed from 11% of
- * a small sample and one computed from 40% of a large one are not the same
- * claim, and the panel has no business presenting them identically. */
-export function labeledShare(item: SocialAttentionItem): number {
-  return item.sampleSize === 0 ? 0 : item.labeledCount / item.sampleSize
+ * An overnight runs from one session's close to the next session's open,
+ * so every calendar day strictly between `afterSessionDate` and the ET date
+ * of `end` is a day with no session. None between: a weeknight, no note.
+ * Which kind of day is read from the date alone (in UTC, since these are
+ * dates, not instants): Saturday and Sunday are weekend, any other day with
+ * no session is a holiday. */
+export function quietHoursNote(overnight: SocialOvernight): string | null {
+  const from = Date.parse(`${overnight.afterSessionDate}T00:00:00Z`)
+  const to = Date.parse(`${etDate(overnight.end)}T00:00:00Z`)
+  let weekend = false
+  let holiday = false
+  for (let t = from + UTC_DAY_MS; t < to; t += UTC_DAY_MS) {
+    const weekday = new Date(t).getUTCDay()
+    if (weekday === 0 || weekday === 6) weekend = true
+    else holiday = true
+  }
+  if (!weekend && !holiday) return null
+  const kind = weekend && holiday ? 'weekend and holiday' : weekend ? 'weekend' : 'holiday'
+  return `This overnight includes quiet ${kind} hours, so its rate reads low.`
 }
 
-/** Most unusual first. Not most-mentioned — see `attentionVelocity`. */
-export function sortAttention(items: SocialAttentionItem[]): SocialAttentionItem[] {
-  return [...items].sort((a, b) => attentionVelocity(b) - attentionVelocity(a))
+/** A forming baseline in full — *"baseline forming — 12 of 30"*, adding
+ * *"(3 incomplete)"* when any of its windows were lost (S7). */
+export function baselineNote(baseline: SocialBaseline, needs: number): string {
+  const lost = baseline.incomplete > 0 ? ` (${baseline.incomplete} incomplete)` : ''
+  return `baseline forming — ${baseline.complete} of ${needs}${lost}`
+}
+
+/** The same, short enough for a velocity cell — *"forming 12/30"*. */
+export function formingShort(baseline: SocialBaseline, needs: number): string {
+  return `forming ${baseline.complete}/${needs}`
+}
+
+/** The stale sentence, or `null` while current (S13).
+ *
+ * The server's own sentence when it sent one — it names the sessions, and
+ * a client rewording is a second voice saying the same thing differently.
+ * The fallback only covers a `stale: true` that arrived without one. */
+export function socialStaleNote(social: SocialAttention): string | null {
+  if (!social.stale) return null
+  return (
+    social.staleNote ??
+    `Social counts are behind: the ${formatSessionDay(social.expectedAsOf)} session is not complete for any symbol.`
+  )
+}
+
+/** S5's refusal sentence, or `null` when nothing is refused.
+ *
+ * The route serves when counts resume (`refusedUntil`) and not when the
+ * refusal began, so the sentence says only what is served. */
+export function socialRefusedNote(social: SocialAttention, now: Date): string | null {
+  if (social.refusedUntil === null) return null
+  return `StockTwits refused requests; counts resume by ${formatClockET(social.refusedUntil, now)} ET.`
+}
+
+/** The draining sentence — *"catching up on messages since Fri 18:05 ·
+ * counted through 07:12"* (*Frontend*).
+ *
+ * `through` is the furthest-behind front still counting, so the time read
+ * is the panel's real lag. `since`, the instant the backlog began, is not
+ * served by the route; without it the sentence drops that clause rather
+ * than guessing one. */
+export function drainNote(through: string, now: Date, since: string | null = null): string {
+  const from = since === null ? '' : ` since ${formatClockET(since, now)}`
+  return `catching up on messages${from} · counted through ${formatClockET(through, now)}`
+}
+
+/** A row's cell while its walk has not reached the window — *"counting ·
+ * through Sat 09:58"*, never a number (S7). */
+export function countingNote(countedThrough: string | null, now: Date): string {
+  if (countedThrough === null) return 'counting · nothing yet'
+  return `counting · through ${formatClockET(countedThrough, now)}`
+}
+
+/** A stalled walk (S5), worded as **where** it stopped — *"Stalled at Sat
+ * 09:58: StockTwits returned nothing usable five times running."* — the way
+ * S5 and the server's Settings detail word it.
+ *
+ * A position, never a duration ("since 09:58"). The row's front is the
+ * newest message counted, not the time StockTwits last answered: while a
+ * walk drains, AAPL's front is Sat 09:58 though StockTwits answered fine
+ * until 07:20 Monday, so "since Sat 09:58" would blame it for two days it
+ * did not fail. The API carries no stall time. A vendor failure, printed in
+ * `error`, never `bearish`. */
+export function stalledNote(countedThrough: string | null, now: Date): string {
+  const where =
+    countedThrough === null ? 'Stalled before counting anything' : `Stalled at ${formatClockET(countedThrough, now)}`
+  return `${where}: StockTwits returned nothing usable five times running.`
+}
+
+/** An `incomplete` window that is not a stall: no number, just why (S6). */
+export const SOCIAL_INCOMPLETE_LABEL: Record<Exclude<SocialIncompleteReason, 'stalled'>, string> = {
+  started_late: 'started late',
+  gap: 'gap in counts',
+}
+
+/** The bull-share cell's words when the share is withheld, else `null` —
+ * *"too few labels (11)"* below S8's 20 labelled messages. */
+export function bullShareNote(window: SocialWindow): string | null {
+  return window.bullShare === null ? `too few labels (${window.labeled})` : null
+}
+
+/** What the panel says before any session is complete, or `null` once one
+ * is, or when there are no symbols to count (*Frontend*, "nothing counted
+ * yet").
+ *
+ * The route serves the walk's front but not when counting began, so this
+ * names how far counting has got. Which close completes the first session
+ * is read from the served `today.status`: today's close only while some
+ * row's today window is `counting` — on a first start mid-session every
+ * row's today is `incomplete` (`started_late`) and today's close completes
+ * nothing, so the next session's close is named. An empty set made no
+ * request, so it is the panel's own sentence, not this one. */
+export function nothingCompleteNote(social: SocialAttention, now: Date): string | null {
+  if (social.asOf !== null || social.rows.length === 0) return null
+  const fronts = social.rows
+    .map((r) => r.countedThrough)
+    .filter((t): t is string => t !== null)
+    .sort()
+  const todayCompletes =
+    social.inSession !== null && social.rows.some((r) => r.today?.status === 'counting')
+  const close = todayCompletes ? "today's close" : "the next session's close"
+  if (fronts.length === 0) {
+    return `Nothing counted yet: StockTwits has not answered a request. The first session completes at ${close}.`
+  }
+  return `No session is complete yet; counted through ${formatClockET(fronts[0], now)} ET. The first session completes at ${close}.`
+}
+
+/** True when a window is still being counted toward and has no figure:
+ * `counting`, and not the provisional overnight (which prints its rate so
+ * far). A served status, read; nothing computed. */
+export function isCountingToward(window: SocialWindow | null): boolean {
+  return window !== null && window.status === 'counting' && !window.provisional
+}
+
+/** The furthest-behind front among rows still counting toward either
+ * panel window, or `null` when nothing is draining. A `min` over served
+ * instants to pick which one to *word* — not a derived figure. */
+export function drainFront(rows: SocialRow[]): string | null {
+  const fronts = rows
+    .filter((r) => isCountingToward(r.session) || isCountingToward(r.overnight))
+    .map((r) => r.countedThrough)
+    .filter((t): t is string => t !== null)
+    .sort()
+  return fronts[0] ?? null
 }
 
 // ---------------------------------------------------------------------- //

@@ -50,6 +50,7 @@ import type {
   CashSessionState,
   ChartRange,
   Composite,
+  SocialAttention,
   DataFeed,
   DataSourceStatus,
   EngineStateResponse,
@@ -1530,6 +1531,14 @@ export function fetchNewsMovers(
  * client never re-averages. Not account-scoped. */
 export function fetchComposite(options: RequestOptions = {}): Promise<Composite> {
   return request<Composite>('/news/composite', options)
+}
+
+/** `GET /api/news/social` — the Social Attention panel (step 9, U5). Every
+ * figure, every status and the row order are the server's (S14). Not
+ * account-scoped: the social set is the Markets universe plus the paper
+ * book's underlyings, chosen server-side. */
+export function fetchSocialAttention(options: RequestOptions = {}): Promise<SocialAttention> {
+  return request<SocialAttention>('/news/social', options)
 }
 
 /** `GET /api/markets/pulse` — VIX, the composite's head and the top sector.
