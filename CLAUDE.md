@@ -107,6 +107,19 @@ the morning it matters, and resuming reflexively is the trained reflex rule 9
 depends on not existing. Use `:dev_app` for editing work, and `:app` without
 `--reload` when the sockets or rule 9 are themselves the subject.
 
+**Run one app process at a time, because every one of them polls
+StockTwits.** All three entry points (`:app`, `:dev_app`, `:headless_app`)
+run the social job (Phase 3 step 9). Each process paces itself at up to 180
+requests an hour, against StockTwits' unpublished limit of about 200 an hour
+per IP, with an in-memory limiter that cannot see another process's
+requests. The documented setups run one process: the Vite proxy targets
+`127.0.0.1:8000`, and `weekday_session.py` stands down when an app already
+answers there. A second app on another port beside the launcher doubles the
+rate, and StockTwits refuses both: the job pauses for 15 minutes, or up to
+2 hours after three refusals in an hour. Nothing is lost, because each walk
+resumes from its stored cursor. A `--reload` restart forgets a pause in
+progress, so each save during a refusal sends one more request.
+
 Frontend commands run from `web/`:
 
 ```bash

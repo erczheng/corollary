@@ -2328,6 +2328,14 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     and is not named in Settings' stalled list. Only the log says it.
   - A fresh walk the store refuses to open goes to the back and is not
     "behind" (rules audit); it is asked once a cycle and never stalls.
+  - **One app process at a time** (PR #70's review). Each process's
+    limiter is in memory, so a second app on another port beside the
+    launcher doubles the rate past the ~200-an-hour limit and both are
+    refused (nothing is lost). The documented setups run one process: the
+    Vite proxy targets port 8000, and the weekday launcher stands down
+    when an app answers there. `:dev_app` keeps polling, so a day the
+    owner edits on it still counts; CLAUDE.md states the rule beside the
+    entry points.
   - The drain-caught-up summary is logged once per process; the two
     once-a-day lines (`stocktwits_cursor_mismatch`,
     `stocktwits_empty_more`) are WARNING. `ScheduledJob.on_cancel` gives
