@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import Engine, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from corollary.db.models import Base, RiskLimit
@@ -320,3 +321,13 @@ def test_take_write_lock_refuses_a_transaction_already_open(engine: Engine) -> N
         session.flush()
         with pytest.raises(RuntimeError, match="first statement"):
             take_write_lock(session)
+
+
+def test_a_failed_statement_never_carries_its_bound_values(engine: Engine) -> None:
+    """A logged traceback names the SQL, never the stored values (rule 6)."""
+    with pytest.raises(OperationalError) as caught:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT * FROM no_such_table WHERE symbol = :s"), {"s": "ZQXV"})
+
+    assert "no_such_table" in str(caught.value)
+    assert "ZQXV" not in str(caught.value)
