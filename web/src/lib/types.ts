@@ -671,21 +671,6 @@ export interface WatchList {
  * the GICS sense the consensus panel uses. */
 export const MACRO_SECTOR = 'Macro'
 
-export interface SocialAttentionItem {
-  ticker: string
-  /** Messages in the last session. */
-  mentions: number
-  /** The 30-day average this session is measured against. */
-  baselineMentions: number
-  /** Messages carrying a user-applied bull/bear label — roughly 30-50% of
-   * them, per PRD.md §8.3. Sentiment is aggregated over these and nothing
-   * else, and the count is displayed so that a direction drawn from eighty
-   * messages is visibly not the same claim as one drawn from two thousand. */
-  labeledCount: number
-  sampleSize: number
-  sentiment: Sentiment
-}
-
 export interface SectorConsensus {
   sector: string
   etf: string

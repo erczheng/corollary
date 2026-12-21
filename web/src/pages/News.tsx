@@ -20,9 +20,10 @@ import {
   useNewsFeed,
   useNewsMovers,
   useRemoveWatch,
+  useSocialAttention,
   useWatchList,
 } from '../lib/queries'
-import { SECTOR_CONSENSUS, SOCIAL_ATTENTION, SOCIAL_AS_OF } from '../lib/mockData'
+import { SECTOR_CONSENSUS } from '../lib/mockData'
 import {
   SENTIMENT_CLASS,
   SENTIMENT_LABEL,
@@ -38,6 +39,10 @@ import {
   type NewsMovers,
   type NewsScope,
   type Sentiment,
+  type SocialAttention,
+  type SocialRow,
+  type SocialToday,
+  type SocialWindow,
 } from '../lib/types'
 import {
   DEFAULT_NEWS_FILTER,
@@ -46,8 +51,20 @@ import {
   LOOKBACK_PHRASE,
   NEWS_SORT_LABEL,
   NEWS_SOURCE_LABEL,
-  attentionVelocity,
-  labeledShare,
+  SOCIAL_INCOMPLETE_LABEL,
+  baselineNote,
+  bullShareNote,
+  countingNote,
+  drainFront,
+  drainNote,
+  formingShort,
+  isCountingToward,
+  nothingCompleteNote,
+  overnightLabel,
+  quietHoursNote,
+  socialRefusedNote,
+  socialStaleNote,
+  stalledNote,
   evaluationStuckLine,
   moverArticleTime,
   moverReasonName,
@@ -56,7 +73,6 @@ import {
   sincePhrase,
   sourceStatusSentence,
   staleLine,
-  sortAttention,
   sortConsensus,
   unauditedCaption,
   unauditedMoverSources,
@@ -65,14 +81,16 @@ import {
   type NewsSort,
 } from '../lib/news'
 import {
+  formatBaselineRate,
+  formatClockET,
   formatCompactNumber,
   formatDateOnly,
   formatDateTimeET,
   formatInteger,
-  formatPct,
   formatSessionDay,
-  formatTimeET,
   formatUsdDecimalString,
+  formatVelocity,
+  formatWholePct,
 } from '../lib/format'
 
 /** Deeper than the Markets tables, because the feed is now the tall column
@@ -83,15 +101,13 @@ const PAGE_SIZE = 25
 
 /** The page is mixed since Phase 3 step 4: the feed and the watch list are
  * the engine's, since step 7 so is the market calendar
- * (`components/MarketCalendar.tsx`, unmarked), and since step 8 so is the
- * sentiment composite (`components/SentimentGauge.tsx`, unmarked); the
- * social and consensus panels are still sample data. So the marker sits on each
- * fixture panel rather than on the title — the Settings precedent, where a
- * marker over the page would label real data as invented, which is worse
- * than no marker at all. */
+ * (`components/MarketCalendar.tsx`, unmarked), since step 8 so is the
+ * sentiment composite (`components/SentimentGauge.tsx`, unmarked), and since
+ * step 9 U6 so is Social Attention; the consensus panel is still sample
+ * data. So the marker sits on that panel rather than on the title — the
+ * Settings precedent, where a marker over the page would label real data as
+ * invented, which is worse than no marker at all. */
 const FIXTURE_DETAIL = {
-  social:
-    'Sample data. Social attention is not wired to StockTwits yet — these velocities and message counts are invented.',
   consensus:
     'Sample data. Analyst consensus by sector is not wired to a provider yet — these ratings are invented.',
 } as const
@@ -1047,99 +1063,413 @@ function ManualWatches() {
 
 const RAIL_TH = 'pb-1 text-caption uppercase text-on-surface-variant'
 
+/** The columns in a row: Ticker, Vel., O/N, Msgs, Lbl., Bull %. */
+const SOCIAL_COLUMNS = 6
+
+/** The panel's one meta line: the session and the overnight every row is
+ * pinned to, each named once (S7). A row's O/N cell describes this window
+ * and no other, so its length is said here and nowhere else. */
+function socialMeta(social: SocialAttention): string {
+  const session =
+    social.asOf === null ? 'No session complete yet' : `Session ${formatSessionDay(social.asOf)}`
+  return social.overnight === null
+    ? `StockTwits mentions · ${session}`
+    : `StockTwits mentions · ${session} · overnight ${overnightLabel(social.overnight)}`
+}
+
+/** Step 9, U6: `GET /api/news/social`, polled every minute. Everything in a
+ * cell is served — velocity, the baseline's state, the bull share, the
+ * window's status, the row order — and this only words it (S14). */
 function SocialAttention() {
-  const rows = sortAttention(SOCIAL_ATTENTION)
+  const query = useSocialAttention()
+  const social = query.data
+  const now = new Date()
 
   return (
     <RailCard
       id="social-attention"
       title="Social Attention"
-      marker={<FixtureMarker detail={FIXTURE_DETAIL.social} />}
-      meta={`StockTwits mention velocity, as of ${formatTimeET(SOCIAL_AS_OF)}`}
+      meta={social === undefined ? 'StockTwits mentions' : socialMeta(social)}
     >
-      <table className="mt-3 w-full border-collapse">
-        <thead>
-          <tr>
-            <th className={`${RAIL_TH} text-left`}>Ticker</th>
-            <th className={`${RAIL_TH} text-right`} title="Mentions against the 30-day baseline">
-              Vel.
-            </th>
-            {/* Sample size and labelled count are both required by PRD.md
-                §8.3, and neither substitutes for the other: the sample says
-                how much conversation there was, the labelled count says how
-                much of it the sentiment was actually computed from. A share
-                alone hides the first — 40% of 80 messages and 40% of 4,000
-                print identically. */}
-            <th className={`${RAIL_TH} text-right`} title="Messages in the last session">
-              Msgs
-            </th>
-            <th className={`${RAIL_TH} text-right`} title="Messages carrying a user label">
-              Lbl.
-            </th>
-            <th className={`${RAIL_TH} text-right`} title="Sentiment">
-              Sent.
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((item) => {
-            const velocity = attentionVelocity(item)
-            return (
-              <tr key={item.ticker} className="border-t border-outline/10">
-                <td className="py-1 text-label-md text-on-surface">{item.ticker}</td>
-                {/* Unusual attention carries no direction — a name at 4x its
-                    baseline is as likely to be collapsing as running, so
-                    this is never bullish or bearish. `on-accent-container`
-                    rather than bare `accent`, which is 2.53:1 on surface. */}
-                <td
-                  className={`py-1 text-right text-data-md ${
-                    velocity >= 2 ? 'font-semibold text-on-accent-container' : 'text-on-surface'
-                  }`}
-                  title={`${formatCompactNumber(item.mentions)} against a ${formatCompactNumber(
-                    item.baselineMentions,
-                  )} baseline`}
-                >
-                  {velocity.toFixed(2)}×
-                </td>
-                <td className="py-1 text-right text-data-md text-on-surface-variant">
-                  {formatCompactNumber(item.sampleSize)}
-                </td>
-                {/* The subset the sentiment is actually computed over. Shown
-                    because a direction drawn from 11% of messages and one
-                    drawn from 40% are not the same claim, and the panel has
-                    no business rendering them identically. The share is in
-                    the title rather than the cell — the count is what
-                    PRD.md §8.3 asks for, and two numbers plus a percentage
-                    is more arithmetic than a rail column can carry. */}
-                <td
-                  className="py-1 text-right text-data-md text-on-surface-variant"
-                  title={`${item.labeledCount.toLocaleString('en-US')} of ${item.sampleSize.toLocaleString(
-                    'en-US',
-                  )} messages carried a user label — ${formatPct(labeledShare(item) * 100)}`}
-                >
-                  {formatCompactNumber(item.labeledCount)}
-                </td>
-                <td className="py-1 text-right">
-                  <span
-                    title={SENTIMENT_LABEL[item.sentiment]}
-                    className={`text-caption ${SENTIMENT_CLASS[item.sentiment]}`}
-                  >
-                    {SENTIMENT_SHORT[item.sentiment]}
-                  </span>
-                </td>
-              </tr>
-            )
-          })}
-        </tbody>
-      </table>
+      {query.isPending ? (
+        <div className="mt-3">
+          <TableSkeleton rows={5} columns={SOCIAL_COLUMNS} label="Loading social attention" />
+        </div>
+      ) : social === undefined ? (
+        <div className="mt-3">
+          <RequestFailed error={query.error} what="social attention" />
+        </div>
+      ) : (
+        <>
+          {/* A failed re-read keeps the last answer on screen, and says so. */}
+          {query.isError ? (
+            <div className="mt-2">
+              <RequestFailed error={query.error} what="social attention" />
+            </div>
+          ) : null}
+          <SocialBody social={social} now={now} />
+        </>
+      )}
       {/* PRD.md §8.3 is explicit that this is context and never a trigger,
           and the place to say so is here rather than in a doc nobody has
           open while looking at the panel. */}
       <p className="mt-2 border-t border-outline-warm pt-2 text-caption text-on-surface-variant">
-        Mentions against each name&rsquo;s own 30-day baseline, not the field.{' '}
+        Velocity compares regular-session messages per minute, and overnight messages per hour,
+        with each name&rsquo;s own{' '}
+        {/* No number until the server has served one: a fallback would
+            state a baseline size nobody configured. */}
+        {social === undefined ? 'baseline' : `last ${social.baselineNeeds}`}.{' '}
         <strong className="font-semibold text-on-surface">Context, never a trade trigger.</strong>
       </p>
     </RailCard>
+  )
+}
+
+function SocialBody({ social, now }: { social: SocialAttention; now: Date }) {
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set())
+  const toggle = useCallback((ticker: string) => {
+    setOpen((prev) => {
+      const next = new Set(prev)
+      if (next.has(ticker)) next.delete(ticker)
+      else next.add(ticker)
+      return next
+    })
+  }, [])
+
+  const refused = socialRefusedNote(social, now)
+  const stale = socialStaleNote(social)
+  const nothingComplete = nothingCompleteNote(social, now)
+  const front = drainFront(social.rows)
+  const quiet = social.overnight === null ? null : quietHoursNote(social.overnight)
+  const provisional = social.rows.some((r) => r.overnight?.provisional && r.overnight.velocity !== null)
+  const counted = social.rows.some((r) => r.countedThrough !== null)
+
+  return (
+    <>
+      {/* A refusal is the vendor failing, so `error` — never `bearish`,
+          which is a direction. Stale is the job behind, so `caution`, the
+          composite's precedent. */}
+      {refused !== null ? (
+        <p role="status" className="mt-2 text-caption text-error">
+          {refused}
+        </p>
+      ) : null}
+      {stale !== null ? (
+        <p role="status" className="mt-2 text-caption text-caution">
+          {stale}
+        </p>
+      ) : null}
+      {nothingComplete !== null ? (
+        <p className="mt-2 text-caption text-on-surface-variant">{nothingComplete}</p>
+      ) : null}
+      {front !== null ? (
+        <p className="mt-2 text-caption text-on-surface-variant">{drainNote(front, now)}</p>
+      ) : null}
+      {quiet !== null ? <p className="mt-2 text-caption text-on-surface-variant">{quiet}</p> : null}
+
+      {social.rows.length === 0 ? (
+        <p className="mt-3 text-body-md text-on-surface-variant">
+          No symbols to count: the social set is the Markets universe plus your position
+          underlyings, and neither has a name in it yet.
+        </p>
+      ) : !counted ? null : (
+        <table className="mt-3 w-full border-collapse">
+          <thead>
+            <tr>
+              <th className={`${RAIL_TH} text-left`}>Ticker</th>
+              <th className={`${RAIL_TH} text-right`} title="The session: messages per minute against the name's own baseline">
+                Vel.
+              </th>
+              <th className={`${RAIL_TH} text-right`} title="The overnight: messages per hour against the name's own baseline">
+                O/N
+              </th>
+              {/* Sample size and labelled count are both required by PRD.md
+                  §8.3, and neither substitutes for the other: the sample says
+                  how much conversation there was, the labelled count says how
+                  much of it the share was computed from. */}
+              <th className={`${RAIL_TH} text-right`} title="Messages in the session">
+                Msgs
+              </th>
+              <th className={`${RAIL_TH} text-right`} title="Session messages carrying a user label">
+                Lbl.
+              </th>
+              <th className={`${RAIL_TH} text-right`} title="Bullish share of the labelled messages">
+                Bull %
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {/* The server's order (S14): velocity desc, then forming, then none. */}
+            {social.rows.map((row) => (
+              <SocialRowView
+                key={row.ticker}
+                row={row}
+                social={social}
+                now={now}
+                open={open.has(row.ticker)}
+                onToggle={toggle}
+              />
+            ))}
+          </tbody>
+        </table>
+      )}
+      {provisional && social.overnight !== null ? (
+        <p className="mt-2 text-caption text-on-surface-variant">
+          <span aria-hidden="true">† </span>provisional until{' '}
+          {formatClockET(social.overnight.end, now)}: the overnight&rsquo;s rate so far.
+        </p>
+      ) : null}
+    </>
+  )
+}
+
+const DATA_CELL = 'py-1 text-right text-data-md'
+const WORDS_CELL = 'py-1 text-right text-caption text-on-surface-variant'
+
+function SocialRowView({
+  row,
+  social,
+  now,
+  open,
+  onToggle,
+}: {
+  row: SocialRow
+  social: SocialAttention
+  now: Date
+  open: boolean
+  onToggle: (ticker: string) => void
+}) {
+  const detailId = `social-detail-${row.ticker}`
+  const stalled =
+    row.session?.incompleteReason === 'stalled' || row.overnight?.incompleteReason === 'stalled'
+  const session = row.session?.status === 'complete' ? row.session : null
+
+  return (
+    <>
+      <tr className="border-t border-outline/10">
+        <td className="py-1">
+          {/* A button, so the expansion has a keyboard state; the global
+              modality-gated ring supplies the focus style. */}
+          <button
+            type="button"
+            onClick={() => onToggle(row.ticker)}
+            aria-expanded={open}
+            aria-controls={detailId}
+            className="rounded text-label-md text-on-surface underline decoration-dotted underline-offset-2 hover:text-primary"
+          >
+            {row.ticker}
+          </button>
+        </td>
+        {row.unknownSymbol ? (
+          <td colSpan={SOCIAL_COLUMNS - 1} className={WORDS_CELL}>
+            StockTwits does not list {row.ticker}
+          </td>
+        ) : stalled ? (
+          // A vendor failure, in words and with no number. Only this
+          // sentence is `error`: it is not a market move.
+          <td colSpan={SOCIAL_COLUMNS - 1} className="py-1 text-right text-caption">
+            <span className="text-error">{stalledNote(row.countedThrough, now)}</span>
+          </td>
+        ) : (
+          <>
+            <VelocityCell window={row.session} front={row.countedThrough} needs={social.baselineNeeds} now={now} />
+            <VelocityCell window={row.overnight} front={row.countedThrough} needs={social.baselineNeeds} now={now} />
+            {session === null ? (
+              <td colSpan={3} className={WORDS_CELL}>
+                <span aria-hidden="true">—</span>
+                <span className="sr-only">No complete session counts</span>
+              </td>
+            ) : (
+              <>
+                <td className={`${DATA_CELL} text-on-surface-variant`}>{formatInteger(session.mentions)}</td>
+                <td className={`${DATA_CELL} text-on-surface-variant`}>{formatInteger(session.labeled)}</td>
+                <BullShareCell window={session} />
+              </>
+            )}
+          </>
+        )}
+      </tr>
+      {open ? (
+        <tr id={detailId}>
+          <td colSpan={SOCIAL_COLUMNS} className="pb-2 pl-3">
+            <SocialRowDetail row={row} social={social} now={now} />
+          </td>
+        </tr>
+      ) : null}
+    </>
+  )
+}
+
+/** One velocity: the served multiple, or why there is none, in words. */
+function VelocityCell({
+  window,
+  front,
+  needs,
+  now,
+}: {
+  window: SocialWindow | null
+  front: string | null
+  needs: number
+  now: Date
+}) {
+  if (window === null) {
+    return (
+      <td className={WORDS_CELL}>
+        <span aria-hidden="true">—</span>
+        <span className="sr-only">No window</span>
+      </td>
+    )
+  }
+  if (window.velocity !== null) {
+    // Unusual attention carries no direction — a name at 4x its baseline
+    // is as likely to be collapsing as running — so never bullish or
+    // bearish. `on-accent-container` rather than bare `accent`, which is
+    // 2.53:1 on surface.
+    const hot = window.velocity >= 2
+    return (
+      <td
+        className={`${DATA_CELL} ${hot ? 'font-semibold text-on-accent-container' : 'text-on-surface'}`}
+        title={
+          window.baseline.perWindow === null
+            ? undefined
+            : `${formatInteger(window.mentions)} messages against ${formatBaselineRate(
+                window.baseline.perWindow,
+              )} usual`
+        }
+      >
+        {formatVelocity(window.velocity)}
+        {window.provisional ? (
+          <>
+            <span aria-hidden="true">†</span>
+            <span className="sr-only"> provisional</span>
+          </>
+        ) : null}
+      </td>
+    )
+  }
+  if (isCountingToward(window)) {
+    return <td className={WORDS_CELL}>{countingNote(front, now)}</td>
+  }
+  if (window.status === 'incomplete' && window.incompleteReason !== null && window.incompleteReason !== 'stalled') {
+    return <td className={WORDS_CELL}>{SOCIAL_INCOMPLETE_LABEL[window.incompleteReason]}</td>
+  }
+  if (window.baseline.forming) {
+    return (
+      <td className={WORDS_CELL} title={baselineNote(window.baseline, needs)}>
+        <span aria-hidden="true">{formingShort(window.baseline, needs)}</span>
+        <span className="sr-only">{baselineNote(window.baseline, needs)}</span>
+      </td>
+    )
+  }
+  return (
+    <td className={WORDS_CELL}>
+      <span aria-hidden="true">—</span>
+      <span className="sr-only">No velocity</span>
+    </td>
+  )
+}
+
+/** S8: the share as a measurement — never `bullish`/`bearish` colours. */
+function BullShareCell({ window }: { window: SocialWindow }) {
+  const withheld = bullShareNote(window)
+  if (withheld !== null) return <td className={WORDS_CELL}>{withheld}</td>
+  return (
+    <td className={`${DATA_CELL} text-on-surface`}>
+      {window.bullShare === null ? null : formatWholePct(window.bullShare)}
+    </td>
+  )
+}
+
+/** The expansion: the overnight's counts, labelled count and share, the
+ * session's against its usual, and today's session so far (Q32 (a): counts
+ * only, no velocity). */
+function SocialRowDetail({ row, social, now }: { row: SocialRow; social: SocialAttention; now: Date }) {
+  const lines: ReactNode[] = []
+  const night = row.overnight
+  if (social.overnight !== null && night !== null) {
+    lines.push(
+      <li key="overnight">
+        Overnight {overnightLabel(social.overnight)}: <WindowCounts window={night} needs={social.baselineNeeds} />
+      </li>,
+    )
+  }
+  if (social.asOf !== null && row.session !== null) {
+    lines.push(
+      <li key="session">
+        Session {formatSessionDay(social.asOf)}: <WindowCounts window={row.session} needs={social.baselineNeeds} />
+      </li>,
+    )
+  }
+  if (row.today !== null) {
+    lines.push(
+      <li key="today">
+        <TodayCounts today={row.today} now={now} />
+      </li>,
+    )
+  }
+  lines.push(
+    <li key="reasons">
+      Counted for{' '}
+      {row.reasons.map((r) => (r === 'position' ? 'an open position' : 'the Markets universe')).join(' and ')}
+    </li>,
+  )
+  return <ul className="space-y-0.5 text-caption text-on-surface-variant">{lines}</ul>
+}
+
+/** Today's session so far (Q32 (a): counts, no velocity), worded by its
+ * served status. An `incomplete` today — begun before the walk, or with a
+ * gap — has a partial count that is not the session so far, so it prints
+ * none: `WindowCounts`' rule. The served `today` carries no reason. */
+function TodayCounts({ today, now }: { today: SocialToday; now: Date }) {
+  if (today.status === 'incomplete') {
+    return <>today&rsquo;s counts are incomplete, so none are shown</>
+  }
+  return (
+    <>
+      today <span className="text-data-sm">{formatInteger(today.mentions)}</span>
+      {' · '}
+      <span className="text-data-sm">{formatInteger(today.labeled)}</span> labelled
+      {today.status === 'complete' ? (
+        ' · complete'
+      ) : today.countedThrough === null ? null : (
+        <> · through {formatClockET(today.countedThrough, now)}</>
+      )}
+    </>
+  )
+}
+
+/** A window's counts in words, or why it has none. Only a complete window,
+ * or the provisional overnight's rate so far, has counts worth printing: a
+ * partial count under a window's name is a wrong number. */
+function WindowCounts({ window, needs }: { window: SocialWindow; needs: number }) {
+  if (window.status === 'incomplete') {
+    const reason = window.incompleteReason
+    return <>{reason === null ? 'incomplete' : reason === 'stalled' ? 'stalled' : SOCIAL_INCOMPLETE_LABEL[reason]}</>
+  }
+  if (window.status === 'counting' && !window.provisional) return <>still counting</>
+  const share = bullShareNote(window)
+  return (
+    <>
+      <span className="text-data-sm">{formatInteger(window.mentions)}</span> messages
+      {window.provisional ? ' so far' : ''}
+      {window.baseline.perWindow !== null ? (
+        <>
+          {' '}vs <span className="text-data-sm">{formatBaselineRate(window.baseline.perWindow)}</span> usual
+        </>
+      ) : window.baseline.forming ? (
+        <> ({baselineNote(window.baseline, needs)})</>
+      ) : null}
+      {' · '}
+      <span className="text-data-sm">{formatInteger(window.labeled)}</span> labelled
+      {' · '}
+      {share !== null ? (
+        share
+      ) : window.bullShare !== null ? (
+        <>
+          <span className="text-data-sm">{formatWholePct(window.bullShare)}</span> bull
+        </>
+      ) : null}
+    </>
   )
 }
 

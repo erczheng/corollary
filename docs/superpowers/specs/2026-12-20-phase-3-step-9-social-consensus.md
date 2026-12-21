@@ -2392,7 +2392,22 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     draining rows `counting` with no velocity (recorded with one example).
 
 **U6. News: the real Social Attention panel.**
-- *Status:* not started.
+- *Status:* ~~not started.~~ **Built and gated 2026-12-21** on
+  `feat/step9-u6-social-panel`: `useSocialAttention()`, the panel's states
+  over U5's route, the social fixtures moved to
+  `web/src/test/socialFixtures.ts`, and `SocialAttentionItem` deleted.
+  Where the API serves no field, the panel words around it rather than
+  invent one:
+  - the drain note gives no start ("catching up on messages · counted
+    through X", X the earliest `countedThrough` still counting);
+  - a refusal gives only `refusedUntil` ("counts resume by 16:05 ET");
+  - before any session completes: "No session is complete yet; counted
+    through X", and when the first one completes;
+  - a stalled row reads "Stalled at <front>: StockTwits returned nothing
+    usable five times running".
+  - Msgs, Lbl. and Bull% show only for a complete session. Stale is
+    `caution`; refused and stalled are `error` (a vendor failure). Times
+    are 24 h ET, with the weekday when not today.
 - *Depends on:* U5.
 - *What it does:*
   - `useSocialAttention()` and its fetcher;

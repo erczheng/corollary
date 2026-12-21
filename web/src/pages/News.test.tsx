@@ -1,11 +1,34 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, within, fireEvent, waitFor } from '@testing-library/react'
 import App from '../App'
 import { queryClient } from '../lib/queryClient'
 import { useUIStore } from '../lib/store'
-import { SECTOR_CONSENSUS, SOCIAL_ATTENTION } from '../lib/mockData'
+import { SECTOR_CONSENSUS } from '../lib/mockData'
+import { SOCIAL_POLL_MS } from '../lib/queries'
 import { composite } from '../test/compositeFixtures'
-import type { CalendarRange, NewsFeed, NewsItem, NewsMover, NewsMovers, WatchList } from '../lib/types'
+import {
+  MONDAY_0810,
+  WEDNESDAY_1100,
+  WEEKDAY_ROWS,
+  drainingPanel,
+  emptyPanel,
+  formingPanel,
+  mondayMixed,
+  nothingCompletePanel,
+  refusedPanel,
+  social,
+  stalePanel,
+  stalledPanel,
+} from '../test/socialFixtures'
+import type {
+  CalendarRange,
+  NewsFeed,
+  NewsItem,
+  NewsMover,
+  NewsMovers,
+  SocialAttention,
+  WatchList,
+} from '../lib/types'
 
 /** The feed and the watch list are the engine's since Phase 3 step 4, so
  * every test here answers `GET /api/news` and `/api/news/watch` from a
@@ -262,6 +285,8 @@ interface Stub {
   /** Answers `GET /api/news/movers`. Defaults to `movers()` less any
    * ticker now on the manual watch list, the way the server excludes it. */
   movers?: (params: URLSearchParams) => Response | Promise<Response>
+  /** Answers `GET /api/news/social`. Defaults to the populated weekday panel. */
+  social?: () => Response | Promise<Response>
 }
 
 let served: WatchList
@@ -276,6 +301,9 @@ function stubFetch(stub: Stub = {}) {
 
     if (path.endsWith('/calendar')) return Promise.resolve(jsonResponse(200, CALENDAR))
     if (path.endsWith('/news/composite')) return Promise.resolve(jsonResponse(200, composite()))
+    if (path.endsWith('/news/social')) {
+      return Promise.resolve(stub.social ? stub.social() : jsonResponse(200, social()))
+    }
     if (path.endsWith('/news/movers')) {
       if (stub.movers) return Promise.resolve(stub.movers(url.searchParams))
       const watched = new Set(served.manual.map((m) => m.ticker))
@@ -651,38 +679,337 @@ describe('the market sentiment composite', () => {
   })
 })
 
+/** Step 9, U6: the panel reads `GET /api/news/social`. Every figure, status
+ * and the row order is served (S14); these check each designed state words
+ * what the server sent, from responses built in `test/socialFixtures.ts`.
+ * Only `Date` is faked, so the clock-relative wording ("07:12" today, "Sat
+ * 09:58" otherwise) is fixed while React Query's timers stay real. */
 describe('social attention', () => {
-  it('ranks by velocity rather than raw mentions', () => {
-    render(<App />)
-    const table = within(section('Social Attention')).getByRole('table')
-    const tickers = column(table, 0)
+  function serveSocial(body: SocialAttention | (() => Response | Promise<Response>)) {
+    stubFetch({ social: typeof body === 'function' ? body : () => jsonResponse(200, body) })
+  }
 
-    // CRWV is 5x its baseline on far fewer mentions than the mega caps.
-    expect(tickers[0]).toBe('CRWV')
-    expect(tickers).toHaveLength(SOCIAL_ATTENTION.length)
+  function at(now: Date) {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(now)
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
   })
 
-  it('says it is context and never a trigger', () => {
+  function panel(): HTMLElement {
+    return section('Social Attention')
+  }
+
+  async function socialTable(): Promise<HTMLElement> {
+    const header = await within(panel()).findByRole('columnheader', { name: 'O/N' })
+    return header.closest('table')!
+  }
+
+  function cellsOf(table: HTMLElement, ticker: string): HTMLElement[] {
+    const row = bodyRows(table).find(
+      (r) => within(r).queryByRole('button', { name: ticker }) !== null,
+    )!
+    return within(row).getAllByRole('cell')
+  }
+
+  beforeEach(() => at(WEDNESDAY_1100))
+
+  it('reads the route, polled every minute', async () => {
     render(<App />)
+    await socialTable()
+    expect(calls.some((c) => c.method === 'GET' && c.path.endsWith('/news/social'))).toBe(true)
+    expect(SOCIAL_POLL_MS).toBe(60_000)
+  })
+
+  it('shows a skeleton while loading', () => {
+    serveSocial(() => new Promise<Response>(() => {}))
+    render(<App />)
+    expect(within(panel()).getByText('Loading social attention')).toBeInTheDocument()
+  })
+
+  it('says the request failed when it did', async () => {
+    serveSocial(() => refusal(409, 'social_unreadable', 'Social counts could not be read.'))
+    render(<App />)
+    const alert = await within(panel()).findByRole('alert')
+    expect(alert).toHaveTextContent('Social counts could not be read.')
+  })
+
+  it('renders the rows in the server’s order, re-sorting nothing', async () => {
+    serveSocial(social({ rows: [...WEEKDAY_ROWS].reverse() }))
+    render(<App />)
+    expect(column(await socialTable(), 0)).toEqual(['CRWV', 'SPY', 'ALAB', 'NVDA'])
+  })
+
+  it('has both velocity columns and the session’s counts', async () => {
+    render(<App />)
+    const table = await socialTable()
+    for (const name of ['Ticker', 'Vel.', 'O/N', 'Msgs', 'Lbl.', 'Bull %']) {
+      expect(within(table).getByRole('columnheader', { name })).toBeInTheDocument()
+    }
+    const nvda = cellsOf(table, 'NVDA')
+    expect(nvda.map((c) => c.textContent)).toEqual(['NVDA', '2.41×', '1.12×', '780', '240', '71%'])
+    // Velocity ≥ 2 keeps `on-accent-container`, in either column.
+    expect(nvda[1]).toHaveClass('text-on-accent-container', 'text-data-md')
+    expect(cellsOf(table, 'ALAB')[2]).toHaveClass('text-on-accent-container')
+    expect(cellsOf(table, 'SPY')[1]).not.toHaveClass('text-on-accent-container')
+  })
+
+  /** S8: a measurement, not a direction. */
+  it('withholds the bull share under 20 labels, and never colours it', async () => {
+    render(<App />)
+    const table = await socialTable()
+    expect(cellsOf(table, 'ALAB')[5]).toHaveTextContent('too few labels (11)')
+    const share = cellsOf(table, 'NVDA')[5]
+    expect(share).not.toHaveClass('text-bullish')
+    expect(share).not.toHaveClass('text-bearish')
+  })
+
+  it('says a baseline is forming in words, never a number', async () => {
+    render(<App />)
+    const [, vel, night] = cellsOf(await socialTable(), 'CRWV')
+    for (const cell of [vel, night]) {
+      expect(cell.textContent).not.toMatch(/×/)
+      expect(within(cell).getByText('forming 12/30')).toBeInTheDocument()
+      expect(within(cell).getByText('baseline forming — 12 of 30 (3 incomplete)')).toBeInTheDocument()
+    }
+  })
+
+  it('has every row say it while every baseline forms', async () => {
+    serveSocial(formingPanel())
+    render(<App />)
+    const table = await socialTable()
+    for (const row of bodyRows(table)) {
+      const cells = within(row).getAllByRole('cell')
+      expect(within(cells[1]).getByText(/^baseline forming — 12 of 30/)).toBeInTheDocument()
+      expect(within(cells[2]).getByText(/^baseline forming — 12 of 30/)).toBeInTheDocument()
+    }
+  })
+
+  /** U5's mixed case at 08:10 Monday. */
+  describe('the Monday mixed case', () => {
+    beforeEach(() => {
+      at(MONDAY_0810)
+      serveSocial(mondayMixed())
+    })
+
+    it('names the 65.5-hour window once, on the meta line', async () => {
+      render(<App />)
+      await socialTable()
+      const meta = within(panel()).getByText(/overnight since Fri close, 65\.5 h/)
+      expect(meta.tagName).toBe('P')
+      expect(within(panel()).getAllByText(/65\.5 h/)).toHaveLength(1)
+    })
+
+    it('marks HD’s provisional overnight with a dagger and says until when', async () => {
+      render(<App />)
+      const night = cellsOf(await socialTable(), 'HD')[2]
+      expect(night).toHaveTextContent('1.00×†')
+      expect(within(night).getByText('provisional', { exact: false })).toHaveClass('sr-only')
+      expect(within(panel()).getByText(/provisional until 09:30/)).toBeInTheDocument()
+    })
+
+    it('words AAPL’s overnight as counting, with no figure', async () => {
+      render(<App />)
+      const night = cellsOf(await socialTable(), 'AAPL')[2]
+      expect(night.textContent).toBe('counting · through Sat 09:58')
+      expect(within(panel()).getByText('catching up on messages · counted through Sat 09:58')).toBeInTheDocument()
+    })
+
+    it('says the weekend’s quiet hours read low', async () => {
+      render(<App />)
+      await socialTable()
+      expect(
+        within(panel()).getByText('This overnight includes quiet weekend hours, so its rate reads low.'),
+      ).toBeInTheDocument()
+    })
+  })
+
+  it('carries no quiet-hours note on a weeknight', async () => {
+    render(<App />)
+    await socialTable()
+    expect(within(panel()).queryByText(/quiet .* hours/)).not.toBeInTheDocument()
+  })
+
+  it('words a draining row from its front', async () => {
+    serveSocial(drainingPanel())
+    render(<App />)
+    const table = await socialTable()
+    expect(cellsOf(table, 'AAPL')[2].textContent).toBe('counting · through 07:12')
     expect(
-      within(section('Social Attention')).getByText(/Context, never a trade trigger/),
+      within(panel()).getByText('catching up on messages · counted through 07:12'),
     ).toBeInTheDocument()
   })
 
-  /** PRD.md §8.3 asks for both: the sample says how much conversation
-   * there was, the labelled count says how much of it the sentiment was
-   * actually computed from. A share alone hides the first. */
-  it('shows both the sample size and the labelled count', () => {
+  /** A vendor failure, not a market move: `error`, for that sentence only. */
+  it('words a stalled row in error text, with no number', async () => {
+    serveSocial(stalledPanel())
     render(<App />)
-    const table = within(section('Social Attention')).getByRole('table')
-    expect(within(table).getByRole('columnheader', { name: 'Msgs' })).toBeInTheDocument()
-    expect(within(table).getByRole('columnheader', { name: 'Lbl.' })).toBeInTheDocument()
+    const table = await socialTable()
+    const sentence = within(table).getByText(
+      'Stalled at 09:12: StockTwits returned nothing usable five times running.',
+    )
+    expect(sentence).toHaveClass('text-error')
+    expect(sentence).not.toHaveClass('text-bearish')
+    const cells = cellsOf(table, 'HD')
+    expect(cells).toHaveLength(2)
+    expect(cells[1].textContent).not.toMatch(/×|%/)
+    expect(panel().querySelectorAll('.text-error')).toHaveLength(1)
+  })
 
-    // ALAB is the thin-coverage fixture: 88 labels out of 780 messages.
-    const alab = bodyRows(table).find((r) => within(r).getAllByRole('cell')[0].textContent === 'ALAB')!
-    const cells = within(alab).getAllByRole('cell')
-    expect(cells[2].textContent).toBe('780')
-    expect(cells[3].textContent).toBe('88')
+  it('says when the panel is stale, in the server’s words', async () => {
+    serveSocial(stalePanel())
+    render(<App />)
+    await socialTable()
+    const note = within(panel()).getByText(/complete through the Tue Dec 8 session/)
+    expect(note).toHaveClass('text-caution')
+  })
+
+  it('says when refused counts resume', async () => {
+    serveSocial(refusedPanel())
+    render(<App />)
+    await socialTable()
+    expect(
+      within(panel()).getByText('StockTwits refused requests; counts resume by 16:05 ET.'),
+    ).toHaveClass('text-error')
+  })
+
+  it('says nothing is counted yet, rather than a table of blanks', async () => {
+    serveSocial(emptyPanel())
+    render(<App />)
+    expect(
+      await within(panel()).findByText(/^Nothing counted yet: StockTwits has not answered a request/),
+    ).toBeInTheDocument()
+    expect(within(panel()).queryByRole('table')).not.toBeInTheDocument()
+    expect(within(panel()).getByText(/No session complete yet/)).toBeInTheDocument()
+  })
+
+  it('says how far counting has got before the first session completes', async () => {
+    serveSocial(nothingCompletePanel())
+    render(<App />)
+    expect(
+      await within(panel()).findByText(
+        "No session is complete yet; counted through 10:58 ET. The first session completes at today's close.",
+      ),
+    ).toBeInTheDocument()
+  })
+
+  /** A key press as a browser delivers it to the focused element: keydown,
+   * keyup, and the activation click a native `<button>` gets — on keydown
+   * for Enter, on keyup for Space — unless a handler cancelled the key.
+   * jsdom implements no activation behaviour and the project carries no
+   * `@testing-library/user-event`, so this models exactly that much, and
+   * only for a real button: a clickable `<td>` or `<div>` gets no click
+   * from a key, as in a browser, so this fails for one. */
+  function pressKey(key: 'Enter' | ' ') {
+    const el = document.activeElement as HTMLElement
+    const activates = el instanceof HTMLButtonElement && !el.disabled
+    const down = fireEvent.keyDown(el, { key })
+    if (key === 'Enter' && down && activates) fireEvent.click(el)
+    const up = fireEvent.keyUp(el, { key })
+    if (key === ' ' && down && up && activates) fireEvent.click(el)
+  }
+
+  it('expands a row by keyboard, Enter and Space, to its overnight and today', async () => {
+    render(<App />)
+    const table = await socialTable()
+    const toggle = within(table).getByRole('button', { name: 'NVDA' })
+    toggle.focus()
+    expect(toggle).toHaveFocus()
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+
+    pressKey('Enter')
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    const detail = document.getElementById(toggle.getAttribute('aria-controls')!)!
+    expect(detail).toHaveTextContent('Overnight since Tue close, 17.5 h: 210 messages vs 187.50 usual · 90 labelled · 67% bull')
+    expect(detail).toHaveTextContent('today 412 · 130 labelled · through 10:58')
+
+    pressKey(' ')
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    pressKey(' ')
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    pressKey('Enter')
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  /** Q32 (a), by served status: a partial count is never shown as the
+   * session so far — `WindowCounts`' rule, applied to today too. */
+  it('words today by its served status', async () => {
+    const [nvda, ...rest] = WEEKDAY_ROWS
+    serveSocial(
+      social({
+        rows: [
+          { ...nvda, today: { ...nvda.today!, status: 'incomplete' } },
+          { ...rest[0], today: { ...rest[0].today!, status: 'complete' } },
+        ],
+      }),
+    )
+    render(<App />)
+    const table = await socialTable()
+    fireEvent.click(within(table).getByRole('button', { name: 'NVDA' }))
+    fireEvent.click(within(table).getByRole('button', { name: 'ALAB' }))
+
+    const incomplete = document.getElementById('social-detail-NVDA')!
+    expect(incomplete).toHaveTextContent('today’s counts are incomplete, so none are shown')
+    expect(incomplete).not.toHaveTextContent('412')
+    const complete = document.getElementById('social-detail-ALAB')!
+    expect(complete).toHaveTextContent('today 412 · 130 labelled · complete')
+    expect(complete).not.toHaveTextContent('through')
+  })
+
+  /** The served 0.01, not a rounded integer: 2 messages against "0 usual"
+   * beside a 5.00× velocity reads as a contradiction. */
+  it('prints the baseline at the precision it was served', async () => {
+    const [nvda] = WEEKDAY_ROWS
+    serveSocial(
+      social({
+        rows: [
+          {
+            ...nvda,
+            overnight: { ...nvda.overnight!, mentions: 2, velocity: 5, baseline: { ...nvda.overnight!.baseline, perWindow: 0.4 } },
+          },
+        ],
+      }),
+    )
+    render(<App />)
+    const table = await socialTable()
+    expect(cellsOf(table, 'NVDA')[2]).toHaveAttribute('title', '2 messages against 0.40 usual')
+    fireEvent.click(within(table).getByRole('button', { name: 'NVDA' }))
+    expect(document.getElementById('social-detail-NVDA')).toHaveTextContent('2 messages vs 0.40 usual')
+  })
+
+  it('names no baseline count before the server has served one', () => {
+    serveSocial(() => new Promise<Response>(() => {}))
+    render(<App />)
+    const caption = within(panel()).getByText(/Velocity compares/)
+    expect(caption.textContent).not.toMatch(/\d/)
+    expect(caption).toHaveTextContent('with each name’s own baseline')
+  })
+
+  /** No symbols, no request: nothing to blame StockTwits for. */
+  it('says only that there are no symbols when the set is empty', async () => {
+    serveSocial(social({ asOf: null, rows: [] }))
+    render(<App />)
+    expect(await within(panel()).findByText(/^No symbols to count/)).toBeInTheDocument()
+    expect(within(panel()).queryByText(/StockTwits has not answered/)).not.toBeInTheDocument()
+  })
+
+  it('says it is context and never a trigger, and how velocity compares', async () => {
+    render(<App />)
+    await socialTable()
+    expect(within(panel()).getByText(/Context, never a trade trigger/)).toBeInTheDocument()
+    expect(
+      within(panel()).getByText(
+        /Velocity compares regular-session messages per minute, and overnight messages per hour, with each name’s own last 30/,
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('carries no fixture marker', async () => {
+    render(<App />)
+    await socialTable()
+    expect(within(panel()).queryByText('Sample data — Phase 1')).not.toBeInTheDocument()
   })
 })
 
@@ -730,14 +1057,14 @@ describe('the fixture markers', () => {
     // The composite is the engine's since step 8 (U8).
     await within(section('Market Sentiment')).findByText('58')
     expect(within(section('Market Sentiment')).queryByText(MARKER)).not.toBeInTheDocument()
+    // Social Attention is the engine's since step 9 (U6).
+    await within(section('Social Attention')).findByRole('columnheader', { name: 'O/N' })
+    expect(within(section('Social Attention')).queryByText(MARKER)).not.toBeInTheDocument()
   })
 
-  it('marks each panel that is still sample data', () => {
+  it('marks the panel that is still sample data', () => {
     render(<App />)
-
-    for (const name of ['Social Attention', 'Top rated by sector']) {
-      expect(within(section(name)).getByText(MARKER)).toBeInTheDocument()
-    }
+    expect(within(section('Top rated by sector')).getByText(MARKER)).toBeInTheDocument()
   })
 
   it('is a status label, not a control', () => {
@@ -751,8 +1078,8 @@ describe('the fixture markers', () => {
    * along for a screen reader in the tooltip's own words. */
   it('puts a fixture panel’s detail in reach without a pointer', () => {
     render(<App />)
-    const panel = section('Social Attention')
-    const detail = within(panel).getByText(/these velocities and message counts are invented/)
+    const panel = section('Top rated by sector')
+    const detail = within(panel).getByText(/these ratings are invented/)
 
     expect(detail).toHaveClass('sr-only')
     expect(detail.textContent).toBe(within(panel).getByText(MARKER).getAttribute('title'))

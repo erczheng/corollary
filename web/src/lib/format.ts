@@ -364,3 +364,77 @@ export function formatComposite(summary: CompositeSummary): {
         : null,
   }
 }
+
+/** A social velocity as served — `2.41×` (step 9, S7).
+ *
+ * The server quantizes velocity to 0.01 in `Decimal` and serves it as a JSON
+ * number; this only places it. Two places always, so a column of multiples
+ * lines up and `2.40×` is not printed `2.4×` beside `2.41×`. Never derived
+ * here: the client computes no velocity (S14). */
+export function formatVelocity(velocity: number): string {
+  return `${velocity.toFixed(2)}×`
+}
+
+const WINDOW_HOURS = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 1,
+})
+
+/** An overnight window's length — `65.5 h`, `17.5 h`, `20.5 h` (S7).
+ *
+ * Every overnight is labelled with its length because a per-hour rate over
+ * a 65.5-hour weekend and one over a 17.5-hour weeknight are different
+ * claims. Windows run close to open on 30-minute bucket edges, so one
+ * decimal is exact; a whole number drops the `.0`. */
+export function formatWindowLength(hours: number): string {
+  return `${WINDOW_HOURS.format(hours)} h`
+}
+
+const ET_CLOCK_24 = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'America/New_York',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+
+const ET_WEEKDAY = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  weekday: 'short',
+})
+
+/** An instant as a 24-hour ET clock, named by weekday when it is not today
+ * in ET: `09:12` this morning, `Sat 09:58` over the weekend.
+ *
+ * The social panel's fronts (*"counted through 07:12"*, *"through Sat
+ * 09:58"*) and the server's Settings detail use this one shape, so the two
+ * pages word the same walk the same way. Both sides of the "today" test are
+ * ET calendar dates — `marketToday` — never local or UTC ones, which differ
+ * from ET every evening. */
+export function formatClockET(iso: string, now: Date = new Date()): string {
+  const instant = new Date(iso)
+  const clock = ET_CLOCK_24.format(instant)
+  if (marketToday(instant) === marketToday(now)) return clock
+  return `${ET_WEEKDAY.format(instant)} ${clock}`
+}
+
+/** A served whole-number percentage — `71%`. For figures the server already
+ * rounded to an integer (the social bull share, S8), where `formatPct`'s two
+ * places would print precision nobody computed. */
+export function formatWholePct(value: number): string {
+  return `${value}%`
+}
+
+const BASELINE_RATE = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+})
+
+/** A social baseline's mean per window (`baseline.perWindow`), at the 0.01
+ * the server serves it to — `0.40`, `187.50`.
+ *
+ * Never rounded to an integer: a quiet name's 0.40 printed as "0" sits
+ * beside a 5.00× velocity and the two read as a contradiction. Display
+ * only — the velocity is the server's, not this divided into anything. */
+export function formatBaselineRate(perWindow: number): string {
+  return BASELINE_RATE.format(perWindow)
+}
