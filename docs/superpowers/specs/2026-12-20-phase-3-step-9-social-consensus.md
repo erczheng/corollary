@@ -2212,7 +2212,62 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   - the gate is green.
 
 **U3. Social schema and store.**
-- *Status:* not started.
+- *Status:* ~~not started.~~ **Built and gated 2026-12-20** on
+  `feat/step9-u3-social-store`: migration `0022` (down to `0021`; the
+  number may change at merge), the three models, and `social_store.py`.
+  Choices for U4 to honour:
+  - The caller owns the transaction, and **begins every write transaction
+    with `take_write_lock`** (`BEGIN IMMEDIATE`), so the store's cursor
+    reads and its writes are one unit even with a second process on the
+    database. **Fetch the page first, then take the lock**, and hold it
+    only around the store calls: the watchdog's halt write waits on it
+    for 5 s at most. Every read the store makes goes to the database
+    (`populate_existing`), never to a row the session cached before the
+    lock. Everything checkable is checked before the first write.
+    `load_symbol_counts` takes no lock and reads coverage before buckets,
+    so a window is never served complete without its last bucket (PR #66).
+  - **The caller passes the `since` it sent** (`requested_since`) to
+    `apply_page` and `record_no_progress`. If another writer moved the
+    cursor meanwhile, the answer is refused (`PageResult.OUTDATED`, or
+    `PollBookkeeping.outdated`; rule `social_since_outdated`) and writes
+    nothing, empty page or not, so a late answer can neither mark a behind
+    symbol caught up nor count toward a stall: re-read the cursor and poll
+    again. `STALE` keeps its meaning, a page overlapping the current
+    cursor, counted as no progress. Re-read the cursor after `open_walk`
+    returns `NEW` or `RESTARTED` and after `refresh_cursor` returns one. A
+    plain request sent without `since` (S4 case 3) is not a poll of the
+    walk and is never recorded as one.
+  - **A page that repeats an id raises `ValueError`** before anything is
+    written. U4 checks for a repeated id before opening a transaction and
+    records it as a shape error (`record_no_progress`), so it stalls the
+    symbol after five rather than blocking it.
+  - **`load_symbol_counts(rows_from=...)`** serves only buckets at or after
+    the bound, while coverage comes back whole, so a window before the
+    bound inside complete coverage would read as zeros. U5 passes the
+    earliest start of every window it reads, baseline included, and
+    checks it.
+  - **Two log lines move to U4.** `stocktwits_cursor_mismatch` and
+    `stocktwits_empty_more` are once per symbol per day, and that needs
+    state the store does not keep, so the store returns
+    `PageOutcome.since_mismatch` and `PageResult.EMPTY_MORE` instead. The
+    store itself logs the refused page, the stall and the resume.
+  - A no-progress poll for a symbol with no walk yet raises `NoWalk`: the
+    cursor row exists only once `open_walk` creates it.
+  - `open_walk` never lowers a cursor and returns `WalkStart` (`NEW`,
+    `RESTARTED` or `CONTINUED`). A `start_at` at or before the walk's
+    front **continues** the walk: no new interval, no gap, stall state
+    untouched, and **the cursor never moves**: a larger cursor offered
+    there names a message at or before the front that was never counted
+    (a late arrival), and `since` is exclusive, so raising past it would
+    lose it. The next poll drains from the stored cursor instead. That is S4 case 3 for a symbol that posted nothing since
+    its front, which is lossless because ids are time-ordered. Only
+    `RESTARTED` records a gap.
+  - **A page with any id at or below the cursor is refused whole**, not
+    only one wholly below it (S2: no answer can cause a recount).
+  - Coverage never moves backwards.
+  - An empty page saying `more: true` stores `more = True` (S2: the symbol
+    stays behind); every other no-progress poll leaves `more` alone.
+  - `close_at_or_before` looks back 10 days, then keeps the cursor.
 - *Depends on:* U2's dataclasses.
 - *What it does:*
   - the migration (number at merge) for `social_bucket`, `social_cursor`
