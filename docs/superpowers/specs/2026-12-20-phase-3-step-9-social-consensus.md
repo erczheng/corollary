@@ -263,6 +263,26 @@ was the honest intraday velocity, at the cost of a larger table and a second
 comparison path, and choosing it later was not free. The owner's stated
 reading time is 08:00, when there is no session in progress.
 
+## Owner decisions — 2026-12-21 (after the stack's review)
+
+Put to the owner in the main session once U0–U7 and U12 had merged. Each
+lands where it is labelled.
+- **A restart past the cap with no anchor reads `gap`**, as S6 derives it;
+  S4 case 3 and the Testing list follow (U4).
+- **No bound value reaches a log.** Every engine is built with
+  `hide_parameters=True`, so a logged `StatementError` names the SQL and
+  never a symbol or date (U5's read-failure traceback, rule 6).
+- **PR #66's cursor-refresh edge is closed.** The refresh reads its anchor
+  one bucket before case 2's (S4), so anything it steps over predates the
+  front by at least 30 minutes rather than seconds.
+- **A leader whose newest answer is no coverage is dropped** from its
+  sector's roll-up, with reason `no_coverage`, even when older periods are
+  stored, and **it is re-asked each trading day** rather than after 7 days, so
+  a returning rating is served from the next trading morning, from the
+  newest period that answer carries (S9, S10; U8, U9).
+- **The period range covers only the leaders in the bar.** An all-zero or
+  no-coverage leader's month does not widen *"Nov–Dec 2026"* (S12; U9).
+
 ---
 
 ## Open questions
@@ -531,9 +551,9 @@ what its answer changes.
    id on Monday morning, a 61-hour-old cursor. **The cap alone does not
    bound the age of the id a quiet walk sends** (PR #61's re-review),
    because it is measured from the coverage end; **S4's cursor refresh
-   does**, to about 90.5 hours at most for a caught-up walk under the cap
+   does**, to about 91 hours at most for a caught-up walk under the cap
    (a draining walk's bound is S4's longer one). U0 item 6 asks HD from
-   ids about 1, 3.5, 4, 8 and 30 days old, so the refresh's own 90.5-hour
+   ids about 1, 3.5, 4, 8 and 30 days old, so the refresh's own 91-hour
    worst case is tested. *Changes:* if an id is refused, the cap is lowered
    to the oldest tested age that worked (and the refresh with it);
    meanwhile a refused old cursor makes no-progress polls, which stall the
@@ -780,9 +800,14 @@ the 96-hour cap no longer bounds the age of the id a quiet walk sends: HD
 after the 84.9-hour Thursday-half-day break may still hold Thursday
 morning's id, and after a quiet fortnight in the set, older. So **at every
 job start, a walk that is within the cap has its cursor raised to the
-anchor of the latest session close at or before its front** (case 2's id,
-from the last half hour before that close) **when that anchor is the
-larger id.** *Amended after PR #61's third review:* this was first written
+anchor of the latest session close at or before its front** (the smallest
+`first_id` in the half hour *before* case 2's bucket: 15:00–15:30 ET on a
+full day, 12:00–12:30 on a half-day) **when that anchor is the larger
+id.** *Amended 2026-12-21 (owner):* it first read case 2's own bucket, the
+last half hour. A thin bucket there could make the anchor a message seconds
+before the close, so a slightly late-visible message just before it could
+be stepped over; one bucket earlier, anything stepped over predates the
+front by at least 30 minutes. *Amended after PR #61's third review:* this was first written
 only for a walk whose front is at or after the *previous* close, which
 left a hole. HD with its last message Monday 10:00 and the app stopped
 Tuesday noon would send Wednesday a ~45-hour-old id, not a ~19-hour one.
@@ -793,16 +818,16 @@ lossless on the same argument.
   created before that close, which is at or before the front. So
   `since=anchor` returns exactly what `since=cursor` would.
 - **It bounds the age** of every `since` the job sends at start to the
-  time since that close plus 30 minutes. For a caught-up walk (front at or
-  after the previous close) that is, under the cap, at most about 90.5
-  hours (Thursday 12:30 to Monday 07:00 across the half-day break), about
-  63.5 hours on a Monday, and about 15.5 hours on an ordinary weekday
+  time since that close plus up to an hour. For a caught-up walk (front at
+  or after the previous close) that is, under the cap, at most about 91
+  hours (Thursday 12:00 to Monday 07:00 across the half-day break), about
+  64 hours on a Monday, and about 16 hours on an ordinary weekday
   morning. For a draining walk (front before the previous close) it is its
   distance behind (at most the 96-hour cap) plus the gap from its front
   back to the close before it, so it can be older. U0 item 6 tests ages
   past both.
-- No anchor (the very first start, or no stored bucket in that close's
-  last half hour): the cursor is kept.
+- No anchor (the very first start, or no stored bucket in that half
+  hour): the cursor is kept.
 - U0 item 6 probes ids of several ages on a quiet name (*Not verified* 7).
   If an id is refused, the walk's polls become no-progress polls (S5), it
   stalls with a log line rather than looping, and the cap is lowered to
@@ -1206,8 +1231,11 @@ possible later from the buckets (*Owner decisions*).
   (decision 11).
 - **The slot:** `AtTime(08:45 ET, trading_days)`, inside the weekday
   launcher's window and before the open. Each run fetches only the leaders
-  whose last *successful* fetch is **7 or more days old, or missing**. So
-  the steady state is 55 calls once a week. A missed day is made up on the
+  whose last *successful* fetch is **7 or more days old, or missing**, or
+  **was a no-coverage answer on an earlier ET day** (owner, 2026-12-21:
+  such a leader is asked again each trading day, so a returning rating
+  shows the next morning). So the steady state is 55 calls once a week,
+  plus one a day per no-coverage leader. A missed day is made up on the
   next one. *Planner assumption:* 08:45 and 7 days.
 - **The start-up catch-up runs the same body, at every app start**, and
   under U12 every trading day's start is the 07:00 launch, before 08:45.
@@ -1250,8 +1278,11 @@ possible later from the buckets (*Owner decisions*).
   omits a month can never overwrite a newer stored one.
 - `analyst_consensus_fetch` records each symbol's last *successful* fetch
   and its outcome: `ok`, or `no_coverage` for an empty answer, whatever
-  shape U0 finds that takes. A `no_coverage` symbol is not re-asked for 7
-  days. **A failure is never recorded as a fetch**, so it is retried on the
+  shape U0 finds that takes. *Amended 2026-12-21 (owner):* a
+  `no_coverage` symbol is **re-asked each trading day** (S9), not after 7 days, so
+  a rating that returns is served from the next trading morning; while its
+  newest answer is no coverage it is dropped from the roll-up with reason
+  `no_coverage`, even with older periods stored. **A failure is never recorded as a fetch**, so it is retried on the
   next run: the 08:45 slot the same morning after a 07:00 catch-up, or the
   next start or trading day. This is Q12's rule for Finnhub failures.
 - A period whose five counts are all zero is stored and treated as no
@@ -1312,7 +1343,9 @@ step.
 The panel's meta line carries:
 - **The seed's report date:** *"leaders from SPDR holdings as of Jun 30"*.
 - **The consensus period:** *"Finnhub, Dec 2026"*, or the range, such as
-  *"Nov–Dec 2026"*, when the leaders' latest periods differ.
+  *"Nov–Dec 2026"*, when the leaders' latest periods differ. *Owner,
+  2026-12-21:* only leaders in the bar count; an all-zero or no-coverage
+  leader's month does not widen it.
 - **The newest fetch:** *"checked Dec 21"*.
 
 `SpdrSeed.staleness()` sentences show as a warning line, on the 200-day
@@ -1821,7 +1854,8 @@ already `risk`-marked and pick up the new jobs from `context_jobs`.
   This covers a caught-up walk, and HD with its last message Monday 10:00
   and the app stopped Tuesday noon, which on Wednesday sends the anchor of
   Tuesday's close (or Monday's, if Tuesday's front predates it), not
-  Monday 10:00's id. With no anchor the cursor is kept.
+  Monday 10:00's id. With no anchor the cursor is kept, and a stored last
+  half hour alone (case 2's bucket) never raises it (2026-12-21).
 - **Stopped mid-drain** (the Saturday app's stop): cancelling the job
   between two pages, and during a request, leaves every committed page
   intact, writes nothing for the request in flight, logs the stopped-while-
@@ -2124,7 +2158,7 @@ into `master`, and each is sized for one `corollary-engine-dev` or
      after PR #61's re-review, ages widened after its third review): a
      backward `max` walk on HD (two or three pages) to find ids about 1,
      3.5, 4, 8 and 30 days old, then one `since` request from each. The
-     4-day (96-hour) id tests past the refresh's own 90.5-hour worst case,
+     4-day (96-hour) id tests past the refresh's own 91-hour worst case,
      and the 1- and 3.5-day ids give the cap a tested age to fall back to
      if it fails. Each
      should return the 30 (or fewer) HD messages after that id, in order,
@@ -2494,10 +2528,11 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   only by `finnhub_symbol()`) and the no-coverage shape (`is_no_coverage()`,
   matching `[]` until a recording says otherwise). The calendar, news and
   consensus reads now share one 401/403/429 refusal helper. Exclusion
-  reasons are `no_period` and `all_zero`. Two questions are left for U8/U9:
-  a leader whose newest fetch says no coverage but which has older stored
-  periods, and whether an all-zero leader's month counts in the period
-  range.
+  reasons are `no_period` and `all_zero`. The two questions it left for
+  U8/U9 were answered on 2026-12-21 (*Owner decisions — 2026-12-21*): a
+  no-coverage newest answer drops the leader (`no_coverage`) and it is
+  re-asked daily, and the period range covers only the leaders in the
+  bar.
 - *Depends on:* U0 item 1, for the `BRK.B` spelling and the no-coverage
   shape. It can be built on the AAPL fixture first, with those two cases
   pending.

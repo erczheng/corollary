@@ -142,6 +142,7 @@ __all__ = [
     "CURSOR_NOT_ADVANCED_RULE",
     "CURSOR_REWIND_RULE",
     "SINCE_OUTDATED_RULE",
+    "REFRESH_ANCHOR_LEAD",
     "STALL_AFTER",
     "WALK_INCONSISTENT_RULE",
     "CursorState",
@@ -168,6 +169,14 @@ logger = logging.getLogger(__name__)
 
 #: S5: this many consecutive no-progress polls stall a walk.
 STALL_AFTER: Final = 5
+
+#: S4's cursor refresh reads its anchor from the bucket this far before the
+#: close: the half hour ending 30 minutes before it, one bucket earlier than
+#: case 2's anchor. A message the refresh could step over was then created
+#: at least 30 minutes before the walk's front, so it would have to become
+#: visible to the API that late to be missed (owner, 2026-12-21, closing PR
+#: #66's edge: with case 2's bucket a thin anchor bucket left only seconds).
+REFRESH_ANCHOR_LEAD: Final = 2 * BUCKET_LENGTH
 
 #: Rule names logged with every refusal (rule 8).
 CURSOR_NOT_ADVANCED_RULE: Final = "social_cursor_not_advanced"
@@ -973,7 +982,10 @@ def refresh_cursor(
 ) -> int | None:
     """S4's cursor refresh: raise the cursor to the anchor of the latest close at or before the front.
 
-    Only when that anchor is the larger id; returns the new cursor, or
+    The anchor is read from the bucket :data:`REFRESH_ANCHOR_LEAD` before
+    that close, one earlier than case 2's, so a message it steps over
+    predates the front by at least 30 minutes. Only when that anchor is the
+    larger id; returns the new cursor, or
     ``None`` when the cursor was kept (no walk, no close found, no anchor
     stored, or an anchor not past the cursor). Coverage is untouched: the
     refresh is lossless (the walk's coverage proves nothing lies between the
@@ -1003,7 +1015,7 @@ def refresh_cursor(
     close = close_at_or_before(interval.end_at, calendar)
     if close is None:
         return None
-    anchor = read_anchor(session, close - BUCKET_LENGTH)
+    anchor = read_anchor(session, close - REFRESH_ANCHOR_LEAD)
     if anchor is None or anchor <= row.last_id:
         return None
     previous = row.last_id

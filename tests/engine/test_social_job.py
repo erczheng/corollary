@@ -199,13 +199,19 @@ def seed_walk(engine: Engine, ticker: str, *, front: datetime, cursor: int, more
             )
 
 
-def seed_anchor(engine: Engine, close: datetime, first_id: int, ticker: str = "ZZZ") -> None:
-    """A bucket row in the half hour before ``close``: S4's anchor is its ``first_id``."""
+def seed_anchor(
+    engine: Engine, close: datetime, first_id: int, ticker: str = "ZZZ", *, lead: timedelta = timedelta(minutes=30)
+) -> None:
+    """A bucket row starting ``lead`` before ``close``: S4's anchor is its ``first_id``.
+
+    The default is case 2's bucket, the last half hour; the cursor refresh
+    reads the one before it (``REFRESH_ANCHOR_LEAD``).
+    """
     with Session(engine) as session, session.begin():
         session.add(
             SocialBucket(
                 ticker=ticker,
-                bucket_start=close - timedelta(minutes=30),
+                bucket_start=close - lead,
                 mentions=1,
                 bullish=0,
                 bearish=0,
@@ -821,8 +827,8 @@ async def test_a_caught_up_walk_sends_the_anchor_and_counts_what_the_cursor_woul
     clock = Clock(et(2026, 12, 15, 7, 0))
     world = World(clock)
     last = world.post("HD", et(2026, 12, 14, 10, 0))
-    anchor = mid(MON_CLOSE - timedelta(minutes=25))
-    seed_anchor(engine, MON_CLOSE, anchor)
+    anchor = mid(MON_CLOSE - timedelta(minutes=55))
+    seed_anchor(engine, MON_CLOSE, anchor, lead=social_store.REFRESH_ANCHOR_LEAD)
     seed_walk(engine, "HD", front=et(2026, 12, 14, 18, 5), cursor=last.id)
     world.post("HD", et(2026, 12, 15, 6, 0))
     expected = len(world.page("HD", last.id).messages)
@@ -846,9 +852,9 @@ async def test_hd_stopped_tuesday_sends_the_anchor_of_the_close_before_its_front
     clock = Clock(et(2026, 12, 16, 7, 0))
     world = World(clock)
     last = world.post("HD", et(2026, 12, 14, 10, 0))
-    anchors = {MON_CLOSE: mid(MON_CLOSE - timedelta(minutes=25)), TUE_CLOSE: mid(TUE_CLOSE - timedelta(minutes=25))}
+    anchors = {MON_CLOSE: mid(MON_CLOSE - timedelta(minutes=55)), TUE_CLOSE: mid(TUE_CLOSE - timedelta(minutes=55))}
     for at, first_id in anchors.items():
-        seed_anchor(engine, at, first_id)
+        seed_anchor(engine, at, first_id, lead=social_store.REFRESH_ANCHOR_LEAD)
     seed_walk(engine, "HD", front=stopped, cursor=last.id)
 
     walker = walker_for(engine, world, members_of("HD"))

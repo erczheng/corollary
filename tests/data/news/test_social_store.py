@@ -58,6 +58,9 @@ FRI_CLOSE = datetime(2026, 12, 18, 21, 0, tzinfo=UTC)
 FRI_ANCHOR_BUCKET = datetime(2026, 12, 18, 20, 30, tzinfo=UTC)
 HALF_DAY_CLOSE = datetime(2026, 12, 24, 18, 0, tzinfo=UTC)
 HALF_DAY_ANCHOR_BUCKET = datetime(2026, 12, 24, 17, 30, tzinfo=UTC)
+#: The refresh's anchor buckets: one bucket before case 2's (REFRESH_ANCHOR_LEAD).
+FRI_REFRESH_BUCKET = FRI_ANCHOR_BUCKET - timedelta(minutes=30)
+HALF_DAY_REFRESH_BUCKET = HALF_DAY_ANCHOR_BUCKET - timedelta(minutes=30)
 
 
 @pytest.fixture
@@ -812,7 +815,7 @@ def test_refresh_raises_the_cursor_to_the_anchor_when_larger(engine: Engine) -> 
     # HD: last message Monday-ish, front carried to Friday evening by empty pages.
     _open(engine, "HD", cursor=1_000, start=T0)
     _apply(engine, [], ticker="HD", at=FRI_CLOSE + timedelta(hours=2))
-    _seed_buckets(engine, [("SPY", FRI_ANCHOR_BUCKET, 8_500), ("AAPL", FRI_ANCHOR_BUCKET, 9_000)])
+    _seed_buckets(engine, [("SPY", FRI_REFRESH_BUCKET, 8_500), ("AAPL", FRI_REFRESH_BUCKET, 9_000)])
     with _writing(engine) as s:
         assert refresh_cursor(s, "HD") == 8_500
     row = _cursor_row(engine, "HD")
@@ -822,16 +825,16 @@ def test_refresh_raises_the_cursor_to_the_anchor_when_larger(engine: Engine) -> 
 
 
 def test_refresh_uses_the_latest_close_at_or_before_the_front(engine: Engine) -> None:
-    # Front after the half-day close: 12:30-13:00 ET is the anchor bucket.
+    # Front after the half-day close: 12:00-12:30 ET is the refresh's bucket.
     _open(engine, "HD", cursor=1_000, start=T0)
     _apply(engine, [], ticker="HD", at=datetime(2026, 12, 26, 15, 0, tzinfo=UTC))
     _seed_buckets(
         engine,
         [
-            ("SPY", HALF_DAY_ANCHOR_BUCKET, 20_000),
-            # 15:30-16:00 ET on the half-day is after the close: not an anchor.
-            ("SPY", datetime(2026, 12, 24, 20, 30, tzinfo=UTC), 25_000),
-            ("SPY", FRI_ANCHOR_BUCKET, 8_500),
+            ("SPY", HALF_DAY_REFRESH_BUCKET, 20_000),
+            # 15:00-15:30 ET on the half-day is after the close: not an anchor.
+            ("SPY", datetime(2026, 12, 24, 20, 0, tzinfo=UTC), 25_000),
+            ("SPY", FRI_REFRESH_BUCKET, 8_500),
         ],
     )
     with _writing(engine) as s:
@@ -841,7 +844,7 @@ def test_refresh_uses_the_latest_close_at_or_before_the_front(engine: Engine) ->
 def test_refresh_keeps_a_cursor_already_past_the_anchor(engine: Engine) -> None:
     _open(engine, "AAPL", cursor=9_500, start=T0)
     _apply(engine, [], at=FRI_CLOSE + timedelta(hours=1))
-    _seed_buckets(engine, [("SPY", FRI_ANCHOR_BUCKET, 8_500)])
+    _seed_buckets(engine, [("SPY", FRI_REFRESH_BUCKET, 8_500)])
     with _writing(engine) as s:
         assert refresh_cursor(s, "AAPL") is None
     assert _cursor_row(engine).last_id == 9_500
@@ -853,6 +856,20 @@ def test_refresh_keeps_the_cursor_with_no_anchor(engine: Engine) -> None:
     with _writing(engine) as s:
         assert refresh_cursor(s, "HD") is None
         assert refresh_cursor(s, "NOWALK") is None
+    assert _cursor_row(engine, "HD").last_id == 1_000
+
+
+def test_refresh_never_reads_case_2s_bucket(engine: Engine) -> None:
+    """PR #66's edge, closed: the last half hour's ids leave seconds of margin, so they never raise it.
+
+    With only 15:30-16:00 ET stored, a 15:59 anchor would step over a 15:58
+    message that turned visible just after a front at the close.
+    """
+    _open(engine, "HD", cursor=1_000, start=T0)
+    _apply(engine, [], ticker="HD", at=FRI_CLOSE)
+    _seed_buckets(engine, [("SPY", FRI_ANCHOR_BUCKET, 8_500)])
+    with _writing(engine) as s:
+        assert refresh_cursor(s, "HD") is None
     assert _cursor_row(engine, "HD").last_id == 1_000
 
 
@@ -1004,7 +1021,7 @@ def test_record_no_progress_rereads_the_count(engine: Engine) -> None:
 def test_refresh_cursor_never_lowers_a_cursor_another_writer_raised(engine: Engine) -> None:
     _open(engine, cursor=100)
     _apply(engine, [], at=FRI_CLOSE + timedelta(hours=1))
-    _seed_buckets(engine, [("SPY", FRI_ANCHOR_BUCKET, 8_500)])
+    _seed_buckets(engine, [("SPY", FRI_REFRESH_BUCKET, 8_500)])
     with _held(engine) as held:
         _apply(engine, [_msg(9_000, FRI_CLOSE + timedelta(minutes=90))], at=FRI_CLOSE + timedelta(hours=2))
         take_write_lock(held)
