@@ -523,9 +523,25 @@ async def test_the_directory_the_routes_read_is_filled_at_start_and_closed_last(
 
 @pytest.mark.asyncio
 async def test_no_vendor_key_at_all_still_boots_with_every_news_vendor_absent(
-    db_engine: Engine,
+    db_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Rule: a missing key disables a feed, never the app. Nothing here reads ``.env``."""
+    """Rule: a missing key disables a feed, never the app. Nothing here reads ``.env``.
+
+    StockTwits (step 9) is keyless, so no key leaves it absent: ``from_env``
+    builds it. It is served from a ``MockTransport`` here, answering empty
+    pages, so the social job's slots inside this window reach no network.
+    """
+    import httpx
+
+    from corollary.api import deps as deps_module
+    from corollary.data.providers.stocktwits import StockTwitsProvider
+
+    empty = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"messages": [], "cursor": {"more": False}})
+    )
+    monkeypatch.setattr(
+        deps_module, "StockTwitsProvider", functools.partial(StockTwitsProvider, transport=empty)
+    )
     registry = ServiceRegistry.from_env({})
     clock = FakeClock(
         HALF_DAY_OPEN, stop_at=HALF_DAY_OPEN + timedelta(minutes=16), wait_for_threads=True
@@ -541,6 +557,7 @@ async def test_no_vendor_key_at_all_still_boots_with_every_news_vendor_absent(
             None,
             None,
         )
+        assert isinstance(services.stocktwits, StockTwitsProvider)  # keyless: present
         await _drive(app, clock)
         status = app.state.scheduler.status()
         for name in ("news_alpaca", "news_finnhub_market", "news_massive", "tradeability_cache"):

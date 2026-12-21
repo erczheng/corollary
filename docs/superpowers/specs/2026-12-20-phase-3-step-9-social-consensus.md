@@ -2292,7 +2292,51 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   - the gate is green.
 
 **U4. The social job.**
-- *Status:* not started.
+- *Status:* ~~not started.~~ **Built 2026-12-20, fix round 2026-12-21**
+  (stacked on U6), on
+  `feat/step9-u4-social-job`: `corollary/data/news/social_walk.py` (what
+  one slot does), `SocialCadence` and the job in `scheduler.py`, and
+  `ServiceRegistry.stocktwits_provider()` in `api/deps.py`, so `:app`,
+  `:dev_app` and `:headless_app` all poll StockTwits, as S13 says. Choices:
+  - **No separate catch-up body.** A symbol is placed the first time a
+    slot sees it (start-up, a joiner, a returner); the first slot comes
+    20 s after start. U5 reads "no request yet" as no run, failure or
+    skip, and a catch-up placing walks without a request would be one.
+  - **One request per slot**, so a refusal pauses the job by moving
+    `next_run` (U5's contract). With no provider the job wakes hourly.
+  - **The write lock** (`take_write_lock`) begins every write transaction
+    and is **never held across a request**: placement commits before the
+    request, a page's writes begin after the response. Every request's
+    `since` is read from the database just before the fetch and passed as
+    `requested_since`; an `OUTDATED` answer neither rotates the symbol
+    nor counts toward a stall.
+  - A page that repeats an id is recorded as a shape error before any
+    transaction opens, so five in a row stall the symbol rather than
+    block it.
+  - A transport error counts toward the stall only if another symbol's
+    request was answered since this symbol's last poll.
+  - **A fresh walk's failures are counted in memory.** It has no
+    `social_cursor` row, so the walker counts its counted transport errors,
+    shape errors and repeated-id pages itself, and the fifth stalls it as
+    S5 says: it leaves "behind", it is polled at most hourly, and
+    `social_walk_stalled` is logged with `cursor: null` and
+    `held_in: "memory"`. Any plain answer the store accepts clears it and
+    logs `social_walk_resumed`, an empty one included (the fresh-walk
+    `EMPTY`). The stall does not survive a restart or the symbol leaving
+    the set. Neither the panel nor Settings can show it, since both read
+    the database: a first-start symbol reads `started_late` on the panel
+    and is not named in Settings' stalled list. Only the log says it.
+  - A fresh walk the store refuses to open goes to the back and is not
+    "behind" (rules audit); it is asked once a cycle and never stalls.
+  - The drain-caught-up summary is logged once per process; the two
+    once-a-day lines (`stocktwits_cursor_mismatch`,
+    `stocktwits_empty_more`) are WARNING. `ScheduledJob.on_cancel` gives
+    the Saturday stop its stopped-while-behind summary.
+  - **For the owner:** after a fresh restart more than 96 h behind with
+    no anchor, U2 derives `incomplete`/`gap` where S4 and the Testing list
+    say `started_late`; the test asserts `gap`. And two processes
+    fresh-starting the same never-seen symbol within a few seconds can
+    record a small false gap.
 - *Depends on:* U1, U2, U3.
 - *What it does:* S1, S4, S5, S13:
   - `SocialCadence` and the `social_attention` job;

@@ -62,6 +62,7 @@ from corollary.data.news.pollers import MassiveNewsSource
 from corollary.data.news.assets import AssetDirectoryHolder
 from corollary.data.providers.interface import MarketDataProvider
 from corollary.data.providers.openfigi import OPENFIGI_API_KEY_ENV, OpenFigiProvider
+from corollary.data.providers.stocktwits import StockTwitsProvider
 from corollary.data.providers.sec import SEC_USER_AGENT_ENV, SecProvider
 from corollary.data.seeds import SeedError, SpdrSeed
 from corollary.engine.cash_session import CashSession, CashSessionHolder, CashSessionReader
@@ -198,6 +199,9 @@ SecFactory = Callable[[], SecProvider | None]
 #: How the registry builds OpenFIGI (spec Q17). Never absent for want of a
 #: key: ``OPENFIGI_API_KEY`` unset is the keyless limits, not an error.
 OpenFigiFactory = Callable[[], OpenFigiProvider]
+#: How the registry builds StockTwits (step 9, U4). Keyless, so nothing in the
+#: environment decides it; ``None`` for a registry built without one.
+StockTwitsFactory = Callable[[], StockTwitsProvider]
 
 
 def _fundamentals_from_env(env: Mapping[str, str]) -> FundamentalsProvider:
@@ -253,6 +257,7 @@ class ServiceRegistry:
         massive: MassiveFactory | None = None,
         sec: SecFactory | None = None,
         openfigi: OpenFigiFactory | None = None,
+        stocktwits: StockTwitsFactory | None = None,
     ) -> None:
         self._factories: dict[AccountMode, BrokerFactory] = dict(brokers)
         #: The process's one risk-free rate (Phase 3 decision 19): the
@@ -287,6 +292,15 @@ class ServiceRegistry:
         self._openfigi_factory: OpenFigiFactory | None = openfigi
         self._openfigi: OpenFigiProvider | None = None
         self._openfigi_resolved = False
+        #: Optional, like OpenFIGI: StockTwits for the ``social_attention``
+        #: job (step 9, U4). Keyless, so no environment decides it: a
+        #: registry built without the factory -- every test registry -- has
+        #: none, and the job skips rather than calling a live vendor. One
+        #: client per process, so ``api.stocktwits.com``'s 200 an hour is
+        #: counted by one limiter.
+        self._stocktwits_factory: StockTwitsFactory | None = stocktwits
+        self._stocktwits: StockTwitsProvider | None = None
+        self._stocktwits_resolved = False
         self._provider_factory = provider
         #: Optional because it is the one service whose absence is a designed
         #: state rather than a failure -- see :func:`_fundamentals_from_env`.
@@ -341,6 +355,7 @@ class ServiceRegistry:
             massive=lambda: MassiveProvider.available_from_env(source),
             sec=lambda: SecProvider.from_env(source),
             openfigi=lambda: OpenFigiProvider.from_env(source),
+            stocktwits=StockTwitsProvider,
         )
 
     def configured(self, mode: AccountMode) -> bool:
@@ -578,6 +593,27 @@ class ServiceRegistry:
             )
         return self._openfigi
 
+    def stocktwits_provider(self) -> StockTwitsProvider | None:
+        """The one StockTwits client, built on first call -- or ``None``, said once.
+
+        **Never raises**, for :meth:`sec_provider`'s reason. Keyless: ``None``
+        means the registry was built without a factory (a test's), or the
+        factory raised, which is logged by class name only.
+        """
+        if self._stocktwits_resolved:
+            return self._stocktwits
+        self._stocktwits_resolved = True
+        if self._stocktwits_factory is None:
+            return None
+        try:
+            self._stocktwits = self._stocktwits_factory()
+        except Exception as exc:
+            logger.error(
+                "the StockTwits provider could not be built; social attention is not counted",
+                extra={"event": "stocktwits_unavailable", "error_type": type(exc).__name__},
+            )
+        return self._stocktwits
+
     async def aclose(self) -> None:
         """Close whatever was actually built. Called from the lifespan.
 
@@ -598,6 +634,8 @@ class ServiceRegistry:
             built.append(self._sec)
         if self._openfigi is not None:
             built.append(self._openfigi)
+        if self._stocktwits is not None:
+            built.append(self._stocktwits)
         self._brokers.clear()
         self._provider = None
         self._fundamentals = None
@@ -609,6 +647,8 @@ class ServiceRegistry:
         self._sec_resolved = False
         self._openfigi = None
         self._openfigi_resolved = False
+        self._stocktwits = None
+        self._stocktwits_resolved = False
         for service in built:
             close = getattr(service, "aclose", None)
             if close is None:

@@ -294,6 +294,25 @@ from corollary.data.news.tradeability import (
     RefreshResult,
     TradeabilityInputs,
 )
+from corollary.data.news.social import NYSE_CALENDAR as SOCIAL_CALENDAR
+from corollary.data.news.social import (
+    SessionCalendar,
+    in_provisional_stretch,
+    overnight_in_progress,
+    overnight_window,
+    session_in_progress,
+)
+from corollary.data.news.social_store import close_at_or_before
+from corollary.data.news.social_walk import (
+    SOCIAL_IDLE_INTERVAL,
+    SOCIAL_REQUEST_INTERVAL,
+    STOCKTWITS_ENDPOINT,
+    SocialStreamSource,
+    SocialUnknownSymbols,
+    SocialWalker,
+    WalkIdle,
+    social_members,
+)
 from corollary.data.news.watchlist import watch_universe as watch_universe_of
 from corollary.data.providers.finnhub import CalendarAccessDenied
 from corollary.data.providers.fred import FRED_API_KEY_ENV
@@ -324,6 +343,7 @@ from corollary.ratelimit import (
     MASSIVE_HOST,
     SEC_DATA_HOST,
     SEC_WWW_HOST,
+    STOCKTWITS_HOST,
 )
 from corollary.db.models import AuditRun, CalendarEvent
 from corollary.wire import vendor_detail
@@ -397,6 +417,8 @@ __all__ = [
     "SpdrSnapshotAborted",
     "TwoRate",
     "WatchTierCadence",
+    "SocialCadence",
+    "SocialPace",
     "audit_run_covers_slot",
     "await_cancelled_audit",
     "build_context_scheduler",
@@ -907,6 +929,88 @@ class WatchTierCadence:
         )
 
 
+#: How often an unconfigured social job (no StockTwits provider) wakes to
+#: say so. Not in the spec: the shipped lifespan always has a provider, and
+#: an app built without one has no walk to pace.
+SOCIAL_UNCONFIGURED_INTERVAL: Final = timedelta(hours=1)
+
+
+class SocialPace(Protocol):
+    """What :class:`SocialCadence` asks the job's state; a :class:`SocialWalker` in production."""
+
+    def configured(self) -> bool: ...
+
+    def resume_at(self) -> datetime | None: ...
+
+    def behind(self) -> bool: ...
+
+    def walks_past(self, instant: datetime) -> bool: ...
+
+
+def _social_stretch_start(moment: datetime, calendar: SessionCalendar) -> datetime | None:
+    """The 90% instant of the overnight ``moment`` is in, or ``None`` in a session (S5)."""
+    day = overnight_in_progress(moment, calendar)
+    if day is None:
+        return None
+    window = overnight_window(day, calendar)
+    span = window.end - window.start
+    # ceil(span * 90 / 100) in whole microseconds: in_provisional_stretch is inclusive.
+    return window.start - (-(span * 90) // 100)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class SocialCadence:
+    """S5's two paces for ``social_attention``, plus S5's refusal pause, as one schedule.
+
+    Like :class:`WatchTierCadence`, not a grid: each answer asks the job's
+    state (:class:`SocialPace`) and the calendar.
+
+    * A refusal's resume instant, while it is in the future (U5 serves it as
+      ``refusedUntil``): the job is not woken slot by slot to skip.
+    * ``after + 20 s`` while any walk is behind, inside a session, from 90% of
+      the overnight window (07:45 ET after a weekday), and after a close until
+      every walk has passed it -- that close is the calendar's (13:00 ET on a
+      half-day), never a literal.
+    * ``after + 60 s`` otherwise, but never past the next 90% instant, so the
+      stretch starts on time (07:44 asks again at 07:45, not 07:45:44).
+    * Hourly with no provider: there is nothing to pace.
+    """
+
+    state: SocialPace
+    calendar: SessionCalendar = SOCIAL_CALENDAR
+
+    def _fast(self, moment: datetime) -> bool:
+        if session_in_progress(moment, self.calendar) is not None:
+            return True
+        day = overnight_in_progress(moment, self.calendar)
+        if day is not None and in_provisional_stretch(overnight_window(day, self.calendar), moment):
+            return True
+        close = close_at_or_before(moment, self.calendar)
+        return close is not None and not self.state.walks_past(close)
+
+    def next_run(self, after: datetime) -> datetime | None:
+        moment = _require_utc(after)
+        resume = self.state.resume_at()
+        if resume is not None and resume > moment:
+            return resume
+        if not self.state.configured():
+            return moment + SOCIAL_UNCONFIGURED_INTERVAL
+        if self.state.behind() or self._fast(moment):
+            return moment + SOCIAL_REQUEST_INTERVAL
+        slow = moment + SOCIAL_IDLE_INTERVAL
+        stretch = _social_stretch_start(moment, self.calendar)
+        if stretch is not None and moment < stretch < slow:
+            return stretch
+        return slow
+
+    def describe(self) -> str:
+        return (
+            f"every {SOCIAL_REQUEST_INTERVAL} while a social walk is behind or from 90% of "
+            "the overnight window until every walk has passed the calendar's close, every "
+            f"{SOCIAL_IDLE_INTERVAL} otherwise; a StockTwits refusal pauses to its resume time"
+        )
+
+
 class ReleaseAttemptPlan:
     """The release instants :class:`EconFirstPrintCadence` wakes for. Mutable, loop-only.
 
@@ -1131,6 +1235,13 @@ class ScheduledJob:
     #: The task clears it each time it asks the schedule. ``None`` for every
     #: other job.
     replan: asyncio.Event | None = None
+    #: Called once, on the job's own task, when the scheduler cancels it --
+    #: asleep between slots or inside a run alike -- before the cancellation
+    #: propagates. Synchronous and quick; whatever it raises is logged and
+    #: swallowed, so it cannot keep the cancellation from finishing. Only
+    #: ``social_attention`` sets it: its stopped-while-behind summary (step
+    #: 9, S13). ``None`` for every other job.
+    on_cancel: Callable[[], None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1774,6 +1885,24 @@ class Scheduler:
             return ()
 
     async def _run_job(self, job: ScheduledJob) -> None:
+        try:
+            await self._run_job_loop(job)
+        except asyncio.CancelledError:
+            if job.on_cancel is not None:
+                try:
+                    job.on_cancel()
+                except Exception as exc:
+                    logger.error(
+                        "a context job's cancel hook raised; the job stops regardless",
+                        extra={
+                            "event": "context_job_cancel_hook_failed",
+                            "job": job.name,
+                            "error_type": type(exc).__name__,
+                        },
+                    )
+            raise
+
+    async def _run_job_loop(self, job: ScheduledJob) -> None:
         record = self._records[job.name]
         due: datetime | None = None
         await self._calendar_ready.wait()
@@ -2596,6 +2725,14 @@ class ContextServices:
     #: with no audit job wired -- a test's, a script's -- never block the
     #: backfill. A :class:`CatchUpGate`; read with ``is_set()`` only.
     audit_catch_up_settled: CatchUpGate = field(default_factory=CatchUpGate)
+    #: StockTwits (step 9, S13): the keyless symbol stream the
+    #: ``social_attention`` job walks, or ``None`` when the app was built
+    #: without it -- a test registry's default -- and the job skips.
+    stocktwits: SocialStreamSource | None = None
+    #: The symbols StockTwits answered 404 for (S1). The lifespan passes
+    #: ``app.state.social_unknown_symbols`` -- **the same object** -- so the
+    #: social route reads what the job published.
+    social_unknown: SocialUnknownSymbols = field(default_factory=SocialUnknownSymbols)
 
     def __post_init__(self) -> None:
         if self.seed_loader is None:
@@ -5941,6 +6078,49 @@ def _composite_put_call_job(services: ContextServices, clock: UtcClock) -> Sched
     )
 
 
+SOCIAL_JOB: Final = "social_attention"
+SOCIAL_RULE: Final = (
+    "the News page's social attention panel (step 9, S1-S7): StockTwits message "
+    "counts per symbol, walked forward from a stored cursor; when a request fails "
+    "the cursor waits and the next slot asks again, so a failure delays the counts "
+    "and loses none"
+)
+
+
+async def _social_attention(walker: SocialWalker) -> JobSkipped | None:
+    """One ``social_attention`` slot: at most one StockTwits request (S5)."""
+    idle = await walker.run()
+    if isinstance(idle, WalkIdle):
+        return JobSkipped(idle.reason, quiet=idle.quiet)
+    return None
+
+
+def _social_job(services: ContextServices, clock: UtcClock) -> ScheduledJob:
+    """``social_attention`` (step 9, U4): S1's set, S4's start, S5's pace, S13's summaries."""
+    walker = SocialWalker(
+        session_factory=services.session_factory,
+        source=services.stocktwits,
+        # One set per job: a skipped position is logged once per process.
+        members=functools.partial(
+            social_members, services.markets, services.position_underlyings, logged=set()
+        ),
+        unknown=services.social_unknown,
+        clock=clock,
+    )
+    return ScheduledJob(
+        name=SOCIAL_JOB,
+        schedule=SocialCadence(walker),
+        run=functools.partial(_social_attention, walker),
+        rule=SOCIAL_RULE,
+        inputs={
+            "host": STOCKTWITS_HOST,
+            "endpoint": STOCKTWITS_ENDPOINT,
+            "symbols": "the Markets universe plus the paper book's position underlyings (S1)",
+        },
+        on_cancel=walker.stopped,
+    )
+
+
 def context_jobs(
     services: ContextServices,
     *,
@@ -6011,6 +6191,7 @@ def context_jobs(
         _econ_first_prints_job(services, clock, release_plan),
         _composite_prices_job(services, clock),
         _composite_put_call_job(services, clock),
+        _social_job(services, clock),
     ]
 
 

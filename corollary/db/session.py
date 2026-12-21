@@ -257,6 +257,16 @@ def take_write_lock(session: Session) -> None:
     has the earlier instant, and the other sees its committed result before
     deciding anything.
 
+    The ``social_attention`` job (step 9, U4,
+    ``corollary.data.news.social_walk.SocialWalker``) calls this first in
+    every write transaction it opens: applying a page, opening, restarting or
+    continuing a walk, refreshing a cursor, and recording a no-progress poll.
+    Each is one poll's writes. The store's reads of the cursor and the front
+    then happen under the lock, so a second process on the same database (a
+    ``dev_app`` beside the weekday launcher) waits rather than counting the
+    same page twice (PR #66 review). ``load_symbol_counts`` is read-only and
+    takes no lock of its own.
+
     No other ``BEGIN IMMEDIATE`` exists under ``corollary/``. This is the
     only one, and it is explicit on the session's own connection rather than
     an engine-wide ``begin`` hook, which would change every transaction in
