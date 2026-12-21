@@ -174,7 +174,9 @@ For each step in the approved spec's order of work:
      **Model: Sonnet, its default, and Opus only on these triggers.** The
      owner set this on 2026-12-21, and it is the instruction that
      authorizes the override. Pass `model: "opus"`, and say in the
-     dispatch that it was escalated and why, when either holds:
+     dispatch, in plain words, that it was escalated up front and why,
+     when either holds (never write that reason as an `escalate:` line:
+     that form tells the auditor its run is narrow):
      - the step touches a **critical path**: any path on the `high` floor
        list above. When unsure whether a path is on it, it is;
      - the step bears on a **semantic or cross-file rule**, one that takes
@@ -192,9 +194,10 @@ For each step in the approved spec's order of work:
 
      A Sonnet run can also ask for Opus: its report then ends with
      `escalate:` lines. Re-dispatch the auditor in the foreground with
-     `model: "opus"`, the paths those lines name, and the lines verbatim.
-     It audits only those questions, and its findings are added to the
-     Sonnet run's, which stand. Name the trigger in your report, as you
+     `model: "opus"`, the paths those lines name, and the lines verbatim,
+     saying that this run answers a Sonnet run's escalation. It audits
+     only those questions, and its findings are added to the Sonnet
+     run's, which stand. Name the trigger in your report, as you
      would an effort escalation.
    - `corollary-test-runner` produces evidence that the suites pass.
      Give it the step's file list, because it runs

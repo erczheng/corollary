@@ -67,9 +67,13 @@ escalate: <rule> — <path(s)> — <what has to be traced or judged>
 Never escalate for the lint's hits, the design-token and other frontend
 rules, or a rule you could settle from the diff. Those stay on Sonnet.
 
-**On an Opus run that carries `escalate:` lines**, audit only what they name:
-the rule, the paths, and whatever code those lead to. The Sonnet run's
-findings stand, so do not repeat its pass.
+**Two kinds of Opus run, and the dispatch says which.** When it says it is
+answering an earlier Sonnet run's `escalate:` lines and quotes them, audit
+only what they name: the rule, the paths, and whatever code those lead to.
+The Sonnet run's findings stand, so do not repeat its pass. Any other Opus
+run was escalated up front, and no Sonnet run covered the step: audit all
+of it, as on Sonnet. If you cannot tell which kind you are on, audit all of
+it.
 
 ## Step 1 — the mechanical rules: run the lint, do not read for them
 
@@ -239,4 +243,6 @@ waved through, which is the one outcome that makes this agent worse than
 useless. An empty findings list is a valid and frequent result.
 
 Then one line with the lint's final output (`rules_lint: clean, …` or
-`rules_lint: N hit(s), …`), so the orchestrator can see it ran.
+`rules_lint: N hit(s), …`), so the orchestrator can see it ran. On a
+Sonnet run, any `escalate:` lines come last, after it. Leaving one out
+means the open question never reaches Opus.
