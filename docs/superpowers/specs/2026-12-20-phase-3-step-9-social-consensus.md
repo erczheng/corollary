@@ -2166,7 +2166,26 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   new file under the GET-only guard, mypy is clean, and the gate is green.
 
 **U2. Social counting, pure.**
-- *Status:* not started.
+- *Status:* ~~not started.~~ **Built and gated 2026-12-20** on
+  `feat/step9-u2-social-counting`, including the panel's two windows
+  (`social_panel`) and `stalled`. Choices the spec leaves open, each a named
+  constant or a docstring rule:
+  - `ROUND_HALF_UP` for the bull share and the 0.01 quantum;
+  - only the velocity and the per-window baseline (`perWindow`) are
+    quantized to 0.01; the per-minute or per-hour mean behind them stays
+    exact, since a quiet name's ~0.003 a minute would round to zero;
+  - a formed all-zero baseline prints no velocity;
+  - the provisional rate runs to `counted_through`, not to now;
+  - `started_late` and `gap` outrank `stalled`;
+  - a window wholly before a walk's first coverage predates the walk and
+    counts in neither tally. The window the walk began inside is
+    `started_late` and counts, so a new name reads *"12 of 30 (3
+    incomplete)"*, as S7's example does. Served on its own, a predating
+    window still reads `started_late` (S6).
+
+  **For U5:** the API row has no field for the stall time that the row's
+  wording needs (*"HD stalled at 09:12"*). `PanelRow` carries
+  `stalled_since`.
 - *Depends on:* nothing (a typed page is a plain dataclass).
 - *What it does:* S3, S6, S7, S8:
   - bucketing on the UTC grid;
