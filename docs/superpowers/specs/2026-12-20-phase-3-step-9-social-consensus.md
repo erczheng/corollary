@@ -277,9 +277,12 @@ lands where it is labelled.
   front by at least 30 minutes rather than seconds.
 - **A leader whose newest answer is no coverage is dropped** from its
   sector's roll-up, with reason `no_coverage`, even when older periods are
-  stored, and **it is re-asked each trading day** rather than after 7 days, so
-  a returning rating is served from the next trading morning, from the
-  newest period that answer carries (S9, S10; U8, U9).
+  stored, and **it is re-asked on any later ET day**, weekends included (a
+  Saturday app start asks again about Friday's), rather than after 7 days, so
+  a returning rating is served from the next morning. What is served is the
+  leader's **newest stored period**: a returning answer that stops short of
+  a month stored before the gap does not replace that month, which is
+  S10's rule (owner, 2026-12-21) (S9, S10; U8, U9).
 - **The period range covers only the leaders in the bar.** An all-zero or
   no-coverage leader's month does not widen *"Nov–Dec 2026"* (S12; U9).
 
@@ -1233,8 +1236,8 @@ possible later from the buckets (*Owner decisions*).
   launcher's window and before the open. Each run fetches only the leaders
   whose last *successful* fetch is **7 or more days old, or missing**, or
   **was a no-coverage answer on an earlier ET day** (owner, 2026-12-21:
-  such a leader is asked again each trading day, so a returning rating
-  shows the next morning). So the steady state is 55 calls once a week,
+  such a leader is asked again on any later ET day, weekends included, so a
+  returning rating shows the next morning). So the steady state is 55 calls once a week,
   plus one a day per no-coverage leader. A missed day is made up on the
   next one. *Planner assumption:* 08:45 and 7 days.
 - **The start-up catch-up runs the same body, at every app start**, and
@@ -1279,8 +1282,9 @@ possible later from the buckets (*Owner decisions*).
 - `analyst_consensus_fetch` records each symbol's last *successful* fetch
   and its outcome: `ok`, or `no_coverage` for an empty answer, whatever
   shape U0 finds that takes. *Amended 2026-12-21 (owner):* a
-  `no_coverage` symbol is **re-asked each trading day** (S9), not after 7 days, so
-  a rating that returns is served from the next trading morning; while its
+  `no_coverage` symbol is **re-asked on any later ET day**, weekends included
+  (S9), not after 7 days, so a rating that returns is served from the next
+  morning, from its newest stored period (the first bullet's rule); while its
   newest answer is no coverage it is dropped from the roll-up with reason
   `no_coverage`, even with older periods stored. **A failure is never recorded as a fetch**, so it is retried on the
   next run: the 08:45 slot the same morning after a 07:00 catch-up, or the
@@ -1363,7 +1367,7 @@ months.
 | Job | Slot | Catch-up at start | Writes |
 |---|---|---|---|
 | `social_attention` | `SocialCadence`: every 20 s while any walk is behind or from 90% of the overnight window until every walk has passed the close, every 60 s otherwise (S5) | the drain: each walk whose coverage ends within 96 h resumes; one further behind, or a joiner, restarts at the anchor, or fresh with no anchor (S4) | `social_cursor`, `social_coverage`, `social_bucket` |
-| `analyst_consensus` | `AtTime(08:45, trading_days)` | the same body, at every start (the 07:00 launch, the Saturday app): stale or missing leaders only. On a launcher day it, not 08:45, normally fetches (S9) | `analyst_consensus`, `analyst_consensus_fetch` |
+| `analyst_consensus` | `AtTime(08:45, trading_days)` | the same body, at every start (the 07:00 launch, the Saturday app): stale or missing leaders, and no-coverage leaders last asked on an earlier ET day (S9). On a launcher day it, not 08:45, normally fetches (S9) | `analyst_consensus`, `analyst_consensus_fetch` |
 
 - **`SocialCadence`** is a schedule beside `WatchTierCadence`. It is not a
   grid. Each `next_run` asks the job's state (behind or caught up, and
@@ -1916,7 +1920,8 @@ already `risk`-marked and pick up the new jobs from `context_jobs`.
   sent.
 
 **U8, the consensus job:**
-- Only leaders that are stale (7 days or more) or missing are fetched.
+- Only leaders that are stale (7 days or more), missing, or last answered
+  `no_coverage` on an earlier ET day (weekends included) are fetched.
 - **The start-up catch-up fetches the due leaders, and the same morning's
   08:45 slot then fetches none** (on a fake clock: start at 07:00, slot at
   08:45). A leader the catch-up failed on is fetched at 08:45.
@@ -2647,12 +2652,15 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     catch-up, at the 07:00 launch or in the Saturday app, or the 08:45 slot
     if the app was already running) **fetches every current leader**, and
     **every later run that day and the next**, catch-ups and slots alike,
-    **fetches none, except exactly two kinds of leader, each recorded as
+    **fetches none, except exactly three kinds of leader, each recorded as
     such:** one the earlier run **failed on**, which S9 retries at the next
-    run (the 08:45 slot the same morning); and one **new to the seed**,
-    which a seed change brings in at the next run after it (a Monday 09:00
+    run (the 08:45 slot the same morning); one **new to the seed**, which a
+    seed change brings in at the next run after it (a Monday 09:00
     `spdr_holdings` change lands after 08:45, so Tuesday's 07:00 catch-up
-    fetches it). Anything else fetched is a failure of the Done-when. Each
+    fetches it); and one whose last answer was **no coverage on an earlier
+    ET day**, asked again at the next day's first run, weekends included,
+    and listed under `rechecked_no_coverage` (owner, 2026-12-21; S9).
+    Anything else fetched is a failure of the Done-when. Each
     run's INFO summary is the evidence, recorded with its phase
     (`catch_up` or the slot). A Saturday stop partway is recorded as such,
     with the rest fetched at the next start. The catch-up is not made a
