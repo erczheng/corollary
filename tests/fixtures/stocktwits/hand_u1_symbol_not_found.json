@@ -1,0 +1,7 @@
+{
+  "provenance": "Hand-built for step 9 U1, not recorded. The body is the one the spec's Constraints record verbatim for an unknown symbol (probed 2026-12-20). U0's recordings replace it when they land.",
+  "request": "https://api.stocktwits.com/api/2/streams/symbol/ZZZZQ.json",
+  "status_code": 404,
+  "content_type": "application/json; charset=utf-8",
+  "payload": {"response": {"status": 404}, "errors": [{"message": "Symbol not found"}]}
+}

@@ -2141,7 +2141,14 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     is recorded for U7.
 
 **U1. The StockTwits provider.**
-- *Status:* not started.
+- *Status:* ~~not started.~~ **Built and gated 2026-12-20** on
+  `feat/step9-u1-stocktwits-provider`. The limiter already held
+  `api.stocktwits.com`'s bucket and the GET-only guard already walks every
+  provider file, so neither `ratelimit.py` nor `test_hard_rules.py`
+  changed. The cursor fields are optional and passed through as served; the
+  provider decides nothing about them. A timeout or connection failure
+  raises `TransportFailed`, which S15 does not name. The hand-built
+  empty-page fixture stands until U0 item 5's recording replaces it.
 - *Depends on:* nothing. U0's fixtures replace the hand-built ones when
   they land.
 - *What it does:* S15: `stream(symbol, *, since=None)`, its typed page and
