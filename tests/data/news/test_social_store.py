@@ -31,6 +31,7 @@ from corollary.data.news.social import (
 from corollary.data.news.social_store import (
     CURSOR_NOT_ADVANCED_RULE,
     CURSOR_REWIND_RULE,
+    SINCE_OUTDATED_RULE,
     STALL_AFTER,
     WALK_INCONSISTENT_RULE,
     MisalignedBucket,
@@ -50,7 +51,7 @@ from corollary.data.news.social_store import (
     refresh_cursor,
 )
 from corollary.db.models import Base, SocialBucket, SocialCoverage, SocialCursor
-from corollary.db.session import create_db_engine, sqlite_url, take_write_lock
+from corollary.db.session import create_db_engine, session_factory, sqlite_url, take_write_lock
 
 T0 = datetime(2026, 12, 18, 14, 0, tzinfo=UTC)  # 09:00 ET, Friday
 FRI_CLOSE = datetime(2026, 12, 18, 21, 0, tzinfo=UTC)
@@ -92,16 +93,33 @@ def _apply(
     more: bool | None = False,
     since: int | None = None,
     at: datetime = T0 + timedelta(hours=1),
+    requested: int | None = None,
 ) -> social_store.PageOutcome:
+    """U4's pattern: read the cursor, fetch with it (no lock), then write under the lock."""
+    sent = _sent(engine, ticker) if requested is None else requested
     with _writing(engine) as s:
-        return apply_page(s, ticker, messages, more=more, since=since, responded_at=at)
+        return apply_page(
+            s, ticker, messages, more=more, since=since, responded_at=at, requested_since=sent
+        )
+
+
+def _sent(engine: Engine, ticker: str) -> int:
+    """The ``since`` a poll would send: the stored cursor, read beforehand (1 with no walk)."""
+    with Session(engine) as s:
+        state = read_cursor(s, ticker)
+    return 1 if state is None else state.last_id
 
 
 def _no_progress(
-    engine: Engine, at: datetime, ticker: str = "AAPL", kind: NoProgressKind = NoProgressKind.SHAPE_ERROR
+    engine: Engine,
+    at: datetime,
+    ticker: str = "AAPL",
+    kind: NoProgressKind = NoProgressKind.SHAPE_ERROR,
+    requested: int | None = None,
 ) -> social_store.PollBookkeeping:
+    sent = _sent(engine, ticker) if requested is None else requested
     with _writing(engine) as s:
-        return record_no_progress(s, ticker, polled_at=at, kind=kind)
+        return record_no_progress(s, ticker, polled_at=at, kind=kind, requested_since=sent)
 
 
 def _buckets(engine: Engine) -> list[tuple[str, datetime, int, int, int, int]]:
@@ -370,6 +388,7 @@ def test_a_page_at_or_below_the_stored_cursor_is_refused_whole(
         100,
     )
     assert record.page_smallest_id == 50  # type: ignore[attr-defined]
+    assert record.result == "stale"  # type: ignore[attr-defined]
 
 
 def test_a_page_overlapping_the_stored_cursor_is_refused_whole(
@@ -571,7 +590,7 @@ def test_a_no_progress_poll_touches_neither_cursor_nor_coverage(engine: Engine) 
     buckets, intervals, _ = _snapshot(engine)
     at = T0 + timedelta(minutes=7)
     book = _no_progress(engine, at)
-    assert (book.no_progress, book.stalled_since, book.stalled) == (1, None, False)
+    assert (book.no_progress, book.stalled_since, book.stalled, book.outdated) == (1, None, False, False)
     assert _buckets(engine) == buckets and _intervals(engine) == intervals
     row = _cursor_row(engine)
     assert (row.last_id, row.last_polled_at, row.no_progress, row.more) == (100, at, 1, True)
@@ -654,7 +673,9 @@ def test_an_empty_page_is_progress_and_clears_a_stall(engine: Engine) -> None:
 
 def test_no_progress_without_a_walk_is_refused(engine: Engine) -> None:
     with _writing(engine) as s, pytest.raises(NoWalk):
-        record_no_progress(s, "AAPL", polled_at=T0, kind=NoProgressKind.TRANSPORT_ERROR)
+        record_no_progress(
+            s, "AAPL", polled_at=T0, kind=NoProgressKind.TRANSPORT_ERROR, requested_since=1
+        )
 
 
 def test_a_page_without_a_walk_is_refused(engine: Engine) -> None:
@@ -883,6 +904,7 @@ def test_a_page_committed_between_the_reads_never_completes_coverage_without_its
                 more=False,
                 since=None,
                 responded_at=T0 + timedelta(hours=1),
+                requested_since=100,
             )
 
     event.listen(engine, "after_cursor_execute", commit_a_page)
@@ -905,6 +927,205 @@ def test_a_page_committed_between_the_reads_never_completes_coverage_without_its
         for _ticker, start, *_ in stored:
             if interval.start <= start and start + timedelta(minutes=30) <= interval.end:
                 assert start in loaded_starts, (interval, start)
+
+
+# ------------------------------------------- reads under the lock hit the db
+#
+# ``session_factory`` sets ``expire_on_commit=False``, so a session that read a
+# row keeps the object in its identity map. A plain ``session.get`` or ORM
+# ``select`` would hand back that cached object after another writer's commit
+# instead of re-reading it, and a writer would decide on stale state.
+
+
+@contextmanager
+def _held(engine: Engine) -> Iterator[Session]:
+    """A session built like the app's, holding the walk's rows it has read.
+
+    The identity map is weak: a row nothing references is collected and the
+    next ``get`` re-queries. Held here, as any caller holding an ORM object
+    holds it, the session would return the cached copy.
+    """
+    held = session_factory(engine)()
+    try:
+        kept: list[object] = [held.get(SocialCursor, "AAPL")]
+        kept.extend(held.scalars(select(SocialCoverage).where(SocialCoverage.ticker == "AAPL")))
+        kept.extend(held.scalars(select(SocialBucket).where(SocialBucket.ticker == "AAPL")))
+        assert kept[0] is not None
+        yield held
+        del kept
+    finally:
+        held.close()
+
+
+def test_apply_page_rereads_a_cursor_the_session_has_cached(engine: Engine) -> None:
+    # The held session fetched with since=100, as a real caller would; the
+    # other writer then moved the cursor to 101. Re-read, the stored 101 makes
+    # the page OUTDATED; read from the cached row, 100 would match and the
+    # page would be counted a second time.
+    _open(engine, cursor=100)
+    page = [_msg(101, T0 + timedelta(minutes=5))]
+    with _held(engine) as held:
+        _apply(engine, page)  # another writer counts it first
+        take_write_lock(held)
+        outcome = apply_page(
+            held,
+            "AAPL",
+            page,
+            more=False,
+            since=None,
+            responded_at=T0 + timedelta(hours=1),
+            requested_since=100,
+        )
+        held.commit()
+    assert outcome.result is PageResult.OUTDATED
+    assert _buckets(engine) == [("AAPL", T0, 1, 0, 0, 101)]
+    assert _cursor_row(engine).last_id == 101
+
+
+def test_record_no_progress_rereads_the_count(engine: Engine) -> None:
+    _open(engine, cursor=100)
+    with _held(engine) as held:
+        for i in range(4):
+            _no_progress(engine, T0 + timedelta(minutes=i + 1))
+        take_write_lock(held)
+        book = record_no_progress(
+            held,
+            "AAPL",
+            polled_at=T0 + timedelta(minutes=5),
+            kind=NoProgressKind.SHAPE_ERROR,
+            requested_since=100,
+        )
+        held.commit()
+    assert (book.no_progress, book.stalled, book.outdated) == (5, True, False)
+    row = _cursor_row(engine)
+    assert (row.no_progress, row.stalled_since) == (5, T0 + timedelta(minutes=5))
+
+
+def test_refresh_cursor_never_lowers_a_cursor_another_writer_raised(engine: Engine) -> None:
+    _open(engine, cursor=100)
+    _apply(engine, [], at=FRI_CLOSE + timedelta(hours=1))
+    _seed_buckets(engine, [("SPY", FRI_ANCHOR_BUCKET, 8_500)])
+    with _held(engine) as held:
+        _apply(engine, [_msg(9_000, FRI_CLOSE + timedelta(minutes=90))], at=FRI_CLOSE + timedelta(hours=2))
+        take_write_lock(held)
+        raised = refresh_cursor(held, "AAPL")
+        held.commit()
+    assert raised is None
+    assert _cursor_row(engine).last_id == 9_000
+
+
+def test_open_walk_rereads_a_front_another_writer_moved(engine: Engine) -> None:
+    _open(engine, cursor=100)
+    _apply(engine, [], at=T0 + timedelta(hours=1))
+    with _held(engine) as held:
+        _apply(engine, [], at=T0 + timedelta(hours=3))
+        take_write_lock(held)
+        started = open_walk(held, "AAPL", start_at=T0 + timedelta(hours=2), cursor=200, at=T0)
+        held.commit()
+    # Inside the coverage the other writer committed: a continuation, never a
+    # new interval starting inside existing coverage.
+    assert started is WalkStart.CONTINUED
+    assert _intervals(engine) == [(T0, T0 + timedelta(hours=3))]
+
+
+def test_load_symbol_counts_rereads_rows_the_session_has_cached(engine: Engine) -> None:
+    _open(engine, cursor=100)
+    with _held(engine) as held:
+        assert load_symbol_counts(held, ["AAPL"], rows_from=T0)[0].intervals == (
+            CoverageInterval(start=T0, end=T0),
+        )
+        _apply(engine, [_msg(101, T0 + timedelta(minutes=5))], at=T0 + timedelta(hours=1))
+        (loaded,) = load_symbol_counts(held, ["AAPL"], rows_from=T0)
+    assert loaded.intervals == (CoverageInterval(start=T0, end=T0 + timedelta(hours=1)),)
+    assert loaded.rows == (BucketCounts(start=T0, mentions=1, bullish=0, bearish=0),)
+
+
+# ------------------------------------ a page fetched against an outdated cursor
+
+
+def _behind_and_stalled(engine: Engine) -> None:
+    """Cursor 120, ``more`` true, stalled: the state the second writer left."""
+    _open(engine, cursor=100)
+    for i in range(5):
+        _no_progress(engine, T0 + timedelta(minutes=i + 1))
+    _apply(
+        engine,
+        [_msg(120, T0 + timedelta(minutes=10))],
+        more=True,
+        at=T0 + timedelta(minutes=20),
+    )
+    for i in range(5):
+        _no_progress(engine, T0 + timedelta(minutes=30 + i))
+
+
+def test_an_empty_page_from_an_outdated_cursor_is_refused_and_writes_nothing(
+    engine: Engine, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Writer A sent since=100 and got an empty page; meanwhile writer B
+    # stored a page to 120 that said more is waiting. A's answer arrives
+    # later, carrying an earlier response time.
+    _behind_and_stalled(engine)
+    before = _snapshot(engine)
+    with caplog.at_level(logging.WARNING, logger=social_store.__name__):
+        outcome = _apply(engine, [], more=False, at=T0 + timedelta(minutes=15), requested=100)
+    assert outcome.result is PageResult.OUTDATED and not outcome.progress
+    assert (outcome.cursor, outcome.no_progress, outcome.resumed) == (120, 5, False)
+    # Not caught up, the stall not cleared, the poll time not moved back.
+    assert _snapshot(engine) == before
+    row = _cursor_row(engine)
+    assert row.more is True and row.stalled_since is not None
+    (record,) = [r for r in caplog.records if getattr(r, "event", None) == "social_page_refused"]
+    assert (record.rule, record.requested_since, record.stored_cursor) == (  # type: ignore[attr-defined]
+        SINCE_OUTDATED_RULE,
+        100,
+        120,
+    )
+    assert record.result == "outdated"  # type: ignore[attr-defined]
+
+
+def test_a_full_page_from_an_outdated_cursor_is_refused(engine: Engine) -> None:
+    # Ids all past the stored cursor, but fetched against an older one: what
+    # lies between is unaccounted for by this answer, so it is not counted.
+    _behind_and_stalled(engine)
+    before = _snapshot(engine)
+    outcome = _apply(engine, [_msg(130, T0 + timedelta(minutes=40))], requested=100)
+    assert outcome.result is PageResult.OUTDATED
+    assert _snapshot(engine) == before
+
+
+def test_a_no_progress_poll_from_an_outdated_cursor_is_not_counted(
+    engine: Engine, caplog: pytest.LogCaptureFixture
+) -> None:
+    _open(engine, cursor=100)
+    _apply(engine, [_msg(120, T0 + timedelta(minutes=10))], more=True, at=T0 + timedelta(minutes=20))
+    before = _snapshot(engine)
+    with caplog.at_level(logging.WARNING, logger=social_store.__name__):
+        book = _no_progress(engine, T0 + timedelta(minutes=30), requested=100)
+    assert (book.no_progress, book.stalled_since, book.stalled, book.outdated) == (0, None, False, True)
+    assert _snapshot(engine) == before
+    (record,) = [r for r in caplog.records if getattr(r, "event", None) == "social_poll_refused"]
+    assert (record.rule, record.requested_since, record.stored_cursor) == (  # type: ignore[attr-defined]
+        SINCE_OUTDATED_RULE,
+        100,
+        120,
+    )
+
+
+def test_a_duplicate_id_on_a_page_raises_before_anything_is_written(engine: Engine) -> None:
+    # The rule U4 relies on: a repeated id is a ValueError from the tally,
+    # raised before any write and before any bookkeeping.
+    _open(engine, cursor=100)
+    before = _snapshot(engine)
+    with pytest.raises(ValueError, match="duplicate message id 101"):
+        _apply(engine, [_msg(101, T0), _msg(101, T0)])
+    assert _snapshot(engine) == before
+
+
+@pytest.mark.parametrize("requested", [0, -1, True])
+def test_requested_since_must_be_a_positive_id(engine: Engine, requested: int) -> None:
+    _open(engine, cursor=100)
+    with pytest.raises((TypeError, ValueError)):
+        _apply(engine, [], requested=requested)
 
 
 # ---------------------------------------------------------------------- inputs

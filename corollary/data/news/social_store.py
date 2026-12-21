@@ -14,20 +14,37 @@ each write -- :func:`apply_page`, :func:`open_walk`,
 whose **first statement is** :func:`corollary.db.session.take_write_lock`,
 and **the StockTwits fetch finishes before the lock is taken**::
 
+    with factory() as session:                           # a short read, no lock
+        cursor = read_cursor(session, ticker).last_id
     page = await provider.stream(ticker, since=cursor)  # no lock held
     messages = ...  # the page adapted to U2 Messages, still no lock
     with factory() as session, session.begin():
         take_write_lock(session)
-        outcome = apply_page(session, ticker, messages, more=..., since=..., responded_at=...)
+        outcome = apply_page(session, ticker, messages, more=..., since=...,
+                             responded_at=..., requested_since=cursor)
 
 Hold the lock only around the store calls, never across a network request.
 The lock blocks every other writer in the process for as long as it is held,
 including the watchdog's halt write (rule 9), which waits
 ``SQLITE_BUSY_TIMEOUT_MS`` (5 s) and then fails with ``database is locked``;
 a slow or timed-out fetch inside the transaction would hold it that whole
-time. Read the cursor to send as ``since`` in its own short read beforehand:
-:func:`apply_page` re-reads it under the lock and refuses a page that no
-longer advances it.
+time.
+
+**Pass the ``since`` you sent.** :func:`apply_page` and
+:func:`record_no_progress` take it as ``requested_since`` and compare it with
+the cursor they re-read under the lock. When another writer moved the cursor
+between the read and the write (a second process on the same database), the
+answer is refused and nothing is written: :attr:`PageResult.OUTDATED` from
+:func:`apply_page`, a :class:`PollBookkeeping` with ``outdated`` true from
+:func:`record_no_progress`, each logged with :data:`SINCE_OUTDATED_RULE`. The
+caller re-reads the cursor and polls again. Read it again too after
+:func:`open_walk` (``NEW`` or ``RESTARTED``) or :func:`refresh_cursor` (when
+it returns a cursor), both of which move it. This is not
+:attr:`PageResult.STALE`, which is a page from the *current* cursor that
+overlaps it and does count toward a stall. Every read under the lock goes to
+the database rather than the session's identity map (``populate_existing``,
+see ``_cursor_row``), so a session holding rows from before that commit
+still decides on what is stored now.
 
 The transaction makes :func:`apply_page`'s three writes -- the buckets, the
 coverage end and the cursor (S2) -- commit together or not at all. The lock
@@ -124,6 +141,7 @@ from corollary.db.models import SocialBucket, SocialCoverage, SocialCursor
 __all__ = [
     "CURSOR_NOT_ADVANCED_RULE",
     "CURSOR_REWIND_RULE",
+    "SINCE_OUTDATED_RULE",
     "STALL_AFTER",
     "WALK_INCONSISTENT_RULE",
     "CursorState",
@@ -155,6 +173,7 @@ STALL_AFTER: Final = 5
 CURSOR_NOT_ADVANCED_RULE: Final = "social_cursor_not_advanced"
 CURSOR_REWIND_RULE: Final = "social_cursor_rewind"
 WALK_INCONSISTENT_RULE: Final = "social_walk_inconsistent"
+SINCE_OUTDATED_RULE: Final = "social_since_outdated"
 
 #: The column width of ``ticker`` on all three tables.
 _TICKER_MAX: Final = 16
@@ -208,8 +227,13 @@ class PageResult(StrEnum):
     EMPTY = "empty"
     #: An empty page saying ``more: true``: no progress (S2).
     EMPTY_MORE = "empty_more"
-    #: Any id at or below the stored cursor: refused whole, no progress.
+    #: Fetched from the current cursor, but with an id at or below it:
+    #: refused whole, and counted as a no-progress poll (feeds the stall).
     STALE = "stale"
+    #: Fetched with a ``since`` that is no longer the stored cursor (another
+    #: writer moved it): refused, nothing written, no poll counted. Re-read
+    #: the cursor and poll again.
+    OUTDATED = "outdated"
 
 
 @dataclass(frozen=True)
@@ -226,11 +250,18 @@ class CursorState:
 
 @dataclass(frozen=True)
 class PollBookkeeping:
-    """A no-progress poll's effect. ``stalled`` is true only on the poll that declared it."""
+    """A no-progress poll's effect, or why it had none.
+
+    ``stalled`` is true only on the poll that declared the stall.
+    ``outdated`` is true when the poll was refused for a ``since`` that is no
+    longer the stored cursor: nothing was written and it was not counted, so
+    ``no_progress`` and ``stalled_since`` are the stored values, unchanged.
+    """
 
     no_progress: int
     stalled_since: datetime | None
     stalled: bool
+    outdated: bool
 
 
 @dataclass(frozen=True)
@@ -306,18 +337,35 @@ def _require_on_grid(instant: datetime, what: str) -> None:
 # --------------------------------------------------------------------------
 
 
+# Every ORM read here goes to the database (``populate_existing``). The app's
+# sessions use ``expire_on_commit=False`` (``session_factory``), so a session
+# that still references a row it read earlier would otherwise get that cached
+# copy back -- from ``session.get`` without any SQL at all, and from a
+# ``select`` with the stale attributes kept -- after another writer's commit.
+# A writer deciding under the lock on that copy double-counts a page, misses a
+# stall, or lowers a cursor. The store flushes every change before it returns,
+# so refreshing at the start of a call discards nothing of its own; a caller
+# must not leave unflushed edits to these rows in the session.
+_FRESH: Final = {"populate_existing": True}
+
+
+def _cursor_row(session: Session, ticker: str) -> SocialCursor | None:
+    return session.get(SocialCursor, ticker, populate_existing=True)
+
+
 def _open_interval(session: Session, ticker: str) -> SocialCoverage | None:
     return session.scalars(
         select(SocialCoverage)
         .where(SocialCoverage.ticker == ticker)
         .order_by(SocialCoverage.start_at.desc(), SocialCoverage.id.desc())
         .limit(1)
+        .execution_options(**_FRESH)
     ).first()
 
 
 def read_cursor(session: Session, ticker: str) -> CursorState | None:
     """The symbol's cursor row, or ``None`` when it has no walk."""
-    row = session.get(SocialCursor, _require_ticker(ticker))
+    row = _cursor_row(session, _require_ticker(ticker))
     if row is None:
         return None
     return CursorState(
@@ -403,19 +451,23 @@ def load_symbol_counts(
         select(SocialCoverage)
         .where(SocialCoverage.ticker.in_(names))
         .order_by(SocialCoverage.ticker, SocialCoverage.start_at, SocialCoverage.id)
+        .execution_options(**_FRESH)
     ):
         intervals[interval.ticker].append(
             CoverageInterval(start=interval.start_at, end=interval.end_at)
         )
     stalled: dict[str, datetime | None] = {
         cursor.ticker: cursor.stalled_since
-        for cursor in session.scalars(select(SocialCursor).where(SocialCursor.ticker.in_(names)))
+        for cursor in session.scalars(
+            select(SocialCursor).where(SocialCursor.ticker.in_(names)).execution_options(**_FRESH)
+        )
     }
     rows: dict[str, list[BucketCounts]] = {name: [] for name in names}
     for bucket in session.scalars(
         select(SocialBucket)
         .where(SocialBucket.ticker.in_(names), SocialBucket.bucket_start >= rows_from)
         .order_by(SocialBucket.ticker, SocialBucket.bucket_start)
+        .execution_options(**_FRESH)
     ):
         rows[bucket.ticker].append(
             BucketCounts(
@@ -486,6 +538,15 @@ def open_walk(
     (:data:`WALK_INCONSISTENT_RULE`; this module never writes one without
     the other).
 
+    **Re-read the cursor afterwards.** On :attr:`WalkStart.NEW` and
+    :attr:`WalkStart.RESTARTED` this call sets the cursor that
+    :func:`apply_page` and :func:`record_no_progress` check
+    ``requested_since`` against. A caller that read the cursor before it
+    (say, before the job's start-up placement) and sends that value as the
+    next request's ``since`` gets :attr:`PageResult.OUTDATED` and loses that
+    poll. Read it again with :func:`read_cursor` after the commit, before the
+    next request. (:attr:`WalkStart.CONTINUED` never moves it.)
+
     The caller runs this alone in a transaction whose first statement is
     :func:`~corollary.db.session.take_write_lock`, taken only after any
     network request has finished, and held only around the store calls
@@ -495,7 +556,7 @@ def open_walk(
     _require_aware(start_at, "start_at")
     _require_aware(at, "at")
     _require_id(cursor, "cursor")
-    row = session.get(SocialCursor, ticker)
+    row = _cursor_row(session, ticker)
     interval = _open_interval(session, ticker)
     if (row is None) != (interval is None):
         _log_walk_refused(
@@ -602,13 +663,16 @@ def apply_page(
     more: bool | None,
     since: int | None,
     responded_at: datetime,
+    requested_since: int,
 ) -> PageOutcome:
     """Fold one answer into the store: buckets, coverage end and cursor, under S2's rules.
 
     ``messages`` is the whole page (any order); ``more`` and ``since`` are
     the vendor's ``cursor.more`` and ``cursor.since`` as served (``None`` for
     null or absent); ``responded_at`` is the response time, which is also
-    the poll's ``last_polled_at``. See the module docstring for the rules.
+    the poll's ``last_polled_at``. ``requested_since`` is the ``since`` the
+    caller **sent** for this page -- the stored cursor it read before the
+    fetch -- and is required. See the module docstring for the rules.
     The caller runs this alone in a transaction whose first statement is
     :func:`~corollary.db.session.take_write_lock` (module docstring), so the
     cursor read below and the writes after it cannot interleave with another
@@ -620,11 +684,26 @@ def apply_page(
     Raises before writing anything: :class:`NoWalk` with no cursor or no
     coverage interval, :class:`MisalignedBucket` for a bucket off the grid,
     ``ValueError``/``TypeError`` for a malformed argument or a message id
-    twice on one page. A stale page is not an exception: it returns
-    :attr:`PageResult.STALE` having written only the poll bookkeeping.
+    twice on one page (U2's tally: ``ValueError("duplicate message id N in
+    one tally")``). Two refusals are results, not exceptions, and the
+    caller's next step differs:
+
+    * :attr:`PageResult.OUTDATED` -- ``requested_since`` is not the stored
+      cursor, because another writer moved it after this page was fetched.
+      Nothing at all is written, not even the poll bookkeeping: the answer
+      describes a walk that no longer exists, so it must not mark the symbol
+      caught up, clear its stall, count toward one, or move
+      ``last_polled_at`` back. Logged at WARNING with
+      :data:`SINCE_OUTDATED_RULE`. Checked first, empty page or not. **Next:**
+      re-read the cursor and poll again.
+    * :attr:`PageResult.STALE` -- fetched from the current cursor, but with an
+      id at or below it, which it has already counted. Refused whole and
+      counted as a no-progress poll, which feeds the stall rule (module
+      docstring). **Next:** the ordinary rotation (S5).
     """
     _require_ticker(ticker)
     _require_aware(responded_at, "responded_at")
+    _require_id(requested_since, "requested_since")
     if more is not None and not isinstance(more, bool):
         raise TypeError(f"more must be a bool or None, got {type(more).__name__}")
     if since is not None and (isinstance(since, bool) or not isinstance(since, int)):
@@ -633,7 +712,7 @@ def apply_page(
     for message in page:
         if not isinstance(message, Message):
             raise TypeError(f"messages must be Message, got {type(message).__name__}")
-    row = session.get(SocialCursor, ticker)
+    row = _cursor_row(session, ticker)
     interval = _open_interval(session, ticker)
     if row is None or interval is None:
         raise NoWalk(f"{ticker} has no walk to apply a page to; open_walk first")
@@ -641,6 +720,38 @@ def apply_page(
     for bucket in tally.buckets:
         _require_on_grid(bucket.start, "bucket start")
     front = interval.end_at
+
+    if requested_since != row.last_id:
+        logger.warning(
+            "refused a social page for %s as outdated: fetched with since=%d but the stored "
+            "cursor is now %d; nothing was written, re-read the cursor",
+            ticker,
+            requested_since,
+            row.last_id,
+            extra={
+                "event": "social_page_refused",
+                "result": PageResult.OUTDATED.value,
+                "rule": SINCE_OUTDATED_RULE,
+                "ticker": ticker,
+                "requested_since": requested_since,
+                "stored_cursor": row.last_id,
+                "messages": len(page),
+                "more": more,
+                "since": since,
+                "responded_at": responded_at.isoformat(),
+            },
+        )
+        return _no_progress_outcome(
+            PageResult.OUTDATED,
+            row,
+            front,
+            PollBookkeeping(
+                no_progress=row.no_progress,
+                stalled_since=row.stalled_since,
+                stalled=False,
+                outdated=True,
+            ),
+        )
 
     if not page:
         if more is True:
@@ -670,6 +781,7 @@ def apply_page(
             row.last_id,
             extra={
                 "event": "social_page_refused",
+                "result": PageResult.STALE.value,
                 "rule": CURSOR_NOT_ADVANCED_RULE,
                 "ticker": ticker,
                 "page_smallest_id": smallest,
@@ -781,12 +893,20 @@ def _record(row: SocialCursor, polled_at: datetime, kind: NoProgressKind) -> Pol
             },
         )
     return PollBookkeeping(
-        no_progress=row.no_progress, stalled_since=row.stalled_since, stalled=stalled
+        no_progress=row.no_progress,
+        stalled_since=row.stalled_since,
+        stalled=stalled,
+        outdated=False,
     )
 
 
 def record_no_progress(
-    session: Session, ticker: str, *, polled_at: datetime, kind: NoProgressKind
+    session: Session,
+    ticker: str,
+    *,
+    polled_at: datetime,
+    kind: NoProgressKind,
+    requested_since: int,
 ) -> PollBookkeeping:
     """A poll that made no progress (S5): a shape error, or a transport error the caller counts.
 
@@ -795,6 +915,17 @@ def record_no_progress(
     ``stalled_since`` to ``polled_at``; later ones keep it. :func:`apply_page`
     records its own no-progress pages, so do not call this for them. Raises
     :class:`NoWalk` when the symbol has no cursor row.
+
+    ``requested_since`` is the ``since`` the failed request **sent** -- the
+    stored cursor the caller read before it -- and is required. When it is
+    no longer the stored cursor, another writer advanced the walk after this
+    request went out, so the failure says nothing about the walk as it is
+    now: nothing is written, the poll does not count toward a stall, and
+    the current bookkeeping is returned with ``outdated`` true and
+    ``stalled`` false. Re-read the cursor before the next request. Logged at
+    WARNING with :data:`SINCE_OUTDATED_RULE`. A request sent with no
+    ``since`` (case 3's plain request) is not a poll of the walk: do not
+    record it.
 
     The caller runs this alone in a transaction whose first statement is
     :func:`~corollary.db.session.take_write_lock`, taken only after any
@@ -805,9 +936,33 @@ def record_no_progress(
     _require_aware(polled_at, "polled_at")
     if not isinstance(kind, NoProgressKind):
         raise TypeError(f"kind must be a NoProgressKind, got {kind!r}")
-    row = session.get(SocialCursor, ticker)
+    _require_id(requested_since, "requested_since")
+    row = _cursor_row(session, ticker)
     if row is None:
         raise NoWalk(f"{ticker} has no walk to record a poll against")
+    if requested_since != row.last_id:
+        logger.warning(
+            "refused a no-progress poll for %s: sent since=%d but the stored cursor is now %d; "
+            "not counted",
+            ticker,
+            requested_since,
+            row.last_id,
+            extra={
+                "event": "social_poll_refused",
+                "rule": SINCE_OUTDATED_RULE,
+                "ticker": ticker,
+                "requested_since": requested_since,
+                "stored_cursor": row.last_id,
+                "kind": kind.value,
+                "polled_at": polled_at.isoformat(),
+            },
+        )
+        return PollBookkeeping(
+            no_progress=row.no_progress,
+            stalled_since=row.stalled_since,
+            stalled=False,
+            outdated=True,
+        )
     book = _record(row, polled_at, kind)
     session.flush()
     return book
@@ -824,7 +979,16 @@ def refresh_cursor(
     refresh is lossless (the walk's coverage proves nothing lies between the
     cursor and its front, and the anchor's messages predate a close at or
     before it), so it is not a jump. Whether the walk is within the 96-hour
-    cap, and that this runs at job start, are the caller's.
+    cap, and that this runs at job start, are the caller's. It takes no
+    ``requested_since``: it fetches nothing, and decides only from the cursor,
+    coverage and anchor it reads itself under the lock, so there is no answer
+    that another writer's commit could have made out of date.
+
+    **Re-read the cursor afterwards** whenever this returns a cursor (it
+    moved it): :func:`apply_page` and :func:`record_no_progress` check
+    ``requested_since`` against the stored cursor, so a ``since`` read before
+    this call gets :attr:`PageResult.OUTDATED` and loses that poll. Read it
+    again with :func:`read_cursor` after the commit, before the next request.
 
     The caller runs this alone in a transaction whose first statement is
     :func:`~corollary.db.session.take_write_lock`, taken only after any
@@ -832,7 +996,7 @@ def refresh_cursor(
     (module docstring).
     """
     _require_ticker(ticker)
-    row = session.get(SocialCursor, ticker)
+    row = _cursor_row(session, ticker)
     interval = _open_interval(session, ticker)
     if row is None or interval is None:
         return None
