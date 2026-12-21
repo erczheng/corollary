@@ -2305,7 +2305,16 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   - no marker.
 
 **U7. Finnhub recommendations and the roll-up, pure.**
-- *Status:* not started.
+- *Status:* ~~not started.~~ **Built and gated 2026-12-20** on
+  `feat/step9-u7-finnhub-consensus`. **Pending U0 item 1**, each one
+  skipped test: the `BRK.B` spelling (`FINNHUB_CLASS_SHARE_SEPARATOR`, read
+  only by `finnhub_symbol()`) and the no-coverage shape (`is_no_coverage()`,
+  matching `[]` until a recording says otherwise). The calendar, news and
+  consensus reads now share one 401/403/429 refusal helper. Exclusion
+  reasons are `no_period` and `all_zero`. Two questions are left for U8/U9:
+  a leader whose newest fetch says no coverage but which has older stored
+  periods, and whether an all-zero leader's month counts in the period
+  range.
 - *Depends on:* U0 item 1, for the `BRK.B` spelling and the no-coverage
   shape. It can be built on the AAPL fixture first, with those two cases
   pending.

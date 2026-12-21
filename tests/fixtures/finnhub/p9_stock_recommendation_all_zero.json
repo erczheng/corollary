@@ -1,0 +1,27 @@
+{
+  "hand_built": "Phase 3 step 9, U7. The recorded AAPL shape with a latest period whose five counts are all zero (S10: stored, and no coverage for the roll-up). Not a recording: U0 item 1 has not yet seen this on the wire.",
+  "request": "https://finnhub.io/api/v1/stock/recommendation?symbol=LIN",
+  "status_code": 200,
+  "content_type": "application/json; charset=utf-8",
+  "truncated": {},
+  "body": [
+    {
+      "symbol": "LIN",
+      "period": "2026-12-01",
+      "strongBuy": 0,
+      "buy": 0,
+      "hold": 0,
+      "sell": 0,
+      "strongSell": 0
+    },
+    {
+      "symbol": "LIN",
+      "period": "2026-11-01",
+      "strongBuy": 7,
+      "buy": 15,
+      "hold": 6,
+      "sell": 0,
+      "strongSell": 0
+    }
+  ]
+}

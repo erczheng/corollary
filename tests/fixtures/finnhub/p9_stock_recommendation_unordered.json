@@ -1,0 +1,45 @@
+{
+  "hand_built": "Phase 3 step 9, U7. The four AAPL periods of p3_stock_recommendation_aapl.json, unchanged, reordered oldest-first-but-one: no response has been seen out of order, and the provider must not care.",
+  "request": "https://finnhub.io/api/v1/stock/recommendation?symbol=AAPL",
+  "status_code": 200,
+  "content_type": "application/json; charset=utf-8",
+  "truncated": {},
+  "body": [
+    {
+      "symbol": "AAPL",
+      "period": "2026-07-01",
+      "strongBuy": 13,
+      "buy": 23,
+      "hold": 16,
+      "sell": 2,
+      "strongSell": 0
+    },
+    {
+      "symbol": "AAPL",
+      "period": "2026-09-01",
+      "strongBuy": 12,
+      "buy": 22,
+      "hold": 15,
+      "sell": 3,
+      "strongSell": 1
+    },
+    {
+      "symbol": "AAPL",
+      "period": "2026-06-01",
+      "strongBuy": 14,
+      "buy": 24,
+      "hold": 15,
+      "sell": 2,
+      "strongSell": 0
+    },
+    {
+      "symbol": "AAPL",
+      "period": "2026-08-01",
+      "strongBuy": 13,
+      "buy": 24,
+      "hold": 14,
+      "sell": 3,
+      "strongSell": 0
+    }
+  ]
+}

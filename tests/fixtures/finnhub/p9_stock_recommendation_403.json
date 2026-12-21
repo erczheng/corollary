@@ -1,0 +1,10 @@
+{
+  "hand_built": "Phase 3 step 9, U7. The premium refusal body recorded in p3_premium_etf_holdings.json, on this endpoint's path: Finnhub's JSON 403.",
+  "request": "https://finnhub.io/api/v1/stock/recommendation?symbol=AAPL",
+  "status_code": 403,
+  "content_type": "application/json; charset=utf-8",
+  "truncated": {},
+  "body": {
+    "error": "You don't have access to this resource."
+  }
+}

@@ -146,6 +146,21 @@ job. Recorded under ``tests/fixtures/finnhub/p3_calendar_earnings.json`` and
 ``p7_calendar_ipo*.json``; the IPO calendar answered 200 on the free key on
 2026-10-10, though the swagger marks it neither free nor premium, so a 403
 is :class:`CalendarAccessDenied` and goes back to the owner (Q15).
+
+Consensus (Phase 3, step 9)
+---------------------------
+
+:meth:`FinnhubProvider.recommendations` (``/stock/recommendation``, S9-S10):
+one symbol per request, every monthly period it returns, as
+:class:`~corollary.data.consensus.RecommendationPeriod` -- integer counts and
+a date-only first-of-month ``period``, recorded for AAPL in
+``tests/fixtures/finnhub/p3_stock_recommendation_aapl.json``. The roll-up is
+:mod:`corollary.data.consensus`'s, not this file's. The calendar, news and
+consensus reads share one status rule (:meth:`FinnhubProvider._refuse_status`),
+so the JSON-403 refusal reads the same on all three. Two facts are **pending
+U0 item 1** and each lives in one place: the ``BRK.B`` spelling
+(:data:`FINNHUB_CLASS_SHARE_SEPARATOR`) and the no-coverage shape
+(:func:`is_no_coverage`).
 """
 
 import asyncio
@@ -161,6 +176,7 @@ from typing import Any, Final
 import httpx
 
 from corollary.calendars import NYSE_TZ
+from corollary.data.consensus import ConsensusOutcome, RecommendationPeriod
 from corollary.data.news.article import (
     NewsAccessDenied,
     NewsArticle,
@@ -190,8 +206,11 @@ __all__ = [
     "CalendarAccessDenied",
     "CalendarProviderError",
     "CompanyNews",
+    "ConsensusAccessDenied",
+    "ConsensusProviderError",
     "FINNHUB_API_KEY_ENV",
     "FINNHUB_BASE_URL",
+    "FINNHUB_CLASS_SHARE_SEPARATOR",
     "FINNHUB_TOKEN_HEADER",
     "FinnhubCredentials",
     "FinnhubCredentialsError",
@@ -201,8 +220,12 @@ __all__ = [
     "MILLION",
     "MarketNews",
     "PUBLISHER_CLOCK_FUTURE_TOLERANCE",
+    "RECOMMENDATION_PATH",
+    "Recommendations",
     "correct_publisher_clock",
+    "finnhub_symbol",
     "ipo_date_from_profile",
+    "is_no_coverage",
 ]
 
 logger = logging.getLogger(__name__)
@@ -304,6 +327,77 @@ class CalendarProviderError(RuntimeError):
 
 class CalendarAccessDenied(CalendarProviderError):
     """401/403: the key was refused, or the calendar is not on this plan (Q15)."""
+
+
+class ConsensusProviderError(RuntimeError):
+    """``/stock/recommendation`` could not be read: transport, status, or body shape.
+
+    S10 / Q12: **a failure is never recorded as a fetch**, so the job retries
+    it on the next run. Never read as "no coverage".
+    """
+
+
+class ConsensusAccessDenied(ConsensusProviderError):
+    """401/403: the key was refused, or the endpoint is not on this plan.
+
+    S9: logged by the job as ``consensus_refused`` with the status; the rows
+    already stored stay.
+    """
+
+
+#: The consensus endpoint, as recorded on 2026-09-24.
+RECOMMENDATION_PATH: Final = "/stock/recommendation"
+
+#: **PENDING U0 item 1.** The class-share separator Finnhub accepts on
+#: :data:`RECOMMENDATION_PATH`. The seed writes ``BRK.B``
+#: (:func:`corollary.data.seeds.normalize_symbol`), and that is sent as-is
+#: until U0 probes ``BRK.B`` / ``BRK-B`` / ``BRK/B`` live; its answer is this
+#: one character, read by :func:`finnhub_symbol` and nowhere else.
+FINNHUB_CLASS_SHARE_SEPARATOR: str = "."
+
+
+def finnhub_symbol(symbol: str) -> str:
+    """This codebase's spelling of ``symbol`` -> the one sent to Finnhub's consensus.
+
+    The only rewrite is the class-share dot, to
+    :data:`FINNHUB_CLASS_SHARE_SEPARATOR`.
+    """
+    return symbol.replace(".", FINNHUB_CLASS_SHARE_SEPARATOR)
+
+
+def is_no_coverage(payload: Any) -> bool:
+    """Whether a decoded 200 body is Finnhub's "no analyst coverage" answer.
+
+    **PENDING U0 item 1**, which records an unknown symbol and a fund. Until
+    then this matches only the spec's *"an empty answer"* in the endpoint's
+    recorded list shape: ``[]``. Any other shape that is not a list of
+    periods is a :class:`ConsensusProviderError` -- a failure, retried on the
+    next run (Q12) -- which is the safe way for this guess to be wrong: a
+    misread "no coverage" would not be re-asked for 7 days.
+    """
+    return isinstance(payload, list) and not payload
+
+
+@dataclass(frozen=True, slots=True)
+class Recommendations:
+    """One symbol's ``/stock/recommendation`` answer.
+
+    ``symbol`` is the caller's spelling (the seed's), not the one sent.
+    ``periods`` is newest first, one per month; it is empty exactly when
+    ``outcome`` is :attr:`~corollary.data.consensus.ConsensusOutcome.NO_COVERAGE`.
+    A period whose counts are all zero is still a period (S10).
+    """
+
+    symbol: str
+    outcome: ConsensusOutcome
+    periods: tuple[RecommendationPeriod, ...]
+
+    def __post_init__(self) -> None:
+        if (self.outcome is ConsensusOutcome.NO_COVERAGE) != (not self.periods):
+            raise ValueError(
+                f"{self.symbol}: outcome {self.outcome.value} with "
+                f"{len(self.periods)} period(s)"
+            )
 
 
 class FinnhubCredentialsError(RuntimeError):
@@ -498,6 +592,44 @@ class FinnhubProvider(FundamentalsProvider):
             )
         return _decode(response.text)
 
+    def _refuse_status(
+        self,
+        path: str,
+        response: httpx.Response,
+        *,
+        error: type[Exception],
+        denied: type[Exception],
+    ) -> None:
+        """The one status rule for the calendar, news and consensus reads.
+
+        401 and 403 raise ``denied``: on Finnhub a 403 is also the premium
+        answer -- a JSON ``{"error": "You don't have access to this
+        resource."}`` (step 0) -- so the message names both causes, and the
+        caller can tell "not on this plan" from a transport failure. A 429 or
+        any other 4xx/5xx raises ``error``. Bodies are scrubbed.
+
+        The market-cap path keeps its own rule in :meth:`_get`: it reports
+        every failure as one ``FundamentalsError``, and its wording blames the
+        key alone.
+        """
+        if response.status_code in (401, 403):
+            raise denied(
+                f"GET {path} returned {response.status_code}: "
+                f"{self._detail(response)}. Either the key was refused -- check "
+                f"{FINNHUB_API_KEY_ENV} -- or the endpoint is not on this plan "
+                "(Finnhub answers a premium endpoint with a JSON 403)."
+            )
+        if response.status_code == 429:
+            raise error(
+                f"GET {path} returned 429 despite the local budget of 60/min. "
+                "Another process may be sharing this key."
+            )
+        if response.status_code >= 400:
+            raise error(
+                f"GET {path} returned {response.status_code}: "
+                f"{self._detail(response)}"
+            )
+
     # ------------------------------------------------------------ the field
 
     async def market_caps(self, symbols: Sequence[str]) -> dict[str, MarketCap]:
@@ -639,22 +771,9 @@ class FinnhubProvider(FundamentalsProvider):
         response = await self._send(
             path, {"from": start.isoformat(), "to": end.isoformat()}, error=CalendarProviderError
         )
-        if response.status_code in (401, 403):
-            raise CalendarAccessDenied(
-                f"GET {path} returned {response.status_code}: "
-                f"{self._detail(response)}. Either the key was refused -- check "
-                f"{FINNHUB_API_KEY_ENV} -- or the endpoint is not on this plan "
-                "(Finnhub answers a premium endpoint with a JSON 403)."
-            )
-        if response.status_code == 429:
-            raise CalendarProviderError(
-                f"GET {path} returned 429 despite the local budget of 60/min. "
-                "Another process may be sharing this key."
-            )
-        if response.status_code >= 400:
-            raise CalendarProviderError(
-                f"GET {path} returned {response.status_code}: {self._detail(response)}"
-            )
+        self._refuse_status(
+            path, response, error=CalendarProviderError, denied=CalendarAccessDenied
+        )
         try:
             payload = decode_json(response.text)
         except WireFormatError as exc:
@@ -672,6 +791,91 @@ class FinnhubProvider(FundamentalsProvider):
             )
         return rows
 
+    # ------------------------------------------------------------- consensus
+
+    async def recommendations(self, symbol: str) -> Recommendations:
+        """``/stock/recommendation`` for one symbol: every period it returns.
+
+        Phase 3 step 9, U7 (S9, S10). One request on the shared ``finnhub.io``
+        bucket. Three outcomes, never confused:
+
+        * :class:`Recommendations` with ``OK`` -- the periods, newest first,
+          all-zero ones included (the roll-up excludes those, not this).
+        * :class:`Recommendations` with ``NO_COVERAGE`` and no periods -- the
+          body :func:`is_no_coverage` accepts.
+        * :class:`ConsensusAccessDenied` for a 401/403 (the JSON-403 premium
+          refusal), or :class:`ConsensusProviderError` for anything else:
+          transport, another status, a body that does not decode, or any row
+          that is not the recorded shape. **The whole symbol fails** on one
+          bad row; storing the rest would be a partial answer.
+
+        Raises ``ValueError`` for a blank symbol, before any request.
+        """
+        wanted = symbol.strip().upper()
+        if not wanted:
+            raise ValueError("a recommendation needs a symbol; got a blank one")
+        sent = finnhub_symbol(wanted)
+        path = RECOMMENDATION_PATH
+        response = await self._send(path, {"symbol": sent}, error=ConsensusProviderError)
+        self._refuse_status(
+            path, response, error=ConsensusProviderError, denied=ConsensusAccessDenied
+        )
+        try:
+            payload = decode_json(response.text)
+        except WireFormatError as exc:
+            raise ConsensusProviderError(f"GET {path}: {self._scrub(str(exc))}") from exc
+        if is_no_coverage(payload):
+            return Recommendations(symbol=wanted, outcome=ConsensusOutcome.NO_COVERAGE, periods=())
+        if not isinstance(payload, list):
+            raise ConsensusProviderError(
+                f"GET {path} for {sent} answered with a {type(payload).__name__}, "
+                f"not a list: {self._detail(response)}"
+            )
+        periods = [self._recommendation_period(row, wanted=wanted, sent=sent) for row in payload]
+        seen: set[date] = set()
+        for item in periods:
+            if item.period in seen:
+                raise ConsensusProviderError(
+                    f"GET {path} for {sent} returned period "
+                    f"{item.period.isoformat()} twice"
+                )
+            seen.add(item.period)
+        periods.sort(key=lambda item: item.period, reverse=True)
+        return Recommendations(symbol=wanted, outcome=ConsensusOutcome.OK, periods=tuple(periods))
+
+    def _recommendation_period(self, row: Any, *, wanted: str, sent: str) -> RecommendationPeriod:
+        """One recorded-shape row, or a :class:`ConsensusProviderError` naming the problem."""
+        where = f"GET {RECOMMENDATION_PATH} for {sent}"
+        if not isinstance(row, Mapping):
+            raise ConsensusProviderError(f"{where}: a row is a {type(row).__name__}, not an object")
+        echoed = row.get("symbol")
+        if echoed != sent:
+            raise ConsensusProviderError(
+                f"{where}: a row names symbol {self._scrub(repr(echoed))}, not {sent}"
+            )
+        raw_period = row.get("period")
+        if not isinstance(raw_period, str) or _ISO_DATE.fullmatch(raw_period) is None:
+            raise ConsensusProviderError(
+                f"{where}: period {self._scrub(repr(raw_period))} is not a YYYY-MM-DD date"
+            )
+        try:
+            month = date.fromisoformat(raw_period)
+        except ValueError as exc:
+            raise ConsensusProviderError(
+                f"{where}: period {raw_period!r} is not a calendar date"
+            ) from exc
+        counts: dict[str, int] = {}
+        for vendor_name, name in _RECOMMENDATION_COUNTS:
+            value = row.get(vendor_name)
+            # ``bool`` is an ``int``; a fractional count decodes as ``Decimal``.
+            if type(value) is not int or value < 0:
+                raise ConsensusProviderError(
+                    f"{where} {raw_period}: {vendor_name} is "
+                    f"{self._scrub(repr(value))}, not a non-negative integer"
+                )
+            counts[name] = value
+        return RecommendationPeriod(symbol=wanted, period=month, **counts)
+
     # ----------------------------------------------------------------- news
 
     async def _get_news(self, path: str, params: Mapping[str, Any]) -> list[Any]:
@@ -684,23 +888,7 @@ class FinnhubProvider(FundamentalsProvider):
         the key did.
         """
         response = await self._send(path, params, error=NewsProviderError)
-        if response.status_code in (401, 403):
-            raise NewsAccessDenied(
-                f"GET {path} returned {response.status_code}: "
-                f"{self._detail(response)}. Either the key was refused -- check "
-                f"{FINNHUB_API_KEY_ENV} -- or the endpoint is not on this plan "
-                "(Finnhub answers a premium endpoint with a JSON 403)."
-            )
-        if response.status_code == 429:
-            raise NewsProviderError(
-                f"GET {path} returned 429 despite the local budget of 60/min. "
-                "Another process may be sharing this key."
-            )
-        if response.status_code >= 400:
-            raise NewsProviderError(
-                f"GET {path} returned {response.status_code}: "
-                f"{self._detail(response)}"
-            )
+        self._refuse_status(path, response, error=NewsProviderError, denied=NewsAccessDenied)
         try:
             payload = decode_json(response.text)
         except WireFormatError as exc:
@@ -902,6 +1090,20 @@ class FinnhubProvider(FundamentalsProvider):
             min_id=cursor,
             skipped=skipped,
         )
+
+
+#: The recorded count fields, and :class:`RecommendationPeriod`'s names for them.
+_RECOMMENDATION_COUNTS: Final = (
+    ("strongBuy", "strong_buy"),
+    ("buy", "buy"),
+    ("hold", "hold"),
+    ("sell", "sell"),
+    ("strongSell", "strong_sell"),
+)
+
+#: ``period`` as recorded: ``"2026-09-01"``. Strict, because
+#: ``date.fromisoformat`` also accepts ``"20260901"`` and week dates.
+_ISO_DATE: Final = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def _newest_first(articles: Iterable[NewsArticle]) -> tuple[NewsArticle, ...]:
