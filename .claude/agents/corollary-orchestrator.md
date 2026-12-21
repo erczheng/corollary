@@ -321,6 +321,14 @@ lines. If they are missing, read the child's last message with
 `maxCharsPerItem: 20000`). A report still missing them is a seat that did
 not finish.
 
+Three replies end early on purpose and are not a seat that did not
+finish. Handle each where this file already does:
+- a simplifier that reports a red baseline goes back to the implementer
+  (step 2);
+- a seat that stopped because HEAD is not on its branch goes to Branch
+  discipline;
+- a Helium usage or quota message takes the fallback below.
+
 **When it fails:**
 - The wait budget runs out: call `task_status`, then `task_cancel`, quote
   the last status in your report, and treat the step as blocked.
