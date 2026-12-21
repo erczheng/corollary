@@ -1432,9 +1432,16 @@ def _stocktwits_source(
     now: datetime,
     positions: PositionUnderlyings,
     status: Mapping[str, JobStatus] | None,
-    unknown: frozenset[str],
+    request: Request,
 ) -> DataSourceStatus:
     """The StockTwits row, or a ``degraded`` one saying the read failed.
+
+    The unknown-symbol list U4 publishes is read **inside** the guard, not
+    as a route dependency: a publisher that raises, or hands over something
+    that is not a symbol, degrades this row like any other social read
+    failure rather than failing the whole sources list. (``GET
+    /api/news/social`` keeps it as a dependency; a 500 there is that
+    route's stated behaviour.)
 
     One source's failure must not take the whole list down: the Alpaca,
     Finnhub and FRED rows answer regardless. Logged with the rule, the
@@ -1445,7 +1452,10 @@ def _stocktwits_source(
     a database or calendar error's message can carry stored values or
     paths, and the browser never sees it.
     """
+    unknown_count: int | None = None
     try:
+        unknown = social_unknown_symbols(request)
+        unknown_count = len(unknown)
         return social_source(
             read_social(
                 session,
@@ -1469,7 +1479,8 @@ def _stocktwits_source(
                     "now": now.isoformat(),
                     "position_underlyings": len(positions.current()),
                     "job_scheduled": status is not None and "social_attention" in status,
-                    "unknown_symbols": len(unknown),
+                    # None: the unknown-symbol list itself could not be read.
+                    "unknown_symbols": unknown_count,
                 },
                 "error_type": error_type,
             },
@@ -1485,7 +1496,7 @@ def read_sources(
     now: NowDep,
     positions: PositionUnderlyingsDep,
     status: SchedulerStatusDep,
-    unknown: Annotated[frozenset[str], Depends(social_unknown_symbols)],
+    request: Request,
 ) -> list[DataSourceStatus]:
     """Decision 8, answerable rather than asserted.
 
@@ -1506,7 +1517,7 @@ def read_sources(
         _alpaca_source(session, env),
         _finnhub_source(env),
         _fred_source(env),
-        _stocktwits_source(session, now, positions, status, unknown),
+        _stocktwits_source(session, now, positions, status, request),
         DataSourceStatus(
             name="News sentiment (PRD §9)",
             status="disconnected",

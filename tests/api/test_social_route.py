@@ -1171,6 +1171,39 @@ def test_a_social_read_failure_degrades_only_the_stocktwits_row(
     assert "social_bucket" not in response.text
 
 
+class RaisingPublisher:
+    """A U4 unknown-symbol publisher whose ``current()`` raises."""
+
+    def current(self) -> frozenset[str]:
+        raise RuntimeError("publisher broke")
+
+
+def test_a_failing_unknown_symbol_publisher_degrades_only_the_stocktwits_row(
+    make_client: ClientFactory, db_engine: Engine, caplog: pytest.LogCaptureFixture
+) -> None:
+    walk(db_engine, "HD", EVENING_FRONT)
+    client = make_client(EVENING)
+    app = client.app
+    assert isinstance(app, FastAPI)
+    app.state.social_unknown_symbols = RaisingPublisher()
+
+    with caplog.at_level(logging.ERROR, logger="corollary.api.routes.settings"):
+        response = client.get("/api/settings/sources")
+
+    assert response.status_code == 200, response.text
+    body: list[dict[str, Any]] = response.json()
+    names = [row["name"] for row in body]
+    for source in ("Alpaca", "Finnhub", "FRED"):
+        assert any(name.startswith(source) for name in names), source
+    row = next(row for row in body if row["name"].startswith("StockTwits"))
+    assert row["status"] == "degraded"
+    assert "RuntimeError" in row["detail"]
+    assert "publisher broke" not in response.text
+    [record] = [r for r in caplog.records if getattr(r, "event", None) == "social_source_read_failed"]
+    assert getattr(record, "error_type") == "RuntimeError"
+    assert record.exc_info is not None
+
+
 def test_a_stopped_job_is_degraded(make_client: ClientFactory, db_engine: Engine) -> None:
     walk(db_engine, "HD", EVENING_FRONT)
     status = {SOCIAL_JOB: job(last_success=EVENING - timedelta(minutes=5), stopped=True)}
