@@ -2060,8 +2060,56 @@ into `master`, and each is sized for one `corollary-engine-dev` or
 4. **U11** last.
 
 **U0. Probes. Operational. Item 1 is launched by the owner.**
-- *Status:* not started. *Done by the planning session, 2026-12-20:* the
-  keyless shape and paging checks (*Constraints*).
+- *Status:* ~~not started.~~ **Script built and gated 2026-12-20** on
+  `feat/step9-u0-probes`, stacked on U1. **No item has run yet;** each
+  *Done when* below is open. *Done by the planning session, 2026-12-20:*
+  the keyless shape and paging checks (*Constraints*). Notes on the script:
+  - `tests/test_hard_rules.py` treats a call named `stream` under
+    `scripts/` as a write verb, so the script sends each GET itself, shaped
+    exactly as U1 sends it, and parses with U1's `_read_response`.
+  - The after-U4 refusal (`u4_merged()`: `social_attention` appears in
+    `scheduler.py` here, on `master` or on `origin/master`) applies to items
+    2–6, not only the drain.
+  - Item 5 takes 4 requests (12 with retries), because each case first
+    asks for its donor id. Item 6 walks at most 8 pages plus 5 `since`
+    asks.
+  - StockTwits recordings keep the response under `payload`, as U1's
+    fixture tests require. A fixture without `payload` is skipped by U1's
+    tests, not failed, so keep the key.
+  - The drain follows S5: a walk stalls at its fifth no-progress poll, is
+    retried hourly, and can recover. A transport error counts only when
+    another symbol succeeded since. A refusal pauses every symbol (15
+    minutes; after a third within an hour, until the first of the three
+    plus 2 h), capped at the stop time. A 404 drops the walk for the run.
+    Every drain `RESULT` line names the walks stalled or dropped and the
+    snapshot names skipped ("walked N of 26").
+  - `u4_merged()` fails closed: if git cannot read both `master` and
+    `origin/master`, the items refuse while `/api/health` answers. Run
+    `git fetch` first, since a stale `origin/master` cannot be detected.
+  - Item 5 also records a 2xx or 3xx answer that U1's decode rejects
+    (a malformed 200, a 204, a 304), as `p9_empty_page_hd_shape_*`, since
+    that is the shape NV10 asks about. A 4xx or 5xx that is not a refusal
+    is asked again and recorded nowhere.
+  - A refused write prints the JSON refusal line and exits 9.
+  - **One StockTwits item at a time** (PR #67): each takes
+    `.claude/scratch/phase3_step9_probe/stocktwits.lock`, and a second one
+    refuses with exit 10, naming the lock to delete if no probe is
+    running and the holder PID to end if it is a hung probe, and recording
+    what the operating system said of the holder. A lock whose process is gone (on Windows, also one whose PID
+    now belongs to another process: the lock records its holder's creation
+    time), or older than 14 hours when its holder cannot be confirmed, is
+    taken over; a confirmed holder is held at any age, and an unreadable
+    lock under 60 s old is held. So
+    items 3, 5 and 6 cannot run during a drain:
+    run them after the 18:05 snapshot finishes, or on a weekend outside
+    the Saturday drain.
+  - Item 1 also writes the two fixtures U7's skipped tests name,
+    `p9_stock_recommendation_brk_b` (when exactly one BRK spelling answered
+    with data; it records which) and `p9_stock_recommendation_no_coverage`
+    (ZZZZQ's answer, when it is a no-coverage one), or says in a `RESULT`
+    line why it wrote neither.
+  - After a Saturday drain, the Monday line counts from Saturday's
+    cursors and says so.
 - *What it does:* `scripts/probe_phase3_step9.py`, GET-only (the vendor
   guard walks `scripts/`), recording redacted fixtures (S15).
   1. **`finnhub`** (keyed, run as `uv run --env-file .env python
