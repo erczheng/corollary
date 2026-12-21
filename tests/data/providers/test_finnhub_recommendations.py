@@ -275,6 +275,38 @@ async def test_a_body_that_is_not_json_is_a_failure(make_provider: ProviderFacto
         await provider.recommendations("AAPL")
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        # Past Python's 4,300-digit int conversion limit: json raises a plain
+        # ValueError, not the JSONDecodeError that decode_json converts.
+        pytest.param('[{"buy": ' + "9" * 5_000 + "}]", id="5000-digit-integer"),
+        # Past the recursion limit: json raises RecursionError.
+        pytest.param("[" * 100_000 + "]" * 100_000, id="nested-100000-deep"),
+        # Every JSON float is parsed as a Decimal, and an exponent past
+        # Decimal's range raises decimal.InvalidOperation: an ArithmeticError,
+        # not a ValueError.
+        pytest.param('[{"buy": 1e999999999999999999999}]', id="overflowing-exponent"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_body_the_decoder_cannot_hold_is_a_failure_that_quotes_no_body(
+    make_provider: ProviderFactory, body: str
+) -> None:
+    """PR #66 review: these escaped untyped. They are the vendor's bad body."""
+    provider, _ = make_provider(lambda request: (200, body))
+    with pytest.raises(ConsensusProviderError) as excinfo:
+        await provider.recommendations("AAPL")
+    assert not isinstance(excinfo.value, ConsensusAccessDenied)
+    message = str(excinfo.value)
+    assert body not in message
+    assert "9" * 50 not in message
+    assert "[" * 50 not in message
+    assert "1e999999999999999999999" not in message
+    # Like every other recommendations() error, it names the symbol it asked for.
+    assert "for AAPL" in message
+
+
 # --------------------------------------------------------------------------
 # The class-share spelling: one constant
 # --------------------------------------------------------------------------

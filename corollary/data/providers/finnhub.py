@@ -822,8 +822,18 @@ class FinnhubProvider(FundamentalsProvider):
         )
         try:
             payload = decode_json(response.text)
-        except WireFormatError as exc:
-            raise ConsensusProviderError(f"GET {path}: {self._scrub(str(exc))}") from exc
+        except (WireFormatError, ValueError, RecursionError, ArithmeticError) as exc:
+            # decode_json converts only JSONDecodeError. An integer past the
+            # 4,300-digit conversion limit raises a plain ValueError, nesting
+            # past the recursion limit a RecursionError, and an exponent past
+            # Decimal's range (every JSON float is parsed as a Decimal)
+            # decimal.InvalidOperation, an ArithmeticError. All are the
+            # vendor's bad body, as in stocktwits.py (PR #66 review). None of
+            # their messages quotes the body. WireFormatError is a
+            # ValueError; it is named for the reader.
+            raise ConsensusProviderError(
+                f"GET {path} for {sent}: {self._scrub(str(exc))}"
+            ) from exc
         if is_no_coverage(payload):
             return Recommendations(symbol=wanted, outcome=ConsensusOutcome.NO_COVERAGE, periods=())
         if not isinstance(payload, list):
