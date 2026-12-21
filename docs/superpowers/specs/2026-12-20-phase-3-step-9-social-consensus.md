@@ -2602,7 +2602,30 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   the gate is green.
 
 **U8. Consensus schema, store and job.**
-- *Status:* not started.
+- *Status:* built 2026-12-21 on `feat/step9-u8-consensus-store`, in two
+  commits: `934d5c8` (the schema, the store and the job body,
+  `corollary/data/consensus_store.py`), and a second with the
+  `analyst_consensus` job, its catch-up and `ContextServices.finnhub_recommendations`.
+  Choices made:
+  - **The no-coverage rule re-asks on any earlier ET day**, not the
+    previous trading day, so the Saturday app's catch-up also re-asks a
+    Friday `no_coverage`: one extra call per such leader.
+  - **A store-write failure stops the run**: it is the database's, which
+    every later symbol would hit too, and every leader stays due.
+  - **Any request exception is isolated to its symbol**, logged under rule
+    8 and retried at the next run. A 401/403 stops the run.
+  - **No overlapping runs, by the scheduler rather than a lock**: one task
+    per job awaits the catch-up before it asks for the first slot and each
+    run before the next, and the job cannot be woken. A catch-up that
+    overruns 08:45 is followed at once by the slot, which finds the leaders
+    it fetched fresh (`tests/engine/test_consensus_job.py`).
+  - **Finnhub consensus errors carry `status`**, so a 401, a 403, a 429 and
+    a 5xx are told apart in the log without quoting the body.
+  - The catch-up and the slot share one `ConsensusFailures` per job, and
+    their summaries carry the phase `catch_up` or `slot`.
+
+  The tests, `-m risk` and the gate passed on the branch. The **live**
+  Done-when below is pending until after merge.
 - *Depends on:* U7.
 - *What it does:*
   - the migration (number at merge) for `analyst_consensus` and
