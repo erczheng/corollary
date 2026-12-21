@@ -769,7 +769,10 @@ current).
    or no bucket holds that close's last half hour): one plain request (no
    `since`). Its newest message sets
    the cursor, and coverage starts at that message's `created_at`. Windows
-   already under way are then `incomplete`, reason `started_late`.
+   already under way are then `incomplete`: reason `started_late` on a
+   first start, and `gap` on a restart, since S6 derives `gap` for a window
+   between the old coverage and the new (owner, 2026-12-21: the derivation
+   stands and this text follows it).
 
 **How old a `since` id can be: the cursor refresh** (added after PR #61's
 re-review, *planner assumption*). Measuring from the coverage end means
@@ -1790,9 +1793,9 @@ already `risk`-marked and pick up the new jobs from `context_jobs`.
     after an 84.9-hour break too;
   - a walk whose coverage ends 97 hours ago, with an anchor at the
     previous close, restarts at the anchor and leaves a gap from its old
-    end to that close; with no anchor it starts fresh, with a gap and then
-    `started_late` windows. A symbol already in the set and one rejoining
-    take the same path;
+    end to that close; with no anchor it starts fresh, and the windows
+    from its old end through the restart are `gap` (S6). A symbol already
+    in the set and one rejoining take the same path;
   - a joiner with no walk starts at the previous close's anchor, and its
     overnight and session complete;
   - a symbol that left and rejoins within 96 hours resumes its own walk;
@@ -2340,9 +2343,9 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     once-a-day lines (`stocktwits_cursor_mismatch`,
     `stocktwits_empty_more`) are WARNING. `ScheduledJob.on_cancel` gives
     the Saturday stop its stopped-while-behind summary.
-  - **For the owner:** after a fresh restart more than 96 h behind with
-    no anchor, U2 derives `incomplete`/`gap` where S4 and the Testing list
-    say `started_late`; the test asserts `gap`. And two processes
+  - **`gap`, not `started_late`, after a restart** more than 96 h behind
+    with no anchor: S6's derivation gives `gap`, the test asserts it, and
+    S4 and the Testing list now say so (owner, 2026-12-21). Two processes
     fresh-starting the same never-seen symbol within a few seconds can
     record a small false gap.
 - *Depends on:* U1, U2, U3.
