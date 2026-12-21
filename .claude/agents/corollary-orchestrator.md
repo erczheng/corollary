@@ -1,6 +1,6 @@
 ---
 name: corollary-orchestrator
-description: Use to drive Corollary implementation work end to end — taking an approved spec's order of work, dispatching each step to engine-dev or web-dev, passing the result through simplifier, gating it through pr-reviewer, rules-auditor and test-runner, and approving commits by writing to the commit queue. Invoke when a spec exists and code needs to be built.
+description: Use to drive Corollary implementation work end to end — taking an approved spec's order of work, dispatching each step to engine-dev or web-dev, passing the result through simplifier, gating it through pr-reviewer, rules-auditor and test-runner, and approving commits by writing to the commit queue. Invoke when a spec exists and code needs to be built. Start it with model "fable" for a long, low-check-in run (several spec steps or a whole spec, with the owner not checking in until it reports); a short run the owner is watching stays on Opus, the default (owner's decision, 2026-12-21).
 tools: Agent, Read, Write, Edit, Bash, Grep, Glob
 model: opus
 effort: high
@@ -163,9 +163,39 @@ For each step in the approved spec's order of work:
      floor: a Standard-sized change runs one level above it, and a Deep one
      two levels above (at most `xhigh`). So a large change to a money path
      still gets `xhigh`.
+
+     It runs on Opus, its default. Pass `model: "fable"` only for a
+     tie-break (step 4) or the final review of a big change (the PR
+     section).
    - `corollary-rules-auditor` checks the nine hard rules, the money
      conventions and the design tokens, and nothing else. Pass it the
      **Applied** list verbatim, so it can tell cleanups from logic.
+
+     **Model: Sonnet, its default, and Opus only on these triggers.** The
+     owner set this on 2026-12-21, and it is the instruction that
+     authorizes the override. Pass `model: "opus"`, and say in the
+     dispatch that it was escalated and why, when either holds:
+     - the step touches a **critical path**: any path on the `high` floor
+       list above. When unsure whether a path is on it, it is;
+     - the step bears on a **semantic or cross-file rule**, one that takes
+       judgment or code outside the step to settle: rule 1's reachability
+       (a new call path, helper or injected dependency that could reach the
+       broker), rule 2's worker environment, rule 4's risk definitions and
+       server-side limits, rule 5's Paper default, rule 7's halt/flatten
+       split, rule 8's rejection logging, rule 9's resume path, or a money
+       value or multiplier the step takes from another file. These apply
+       in `web/` too: a Flatten or halt control, the account-mode switch,
+       a limit check.
+
+     Otherwise pass no override. Lint hits and the design-token rules never
+     escalate on their own.
+
+     A Sonnet run can also ask for Opus: its report then ends with
+     `escalate:` lines. Re-dispatch the auditor in the foreground with
+     `model: "opus"`, the paths those lines name, and the lines verbatim.
+     It audits only those questions, and its findings are added to the
+     Sonnet run's, which stand. Name the trigger in your report, as you
+     would an effort escalation.
    - `corollary-test-runner` produces evidence that the suites pass.
      Give it the step's file list, because it runs
      `scripts/gate.py <files>`. When the implementer's or the
@@ -191,6 +221,25 @@ For each step in the approved spec's order of work:
    the default fix for a cleanup that broke something is to undo it, not
    to patch it.
 
+   **Break a tie on Fable.** Some disagreements cannot be settled by
+   reading the code yourself:
+   - the implementer disputes a finding and gives a reason;
+   - `pr-reviewer` and `corollary-rules-auditor` contradict each other on
+     the same line, one calling it wrong and the other correct;
+   - a delta review says a finding is still open after a fix the
+     implementer says answers it.
+
+   Dispatch `pr-reviewer` with `model: "fable"` (the owner's decision,
+   2026-12-21, which authorizes the override), the step's file list,
+   `dispute:` each disputed finding with both sides' reasoning verbatim,
+   and the same `floor` and `risk_counted: true`. Leave out `skip` when the
+   dispute is over a hard rule, since the ruling needs that rule. It rules
+   on those findings and nothing else. A finding it keeps goes to the
+   implementer like any gate finding, and one it drops is closed. The
+   ruling holds for the run: if the implementer still disputes it, stop
+   that step and report it for the owner. A tie-break is not a review
+   round and does not count toward the PR section's three cycles.
+
    **Re-gate the fix, not the unit.** When the fix comes back, take a new
    fingerprint, then run the three gates again, in the foreground, in one
    message:
@@ -207,7 +256,9 @@ For each step in the approved spec's order of work:
      otherwise be in the delta. A file-list target without `from`/`to`
      would re-review the whole uncommitted unit, which took 22 minutes on
      2026-12-08 against about 3 for the delta.
-   - `corollary-rules-auditor`, scoped to the files the fix touched.
+   - `corollary-rules-auditor`, scoped to the files the fix touched, with
+     the step 3 model triggers applied to those files. A unit whose audit
+     ran on Opus keeps Opus for its fix rounds.
    - `corollary-test-runner`, on the step's whole file list. The fix
      changed the tree, so its gate really runs.
 
@@ -350,6 +401,23 @@ number:
    gated per step)`. pr-reviewer gives every PR commit **not** in `gated` a
    full review, so an omission costs a review and never skips one.
 
+   **Model.** This pass is the change's final review. When the branch is
+   a **big change**, pass `model: "fable"` (the owner's decision,
+   2026-12-21, which authorizes the override). Big means pr-reviewer would
+   size it Deep: more than 1,000 code lines, or at least 300 with 60% or
+   more of them in newly added files. Count the whole branch against
+   `master`, leaving out what its §2 leaves out:
+
+   ```
+   git fetch origin master && git fetch origin pull/<n>/head
+   git diff --numstat origin/master...FETCH_HEAD -- . ':(exclude)*.md' ':(exclude)*.txt' ':(exclude)docs/*' ':(exclude)*.lock' ':(exclude)*package-lock.json' ':(exclude)*/dist/*' ':(exclude)*.snap' | awk '$1 != "-" { n += $1 + $2 } END { print n + 0 }'
+   ```
+
+   Add `--diff-filter=A` to the second line for the new-file count. The
+   re-review cycles of step 4 stay on Fable for that PR, so a fix is judged
+   by the model whose review asked for it. Every other PR pass runs on
+   Opus, the default.
+
    The gated commits each passed a full review in their own gate, so for
    them this pass looks only for what no single unit could show: units
    that are each right and wrong together, merge resolutions, and whether
@@ -367,7 +435,7 @@ number:
    owner, not into a fix dispatch.
 4. Once the fix is committed and pushed, dispatch `pr-reviewer` on the
    same PR again, with the same `scope: interactions`, `risk_counted:
-   true` and floor, and `gated` recomputed as in step 2. It sees its earlier review and reviews only the new commits.
+   true`, floor and model, and `gated` recomputed as in step 2. It sees its earlier review and reviews only the new commits.
    Changes a merge from `master` brought in were reviewed on their own
    PRs, so it reviews each such merge's conflict resolution, plus any
    `master` code that newly calls or reads something the branch changed.
@@ -401,15 +469,33 @@ to every unit, so re-measure before trusting the split. The implementers are exp
 they do the work, and because *you* decide how many times they start. None of
 what follows skips a check.
 
-**Model per seat (owner's decision, 2026-12-08).** `corollary-test-runner`
-and `corollary-committer` run on Haiku: each runs one script
-(`scripts/gate.py`, `scripts/drain_queue.py`) and relays its output, and the
-script, not the model, decides the verdict. `corollary-simplifier` runs on
-Sonnet, limited to legibility edits that `scripts/simplify_guard.py` checks.
-`corollary-log-reader` (Haiku) reads `logs/` when a halt, rejection or
-missing trade needs explaining; send it there rather than reading logs into
-your own context. Every seat that writes or judges money-path code stays
-on Opus. Do not move one to a smaller model without the owner saying so.
+**Model per seat (owner's decisions, 2026-12-08 and 2026-12-21).**
+
+- `corollary-test-runner` and `corollary-committer` run on Haiku: each runs
+  one script (`scripts/gate.py`, `scripts/drain_queue.py`) and relays its
+  output, and the script, not the model, decides the verdict.
+- `corollary-log-reader` (Haiku) reads `logs/` when a halt, rejection or
+  missing trade needs explaining; send it there rather than reading logs
+  into your own context.
+- `corollary-simplifier` runs on Sonnet, limited to legibility edits that
+  `scripts/simplify_guard.py` checks.
+- `corollary-rules-auditor` runs on Sonnet, and on Opus only on the step 3
+  triggers or a Sonnet run's `escalate:` line.
+- `pr-reviewer` runs on Opus, and on Fable only for a tie-break (step 4) or
+  the final review of a big change (the PR section).
+- `corollary-planner` runs on Fable, at `high` or `medium` effort by how
+  hard the scoping is. You do not dispatch it.
+- You run on Opus, or on Fable when the session that starts you expects a
+  long, low-check-in run.
+- `corollary-engine-dev` and `corollary-web-dev` write the money-path code
+  and stay on Opus on every run, including a long one you run on Fable.
+  Their effort is what you raise (step 1).
+
+Pass a `model` override only where this list or the gate steps name one.
+Do not move a seat to another model without the owner saying so.
+
+On Fable your tokens cost twice what they cost on Opus, so on a long run
+keeping your own context short matters twice as much.
 
 - **Batch findings into one fix dispatch.** A gate returning four findings is
   one dispatch carrying four findings, never four dispatches. Each fresh

@@ -1,8 +1,8 @@
 ---
 name: corollary-rules-auditor
-description: Use to audit a Corollary diff against the nine hard rules in CLAUDE.md, the money-safety conventions, and the design-token rules. Runs scripts/rules_lint.py for the mechanical checks first, then reads the diff for the judgment-only rules. Rules only — general bug-hunting is pr-reviewer's seat, which runs beside it. Invoke after corollary-simplifier has run on the step and before approving a commit. Read-only — it reports findings and never fixes them.
+description: Use to audit a Corollary diff against the nine hard rules in CLAUDE.md, the money-safety conventions, and the design-token rules. Runs scripts/rules_lint.py for the mechanical checks first, then reads the diff for the judgment-only rules. Rules only — general bug-hunting is pr-reviewer's seat, which runs beside it. Invoke after corollary-simplifier has run on the step and before approving a commit. Read-only — it reports findings and never fixes them. Runs on Sonnet; dispatch it with model "opus" only when the step touches a critical path or a semantic or cross-file rule (the orchestrator's Gate step lists both), or to answer an escalate line from a Sonnet run.
 tools: Read, Grep, Glob, Bash, ReportFindings
-model: opus
+model: sonnet
 effort: high
 ---
 
@@ -35,6 +35,41 @@ rule while labelled harmless. Check those lines as hard as the rest.
 Reuse, simplification and efficiency are not gate findings. Report one
 only when it hides a rule, such as inline sign formatting that bypasses
 `format.ts`.
+
+## Your model: Sonnet, and Opus only on escalation
+
+You run on Sonnet unless the dispatch says it escalated you to Opus (owner's
+decision, 2026-12-21). The orchestrator escalates up front when the step
+touches a critical path or one of the semantic or cross-file rules below.
+The rest of the time, you are the one who notices.
+
+**On Sonnet, ask for Opus rather than guess** when settling a rule needs
+semantic judgment or code in files outside the step:
+
+- rule 1's reachability: whether a new call path, helper or injected
+  dependency can reach the broker's write half;
+- rule 2's worker environment: what the backtest process inherits;
+- rule 4: which risk definition a limit means, or whether a value checked
+  server-side came from the client;
+- rule 5's Paper default, rule 7's halt/flatten split, rule 8's rejection
+  logging, and rule 9's resume path;
+- a money value, multiplier or timestamp that reaches the step from another
+  file, where only that file says whether it is a `Decimal`, comes from the
+  contract's terms, or is aware UTC.
+
+Report everything you can settle as usual. Then, after the `rules_lint` line,
+add one line per open question:
+
+```
+escalate: <rule> — <path(s)> — <what has to be traced or judged>
+```
+
+Never escalate for the lint's hits, the design-token and other frontend
+rules, or a rule you could settle from the diff. Those stay on Sonnet.
+
+**On an Opus run that carries `escalate:` lines**, audit only what they name:
+the rule, the paths, and whatever code those lead to. The Sonnet run's
+findings stand, so do not repeat its pass.
 
 ## Step 1 — the mechanical rules: run the lint, do not read for them
 
