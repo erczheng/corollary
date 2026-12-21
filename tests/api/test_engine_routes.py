@@ -381,10 +381,12 @@ SERVED_API_PATHS: Final[tuple[str, ...]] = (
     "/api/markets/stocks",
     "/api/markets/underlyings",
     # Phase 3 step 4: the canonical-row feed and the manual watch list;
-    # step 5: the discovery movers; step 8 (U7): the composite.
+    # step 5: the discovery movers; step 8 (U7): the composite; step 9 (U5):
+    # social attention.
     "/api/news",
     "/api/news/composite",
     "/api/news/movers",
+    "/api/news/social",
     "/api/news/watch",
     "/api/news/watch/{ticker}",
     "/api/notifications",

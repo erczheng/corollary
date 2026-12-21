@@ -2333,7 +2333,45 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     did not (~08:15–08:50), saying which.
 
 **U5. The social route.**
-- *Status:* not started.
+- *Status:* ~~not started.~~ **Built and gated 2026-12-20** on
+  `feat/step9-u5-social-route`. Choices:
+  - `corollary/api/social.py` is the one reader both the route and
+    Settings print from (as `api/composite.py` is for step 8), so the
+    panel and the Settings row cannot disagree.
+  - **No stall-time field.** A stalled row serves `incompleteReason:
+    "stalled"`, and U6 words it from the row's `countedThrough`, the
+    front the walk stalled at.
+  - **What the route reads from U4** (contract, in `api/social.py`'s
+    docstring): `refusedUntil` is `JobStatus.next_run` while a `Refused`
+    failure is the job's latest outcome (later than any success or skip);
+    "before the first request" is no cursor row and no run; unknown
+    symbols come from `app.state.social_unknown_symbols`.
+  - Settings, where the spec names no state: after the first request but
+    before any window completes is `connected` (a first day is not a
+    fault); counts stored but no job scheduled is `degraded` ("not
+    polling"); "draining past the open" is a `more = True`, unstalled walk
+    whose front is before the latest open that has passed. Symbols
+    StockTwits answered 404 for are left out of the stalled and draining
+    wording.
+  - **The StockTwits row never reads `connected` over a dead job:** a
+    stopped job, or a latest outcome that is a failure other than a
+    refusal, is `degraded`, naming the error type and the last success.
+    The refusal wording gives the last refusal, not when refusals began,
+    since `JobStatus` keeps only the newest failure, and a refusal stays a
+    refusal after its retry time passes. A failed social read serves a
+    `degraded` StockTwits row and logs `social_source_read_failed` with its
+    traceback (redacted by `logsetup`); the other sources still answer
+    (PR #66).
+  - **Finnhub's row is true now:** `connected` with the key, naming what
+    it serves (market cap, the news feed, the earnings calendar);
+    `disconnected` without it. Sector consensus joins the list with U9.
+  - **The rows bound fails loudly** (PR #66): the reader computes the
+    earliest window the panel reads (each shown window, the 45 before it,
+    today's session) and raises `RowsBoundTooLate` if the rows it loaded
+    start later, so a too-late bound is a 500, never a short baseline.
+  - With no `asOf`, the panel is stale only if some walk began at or
+    before the expected session's open.
+  - `NowDep` moved to `api/deps.py`, so no route imports another.
 - *Depends on:* U2, U3. It can be built before U4 on a seeded store.
 - *What it does:* `GET /api/news/social` (*API*), its schemas, and
   Settings' StockTwits row. **Every row is pinned to the panel's `asOf`
