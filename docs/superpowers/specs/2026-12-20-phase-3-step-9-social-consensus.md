@@ -1923,7 +1923,8 @@ already `risk`-marked and pick up the new jobs from `context_jobs`.
 - A catch-up stopped partway (the Saturday app's stop) leaves the unfetched
   leaders due for the next run.
 - A failure is not recorded and is retried on the next run.
-- `no_coverage` is not re-asked within 7 days.
+- `no_coverage` is re-asked on the next ET day, and not again the same ET
+  day (owner, 2026-12-21; S9, S10).
 - A seed change fetches only the new leaders.
 - The 5-second spacing is honoured on a fake clock.
 - The job sits in `context_jobs`, so the `risk` isolation tests cover it.

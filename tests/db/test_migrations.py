@@ -90,10 +90,16 @@ EXPECTED_TABLES = {
     "social_bucket",
     "social_cursor",
     "social_coverage",
+    # 0023 -- step 9, U8: analyst consensus periods and fetch records
+    "analyst_consensus",
+    "analyst_consensus_fetch",
 }
 
-#: Everything 0022 created.
-_0022_TABLES = {"social_bucket", "social_cursor", "social_coverage"}
+#: Everything 0023 created.
+_0023_TABLES = {"analyst_consensus", "analyst_consensus_fetch"}
+
+#: Everything 0022 created -- and 0023's with it, which revises it.
+_0022_TABLES = {"social_bucket", "social_cursor", "social_coverage"} | _0023_TABLES
 
 #: Everything 0021 created -- and 0022's with it, which revises it.
 _0021_TABLES = {"composite_component_value"} | _0022_TABLES
@@ -208,11 +214,12 @@ def test_there_is_exactly_one_head(db_path: Path) -> None:
     the tables rule 9's halt alert lands in, and ``0004`` ``ledger_rejection``.
     """
     script = ScriptDirectory.from_config(_config(sqlite_url(db_path)))
-    # 0022 (step 9 U3's social tables) revises 0021 (step 8 U3's
+    # 0023 (step 9 U8's analyst consensus) revises 0022 (step 9 U3's social
+    # tables), which revises 0021 (step 8 U3's
     # composite_component_value), which revises 0020 (Q24a's
     # off_watch_unverdicted), which revises 0019 (U6d's econ tables), which
     # revises 0018 (R4's void tool): Q22 numbers a revision at merge.
-    assert script.get_heads() == ["0022"]
+    assert script.get_heads() == ["0023"]
 
 
 VERSIONS_DIR = REPO_ROOT / "corollary" / "db" / "migrations" / "versions"
