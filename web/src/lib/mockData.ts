@@ -33,7 +33,6 @@ import type {
   PricePoint,
   Recommendation,
   RiskLimit,
-  SectorConsensus,
   Sentiment,
   SentimentAccuracyBasis,
   SentimentAuditStatus,
@@ -1132,29 +1131,6 @@ export const NEWS_INCOMING: NewsItem[] = (() => {
     buildItem(`news-incoming-${i}`, MARKET_TODAY, rand),
   )
 })()
-
-// ---------------------------------------------------------------------- //
-// Sector consensus (News page — "Top rated by sector")
-// ---------------------------------------------------------------------- //
-
-/** All eleven GICS sectors, refreshed monthly from Finnhub (PRD.md §8.3).
- * Every row carries the same as-of date because they arrive in one job — a
- * per-row date would imply a staggered refresh that does not happen. */
-export const SECTOR_CONSENSUS: SectorConsensus[] = [
-  { sector: 'Communication Services', etf: 'XLC', leader: 'GOOGL', buy: 71, hold: 24, sell: 5, asOf: '2026-08-01' },
-  { sector: 'Technology', etf: 'XLK', leader: 'AAPL', buy: 68, hold: 27, sell: 5, asOf: '2026-08-01' },
-  { sector: 'Consumer Discretionary', etf: 'XLY', leader: 'AMZN', buy: 64, hold: 29, sell: 7, asOf: '2026-08-01' },
-  { sector: 'Health Care', etf: 'XLV', leader: 'LLY', buy: 61, hold: 32, sell: 7, asOf: '2026-08-01' },
-  { sector: 'Industrials', etf: 'XLI', leader: 'CAT', buy: 58, hold: 35, sell: 7, asOf: '2026-08-01' },
-  { sector: 'Financials', etf: 'XLF', leader: 'BRK.B', buy: 55, hold: 38, sell: 7, asOf: '2026-08-01' },
-  { sector: 'Utilities', etf: 'XLU', leader: 'NEE', buy: 52, hold: 40, sell: 8, asOf: '2026-08-01' },
-  { sector: 'Consumer Staples', etf: 'XLP', leader: 'WMT', buy: 49, hold: 43, sell: 8, asOf: '2026-08-01' },
-  { sector: 'Energy', etf: 'XLE', leader: 'XOM', buy: 47, hold: 41, sell: 12, asOf: '2026-08-01' },
-  { sector: 'Materials', etf: 'XLB', leader: 'LIN', buy: 44, hold: 45, sell: 11, asOf: '2026-08-01' },
-  // The one sector the street is net-cautious on. A panel where every row
-  // is a majority Buy is a panel nobody needs to read.
-  { sector: 'Real Estate', etf: 'XLRE', leader: 'PLD', buy: 33, hold: 49, sell: 18, asOf: '2026-08-01' },
-]
 
 // ---------------------------------------------------------------------- //
 // Option chains + stocks/ETFs (Markets page)

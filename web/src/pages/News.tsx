@@ -9,7 +9,6 @@ import {
 } from 'react'
 import { LiveStatus } from '../components/LiveStatus'
 import { Pagination } from '../components/Pagination'
-import { FixtureMarker } from '../components/FixtureMarker'
 import { MarketCalendar } from '../components/MarketCalendar'
 import { SectionLabel } from '../components/SectionLabel'
 import { RequestFailed } from '../components/RequestFailed'
@@ -20,11 +19,13 @@ import {
   useNewsFeed,
   useNewsMovers,
   useRemoveWatch,
+  useSectorConsensus,
   useSocialAttention,
   useWatchList,
 } from '../lib/queries'
-import { SECTOR_CONSENSUS } from '../lib/mockData'
 import {
+  CONSENSUS_NOT_FETCHED_REASON,
+  CONSENSUS_REFUSED_PREFIX,
   SENTIMENT_CLASS,
   SENTIMENT_LABEL,
   SENTIMENT_SHORT,
@@ -38,6 +39,9 @@ import {
   type NewsMoverReason,
   type NewsMovers,
   type NewsScope,
+  type ConsensusLeader,
+  type ConsensusSector,
+  type SectorConsensus,
   type Sentiment,
   type SocialAttention,
   type SocialRow,
@@ -52,6 +56,11 @@ import {
   NEWS_SORT_LABEL,
   NEWS_SOURCE_LABEL,
   SOCIAL_INCOMPLETE_LABEL,
+  CONSENSUS_FIRST_FETCH_NOTE,
+  CONSENSUS_NO_COVERAGE,
+  CONSENSUS_NO_SEED_NOTE,
+  consensusCoverageNote,
+  consensusExclusionReason,
   baselineNote,
   bullShareNote,
   countingNote,
@@ -73,7 +82,6 @@ import {
   sincePhrase,
   sourceStatusSentence,
   staleLine,
-  sortConsensus,
   unauditedCaption,
   unauditedMoverSources,
   unauditedSources,
@@ -81,12 +89,17 @@ import {
   type NewsSort,
 } from '../lib/news'
 import {
+  asSentence,
   formatBaselineRate,
   formatClockET,
   formatCompactNumber,
+  formatDateET,
   formatDateOnly,
   formatDateTimeET,
   formatInteger,
+  formatPct,
+  formatPeriodMonth,
+  formatPeriodRange,
   formatSessionDay,
   formatUsdDecimalString,
   formatVelocity,
@@ -99,18 +112,15 @@ import {
  * interruption than navigation. */
 const PAGE_SIZE = 25
 
-/** The page is mixed since Phase 3 step 4: the feed and the watch list are
- * the engine's, since step 7 so is the market calendar
- * (`components/MarketCalendar.tsx`, unmarked), since step 8 so is the
- * sentiment composite (`components/SentimentGauge.tsx`, unmarked), and since
- * step 9 U6 so is Social Attention; the consensus panel is still sample
- * data. So the marker sits on that panel rather than on the title — the
- * Settings precedent, where a marker over the page would label real data as
- * invented, which is worse than no marker at all. */
-const FIXTURE_DETAIL = {
-  consensus:
-    'Sample data. Analyst consensus by sector is not wired to a provider yet — these ratings are invented.',
-} as const
+/** News is all real data since Phase 3 step 9 (U10), so it carries no
+ * fixture marker anywhere. The feed and the watch list are the engine's
+ * since step 4, the market calendar since step 7
+ * (`components/MarketCalendar.tsx`), the sentiment composite since step 8
+ * (`components/SentimentGauge.tsx`), and Social Attention (U6) and Top rated
+ * by sector (U10) since step 9. A panel that goes back to sample data takes
+ * a `FixtureMarker` beside its own heading, never one on the title: the
+ * Settings precedent, where a marker over a mixed page would label real data
+ * as invented. */
 
 /** Dense table chrome, one step tighter than Activity's ledger.
  *
@@ -132,15 +142,11 @@ function RailCard({
   id,
   title,
   meta,
-  marker,
   children,
 }: {
   id: string
   title: string
   meta: string
-  /** A `FixtureMarker` while the panel is still sample data. Beside the
-   * heading, never inside it, so the region's name stays the title. */
-  marker?: ReactNode
   children: ReactNode
 }) {
   return (
@@ -148,12 +154,9 @@ function RailCard({
       aria-labelledby={`${id}-heading`}
       className="rounded-lg border border-outline-warm bg-surface-container-lowest p-4"
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 id={`${id}-heading`} className="text-title-lg text-on-surface">
-          {title}
-        </h2>
-        {marker}
-      </div>
+      <h2 id={`${id}-heading`} className="text-title-lg text-on-surface">
+        {title}
+      </h2>
       <p className="mt-0.5 text-caption text-on-surface-variant">{meta}</p>
       {children}
     </section>
@@ -1477,65 +1480,265 @@ function WindowCounts({ window, needs }: { window: SocialWindow; needs: number }
 // Top rated by sector
 // ---------------------------------------------------------------------- //
 
+/** The columns in a row: Sector, Leaders, Buy / Hold / Sell. */
+const CONSENSUS_COLUMNS = 3
+
+/** S12's meta line: the seed's report date (date-only, UTC), the period
+ * range of the leaders in the bar (served, months in UTC) and the newest
+ * fetch (an instant, ET). A part the server left null is omitted rather
+ * than invented. */
+function consensusMeta(c: SectorConsensus): string {
+  const parts: string[] = []
+  if (c.seed !== null) parts.push(`Leaders from SPDR holdings as of ${formatDateOnly(c.seed.asOf)}`)
+  if (c.periodFrom !== null && c.periodTo !== null) {
+    parts.push(`Finnhub, ${formatPeriodRange(c.periodFrom, c.periodTo)}`)
+  }
+  if (c.fetchedAt !== null) parts.push(`checked ${formatDateET(c.fetchedAt)}`)
+  return parts.length === 0 ? 'Analyst consensus, monthly' : parts.join(' · ')
+}
+
+/** Step 9, U10: `GET /api/news/consensus`, polled every 15 minutes. The
+ * shares, `net`, coverage counts, exclusion reasons, period range and the
+ * sector order are all served (S14); this words them and re-sorts nothing. */
 function TopRatedBySector() {
-  const rows = sortConsensus(SECTOR_CONSENSUS)
+  const query = useSectorConsensus()
+  const data = query.data
 
   return (
     <RailCard
       id="sector-consensus"
       title="Top rated by sector"
-      marker={<FixtureMarker detail={FIXTURE_DETAIL.consensus} />}
-      meta={`Analyst consensus, monthly — as of ${formatDateOnly(rows[0].asOf)}`}
+      meta={data === undefined ? 'Analyst consensus, monthly' : consensusMeta(data)}
     >
-      <table className="mt-3 w-full border-collapse">
-        <thead>
-          <tr>
-            <th className={`${RAIL_TH} text-left`}>Sector</th>
-            <th className={`${RAIL_TH} text-left`}>Lead</th>
-            <th className={`${RAIL_TH} w-full text-left`}>Buy / Hold / Sell</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((c) => (
-            <tr key={c.sector} className="border-t border-outline/10">
-              <td
-                className="py-1 pr-2 text-caption text-on-surface"
-                title={`${c.sector} · ${c.etf}`}
-              >
-                {c.sector}
-              </td>
-              <td className="py-1 pr-2 text-caption text-on-surface-variant">{c.leader}</td>
-              <td className="py-1">
-                {/* A stacked bar *and* the figures, not one or the other.
-                    The proportion is read faster as a length than as
-                    arithmetic, but colour and length alone are exactly what
-                    DESIGN.md forbids as the only signal — in grayscale, or
-                    to a red-green colourblind reader, a bar of three
-                    unlabelled segments says nothing about which end is
-                    which. The numbers ride underneath in the same order the
-                    header names them. */}
-                <div
-                  className="flex h-1.5 overflow-hidden rounded-full"
-                  role="img"
-                  aria-label={`${c.sector}: ${c.buy}% buy, ${c.hold}% hold, ${c.sell}% sell`}
-                >
-                  <span className="bg-bullish" style={{ width: `${c.buy}%` }} />
-                  <span className="bg-neutral" style={{ width: `${c.hold}%` }} />
-                  <span className="bg-bearish" style={{ width: `${c.sell}%` }} />
-                </div>
-                <p className="mt-0.5 text-data-md text-on-surface-variant">
-                  <span className="text-bullish">{c.buy}</span>
-                  {' / '}
-                  {c.hold}
-                  {' / '}
-                  <span className="text-bearish">{c.sell}</span>
-                </p>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {query.isPending ? (
+        <div className="mt-3">
+          <TableSkeleton rows={6} columns={CONSENSUS_COLUMNS} label="Loading sector consensus" />
+        </div>
+      ) : data === undefined ? (
+        <div className="mt-3">
+          <RequestFailed error={query.error} what="the sector consensus" />
+        </div>
+      ) : (
+        <>
+          {/* A failed re-read keeps the last answer on screen, and says so. */}
+          {query.isError ? (
+            <div className="mt-2">
+              <RequestFailed error={query.error} what="the sector consensus" />
+            </div>
+          ) : null}
+          <ConsensusBody data={data} />
+        </>
+      )}
     </RailCard>
+  )
+}
+
+function ConsensusBody({ data }: { data: SectorConsensus }) {
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set())
+  const toggle = useCallback((etf: string) => {
+    setOpen((prev) => {
+      const next = new Set(prev)
+      if (next.has(etf)) next.delete(etf)
+      else next.add(etf)
+      return next
+    })
+  }, [])
+
+  if (data.seed === null) {
+    return <p className="mt-3 text-body-md text-on-surface-variant">{CONSENSUS_NO_SEED_NOTE}</p>
+  }
+
+  // Before anything is fetched every row would read "not fetched yet", eleven
+  // times over; the one sentence above the table says it once. A refusal or
+  // a missing key with rows already stored keeps them on screen (S9).
+  const anyFetched = data.sectors.some((s) => s.leaders.some((l) => l.excludedReason !== 'not_fetched'))
+
+  return (
+    <>
+      {/* The server's own sentence, verbatim, except "not fetched yet",
+          which is replaced by when the first fetch runs. A refusal is the
+          vendor failing, so `error` — Social Attention's refusal on the same
+          rail — and only that sentence; a missing key or a fetch not yet run
+          is a notice, `on-surface-variant`. Both matched on mirrored server
+          constants (`types.ts`), never guessed. */}
+      {data.unavailableReason !== null ? (
+        <p
+          role="status"
+          className={`mt-2 text-caption ${
+            data.unavailableReason.startsWith(CONSENSUS_REFUSED_PREFIX)
+              ? 'text-error'
+              : 'text-on-surface-variant'
+          }`}
+        >
+          {data.unavailableReason === CONSENSUS_NOT_FETCHED_REASON
+            ? CONSENSUS_FIRST_FETCH_NOTE
+            : asSentence(data.unavailableReason)}
+        </p>
+      ) : null}
+      {/* Warnings, worded by the server: the seed's N-PORT rule (S12) and
+          the 14-day fetch rule (S13). `caution`, the composite's precedent
+          for a job behind — not `error`, and never a direction. */}
+      {data.seed.stale.map((sentence) => (
+        <p key={sentence} role="status" className="mt-2 text-caption text-caution">
+          Sector leaders may be out of date: {asSentence(sentence)}
+        </p>
+      ))}
+      {data.stale && data.staleNote !== null ? (
+        <p role="status" className="mt-2 text-caption text-caution">
+          {data.staleNote}
+        </p>
+      ) : null}
+
+      {anyFetched && data.sectors.length > 0 ? (
+        <table className="mt-3 w-full border-collapse">
+          <thead>
+            <tr>
+              <th className={`${RAIL_TH} text-left`}>Sector</th>
+              <th
+                className={`${RAIL_TH} text-left`}
+                title="Leaders in the bar, of the fund's heaviest holdings"
+              >
+                Leaders
+              </th>
+              <th className={`${RAIL_TH} w-full text-left`}>Buy / Hold / Sell</th>
+            </tr>
+          </thead>
+          <tbody>
+            {/* The server's order (S14): net desc, uncovered sectors last. */}
+            {data.sectors.map((sector) => (
+              <ConsensusRow
+                key={sector.etf}
+                sector={sector}
+                open={open.has(sector.etf)}
+                onToggle={toggle}
+              />
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+    </>
+  )
+}
+
+function ConsensusRow({
+  sector: s,
+  open,
+  onToggle,
+}: {
+  sector: ConsensusSector
+  open: boolean
+  onToggle: (etf: string) => void
+}) {
+  const detailId = `consensus-detail-${s.etf}`
+  const shares = s.buy !== null && s.hold !== null && s.sell !== null ? { buy: s.buy, hold: s.hold, sell: s.sell } : null
+
+  return (
+    <>
+      <tr className="border-t border-outline/10">
+        <td className="py-1 pr-2" title={`${s.sector} · ${s.etf}`}>
+          {/* A button, so the expansion has a keyboard state; the global
+              modality-gated ring supplies the focus style. */}
+          <button
+            type="button"
+            onClick={() => onToggle(s.etf)}
+            aria-expanded={open}
+            // The detail row exists only while open, so it is named only
+            // then: an `aria-controls` pointing at no element is broken.
+            aria-controls={open ? detailId : undefined}
+            className="rounded text-left text-caption text-on-surface underline decoration-dotted underline-offset-2 hover:text-primary"
+          >
+            {s.sector}
+          </button>
+        </td>
+        <td className="whitespace-nowrap py-1 pr-2 text-data-md text-on-surface-variant">
+          {s.leadersCovered} of {s.leadersTotal}
+        </td>
+        {shares === null ? (
+          // S11: never a 0/0/0 bar — a bar would state a rating nobody gave.
+          <td className="py-1 text-caption text-on-surface-variant">
+            {consensusCoverageNote(s) ?? CONSENSUS_NO_COVERAGE}
+          </td>
+        ) : (
+          <td className="py-1">
+            {/* A stacked bar *and* the figures, not one or the other.
+                The proportion is read faster as a length than as
+                arithmetic, but colour and length alone are exactly what
+                DESIGN.md forbids as the only signal — in grayscale, or
+                to a red-green colourblind reader, a bar of three
+                unlabelled segments says nothing about which end is
+                which. The numbers ride underneath in the same order the
+                header names them. */}
+            <div
+              className="flex h-1.5 overflow-hidden rounded-full"
+              role="img"
+              aria-label={`${s.sector}: ${shares.buy}% buy, ${shares.hold}% hold, ${shares.sell}% sell`}
+            >
+              <span className="bg-bullish" style={{ width: `${shares.buy}%` }} />
+              <span className="bg-neutral" style={{ width: `${shares.hold}%` }} />
+              <span className="bg-bearish" style={{ width: `${shares.sell}%` }} />
+            </div>
+            <p className="mt-0.5 text-data-md text-on-surface-variant">
+              <span className="text-bullish">{shares.buy}</span>
+              {' / '}
+              {shares.hold}
+              {' / '}
+              <span className="text-bearish">{shares.sell}</span>
+            </p>
+          </td>
+        )}
+      </tr>
+      {open ? (
+        <tr id={detailId}>
+          <td colSpan={CONSENSUS_COLUMNS} className="pb-2 pl-3">
+            <ul aria-label={`${s.sector} leaders`} className="space-y-1 text-caption text-on-surface-variant">
+              {/* The server's order: the fund's heaviest first. A leader out
+                  of the bar is still listed, with its reason, so "4 of 5"
+                  can be read back to the one left out. */}
+              {s.leaders.map((leader) => (
+                <ConsensusLeaderItem key={leader.symbol} leader={leader} />
+              ))}
+            </ul>
+          </td>
+        </tr>
+      ) : null}
+    </>
+  )
+}
+
+/** One leader in the expansion: its weight in the fund, its month, and its
+ * five counts with the total — or, out of the bar, why. */
+function ConsensusLeaderItem({ leader: l }: { leader: ConsensusLeader }) {
+  const counts =
+    l.excludedReason === null &&
+    l.strongBuy !== null &&
+    l.buy !== null &&
+    l.hold !== null &&
+    l.sell !== null &&
+    l.strongSell !== null &&
+    l.analysts !== null
+      ? { strongBuy: l.strongBuy, buy: l.buy, hold: l.hold, sell: l.sell, strongSell: l.strongSell, analysts: l.analysts }
+      : null
+
+  return (
+    <li>
+      <span className="text-label-md text-on-surface">{l.symbol}</span>{' '}
+      <span className="text-data-sm">{formatPct(l.weight)}</span> of fund
+      {l.period !== null ? <> · {formatPeriodMonth(l.period)}</> : null}{' '}
+      <span className="block">
+        {l.excludedReason !== null ? (
+          consensusExclusionReason(l.excludedReason)
+        ) : counts !== null ? (
+          <>
+            <span className="text-data-sm">{formatInteger(counts.analysts)}</span> analysts:{' '}
+            <span className="text-data-sm">{formatInteger(counts.strongBuy)}</span> strong buy,{' '}
+            <span className="text-data-sm">{formatInteger(counts.buy)}</span> buy,{' '}
+            <span className="text-data-sm">{formatInteger(counts.hold)}</span> hold,{' '}
+            <span className="text-data-sm">{formatInteger(counts.sell)}</span> sell,{' '}
+            <span className="text-data-sm">{formatInteger(counts.strongSell)}</span> strong sell
+          </>
+        ) : null}
+      </span>
+    </li>
   )
 }
 
@@ -1544,7 +1747,7 @@ function TopRatedBySector() {
 export function News() {
   // The feed is the only live thing on this page, so the freshness pill
   // reports the feed's last successful read and nothing else. The rail's
-  // panels refresh daily or monthly, or are still fixtures.
+  // panels poll their own stored reads and say their own as-of dates.
   const [feedAt, setFeedAt] = useState<string | null>(null)
   const onFeedUpdated = useCallback((at: string | null) => setFeedAt(at), [])
   // One lookback for the feed and the movers panel (decision 21: the panel
@@ -1555,8 +1758,8 @@ export function News() {
     <div className="mx-auto max-w-[1425px] px-4 py-12 lg:px-12">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          {/* No marker on the title: the page is mixed, so each fixture
-              panel carries its own (see FIXTURE_DETAIL). */}
+          {/* No marker on the title or any panel: every panel on News is
+              real data since step 9 (U10). */}
           <h1 className="text-display-lg text-on-surface">News</h1>
           <p className="mt-1 text-body-md text-on-surface-variant">
             Market intelligence, sentiment and what is scheduled ahead.

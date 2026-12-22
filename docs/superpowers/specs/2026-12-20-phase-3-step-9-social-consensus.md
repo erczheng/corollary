@@ -2631,7 +2631,15 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   range.
 
 **U10. News: the real Top rated by sector panel.**
-- *Status:* not started.
+- *Status:* ~~not started.~~ **Built and gated 2026-12-21** on
+  `feat/step9-u10-sector-panel`: `useSectorConsensus()` over U9's route,
+  the panel's states and leader expansion, `formatPeriodMonth` and
+  `formatPeriodRange` in UTC, the fixture `SectorConsensus` deleted and the
+  response type renamed to it, `consensusNet`/`sortConsensus` and
+  `SECTOR_CONSENSUS` removed (S14), the builders in
+  `web/src/test/consensusFixtures.ts`, `FIXTURE_DETAIL` and the marker
+  gone, so News carries no marker. The server's not-fetched reason is
+  mirrored in `types.ts` and pinned by `tests/api/test_schema_contract.py`.
 - *Depends on:* U9.
 - *What it does:*
   - `useSectorConsensus()`;
