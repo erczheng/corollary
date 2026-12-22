@@ -77,7 +77,7 @@ import httpx
 
 from corollary.data.providers.interface import ProviderError, RateLimitedError
 from corollary.ratelimit import SEC_DATA_HOST, SEC_WWW_HOST, HostRateLimiter, default_limiter
-from corollary.wire import WireFormatError, decode_json, vendor_detail
+from corollary.wire import WireFormatError, bounded_decimal, decode_json, vendor_detail
 
 __all__ = [
     "ARCHIVE_URL_TEMPLATE",
@@ -494,6 +494,14 @@ def _holding(element: ET.Element) -> NportHolding:
         raise ValueError(f"{name[:60]}: pctVal {pct_text[:30]!r} is not a number") from None
     if not pct_val.is_finite():
         raise ValueError(f"{name[:60]}: pctVal {pct_text[:30]!r} is not finite")
+    # XML text parsed here, so the JSON decoder's exponent bound never sees
+    # it. The weight is written into the SPDR seed with `format(..., "f")`,
+    # which on `1e-99999999` builds a hundred-megabyte string. The bound's
+    # message quotes nothing, and neither does this one.
+    try:
+        bounded_decimal(pct_val)
+    except WireFormatError as exc:
+        raise ValueError(f"{name[:60]}: pctVal is refused -- {exc}") from None
     return NportHolding(
         name=name,
         cusip=_usable_cusip(_child_text(element, "cusip")),

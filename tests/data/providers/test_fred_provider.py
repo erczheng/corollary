@@ -165,6 +165,26 @@ def test_a_value_that_is_neither_a_number_nor_the_marker_is_refused(bad: Any) ->
         parse_observations("DGS3MO", body)
 
 
+@pytest.mark.parametrize("bad", ["1e99999999", "1e-99999999", "0E-99999999", "1e4300"])
+def test_a_value_past_the_exponent_bound_is_refused_quoting_none_of_it(bad: str) -> None:
+    """FRED sends each value as a string and this module builds the Decimal
+    itself, so neither ``parse_float`` nor ``as_decimal`` ever sees it. A value
+    ``int()`` hangs on or ``format(d, "f")`` exhausts memory on -- the composite
+    store writes these through ``Money`` -- is refused here instead."""
+    body = dgs3mo_body()
+    body["observations"][0]["value"] = bad
+    with pytest.raises(FredError, match="DGS3MO") as caught:
+        parse_observations("DGS3MO", body)
+    message = str(caught.value)
+    assert not any(bad[i : i + 4] in message for i in range(len(bad) - 3)), message
+
+
+def test_a_value_at_the_exponent_bound_still_parses() -> None:
+    body = dgs3mo_body()
+    body["observations"][0]["value"] = "1e-4299"
+    assert parse_observations("DGS3MO", body)[0].value == Decimal("1e-4299")
+
+
 def test_a_body_without_observations_is_refused() -> None:
     with pytest.raises(FredError, match="observations"):
         parse_observations("DGS3MO", {"error_code": 400})
