@@ -97,6 +97,7 @@ import msgpack
 __all__ = [
     "CREDENTIAL_SHAPES",
     "ERROR_BODY_MAX",
+    "MAX_ADJUSTED_EXPONENT",
     "MAX_INT_DIGITS",
     "REDACTED",
     "STORED_DETAIL_MAX",
@@ -105,6 +106,7 @@ __all__ = [
     "as_datetime",
     "as_decimal",
     "as_int",
+    "bounded_decimal",
     "clean_params",
     "decimal_to_int",
     "decode_json",
@@ -479,9 +481,17 @@ def decode_json(text: str) -> Any:
     names only the exception class, never its text, because the message
     reaches logs and rule 6 lets no part of a body through unbounded. The
     original stays chained as ``__cause__``.
+
+    **A fifth refusal is this module's own**: every float literal is held to
+    :data:`MAX_ADJUSTED_EXPONENT` by :func:`bounded_decimal` inside
+    ``parse_float``, so ``1e99999999`` -- a number ``Decimal`` holds happily
+    and ``int()`` hangs on -- never leaves the decoder. That ``WireFormatError``
+    propagates as raised; it already says what it refused and quotes nothing.
     """
     try:
-        return json.loads(text, parse_float=Decimal)
+        return json.loads(text, parse_float=_json_decimal)
+    except WireFormatError:
+        raise
     except json.JSONDecodeError as exc:
         raise WireFormatError(f"response body is not JSON: {exc}") from exc
     except (ValueError, RecursionError, ArithmeticError) as exc:
@@ -572,6 +582,12 @@ def _decimalise(value: Any, path: str = "") -> Any:
     only one that can manufacture a non-finite ``Decimal`` from a wire
     *number*; the other way in is a numeric *string*, refused in
     :func:`as_decimal`.
+
+    **No exponent check is needed here.** A finite float64's leading digit
+    sits at most 308 places above the point and 324 below it (the smallest
+    denormal, ``5e-324``), hundreds of places inside
+    :data:`MAX_ADJUSTED_EXPONENT`; a numeric *string* in a frame stays a
+    string and meets :func:`bounded_decimal` in :func:`as_decimal`.
     """
     if isinstance(value, float):
         if not math.isfinite(value):
@@ -602,15 +618,21 @@ def as_decimal(value: Any) -> Decimal | None:
     **A ``float`` raises** rather than being converted -- reaching this with
     one means the decoder was bypassed, which is the exact silent
     precision-loss this module is arranged to prevent.
+
+    **Every shape is held to :data:`MAX_ADJUSTED_EXPONENT`** by
+    :func:`bounded_decimal`, the ``Decimal`` included: one decoded here is
+    already bounded, but a caller may hold one from anywhere, and a vendor's
+    money *strings* never pass through ``parse_float`` at all -- ``"1e99999999"``
+    is refused here or nowhere.
     """
     if value is None:
         return None
     if isinstance(value, Decimal):
-        return value
+        return bounded_decimal(value)
     if isinstance(value, bool):  # bool is an int subclass; never money
         raise TypeError(f"expected a number, got a bool: {value!r}")
     if isinstance(value, int):
-        return Decimal(value)
+        return bounded_decimal(Decimal(value))
     if isinstance(value, str):
         stripped = value.strip()
         if not stripped:
@@ -625,7 +647,7 @@ def as_decimal(value: Any) -> Decimal | None:
         # wire value of any shape builds a non-finite Decimal.
         if not parsed.is_finite():
             raise WireFormatError(f"{value!r} is not a finite number")
-        return parsed
+        return bounded_decimal(parsed)
     if isinstance(value, float):
         raise TypeError(
             f"a float ({value!r}) reached the Decimal boundary. Responses must "
@@ -645,6 +667,68 @@ def as_decimal(value: Any) -> Decimal | None:
 #: ``sys.get_int_max_str_digits()``, which a process may raise or switch off.
 #: The longest real value read through it, an epoch in nanoseconds, has 19.
 MAX_INT_DIGITS: Final = 4_300
+
+#: How far from the decimal point any number entering Corollary may put its
+#: leading digit, in either direction: ``|value.adjusted()|`` at most this.
+#:
+#: **Why a bound at all.** A ``Decimal`` holds an exponent near ``10**18``, so
+#: ``1e99999999`` is a valid number to ``json.loads`` and to ``Decimal`` -- and
+#: ``int()`` of it runs for many seconds, while ``format(d, "f")``, the way
+#: ``Money`` and the API write a value, builds a hundred-megabyte string for
+#: ``1e-99999999`` or for ``0E-99999999``. Both would run on the one event loop
+#: the API, the engine and rule 9's watchdog share. Refusing the exponent where
+#: a number *enters* makes every downstream ``int()`` and ``format()`` safe at
+#: once, instead of guarding each one and missing the next.
+#:
+#: **Why this number.** ``MAX_INT_DIGITS - 1`` is the ``adjusted()`` of a
+#: 4,300-digit integer: the largest :func:`decimal_to_int` converts and the
+#: largest JSON integer literal Python decodes, so the three ceilings agree and
+#: a number that entered is always one ``decimal_to_int`` will convert. The
+#: negative side mirrors it. Every real value sits hundreds of places inside:
+#: a float64 reaches ``adjusted()`` 308 at its largest and -324 at its smallest
+#: denormal, an epoch in nanoseconds is 18, a rate of ``1e-12`` is -12.
+#:
+#: **Zero is held to it too.** A zero has no leading digit, and its
+#: ``adjusted()`` is simply its exponent -- which is exactly what
+#: ``format(d, "f")`` spends memory on (``0E-99999999`` is a ``0.`` and a
+#: hundred million zeros). ``0E+n`` formats harmlessly as ``0``, but no vendor
+#: writes a zero four thousand places up, and one rule without an exception is
+#: easier to trust than two.
+MAX_ADJUSTED_EXPONENT: Final = MAX_INT_DIGITS - 1
+
+
+def bounded_decimal(value: Decimal) -> Decimal:
+    """``value`` if it is finite and inside :data:`MAX_ADJUSTED_EXPONENT`, else
+    :class:`WireFormatError`.
+
+    **The one check every number entering Corollary passes**: the decoder's
+    ``parse_float``, :func:`as_decimal` for each shape it reads, and the
+    entry points that build a ``Decimal`` from vendor or stored text without
+    going through either. Both tests are constant-time -- ``adjusted()`` reads
+    the exponent and the digit count, never the digits -- so it is safe to run
+    on a value before anything else touches it.
+
+    Finiteness is tested first because ``adjusted()`` of a NaN or an infinity
+    is ``0``: a value that is not a number must never read as "inside".
+
+    The message gives the bound, never the value or its exponent: the value is
+    the sender's, and rule 6 lets no part of a body through unbounded.
+    """
+    if not value.is_finite():
+        raise WireFormatError("a number that is not finite reached the decimal boundary")
+    if abs(value.adjusted()) > MAX_ADJUSTED_EXPONENT:
+        raise WireFormatError(
+            "a number whose leading digit sits more than "
+            f"{MAX_ADJUSTED_EXPONENT:,} places from the decimal point is past "
+            "the bound every number entering Corollary is held to"
+        )
+    return value
+
+
+def _json_decimal(literal: str) -> Decimal:
+    """:func:`decode_json`'s ``parse_float``: the literal's exact ``Decimal``,
+    bounded before ``json.loads`` hands it to anyone."""
+    return bounded_decimal(Decimal(literal))
 
 
 def decimal_to_int(value: Decimal) -> int:
@@ -671,6 +755,12 @@ def decimal_to_int(value: Decimal) -> int:
 
     The message gives the digit count, never the digits: the value is the
     sender's, and rule 6 lets no part of a body through unbounded.
+
+    **The second line of defence, since the exponent bound.** A number that
+    entered through :func:`decode_json`, :func:`as_decimal` or
+    :func:`bounded_decimal` cannot fail here -- :data:`MAX_ADJUSTED_EXPONENT`
+    is this ceiling -- so this check now catches only a ``Decimal`` built
+    some other way. Keep it: that is exactly the case it is for.
     """
     if not value.is_finite():
         raise WireFormatError(f"{value} is not a finite number")
@@ -696,11 +786,12 @@ def as_int(value: Any) -> int | None:
     if isinstance(value, int):
         return value
     if isinstance(value, Decimal):
-        # A non-finite Decimal cannot arrive from a decode any more -- see
-        # `_decimalise` -- but one too large to convert can: `decode_json`
-        # reads `1e999999999999` as a finite Decimal. `decimal_to_int` refuses
-        # both, so a caller holding a Decimal from anywhere gets the refusal
-        # rather than the raw arithmetic error or a conversion that hangs.
+        # Neither a non-finite Decimal (see `_decimalise`) nor one too large
+        # to convert (see `MAX_ADJUSTED_EXPONENT`) can arrive from a decode
+        # any more. `decimal_to_int` refuses both anyway -- the second line
+        # of defence -- so a caller holding a Decimal from anywhere gets the
+        # refusal rather than the raw arithmetic error or a conversion that
+        # hangs.
         return decimal_to_int(value)
     if isinstance(value, str):
         stripped = value.strip()

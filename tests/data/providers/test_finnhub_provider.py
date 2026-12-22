@@ -665,23 +665,32 @@ async def test_one_symbols_escaping_exception_does_not_discard_the_others(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "figure, refused_by",
+    [
+        # Past `wire.MAX_ADJUSTED_EXPONENT`: the decoder refuses it before the
+        # multiply is reached at all.
+        pytest.param("1E+999999999", "4,299 places", id="past-the-exponent-bound"),
+        # Inside the bound and still absurd: the multiply's own refusal.
+        pytest.param("1E+100", "whole-dollar", id="inside-the-bound"),
+    ],
+)
 async def test_an_absurd_exponent_is_unavailable_rather_than_an_overflow(
-    make_provider: ProviderFactory,
+    make_provider: ProviderFactory, figure: str, refused_by: str
 ) -> None:
     """``1E+999999999`` is legal JSON, a legal ``Decimal``, and an ``Overflow``.
 
     The multiply into whole dollars traps by default, and ``decimal.Overflow``
     is an ``ArithmeticError`` no vendor-error handler was catching -- the
     same 500 as the bool case, arriving through the arithmetic rather than
-    through the decoder.
+    through the decoder. The decoder's exponent bound now refuses that one
+    first; a figure inside the bound still reaches the multiply's refusal.
     """
-    provider, _ = make_provider(
-        by_symbol({"XX": (200, profile_body("1E+999999999"))})
-    )
+    provider, _ = make_provider(by_symbol({"XX": (200, profile_body(figure))}))
     cap = (await provider.market_caps(["XX"]))["XX"]
 
     assert cap.status is MarketCapStatus.UNAVAILABLE
-    assert "whole-dollar" in cap.note
+    assert refused_by in cap.note
 
 
 # --------------------------------------------------------------------------
