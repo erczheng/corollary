@@ -2621,8 +2621,16 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   08:30, as the entry now says. The trigger procedure checks that exactly one
   time trigger matches before changing it, in the docstring and below. The
   one `T08:30:00` left under `tests/scripts/` is the docstring test's own
-  `not in` assertion. **Pending:** the trigger's re-registration, the last
-  *Done when*, by the main session after merge.
+  `not in` assertion. ~~**Pending:** the trigger's re-registration, the last
+  *Done when*, by the main session after merge.~~ **Re-registered, observed
+  2026-12-22.** The first 07:00 run's `launching` line in
+  `logs/weekday-session.log` is `"at": "2026-12-22T12:00:06.261806+00:00"`,
+  07:00:06 ET, for trading day 2026-12-22. The 2026-12-21 launch was still
+  at 13:30 UTC (08:30 ET), so the trigger moved between those two runs. A
+  read-only read-back the same day shows the time trigger's
+  `StartBoundary` as `2026-11-09T07:00:00`, with no offset and weekdays
+  unchanged, and the at-logon trigger still present. Every *Done when* is
+  met: **U12 is done.**
 - *Depends on:* nothing. **It shares no code or test file with U0–U11**
   (only the specs, which every unit updates), so it runs
   first (*Order of work*), beside U0 and U1. Its last step must be done
