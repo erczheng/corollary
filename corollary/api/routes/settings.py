@@ -436,10 +436,19 @@ def _wire_decimal(value: Any) -> Decimal:
             "number. A JSON float is an IEEE double by the time it is parsed, "
             "and this value is stored exactly"
         )
+    # The refusal quotes nothing the client sent. FastAPI's 422 carries each
+    # error's `msg` (the handler drops `input`), so a `{value!r}` here put the
+    # value back in the response -- and `as_decimal` refuses more than words
+    # now: a string past `wire.MAX_ADJUSTED_EXPONENT` such as "1e99999999" is
+    # a valid Decimal that `int()` hangs on and `format(d, "f")` exhausts
+    # memory on, refused before any check below can touch it.
     try:
         parsed = as_decimal(value)
     except (TypeError, WireFormatError) as exc:
-        raise ValueError(f"{value!r} is not a number") from exc
+        raise ValueError(
+            "a risk ceiling must be a finite number of ordinary size, sent as a "
+            "JSON string like \"7.5\" or as a whole number"
+        ) from exc
     if parsed is None:
         raise ValueError("a risk ceiling must be a number, not an empty value")
     return parsed

@@ -397,6 +397,28 @@ def test_a_float_never_crosses_the_request_boundary(
     assert stored_limits(db_engine)["max_risk_per_trade_pct"] == Decimal("7")
 
 
+@pytest.mark.risk
+@pytest.mark.parametrize(
+    "value", ["1e99999999", "1e-99999999", "0E-99999999", "1e4300", "abc", "NaN"]
+)
+def test_a_ceiling_refused_at_the_request_boundary_quotes_none_of_it(
+    settings_client: TestClient, db_engine: Engine, value: str
+) -> None:
+    """A string past the exponent bound is a valid ``Decimal`` that ``int()``
+    hangs on and ``format(d, "f")`` exhausts memory on, so ``as_decimal``
+    refuses it before the route runs. The 422 echoes each error's ``msg`` (the
+    handler drops ``input``), so the refusal's own message must not carry
+    the value either -- for these, or for any other string it refuses."""
+    response = put_limit(settings_client, "max_risk_per_trade_pct", value)
+
+    assert response.status_code == 422, response.json()
+    message = response.json()["error"]["message"]
+    runs = {value[i : i + 3] for i in range(len(value) - 2)}
+    assert not any(run in message for run in runs), message
+    assert stored_limits(db_engine)["max_risk_per_trade_pct"] == Decimal("7")
+    assert audit_rows(db_engine) == []
+
+
 def test_a_whole_number_is_accepted_exactly(
     settings_client: TestClient, db_engine: Engine
 ) -> None:
