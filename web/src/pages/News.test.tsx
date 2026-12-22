@@ -940,9 +940,12 @@ describe('social attention', () => {
     toggle.focus()
     expect(toggle).toHaveFocus()
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    // The detail row exists only while open, so it is named only then.
+    expect(toggle).not.toHaveAttribute('aria-controls')
 
     pressKey('Enter')
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(toggle).toHaveAttribute('aria-controls', 'social-detail-NVDA')
     const detail = document.getElementById(toggle.getAttribute('aria-controls')!)!
     expect(detail).toHaveTextContent('Overnight since Tue close, 17.5 h: 210 messages vs 187.50 usual · 90 labelled · 67% bull')
     expect(detail).toHaveTextContent('today 412 · 130 labelled · through 10:58')
@@ -1470,13 +1473,18 @@ describe('the feed’s labels', () => {
 
     expect(toggle).toHaveAttribute('title', 'Massive labelled this Bearish: Margins compress on mix.')
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    // The detail row exists only while open, so it is named only then.
+    expect(toggle).not.toHaveAttribute('aria-controls')
     expect(within(row).getByText('BULL')).toHaveClass('text-bullish')
 
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    const detail = document.getElementById(toggle.getAttribute('aria-controls')!)!
+    expect(detail).toHaveTextContent('Margins compress on mix.')
     expect(within(table).getByText(/“Margins compress on mix\.”/)).toBeInTheDocument()
 
     fireEvent.click(toggle)
+    expect(toggle).not.toHaveAttribute('aria-controls')
     expect(within(table).queryByText(/“Margins compress on mix\.”/)).not.toBeInTheDocument()
   })
 

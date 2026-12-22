@@ -230,7 +230,9 @@ function OtherLabelToggle({
       type="button"
       onClick={onToggle}
       aria-expanded={open}
-      aria-controls={`other-label-${item.id}`}
+      // The detail row exists only while open, so it is named only then:
+      // an `aria-controls` pointing at no element is broken.
+      aria-controls={open ? `other-label-${item.id}` : undefined}
       title={`${NEWS_SOURCE_LABEL[other.source]} labelled this ${SENTIMENT_LABEL[other.sentiment]}${
         other.reasoning ? `: ${other.reasoning}` : ''
       }`}
@@ -1257,7 +1259,9 @@ function SocialRowView({
             type="button"
             onClick={() => onToggle(row.ticker)}
             aria-expanded={open}
-            aria-controls={detailId}
+            // The detail row exists only while open, so it is named only
+            // then: an `aria-controls` pointing at no element is broken.
+            aria-controls={open ? detailId : undefined}
             className="rounded text-label-md text-on-surface underline decoration-dotted underline-offset-2 hover:text-primary"
           >
             {row.ticker}

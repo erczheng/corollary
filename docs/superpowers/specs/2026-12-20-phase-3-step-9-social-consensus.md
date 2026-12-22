@@ -2640,6 +2640,13 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   `web/src/test/consensusFixtures.ts`, `FIXTURE_DETAIL` and the marker
   gone, so News carries no marker. The server's not-fetched reason is
   mirrored in `types.ts` and pinned by `tests/api/test_schema_contract.py`.
+  **Owner, 2026-12-21:** a sector none of whose leaders has been fetched
+  reads "leaders not fetched yet", and one where only some have reads "no
+  analyst coverage among the leaders fetched so far" (S11's sentence claims
+  the leaders were asked); the meta line keeps the year ("as of Jun 30,
+  2026"), because a stale seed can be from an earlier year. The same commit
+  names the Social Attention and "also …" toggles' `aria-controls` only
+  while their detail rows exist, as U10's own toggle does.
 - *Depends on:* U9.
 - *What it does:*
   - `useSectorConsensus()`;
