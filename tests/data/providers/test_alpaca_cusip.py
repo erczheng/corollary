@@ -112,6 +112,15 @@ async def test_a_404_is_the_one_answer_that_means_unresolvable(make_provider):
         {"code": 40410000},  # no message
         [{"code": 40410000, "message": "asset not found"}],  # not an object
         "null",
+        # Nested past the recursion limit: `json.loads` raised RecursionError,
+        # which escaped this yes/no check untyped instead of answering no.
+        pytest.param("[" * 100_000 + "]" * 100_000, id="nested-100000-deep"),
+        # Past the 4,300-digit int limit.
+        pytest.param('{"code": ' + "9" * 5_000 + "}", id="5000-digit-code"),
+        # `decode_json` reads a float as a Decimal, never an int, so a code
+        # spelled as a float is still not a code -- the answer did not change.
+        '{"code": 40410000.0, "message": "asset not found"}',
+        '{"code": 1e999999999999, "message": "asset not found"}',
     ],
 )
 async def test_a_404_that_is_not_alpacas_asset_miss_raises(make_provider, body):

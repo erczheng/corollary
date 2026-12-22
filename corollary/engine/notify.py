@@ -694,10 +694,7 @@ class DiscordNotifier:
         Body"). An HTML error page from a proxy has no such field and is
         ignored rather than stored.
         """
-        try:
-            body = response.json()
-        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
-            return ""
+        body = _error_body(response)
         if not isinstance(body, dict):
             return ""
         message = body.get("message")
@@ -734,15 +731,36 @@ class DiscordNotifier:
         )
 
 
+def _error_body(response: httpx.Response) -> object:
+    """A Discord error response's body, decoded, or ``None`` if it will not be.
+
+    The one place both readers decode it, because the two copies of this
+    ``try`` shared the same gap: each caught ``JSONDecodeError``,
+    ``UnicodeDecodeError`` and ``ValueError`` (the 4,300-digit integer limit)
+    but not ``RecursionError``, which ``response.json()`` raises for nesting
+    past the recursion limit. That escaped ``_post``, so ``_run`` recorded
+    "delivery raised RecursionError" and the retry a 429 or a 5xx earns was
+    never made -- on the sink rule 9's critical alert rides.
+
+    A body that will not decode is a body with nothing to read, so it reads
+    exactly as a proxy's HTML page does: no vendor message, no ``retry_after``.
+    The send, the record and the retry decision are the status's alone.
+    """
+    try:
+        return response.json()
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError, RecursionError):
+        return None
+
+
 def _retry_after(response: httpx.Response) -> float | None:
     """Seconds Discord asked us to wait: the JSON ``retry_after``, else the header.
 
-    A duration, not money, so a float is the right type here.
+    A duration, not money, so a float is the right type here. A candidate
+    that is no finite number of seconds is skipped for the next, so a body's
+    unusable ``retry_after`` falls back to the header and then the default,
+    as no body at all would.
     """
-    try:
-        body = response.json()
-    except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
-        body = None
+    body = _error_body(response)
     candidates: list[object] = []
     if isinstance(body, dict):
         candidates.append(body.get("retry_after"))
@@ -752,7 +770,10 @@ def _retry_after(response: httpx.Response) -> float | None:
             continue
         try:
             seconds = float(candidate)
-        except ValueError:
+        except (ValueError, OverflowError):
+            # OverflowError: a JSON integer decodes at up to 4,300 digits, and
+            # one past 1.8e308 has no float. It raised out of here, skipping
+            # the retry, where it is only a ``retry_after`` with no use.
             continue
         if seconds != seconds or seconds == float("inf"):
             continue

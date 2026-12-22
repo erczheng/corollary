@@ -839,3 +839,66 @@ def test_the_embed_is_bounded_to_discords_limits() -> None:
 def test_an_account_scoped_notification_names_its_book() -> None:
     payload = discord_payload(_notification(account="paper"))
     assert "paper" in json.dumps(payload["embeds"][0]["fields"])
+
+
+#: Nested past the recursion limit. `response.json()` raised RecursionError on
+#: it, which neither `_vendor_message` nor `_retry_after` caught.
+_NESTED_BODY = b"[" * 100_000 + b"]" * 100_000
+#: Decodes, but its `retry_after` is an int no float can hold: `float()` of it
+#: raised OverflowError, which `_retry_after` did not catch.
+_HUGE_RETRY_AFTER_BODY = b'{"retry_after": 1' + b"0" * 400 + b"}"
+_HTML_BODY = b"<html><body>bad gateway</body></html>"
+
+
+async def _outcome(
+    db_engine: Engine, status: int, body: bytes, headers: dict[str, str]
+) -> tuple[list[tuple[str, str]], list[float], int]:
+    """What one delivery recorded, slept, and sent, for a first response of
+    ``status`` carrying ``body``, then a 204."""
+    recorder = Recorder(
+        httpx.Response(status, content=body, headers=headers), httpx.Response(204)
+    )
+    sleeps = Sleeps()
+    sent = await _deliver_one(db_engine, recorder.transport(), sleep=sleeps)
+    rows = [
+        (row.status, row.detail)
+        for row in _deliveries(db_engine, "discord")
+        if row.notification_id == sent.id
+    ]
+    return rows, sleeps.asked, len(recorder.requests)
+
+
+@pytest.mark.parametrize(
+    "bad_body",
+    [
+        pytest.param(_NESTED_BODY, id="nested"),
+        pytest.param(_HUGE_RETRY_AFTER_BODY, id="huge-retry-after"),
+    ],
+)
+@pytest.mark.parametrize(
+    "status, headers",
+    [
+        pytest.param(503, {}, id="5xx-retried"),
+        pytest.param(429, {"retry-after": "1.5"}, id="429-header-retried"),
+        pytest.param(429, {}, id="429-default-delay"),
+        pytest.param(404, {}, id="4xx-not-retried"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_error_body_json_cannot_hold_ends_as_a_non_json_body_does(
+    db_engine: Engine, status: int, headers: dict[str, str], bad_body: bytes
+) -> None:
+    """Rule 9's alerts ride this sink, and a bad *error* body is not a bad
+    delivery decision. Before, the RecursionError escaped `_post`, so `_run`
+    recorded "delivery raised RecursionError" (or, for a 429 whose
+    `retry_after` no float holds, OverflowError) once, with no retry. Now each
+    reads as a body with nothing usable in it, exactly as an HTML page does:
+    the same recorded rows, the same sleep, the same retry."""
+    actual = await _outcome(db_engine, status, bad_body, headers)
+    html = await _outcome(db_engine, status, _HTML_BODY, headers)
+    assert actual == html
+    assert not any("raised" in detail for _, detail in actual[0])
+    # And the decision itself is the one the status calls for.
+    retried = status != 404
+    assert actual[2] == (2 if retried else 1)
+    assert [s for s, _ in actual[0]] == (["failed", "delivered"] if retried else ["failed"])

@@ -14,6 +14,7 @@ path.
 """
 
 import json
+import sys
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
@@ -26,7 +27,9 @@ from corollary.wire import (
     WireFormatError,
     as_datetime,
     as_decimal,
+    MAX_INT_DIGITS,
     as_int,
+    decimal_to_int,
     decode_json,
     decode_msgpack,
     operator_text,
@@ -673,3 +676,76 @@ def test_an_account_number_too_short_or_absent_has_no_mask(raw: object) -> None:
     from corollary.wire import mask_account_number
 
     assert mask_account_number(raw) is None
+
+
+# -- a decoded number too large to be an int ---------------------------------
+#
+# `decode_json` parses every JSON float as a Decimal, and a Decimal holds an
+# exponent near 10**18, so `1e999999999999` decodes. Turning it into an int is
+# what fails: `int()` of it raised a raw MemoryError, and a smaller exponent is
+# worse -- `int(Decimal("1e99999999"))` ran past 20 s without finishing, on the
+# loop that serves the socket it arrived on.
+
+
+def test_the_int_digit_bound_is_the_decoders_own_integer_limit() -> None:
+    """A JSON integer literal past this many digits is already refused whole
+    by `decode_json` (Python's own str-to-int limit), so the same number
+    spelled with an exponent is held to the same ceiling."""
+    assert MAX_INT_DIGITS == sys.int_info.default_max_str_digits == 4_300
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        pytest.param(Decimal("1e4299"), 10**4299, id="4300-digits-exactly"),
+        pytest.param(Decimal("-1e4299"), -(10**4299), id="negative-4300-digits"),
+        pytest.param(Decimal("9" * 4_300), int("9" * 4_300), id="largest-4300-digit"),
+        pytest.param(Decimal("1786492800"), 1786492800, id="an-epoch-second"),
+        pytest.param(Decimal("1.7864928E+18"), 1786492800000000000, id="an-epoch-ns"),
+        pytest.param(Decimal("12.9"), 12, id="truncates-as-before"),
+        pytest.param(Decimal("0E+999999999999"), 0, id="zero-at-any-exponent"),
+        pytest.param(Decimal("1E-999999999999"), 0, id="a-tiny-fraction"),
+    ],
+)
+def test_a_decimal_inside_the_bound_converts_exactly_as_int_did(
+    value: Decimal, expected: int
+) -> None:
+    assert decimal_to_int(value) == expected
+    assert as_int(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(Decimal("1e4300"), id="4301-digits"),
+        pytest.param(Decimal("-1e4300"), id="negative-4301-digits"),
+        pytest.param(Decimal("1e999999999999"), id="memoryerror-before"),
+        # Before the bound this one did not fail at all: it hung in int().
+        pytest.param(Decimal("1e99999999"), id="hung-before"),
+    ],
+)
+def test_a_decimal_past_the_bound_is_refused_typed_and_quotes_no_digits(
+    value: Decimal,
+) -> None:
+    for convert in (decimal_to_int, as_int):
+        with pytest.raises(WireFormatError) as raised:
+            convert(value)
+        message = str(raised.value)
+        # The digit count, never the digits: the value is the sender's.
+        assert str(MAX_INT_DIGITS) in message.replace(",", "")
+        assert len(message) < ERROR_BODY_MAX
+
+
+def test_a_decoded_body_with_a_huge_exponent_fails_typed_in_as_int() -> None:
+    """The reported path end to end: it decodes, and the count is refused."""
+    decoded = decode_json('{"volume": 1e999999999999}')
+    with pytest.raises(WireFormatError):
+        as_int(decoded["volume"])
+
+
+@pytest.mark.parametrize("value", [Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity")])
+def test_a_non_finite_decimal_is_still_refused_by_the_shared_conversion(
+    value: Decimal,
+) -> None:
+    with pytest.raises(WireFormatError, match="not a finite number"):
+        decimal_to_int(value)

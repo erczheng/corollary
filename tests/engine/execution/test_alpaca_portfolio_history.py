@@ -311,3 +311,37 @@ async def test_dropping_a_bucket_is_logged_with_the_rule_and_both_lengths(
     assert inputs["values"] == 1
     assert inputs["timestamps"] == 2
     assert "FEE" in refusals[0].getMessage()
+
+
+@pytest.mark.parametrize(
+    "stamp",
+    [
+        pytest.param("1e999999999999", id="memoryerror-before"),
+        pytest.param("1e99999999", id="hung-before"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_timestamp_too_large_for_an_int_is_a_broker_error(
+    make_broker, stamp: str
+) -> None:
+    """A float literal decodes to a Decimal, and ``int()`` of this one raised
+    a raw ``MemoryError`` (or, smaller, never finished) out of the parse."""
+    body = (
+        '{"timestamp": [' + stamp + '], "equity": [1], "profit_loss": [0],'
+        ' "profit_loss_pct": [0], "base_value": 1, "timeframe": "1D"}'
+    )
+    broker, _ = make_broker(lambda _request: (200, body))
+    with pytest.raises(BrokerError):
+        await broker.portfolio_history()
+
+
+@pytest.mark.asyncio
+async def test_a_float_spelled_timestamp_still_reads_as_before(make_broker) -> None:
+    """The bound changes nothing for a real stamp, however it is spelled."""
+    body = (
+        '{"timestamp": [1.7864928E+9], "equity": [1], "profit_loss": [0],'
+        ' "profit_loss_pct": [0], "base_value": 1, "timeframe": "1D"}'
+    )
+    broker, _ = make_broker(lambda _request: (200, body))
+    history = await broker.portfolio_history()
+    assert history.points[0].at == datetime.fromtimestamp(1786492800, tz=timezone.utc)

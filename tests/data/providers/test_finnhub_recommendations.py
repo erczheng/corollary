@@ -279,7 +279,7 @@ async def test_a_body_that_is_not_json_is_a_failure(make_provider: ProviderFacto
     "body",
     [
         # Past Python's 4,300-digit int conversion limit: json raises a plain
-        # ValueError, not the JSONDecodeError that decode_json converts.
+        # ValueError, not a JSONDecodeError; decode_json converts both.
         pytest.param('[{"buy": ' + "9" * 5_000 + "}]", id="5000-digit-integer"),
         # Past the recursion limit: json raises RecursionError.
         pytest.param("[" * 100_000 + "]" * 100_000, id="nested-100000-deep"),
