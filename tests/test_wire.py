@@ -15,16 +15,20 @@ path.
 
 import json
 import sys
+import traceback
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from typing import Any
 
 import msgpack
 import pytest
 
 from corollary.wire import (
     ERROR_BODY_MAX,
+    QUOTED_VALUE_MAX,
     REDACTED,
     WireFormatError,
+    as_date,
     as_datetime,
     as_decimal,
     MAX_INT_DIGITS,
@@ -931,3 +935,124 @@ def test_a_msgpack_string_past_the_bound_is_refused_where_it_is_read() -> None:
     decoded = decode_msgpack(msgpack.packb({"p": "1e99999999"}))
     with pytest.raises(WireFormatError):
         as_decimal(decoded["p"])
+
+
+# --------------------------------------------------------------------------
+# Refusal wording (PR #77's owner follow-ups): a bound refusal is its own
+# type, and a quoted vendor string is bounded.
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value", ["1e5000", "-1e-5000", Decimal("1e5000"), Decimal("-1e-4300")]
+)
+def test_an_exponent_bound_refusal_is_its_own_wire_format_error(value: object) -> None:
+    """Told apart by type, never by message text, and still caught as before.
+
+    Every existing ``except WireFormatError`` / ``except ValueError`` must keep
+    catching it, so it is a subclass of both.
+    """
+    from corollary.wire import NumberPastBound
+
+    with pytest.raises(NumberPastBound) as caught:
+        as_decimal(value)
+    assert isinstance(caught.value, WireFormatError)
+    assert isinstance(caught.value, ValueError)
+    message = str(caught.value)
+    assert f"{MAX_ADJUSTED_EXPONENT:,}" in message
+    assert "5000" not in message and "4300" not in message
+
+
+@pytest.mark.parametrize("value", ["abc", "NaN", "Infinity", Decimal("NaN")])
+def test_a_value_that_is_not_a_finite_number_is_not_a_bound_refusal(value: object) -> None:
+    from corollary.wire import NumberPastBound
+
+    with pytest.raises(WireFormatError) as caught:
+        as_decimal(value)
+    assert not isinstance(caught.value, NumberPastBound)
+
+
+def test_the_decoders_bound_refusal_is_the_same_type() -> None:
+    from corollary.wire import NumberPastBound
+
+    with pytest.raises(NumberPastBound):
+        decode_json('{"eps": 1e5000}')
+
+
+def test_bounded_repr_quotes_a_short_value_exactly_as_repr_does() -> None:
+    from corollary.wire import bounded_repr
+
+    assert bounded_repr("abc") == repr("abc")
+    assert bounded_repr("") == "''"
+
+
+def test_bounded_repr_truncates_a_long_value_and_states_its_length() -> None:
+    from corollary.wire import QUOTED_VALUE_MAX, bounded_repr
+
+    text = bounded_repr("7" * 3_000_000)
+    assert text.startswith(repr("7" * QUOTED_VALUE_MAX))
+    assert "3,000,000 characters" in text
+    assert len(text) < QUOTED_VALUE_MAX + 64
+    # Exactly at the cap is quoted whole; one past it is cut.
+    assert bounded_repr("7" * QUOTED_VALUE_MAX) == repr("7" * QUOTED_VALUE_MAX)
+    assert "characters" in bounded_repr("7" * (QUOTED_VALUE_MAX + 1))
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["x" * 2_000_000, "NaN" + "1" * 2_000_000],
+    ids=["not a number", "not finite (NaN with a payload)"],
+)
+def test_a_long_vendor_string_is_quoted_bounded_by_as_decimal(value: str) -> None:
+    with pytest.raises(WireFormatError) as caught:
+        as_decimal(value)
+    message = str(caught.value)
+    assert len(message) < 200
+    assert f"{len(value):,} characters" in message
+    assert value[:16] in message
+
+
+def test_a_long_vendor_string_is_quoted_bounded_by_the_date_readers() -> None:
+    from corollary.wire import as_date
+
+    value = "2026-" + "9" * 2_000_000
+    for read in (as_datetime, as_date):
+        with pytest.raises(WireFormatError) as caught:
+            read(value)
+        message = str(caught.value)
+        assert len(message) < 200
+        assert f"{len(value):,} characters" in message
+
+
+def _linked(error: BaseException) -> list[BaseException]:
+    """``error`` and everything reachable from it by ``__cause__`` or ``__context__``."""
+    seen: list[BaseException] = []
+    pending: list[BaseException] = [error]
+    while pending:
+        current = pending.pop()
+        if any(current is known for known in seen):
+            continue
+        seen.append(current)
+        pending.extend(e for e in (current.__cause__, current.__context__) if e is not None)
+    return seen
+
+
+@pytest.mark.parametrize(
+    "read", [as_datetime, as_date, as_decimal], ids=["as_datetime", "as_date", "as_decimal"]
+)
+def test_a_refusals_chained_errors_do_not_carry_the_long_string(read: Any) -> None:
+    """Bounding the message is not enough if the chain still holds the whole string.
+
+    ``fromisoformat`` quotes its entire argument in its own ``ValueError``, so a
+    refusal chained to it carried the vendor's string, whole, into any logged
+    traceback. ``as_decimal``'s chained ``InvalidOperation`` (the C
+    implementation's) quotes nothing, and this pins that it stays so.
+    """
+    value = "x" * 2_000_000
+    unbounded = value[: QUOTED_VALUE_MAX + 1]
+    with pytest.raises(WireFormatError) as caught:
+        read(value)
+    for linked in _linked(caught.value):
+        assert unbounded not in str(linked), type(linked).__name__
+    printed = "".join(traceback.format_exception(caught.value))
+    assert unbounded not in printed

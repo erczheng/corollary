@@ -99,6 +99,8 @@ __all__ = [
     "ERROR_BODY_MAX",
     "MAX_ADJUSTED_EXPONENT",
     "MAX_INT_DIGITS",
+    "NumberPastBound",
+    "QUOTED_VALUE_MAX",
     "REDACTED",
     "STORED_DETAIL_MAX",
     "WireFormatError",
@@ -107,6 +109,7 @@ __all__ = [
     "as_decimal",
     "as_int",
     "bounded_decimal",
+    "bounded_repr",
     "clean_params",
     "decimal_to_int",
     "decode_json",
@@ -130,6 +133,19 @@ class WireFormatError(ValueError):
     A ``ValueError`` rather than a ``RuntimeError`` because it describes the
     *value*, not the call. Callers wrap it in their own vendor-boundary error
     via :func:`translating`.
+    """
+
+
+class NumberPastBound(WireFormatError):
+    """A finite number whose leading digit is past :data:`MAX_ADJUSTED_EXPONENT`.
+
+    Raised by :func:`bounded_decimal`, and so by every reader that applies it
+    (:func:`decode_json`'s ``parse_float``, :func:`as_decimal`, ``Money``'s
+    read). Its own type so that a caller wording a refusal can tell *"a number,
+    but out of range"* from *"not a number"* without reading the message. A
+    subclass, so every existing ``except WireFormatError`` or
+    ``except ValueError`` still catches it. Like the bound check, its message
+    names the bound and never the value.
     """
 
 
@@ -277,6 +293,33 @@ def vendor_detail(
     if len(detail) <= limit:
         return detail
     return f"{detail[:limit]}… ({len(detail) - limit} characters truncated)"
+
+
+#: The most characters of a vendor's *value* a refusal quotes, before
+#: :func:`bounded_repr` cuts it. A real number, date or timestamp string is
+#: well under this; what it bounds is a vendor string of any length arriving
+#: where one of those belongs.
+QUOTED_VALUE_MAX: Final = 64
+
+
+def bounded_repr(value: str, limit: int = QUOTED_VALUE_MAX) -> str:
+    """``repr(value)``, cut to its first ``limit`` characters with the length shown.
+
+    For a refusal that quotes the vendor's value: enough to debug, and never
+    the whole of a multi-megabyte string. The slice is taken **before**
+    ``repr``, so the cost is O(``limit``) whatever the length -- this runs on
+    the event loop rule 9's watchdog shares. ``repr`` of a ``str`` cannot
+    raise, so neither can this.
+
+    Not :func:`vendor_detail`: that collapses whitespace and redacts across
+    the whole text, which is O(length), and reports the length after the
+    collapse. A value quoted here is a number, date or timestamp field, not
+    free text; where a caller's destination already redacts (a stream log's
+    ``_detail``), that pass still runs over this bounded quote.
+    """
+    if len(value) <= limit:
+        return repr(value)
+    return f"{value[:limit]!r}… ({len(value):,} characters)"
 
 
 #: The most characters :func:`vendor_detail`'s truncation notice adds past its
@@ -640,13 +683,16 @@ def as_decimal(value: Any) -> Decimal | None:
         try:
             parsed = Decimal(stripped)
         except ArithmeticError as exc:
-            raise WireFormatError(f"{value!r} is not a number") from exc
+            # Chained safely, unlike the date readers: the C implementation's
+            # InvalidOperation quotes nothing of the string (pinned in
+            # tests/test_wire.py).
+            raise WireFormatError(f"{bounded_repr(value)} is not a number") from exc
         # The REST half of the hazard `_decimalise` refuses on the socket:
         # this vendor sends money as strings, and `Decimal('NaN')` parses out
         # of `"NaN"` as happily as out of a float64. Refused here so that no
         # wire value of any shape builds a non-finite Decimal.
         if not parsed.is_finite():
-            raise WireFormatError(f"{value!r} is not a finite number")
+            raise WireFormatError(f"{bounded_repr(value)} is not a finite number")
         return bounded_decimal(parsed)
     if isinstance(value, float):
         raise TypeError(
@@ -699,7 +745,7 @@ MAX_ADJUSTED_EXPONENT: Final = MAX_INT_DIGITS - 1
 
 def bounded_decimal(value: Decimal) -> Decimal:
     """``value`` if it is finite and inside :data:`MAX_ADJUSTED_EXPONENT`, else
-    :class:`WireFormatError`.
+    :class:`WireFormatError` -- :class:`NumberPastBound` for the second.
 
     **The one check every number entering Corollary passes**: the decoder's
     ``parse_float``, :func:`as_decimal` for each shape it reads, and the
@@ -717,7 +763,7 @@ def bounded_decimal(value: Decimal) -> Decimal:
     if not value.is_finite():
         raise WireFormatError("a number that is not finite reached the decimal boundary")
     if abs(value.adjusted()) > MAX_ADJUSTED_EXPONENT:
-        raise WireFormatError(
+        raise NumberPastBound(
             "a number whose leading digit sits more than "
             f"{MAX_ADJUSTED_EXPONENT:,} places from the decimal point is past "
             "the bound every number entering Corollary is held to"
@@ -875,10 +921,17 @@ def as_datetime(value: Any) -> datetime:
         else:
             digits, rest = tail, ""
         text = f"{head}.{digits[:6]:0<6}{rest}"
+    # Raised after the ``except``, not inside it: ``fromisoformat``'s own
+    # ``ValueError`` quotes the whole string, and chained as ``__cause__``, or
+    # left on ``__context__`` as ``from None`` would, it carries all of it
+    # into any logged traceback. The quote below is the only one, and bounded.
+    parsed: datetime | None
     try:
         parsed = datetime.fromisoformat(text)
-    except ValueError as exc:
-        raise WireFormatError(f"{value!r} is not an RFC-3339 timestamp") from exc
+    except ValueError:
+        parsed = None
+    if parsed is None:
+        raise WireFormatError(f"{bounded_repr(value)} is not an RFC-3339 timestamp")
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
@@ -896,10 +949,15 @@ def as_date(value: Any) -> date | None:
         return None
     if not isinstance(value, str):
         raise WireFormatError(f"expected a YYYY-MM-DD date, got {value!r}")
+    # Raised after the ``except``, for the reason ``as_datetime`` gives.
+    parsed: date | None
     try:
-        return date.fromisoformat(value.strip())
-    except ValueError as exc:
-        raise WireFormatError(f"{value!r} is not a YYYY-MM-DD date") from exc
+        parsed = date.fromisoformat(value.strip())
+    except ValueError:
+        parsed = None
+    if parsed is None:
+        raise WireFormatError(f"{bounded_repr(value)} is not a YYYY-MM-DD date")
+    return parsed
 
 
 # --------------------------------------------------------------------------
