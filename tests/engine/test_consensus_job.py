@@ -26,8 +26,14 @@ from corollary.data.consensus_store import (
     CONSENSUS_INPUTS,
     CONSENSUS_RULE,
     PACING_SECONDS,
+    ConsensusRefusal,
+    ConsensusRunIncomplete,
 )
-from corollary.data.providers.finnhub import ConsensusProviderError, Recommendations
+from corollary.data.providers.finnhub import (
+    ConsensusAccessDenied,
+    ConsensusProviderError,
+    Recommendations,
+)
 from corollary.data.seeds import SpdrSeed
 from corollary.db.models import Base
 from corollary.db.session import create_db_engine, sqlite_url
@@ -327,3 +333,41 @@ async def test_a_catch_up_overrunning_the_slot_never_runs_beside_it(
     assert getattr(slot, "phase") == CONSENSUS_SLOT_PHASE
     assert datetime.fromisoformat(getattr(slot, "at")) > last_catch_up_request
     assert getattr(slot, "due") == 0
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_is_recorded_with_its_status_and_cleared_by_a_later_success(
+    engine: Engine,
+) -> None:
+    """U9: the consensus job publishes 401/403 refusals on ``services.consensus_refusal``."""
+
+    class RefusingOnce:
+        def __init__(self) -> None:
+            self.refuse = True
+
+        async def recommendations(self, symbol: str) -> Recommendations:
+            if self.refuse:
+                raise ConsensusAccessDenied("GET /stock/recommendation: 403", status=403)
+            return _ok(symbol)
+
+    clock = FakeClock(TUE_0700, stop_at=TUE_0700)
+    source = RefusingOnce()
+    refusal = ConsensusRefusal()
+    services = ContextServices(
+        funds=(),
+        session_factory=lambda: Session(engine),
+        seed_loader=lambda: SEED,
+        finnhub_recommendations=source,  # type: ignore[arg-type]
+        consensus_refusal=refusal,
+    )
+    job = _direct_job(services, clock)
+    assert job.catch_up is not None
+
+    with pytest.raises(ConsensusRunIncomplete) as exc_info:
+        await job.catch_up()
+    assert exc_info.value.summary.refused is True
+    assert refusal.current() == (403, TUE_0700)
+
+    source.refuse = False
+    assert await job.run() is None
+    assert refusal.current() is None

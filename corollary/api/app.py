@@ -150,7 +150,7 @@ from corollary.engine.runtime import (
 )
 from corollary.data.calendar_dividends import CashDividendSource
 from corollary.data.calendar_releases import ReleaseDatesSource
-from corollary.data.consensus_store import RecommendationSource
+from corollary.data.consensus_store import ConsensusRefusal, RecommendationSource
 from corollary.data.econ_first_prints import VintageSource
 from corollary.engine.scheduler import (
     CASH_SESSION_WAKE_JOBS,
@@ -1118,8 +1118,10 @@ def _context_services(
         social_unknown=app.state.social_unknown_symbols,
         # Step 9, U8: the consensus job's ``/stock/recommendation``, off the
         # same Finnhub instance as the news and calendar jobs; ``None``
-        # without FINNHUB_API_KEY, and the job skips.
+        # without FINNHUB_API_KEY, and the job skips. The refusal holder is the
+        # one the consensus route reads (``app.state.consensus_refusal``).
         finnhub_recommendations=_finnhub_recommendation_source(registry),
+        consensus_refusal=app.state.consensus_refusal,
     )
 
 
@@ -1541,6 +1543,9 @@ def create_app(
     # Step 9: the symbols StockTwits answered 404 for. The social job adds to
     # it and the social route reads it (S1); empty until the job runs.
     app.state.social_unknown_symbols = SocialUnknownSymbols()
+    # Step 9, U9: the latest Finnhub 401/403 refusal on /stock/recommendation.
+    # The consensus job records/clears it and the consensus route reads it.
+    app.state.consensus_refusal = ConsensusRefusal()
     # Rule 5: a fresh app -- a cold start -- has no Cash session. The holder
     # is in memory only and nothing restores it; see corollary.engine.cash_session.
     app.state.cash_session = CashSessionHolder()

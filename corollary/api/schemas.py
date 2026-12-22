@@ -115,6 +115,10 @@ __all__ = [
     "CompositePrevious",
     "CompositeSummary",
     "CompositeUnavailableCode",
+    "ConsensusExcludedReason",
+    "ConsensusLeader",
+    "ConsensusSector",
+    "ConsensusSeed",
     "MarketPulse",
     "PulseTopSector",
     "PulseUnavailable",
@@ -158,6 +162,7 @@ __all__ = [
     "RejectionSource",
     "RiskLimit",
     "RiskLimitKey",
+    "SectorConsensus",
     "SessionState",
     "SocialAttention",
     "SocialBaseline",
@@ -3135,3 +3140,85 @@ class SocialAttention(ApiModel):
     baseline_needs: int
     baseline_window: int
     rows: list[SocialRow]
+
+
+# --------------------------------------------------------------------------
+# Analyst consensus (Phase 3 step 9, U9)
+# --------------------------------------------------------------------------
+
+#: Why a sector leader is excluded from its fund's weighted roll-up (S10, S11).
+ConsensusExcludedReason = Literal["no_coverage", "not_fetched", "zero_analysts"]
+
+
+class ConsensusSeed(ApiModel):
+    """The current accepted SPDR seed behind the consensus leaders (S12)."""
+
+    #: The seed's report date (format in UTC).
+    as_of: CalendarDate
+    #: When the N-PORT snapshot was filed, if known (format in UTC).
+    filed_date: CalendarDate | None
+    #: ``SpdrSeed.staleness()`` warning sentences; empty when fresh.
+    stale: list[str]
+
+
+class ConsensusLeader(ApiModel):
+    """One leader in a fund's sector roll-up (S11 step 4).
+
+    ``weight`` is this fund's own holding weight, serialised through
+    :data:`JsonMoney` (display only; roll-up arithmetic stays ``Decimal``).
+    ``period`` is the leader's newest stored month (``YYYY-MM-01``, format in
+    UTC), or ``None`` when unserved.
+    """
+
+    symbol: str
+    weight: JsonMoney
+    period: CalendarDate | None
+    strong_buy: int | None
+    buy: int | None
+    hold: int | None
+    sell: int | None
+    strong_sell: int | None
+    analysts: int | None
+    excluded_reason: ConsensusExcludedReason | None
+
+
+class ConsensusSector(ApiModel):
+    """One SPDR sector fund's weighted consensus roll-up (S11, S12).
+
+    ``buy``/``hold``/``sell`` are integer percentages summing to 100 by
+    largest remainder, ``net = buy - sell``. All four are ``None`` when no
+    leader has coverage (never 0/0/0). ``period_from``/``period_to`` span
+    covered leaders only (owner, 2026-12-21).
+    """
+
+    sector: str
+    etf: str
+    buy: int | None
+    hold: int | None
+    sell: int | None
+    net: int | None
+    leaders_covered: int
+    leaders_total: int
+    period_from: CalendarDate | None
+    period_to: CalendarDate | None
+    leaders: list[ConsensusLeader]
+
+
+class SectorConsensus(ApiModel):
+    """``GET /api/news/consensus``: eleven sector roll-ups and both as-of dates.
+
+    ``sectors`` are in server order (``net`` descending, sectors without
+    coverage last, ties broken by sector name) and the client keeps it (S14).
+    ``stale`` is derived from the fetch timestamps and the clock, never the
+    scheduler's status (S13). Missing data is 200 with ``unavailable_reason``,
+    never a refusal.
+    """
+
+    seed: ConsensusSeed | None
+    period_from: CalendarDate | None
+    period_to: CalendarDate | None
+    fetched_at: datetime | None
+    stale: bool
+    stale_note: str | None
+    unavailable_reason: str | None
+    sectors: list[ConsensusSector]

@@ -393,7 +393,7 @@ _KEY_CATALOGUE: Final[tuple[_KeyMeta, ...]] = (
     _KeyMeta(ALPACA_LIVE_KEY_ENV, "Cash execution — absent until Phase 7", True),
     _KeyMeta(ALPACA_LIVE_SECRET_ENV, "Cash execution — absent until Phase 7", True),
     _KeyMeta("ANTHROPIC_API_KEY", "LLM enrichment + Research chat", False),
-    _KeyMeta("FINNHUB_API_KEY", "News, sentiment, earnings calendar", False),
+    _KeyMeta("FINNHUB_API_KEY", "News, sentiment, earnings calendar, analyst consensus", False),
     _KeyMeta("FRED_API_KEY", "Macro series", False),
     _KeyMeta("MASSIVE_API_KEY", "Market data fallback — unused", True),
     _KeyMeta("DISCORD_WEBHOOK_URL", "Discord notification channel", True),
@@ -1351,18 +1351,19 @@ def _alpaca_source(session: Session, env: Mapping[str, str]) -> DataSourceStatus
 
 
 #: What ``FINNHUB_API_KEY`` serves, said once for both of the row's states.
-#: Sector analyst consensus joins this list with U9, which adds its job and
-#: route; nothing in this tree reads it yet.
-_FINNHUB_SERVES: Final = "market cap, the news feed and the earnings calendar"
+_FINNHUB_SERVES: Final = (
+    "market cap, the news feed, the earnings calendar and analyst consensus"
+)
 
 
 def _finnhub_source(env: Mapping[str, str]) -> DataSourceStatus:
     """Finnhub: what its one key serves.
 
-    The key is read by the Markets page's market cap, the news jobs and the
-    earnings-calendar jobs. There is no per-render probe -- each panel states its own
-    fetch failures -- so a present key reads ``connected`` on the same
-    evidence the Alpaca row uses, and an absent one ``disconnected``.
+    The key is read by the Markets page's market cap, the news jobs, the
+    earnings-calendar jobs and the analyst-consensus job. There is no
+    per-render probe -- each panel states its own fetch failures -- so a
+    present key reads ``connected`` on the same evidence the Alpaca row uses,
+    and an absent one ``disconnected``.
     """
     if not _is_set(env, FINNHUB_API_KEY_ENV):
         return DataSourceStatus(
