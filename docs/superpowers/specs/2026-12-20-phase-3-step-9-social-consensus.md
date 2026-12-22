@@ -2619,7 +2619,24 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     no-op or deferred to make 08:45 the first fetch (S9).
 
 **U9. The consensus route.**
-- *Status:* not started.
+- *Status:* ~~not started.~~ **Built and gated 2026-12-21** on
+  `feat/step9-u9-consensus-route` (`e7a4ea2`, PR #78, stacked on #73):
+  `GET /api/news/consensus`, read by `corollary/api/consensus.py`, its
+  schemas, and Settings' Finnhub row naming analyst consensus. The live
+  Done-when below is pending until after merge. **Owner, 2026-12-21,
+  accepted all three choices the build made:**
+  - **A Finnhub refusal is remembered for the route.** U8 stores nothing
+    when `/stock/recommendation` answers 401/403, so the job records the
+    latest refusal and its status in `ConsensusRefusal`
+    (`corollary/data/consensus_store.py`, wired through `scheduler.py` and
+    `app.py` like the social job's unknown symbols). It is in memory only:
+    the next successful fetch or a restart clears it.
+  - **Stale means more than 14 days by exact elapsed time**
+    (`STALE_AFTER_DAYS`), so a fetch exactly 14 days old is not stale.
+    U8's 7-day refetch counts New York calendar days; the two rules differ
+    on purpose.
+  - **A refusal outranks a missing key** in `unavailableReason`: refusal,
+    then missing key, then nothing fetched yet.
 - *Depends on:* U8's store and U7's roll-up. It can be built on a seeded
   store.
 - *What it does:* `GET /api/news/consensus` (*API*), its schemas, and
