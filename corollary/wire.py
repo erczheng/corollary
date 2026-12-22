@@ -97,6 +97,7 @@ import msgpack
 __all__ = [
     "CREDENTIAL_SHAPES",
     "ERROR_BODY_MAX",
+    "MAX_INT_DIGITS",
     "REDACTED",
     "STORED_DETAIL_MAX",
     "WireFormatError",
@@ -105,6 +106,7 @@ __all__ = [
     "as_decimal",
     "as_int",
     "clean_params",
+    "decimal_to_int",
     "decode_json",
     "decode_msgpack",
     "mask_account_number",
@@ -633,6 +635,53 @@ def as_decimal(value: Any) -> Decimal | None:
     raise TypeError(f"cannot read {type(value).__name__} ({value!r}) as a number")
 
 
+#: The most digits an ``int`` read from a decoded number may have: Python's own
+#: limit on converting decimal text to an ``int``, which is what already
+#: refuses a JSON integer literal past it inside :func:`decode_json`. The same
+#: number spelled with an exponent -- ``1e5000`` for a ``1`` and 5,000 zeros --
+#: decodes, because every JSON float becomes a ``Decimal`` and a ``Decimal``
+#: holds an exponent near ``10**18``; the ceiling lands on it here instead, at
+#: the conversion. Fixed at the default rather than read from
+#: ``sys.get_int_max_str_digits()``, which a process may raise or switch off.
+#: The longest real value read through it, an epoch in nanoseconds, has 19.
+MAX_INT_DIGITS: Final = 4_300
+
+
+def decimal_to_int(value: Decimal) -> int:
+    """``int(value)`` for a decoded ``Decimal``, or :class:`WireFormatError`.
+
+    **The one conversion of a decoded number to an ``int``**, because the bare
+    ``int()`` fails three different ways on input that decoded cleanly:
+
+    * ``int(Decimal('Infinity'))`` is an ``OverflowError`` and
+      ``int(Decimal('NaN'))`` a ``ValueError`` -- two members of one family,
+      one of which every stream catch contained and one of which took a
+      socket down with it;
+    * ``int(Decimal('1e999999999999'))`` is a raw ``MemoryError``;
+    * ``int(Decimal('1e99999999'))`` is worse: it does not fail at all, and
+      had run past 20 s without finishing when measured, on whichever loop
+      the value arrived on.
+
+    The refusal is exact: it fires when, and only when, the ``int`` would have
+    more than :data:`MAX_INT_DIGITS` digits -- ``value.adjusted()`` is the
+    power of ten of its leading digit, so an integer part of ``n`` digits has
+    ``adjusted() == n - 1``. Zero has no leading digit and converts at any
+    exponent, as does any value below one. Every value inside the bound
+    converts exactly as ``int()`` did, truncating toward zero.
+
+    The message gives the digit count, never the digits: the value is the
+    sender's, and rule 6 lets no part of a body through unbounded.
+    """
+    if not value.is_finite():
+        raise WireFormatError(f"{value} is not a finite number")
+    if not value.is_zero() and value.adjusted() >= MAX_INT_DIGITS:
+        raise WireFormatError(
+            f"a number with {value.adjusted() + 1} integer digits is past the "
+            f"{MAX_INT_DIGITS}-digit limit an int is read to"
+        )
+    return int(value)
+
+
 def as_int(value: Any) -> int | None:
     """A count, or ``None``. Absent stays absent -- never coerced to zero.
 
@@ -647,16 +696,12 @@ def as_int(value: Any) -> int | None:
     if isinstance(value, int):
         return value
     if isinstance(value, Decimal):
-        # `int(Decimal('Infinity'))` is an `OverflowError` and
-        # `int(Decimal('NaN'))` a `ValueError`: two members of one family, one
-        # of which every stream catch contained and one of which took a socket
-        # down with it. Neither can arrive from a decode any more -- see
-        # `_decimalise` -- and this is the coercion answering for itself, so a
-        # caller holding a Decimal from somewhere else gets the same refusal
-        # rather than the raw arithmetic error.
-        if not value.is_finite():
-            raise WireFormatError(f"{value} is not a finite number")
-        return int(value)
+        # A non-finite Decimal cannot arrive from a decode any more -- see
+        # `_decimalise` -- but one too large to convert can: `decode_json`
+        # reads `1e999999999999` as a finite Decimal. `decimal_to_int` refuses
+        # both, so a caller holding a Decimal from anywhere gets the refusal
+        # rather than the raw arithmetic error or a conversion that hangs.
+        return decimal_to_int(value)
     if isinstance(value, str):
         stripped = value.strip()
         return int(stripped) if stripped else None

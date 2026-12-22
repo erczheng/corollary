@@ -1993,3 +1993,29 @@ async def test_the_classifier_covers_every_field_the_quote_reader_reads() -> Non
     from corollary.data.providers.alpaca import AlpacaQuoteStream
 
     assert [f for f, _ in AlpacaQuoteStream._QUOTE_FIELD_READERS] == ["bp", "ap", "bs", "as", "t"]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param(Decimal("1e999999999999"), id="memoryerror-before"),
+        # Before the bound this hung in int(), on the loop the stream runs on.
+        pytest.param(Decimal("1e99999999"), id="hung-before"),
+    ],
+)
+async def test_an_error_code_too_large_for_an_int_is_an_unrecognised_code(
+    code: Decimal, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The stock stream decodes JSON, so an error frame's ``code`` can be any
+    Decimal. One no int can hold is read as no known code -- the warning a
+    text code gets -- not raised: ``run_session`` contains only
+    ``SocketClosed``, so a raise here would take the feed down with rule 9's
+    close never recorded, which is what the raw ``MemoryError`` did."""
+    client, socket, _, _ = build(
+        [CONNECTED], plan=equity_plan("AAPL"), codec=JSON_CODEC, stream=Stream.EQUITY
+    )
+    with caplog.at_level("WARNING"):
+        await client._handle(socket, {"T": "error", "code": code, "msg": "odd"})
+        await client._handle(socket, {"T": "error", "code": "406", "msg": "odd"})
+    vendor_errors = [r for r in caplog.records if getattr(r, "event", None) == "stream_vendor_error"]
+    assert [getattr(r, "code", "absent") for r in vendor_errors] == [None, None]

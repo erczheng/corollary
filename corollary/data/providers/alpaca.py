@@ -70,7 +70,6 @@ appears in this module.
 """
 
 import asyncio
-import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
@@ -162,6 +161,7 @@ from corollary.wire import (
     as_decimal,
     as_int,
     clean_params,
+    decimal_to_int,
     decode_json,
     epoch_second,
     require_aware,
@@ -2506,10 +2506,16 @@ def _is_asset_not_found(body: str) -> bool:
     Alpaca 404 about something other than an asset -- is ``False``, and the
     caller raises. Nothing here is returned or logged, so the body needs no
     scrubbing.
+
+    Decoded with :func:`~corollary.wire.decode_json`, whose one refusal type
+    covers every way a body fails to parse -- a bare ``json.loads`` raised
+    ``RecursionError`` for deep nesting straight out of this yes/no check.
+    That a JSON float becomes a ``Decimal`` there changes no answer: ``code``
+    must be an ``int`` either way, and a float-spelled code was never one.
     """
     try:
-        payload = json.loads(body)
-    except ValueError:
+        payload = decode_json(body)
+    except WireFormatError:
         return False
     if not isinstance(payload, dict):
         return False
@@ -3191,10 +3197,14 @@ class AlpacaQuoteStream(VendorStream):
     def _undecodable_kind(exc: BaseException) -> str:
         """An undecodable frame's key: its class, and its cause's if it has one.
 
-        ``WireFormatError`` alone covers not-UTF-8, not-msgpack, not-JSON and
-        a non-finite number; the cause is what differs (``UnicodeDecodeError``,
-        msgpack's own class, ``JSONDecodeError``, none). Class names are ours
-        or a library's -- a bounded set, never vendor text.
+        ``WireFormatError`` alone covers not-UTF-8, not-msgpack, not-JSON,
+        JSON the decoder cannot hold, and a non-finite number; the cause is
+        what differs (``UnicodeDecodeError``, msgpack's own class,
+        ``JSONDecodeError``; for JSON it cannot hold, ``ValueError`` past the
+        4,300-digit integer limit, ``RecursionError`` for nesting too deep or
+        ``InvalidOperation`` for an exponent no ``Decimal`` holds; none for a
+        non-finite number). Class names are ours or a library's -- a bounded
+        set, never vendor text.
         """
         name = type(exc).__name__
         cause = exc.__cause__
@@ -3540,6 +3550,26 @@ class AlpacaQuoteStream(VendorStream):
             unanswered_frames=self._unanswered_frames,
         )
 
+    @staticmethod
+    def _error_code(raw: object) -> int | None:
+        """An error frame's ``code`` as an ``int``, or ``None`` for no known code.
+
+        The stock stream decodes JSON, so a code can arrive as any
+        ``Decimal``, including one too large for an ``int`` (``1e999999999999``
+        raised a raw ``MemoryError`` here, and a smaller exponent hung).
+        That is read as *no known code*, the answer a text code gets, rather
+        than raised: ``run_session`` contains only ``SocketClosed``, so a
+        raise here ends the feed without rule 9's close ever recorded.
+        """
+        if isinstance(raw, Decimal):
+            try:
+                return decimal_to_int(raw)
+            except WireFormatError:
+                return None
+        if isinstance(raw, int):
+            return int(raw)
+        return None
+
     async def _error(self, socket: VendorSocket, message: Mapping[str, Any]) -> None:
         # The vendor has answered *something* with a refusal instead of a
         # `subscription` message, so the replies we are still owed no longer
@@ -3556,8 +3586,7 @@ class AlpacaQuoteStream(VendorStream):
         # error answered no frame, the scope lifts one reply early -- which
         # is at worst the behaviour that held before the scope existed.
         self._answer_one_frame(frozenset())
-        code = message.get("code")
-        code = int(code) if isinstance(code, (int, Decimal)) else None
+        code = self._error_code(message.get("code"))
         detail = self._detail(str(message.get("msg", "")))
         if code == CAP_EXCEEDED_CODE:
             await self._correct_cap(socket, detail=detail)
