@@ -375,3 +375,44 @@ async def test_the_vendor_text_survives_only_for_the_stream_log() -> None:
             coerce(value)
         assert value not in str(caught.value)
         assert value in getattr(caught.value, "vendor_text")
+
+
+@pytest.mark.parametrize("value", ["1e5000", Decimal("1e-5000")])
+async def test_a_number_past_the_exponent_bound_is_not_called_unreadable(
+    value: object,
+) -> None:
+    """A bound refusal names the bound, and never says "not a finite number"."""
+    from corollary.data.providers.alpaca import _as_decimal
+    from corollary.wire import MAX_ADJUSTED_EXPONENT
+
+    with pytest.raises(ProviderError) as caught:
+        _as_decimal(value)
+    message = str(caught.value)
+    assert f"{MAX_ADJUSTED_EXPONENT:,}" in message
+    assert "not a finite number" not in message
+    assert "5000" not in message
+    # Nothing of the vendor's is kept: the message already names the bound, and
+    # a second copy is what printed it twice in the stream's WARNING.
+    assert getattr(caught.value, "vendor_text") is None
+    logged = caught.value.log_text()  # type: ignore[attr-defined]
+    assert logged.count(f"{MAX_ADJUSTED_EXPONENT:,}") == 1
+    assert "5000" not in logged
+
+
+async def test_the_stream_log_text_carries_the_vendor_text_once() -> None:
+    """A real non-number keeps its wording, and its bounded sample, in the log."""
+    from corollary.data.providers.alpaca import _as_decimal
+
+    with pytest.raises(ProviderError) as caught:
+        _as_decimal("not-a-price")
+    logged = caught.value.log_text()  # type: ignore[attr-defined]
+    assert logged.startswith(str(caught.value))
+    assert "not a finite number" in logged
+    assert logged.count("not-a-price") == 1
+
+
+async def test_a_string_that_is_not_a_number_keeps_its_wording() -> None:
+    from corollary.data.providers.alpaca import _as_decimal
+
+    with pytest.raises(ProviderError, match="not a finite number"):
+        _as_decimal("not-a-price")

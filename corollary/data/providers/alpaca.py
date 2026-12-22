@@ -155,6 +155,8 @@ from corollary.ratelimit import (
     default_limiter,
 )
 from corollary.wire import (
+    MAX_ADJUSTED_EXPONENT,
+    NumberPastBound,
     WireFormatError,
     as_date,
     as_datetime,
@@ -585,21 +587,29 @@ def _malformed(text: str) -> ProviderError:
 
 
 class _UnreadableNumber(ProviderError):
-    """A string in a number's place that does not read as one.
+    """A string in a number's place that does not read as one, or a number past the bound.
 
     A ``ProviderError`` like any other malformed body, and its message is
     our words only. ``vendor_text`` is the coercion's own message, which
-    quotes the vendor's string whole and unbounded; it is kept for exactly
-    one reader, the quote stream's unreadable-quote WARNING, which passes it
-    through its ``_detail`` bound and scrub so that a broken field's log
-    still shows what arrived. Nothing else reads it, so the REST path's
-    ``ProviderError`` -- the one a 502 body and the Pulse card carry --
-    quotes nothing.
+    quotes the vendor's string (cut by ``wire.bounded_repr``); it is ``None``
+    for a bound refusal, whose message already names the bound and which has
+    no value of the vendor's to show. It is kept for exactly one reader, the
+    quote stream's unreadable-quote WARNING, through :meth:`log_text`, which
+    the stream passes through its ``_detail`` bound and scrub so that a
+    broken field's log still shows what arrived. Nothing else reads it, so
+    the REST path's ``ProviderError`` -- the one a 502 body and the Pulse
+    card carry -- quotes nothing.
     """
 
-    def __init__(self, text: str, vendor_text: str) -> None:
+    def __init__(self, text: str, vendor_text: str | None) -> None:
         super().__init__(f"malformed response: {vendor_detail(text)}")
         self.vendor_text = vendor_text
+
+    def log_text(self) -> str:
+        """The stream log's text: the message, then the vendor's text if there is any."""
+        if self.vendor_text is None:
+            return str(self)
+        return f"{self} ({self.vendor_text})"
 
 
 def _object(value: Any, what: str) -> Mapping[str, Any]:
@@ -653,15 +663,25 @@ def _as_decimal(value: Any) -> Decimal | None:
     """A price or other exact amount, or ``None`` if absent.
 
     A string that is not a finite number -- ``"abc"``, ``"NaN"`` -- is a
-    malformed body. ``wire.as_decimal``'s own message quotes the string
-    whole, so it is replaced with ours, and the chain is cut (``from None``)
-    so that a logged traceback does not print the vendor's text either; the
-    quote stream's log gets it back, bounded, through
-    :class:`_UnreadableNumber`.
+    malformed body. ``wire.as_decimal``'s own message quotes the string, so
+    it is replaced with ours, and the chain is cut (``from None``) so that a
+    logged traceback does not print the vendor's text either; the quote
+    stream's log gets it back, bounded, through :class:`_UnreadableNumber`.
+
+    A number past :data:`~corollary.wire.MAX_ADJUSTED_EXPONENT` (``"1e5000"``)
+    is a malformed body too, but it *is* a finite number, so it is told apart
+    by type (:class:`~corollary.wire.NumberPastBound`) and worded as what it
+    is. Like the bound check, it names the bound and never the value.
     """
     _refuse_container(value)
     try:
         return as_decimal(value)
+    except NumberPastBound:
+        raise _UnreadableNumber(
+            "expected a number, got one whose leading digit sits more than "
+            f"{MAX_ADJUSTED_EXPONENT:,} places from the decimal point",
+            None,  # the bound refusal's own text is this sentence again
+        ) from None
     except WireFormatError as exc:
         raise _UnreadableNumber(
             "expected a number, got a string that is not a finite number", str(exc)
@@ -3115,9 +3135,7 @@ class AlpacaQuoteStream(VendorStream):
             # A number that would not read carries the vendor's text apart
             # from its message (see `_UnreadableNumber`); the sample is what
             # makes a newly broken field diagnosable, and `_detail` bounds it.
-            text = str(exc)
-            if isinstance(exc, _UnreadableNumber):
-                text = f"{text} ({exc.vendor_text})"
+            text = exc.log_text() if isinstance(exc, _UnreadableNumber) else str(exc)
             detail = self._detail(text)
             # Loud once per field, then counted: see `_unreadable_quotes`.
             self._unreadable_quotes.warn(
