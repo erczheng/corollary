@@ -460,11 +460,32 @@ def decode_json(text: str) -> Any:
     Integers keep their ``int`` type -- ``parse_int`` is left alone
     deliberately, because volume, trade counts and epoch stamps are counts,
     not money.
+
+    **Every way the decoder refuses a body raises :class:`WireFormatError`**,
+    so a caller that catches it has caught them all. ``json.loads`` raises
+    ``JSONDecodeError`` for text that is not JSON, and three other exceptions
+    for JSON it cannot hold:
+
+    * a plain ``ValueError`` for an integer past Python's 4,300-digit
+      conversion limit;
+    * ``RecursionError`` for nesting past the recursion limit;
+    * ``decimal.InvalidOperation``, an ``ArithmeticError``, for an exponent
+      past what a ``Decimal`` can hold (every JSON float is parsed as one).
+
+    All four are the sender's malformed body. Before they were converted here,
+    the last three escaped every caller untyped (PR #66 review). Their message
+    names only the exception class, never its text, because the message
+    reaches logs and rule 6 lets no part of a body through unbounded. The
+    original stays chained as ``__cause__``.
     """
     try:
         return json.loads(text, parse_float=Decimal)
     except json.JSONDecodeError as exc:
         raise WireFormatError(f"response body is not JSON: {exc}") from exc
+    except (ValueError, RecursionError, ArithmeticError) as exc:
+        raise WireFormatError(
+            f"response body is JSON the decoder cannot hold: {type(exc).__name__}"
+        ) from exc
 
 
 def decode_msgpack(frame: bytes) -> Any:

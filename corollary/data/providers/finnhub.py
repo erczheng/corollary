@@ -823,7 +823,12 @@ class FinnhubProvider(FundamentalsProvider):
         try:
             payload = decode_json(response.text)
         except WireFormatError as exc:
-            raise ConsensusProviderError(f"GET {path}: {self._scrub(str(exc))}") from exc
+            # decode_json raises it for every body it refuses: not JSON, an
+            # integer past the digit limit, nesting past the recursion limit,
+            # or an exponent past Decimal's range. Its message quotes no body.
+            raise ConsensusProviderError(
+                f"GET {path} for {sent}: {self._scrub(str(exc))}"
+            ) from exc
         if is_no_coverage(payload):
             return Recommendations(symbol=wanted, outcome=ConsensusOutcome.NO_COVERAGE, periods=())
         if not isinstance(payload, list):
