@@ -97,6 +97,10 @@ import msgpack
 __all__ = [
     "CREDENTIAL_SHAPES",
     "ERROR_BODY_MAX",
+    "MAX_ADJUSTED_EXPONENT",
+    "MAX_INT_DIGITS",
+    "NumberPastBound",
+    "QUOTED_VALUE_MAX",
     "REDACTED",
     "STORED_DETAIL_MAX",
     "WireFormatError",
@@ -104,7 +108,10 @@ __all__ = [
     "as_datetime",
     "as_decimal",
     "as_int",
+    "bounded_decimal",
+    "bounded_repr",
     "clean_params",
+    "decimal_to_int",
     "decode_json",
     "decode_msgpack",
     "mask_account_number",
@@ -126,6 +133,19 @@ class WireFormatError(ValueError):
     A ``ValueError`` rather than a ``RuntimeError`` because it describes the
     *value*, not the call. Callers wrap it in their own vendor-boundary error
     via :func:`translating`.
+    """
+
+
+class NumberPastBound(WireFormatError):
+    """A finite number whose leading digit is past :data:`MAX_ADJUSTED_EXPONENT`.
+
+    Raised by :func:`bounded_decimal`, and so by every reader that applies it
+    (:func:`decode_json`'s ``parse_float``, :func:`as_decimal`, ``Money``'s
+    read). Its own type so that a caller wording a refusal can tell *"a number,
+    but out of range"* from *"not a number"* without reading the message. A
+    subclass, so every existing ``except WireFormatError`` or
+    ``except ValueError`` still catches it. Like the bound check, its message
+    names the bound and never the value.
     """
 
 
@@ -273,6 +293,33 @@ def vendor_detail(
     if len(detail) <= limit:
         return detail
     return f"{detail[:limit]}… ({len(detail) - limit} characters truncated)"
+
+
+#: The most characters of a vendor's *value* a refusal quotes, before
+#: :func:`bounded_repr` cuts it. A real number, date or timestamp string is
+#: well under this; what it bounds is a vendor string of any length arriving
+#: where one of those belongs.
+QUOTED_VALUE_MAX: Final = 64
+
+
+def bounded_repr(value: str, limit: int = QUOTED_VALUE_MAX) -> str:
+    """``repr(value)``, cut to its first ``limit`` characters with the length shown.
+
+    For a refusal that quotes the vendor's value: enough to debug, and never
+    the whole of a multi-megabyte string. The slice is taken **before**
+    ``repr``, so the cost is O(``limit``) whatever the length -- this runs on
+    the event loop rule 9's watchdog shares. ``repr`` of a ``str`` cannot
+    raise, so neither can this.
+
+    Not :func:`vendor_detail`: that collapses whitespace and redacts across
+    the whole text, which is O(length), and reports the length after the
+    collapse. A value quoted here is a number, date or timestamp field, not
+    free text; where a caller's destination already redacts (a stream log's
+    ``_detail``), that pass still runs over this bounded quote.
+    """
+    if len(value) <= limit:
+        return repr(value)
+    return f"{value[:limit]!r}… ({len(value):,} characters)"
 
 
 #: The most characters :func:`vendor_detail`'s truncation notice adds past its
@@ -460,11 +507,40 @@ def decode_json(text: str) -> Any:
     Integers keep their ``int`` type -- ``parse_int`` is left alone
     deliberately, because volume, trade counts and epoch stamps are counts,
     not money.
+
+    **Every way the decoder refuses a body raises :class:`WireFormatError`**,
+    so a caller that catches it has caught them all. ``json.loads`` raises
+    ``JSONDecodeError`` for text that is not JSON, and three other exceptions
+    for JSON it cannot hold:
+
+    * a plain ``ValueError`` for an integer past Python's 4,300-digit
+      conversion limit;
+    * ``RecursionError`` for nesting past the recursion limit;
+    * ``decimal.InvalidOperation``, an ``ArithmeticError``, for an exponent
+      past what a ``Decimal`` can hold (every JSON float is parsed as one).
+
+    All four are the sender's malformed body. Before they were converted here,
+    the last three escaped every caller untyped (PR #66 review). Their message
+    names only the exception class, never its text, because the message
+    reaches logs and rule 6 lets no part of a body through unbounded. The
+    original stays chained as ``__cause__``.
+
+    **A fifth refusal is this module's own**: every float literal is held to
+    :data:`MAX_ADJUSTED_EXPONENT` by :func:`bounded_decimal` inside
+    ``parse_float``, so ``1e99999999`` -- a number ``Decimal`` holds happily
+    and ``int()`` hangs on -- never leaves the decoder. That ``WireFormatError``
+    propagates as raised; it already says what it refused and quotes nothing.
     """
     try:
-        return json.loads(text, parse_float=Decimal)
+        return json.loads(text, parse_float=_json_decimal)
+    except WireFormatError:
+        raise
     except json.JSONDecodeError as exc:
         raise WireFormatError(f"response body is not JSON: {exc}") from exc
+    except (ValueError, RecursionError, ArithmeticError) as exc:
+        raise WireFormatError(
+            f"response body is JSON the decoder cannot hold: {type(exc).__name__}"
+        ) from exc
 
 
 def decode_msgpack(frame: bytes) -> Any:
@@ -549,6 +625,12 @@ def _decimalise(value: Any, path: str = "") -> Any:
     only one that can manufacture a non-finite ``Decimal`` from a wire
     *number*; the other way in is a numeric *string*, refused in
     :func:`as_decimal`.
+
+    **No exponent check is needed here.** A finite float64's leading digit
+    sits at most 308 places above the point and 324 below it (the smallest
+    denormal, ``5e-324``), hundreds of places inside
+    :data:`MAX_ADJUSTED_EXPONENT`; a numeric *string* in a frame stays a
+    string and meets :func:`bounded_decimal` in :func:`as_decimal`.
     """
     if isinstance(value, float):
         if not math.isfinite(value):
@@ -579,15 +661,21 @@ def as_decimal(value: Any) -> Decimal | None:
     **A ``float`` raises** rather than being converted -- reaching this with
     one means the decoder was bypassed, which is the exact silent
     precision-loss this module is arranged to prevent.
+
+    **Every shape is held to :data:`MAX_ADJUSTED_EXPONENT`** by
+    :func:`bounded_decimal`, the ``Decimal`` included: one decoded here is
+    already bounded, but a caller may hold one from anywhere, and a vendor's
+    money *strings* never pass through ``parse_float`` at all -- ``"1e99999999"``
+    is refused here or nowhere.
     """
     if value is None:
         return None
     if isinstance(value, Decimal):
-        return value
+        return bounded_decimal(value)
     if isinstance(value, bool):  # bool is an int subclass; never money
         raise TypeError(f"expected a number, got a bool: {value!r}")
     if isinstance(value, int):
-        return Decimal(value)
+        return bounded_decimal(Decimal(value))
     if isinstance(value, str):
         stripped = value.strip()
         if not stripped:
@@ -595,14 +683,17 @@ def as_decimal(value: Any) -> Decimal | None:
         try:
             parsed = Decimal(stripped)
         except ArithmeticError as exc:
-            raise WireFormatError(f"{value!r} is not a number") from exc
+            # Chained safely, unlike the date readers: the C implementation's
+            # InvalidOperation quotes nothing of the string (pinned in
+            # tests/test_wire.py).
+            raise WireFormatError(f"{bounded_repr(value)} is not a number") from exc
         # The REST half of the hazard `_decimalise` refuses on the socket:
         # this vendor sends money as strings, and `Decimal('NaN')` parses out
         # of `"NaN"` as happily as out of a float64. Refused here so that no
         # wire value of any shape builds a non-finite Decimal.
         if not parsed.is_finite():
-            raise WireFormatError(f"{value!r} is not a finite number")
-        return parsed
+            raise WireFormatError(f"{bounded_repr(value)} is not a finite number")
+        return bounded_decimal(parsed)
     if isinstance(value, float):
         raise TypeError(
             f"a float ({value!r}) reached the Decimal boundary. Responses must "
@@ -610,6 +701,121 @@ def as_decimal(value: Any) -> Decimal | None:
             "see corollary.wire's module docstring."
         )
     raise TypeError(f"cannot read {type(value).__name__} ({value!r}) as a number")
+
+
+#: The most digits an ``int`` read from a decoded number may have: Python's own
+#: limit on converting decimal text to an ``int``, which is what already
+#: refuses a JSON integer literal past it inside :func:`decode_json`. The same
+#: number spelled with an exponent -- ``1e5000`` for a ``1`` and 5,000 zeros --
+#: decodes, because every JSON float becomes a ``Decimal`` and a ``Decimal``
+#: holds an exponent near ``10**18``; the ceiling lands on it here instead, at
+#: the conversion. Fixed at the default rather than read from
+#: ``sys.get_int_max_str_digits()``, which a process may raise or switch off.
+#: The longest real value read through it, an epoch in nanoseconds, has 19.
+MAX_INT_DIGITS: Final = 4_300
+
+#: How far from the decimal point any number entering Corollary may put its
+#: leading digit, in either direction: ``|value.adjusted()|`` at most this.
+#:
+#: **Why a bound at all.** A ``Decimal`` holds an exponent near ``10**18``, so
+#: ``1e99999999`` is a valid number to ``json.loads`` and to ``Decimal`` -- and
+#: ``int()`` of it runs for many seconds, while ``format(d, "f")``, the way
+#: ``Money`` and the API write a value, builds a hundred-megabyte string for
+#: ``1e-99999999`` or for ``0E-99999999``. Both would run on the one event loop
+#: the API, the engine and rule 9's watchdog share. Refusing the exponent where
+#: a number *enters* makes every downstream ``int()`` and ``format()`` safe at
+#: once, instead of guarding each one and missing the next.
+#:
+#: **Why this number.** ``MAX_INT_DIGITS - 1`` is the ``adjusted()`` of a
+#: 4,300-digit integer: the largest :func:`decimal_to_int` converts and the
+#: largest JSON integer literal Python decodes, so the three ceilings agree and
+#: a number that entered is always one ``decimal_to_int`` will convert. The
+#: negative side mirrors it. Every real value sits hundreds of places inside:
+#: a float64 reaches ``adjusted()`` 308 at its largest and -324 at its smallest
+#: denormal, an epoch in nanoseconds is 18, a rate of ``1e-12`` is -12.
+#:
+#: **Zero is held to it too.** A zero has no leading digit, and its
+#: ``adjusted()`` is simply its exponent -- which is exactly what
+#: ``format(d, "f")`` spends memory on (``0E-99999999`` is a ``0.`` and a
+#: hundred million zeros). ``0E+n`` formats harmlessly as ``0``, but no vendor
+#: writes a zero four thousand places up, and one rule without an exception is
+#: easier to trust than two.
+MAX_ADJUSTED_EXPONENT: Final = MAX_INT_DIGITS - 1
+
+
+def bounded_decimal(value: Decimal) -> Decimal:
+    """``value`` if it is finite and inside :data:`MAX_ADJUSTED_EXPONENT`, else
+    :class:`WireFormatError` -- :class:`NumberPastBound` for the second.
+
+    **The one check every number entering Corollary passes**: the decoder's
+    ``parse_float``, :func:`as_decimal` for each shape it reads, and the
+    entry points that build a ``Decimal`` from vendor or stored text without
+    going through either. Both tests are constant-time -- ``adjusted()`` reads
+    the exponent and the digit count, never the digits -- so it is safe to run
+    on a value before anything else touches it.
+
+    Finiteness is tested first because ``adjusted()`` of a NaN or an infinity
+    is ``0``: a value that is not a number must never read as "inside".
+
+    The message gives the bound, never the value or its exponent: the value is
+    the sender's, and rule 6 lets no part of a body through unbounded.
+    """
+    if not value.is_finite():
+        raise WireFormatError("a number that is not finite reached the decimal boundary")
+    if abs(value.adjusted()) > MAX_ADJUSTED_EXPONENT:
+        raise NumberPastBound(
+            "a number whose leading digit sits more than "
+            f"{MAX_ADJUSTED_EXPONENT:,} places from the decimal point is past "
+            "the bound every number entering Corollary is held to"
+        )
+    return value
+
+
+def _json_decimal(literal: str) -> Decimal:
+    """:func:`decode_json`'s ``parse_float``: the literal's exact ``Decimal``,
+    bounded before ``json.loads`` hands it to anyone."""
+    return bounded_decimal(Decimal(literal))
+
+
+def decimal_to_int(value: Decimal) -> int:
+    """``int(value)`` for a decoded ``Decimal``, or :class:`WireFormatError`.
+
+    **The one conversion of a decoded number to an ``int``**, because the bare
+    ``int()`` fails three different ways on input that decoded cleanly:
+
+    * ``int(Decimal('Infinity'))`` is an ``OverflowError`` and
+      ``int(Decimal('NaN'))`` a ``ValueError`` -- two members of one family,
+      one of which every stream catch contained and one of which took a
+      socket down with it;
+    * ``int(Decimal('1e999999999999'))`` is a raw ``MemoryError``;
+    * ``int(Decimal('1e99999999'))`` is worse: it does not fail at all, and
+      had run past 20 s without finishing when measured, on whichever loop
+      the value arrived on.
+
+    The refusal is exact: it fires when, and only when, the ``int`` would have
+    more than :data:`MAX_INT_DIGITS` digits -- ``value.adjusted()`` is the
+    power of ten of its leading digit, so an integer part of ``n`` digits has
+    ``adjusted() == n - 1``. Zero has no leading digit and converts at any
+    exponent, as does any value below one. Every value inside the bound
+    converts exactly as ``int()`` did, truncating toward zero.
+
+    The message gives the digit count, never the digits: the value is the
+    sender's, and rule 6 lets no part of a body through unbounded.
+
+    **The second line of defence, since the exponent bound.** A number that
+    entered through :func:`decode_json`, :func:`as_decimal` or
+    :func:`bounded_decimal` cannot fail here -- :data:`MAX_ADJUSTED_EXPONENT`
+    is this ceiling -- so this check now catches only a ``Decimal`` built
+    some other way. Keep it: that is exactly the case it is for.
+    """
+    if not value.is_finite():
+        raise WireFormatError(f"{value} is not a finite number")
+    if not value.is_zero() and value.adjusted() >= MAX_INT_DIGITS:
+        raise WireFormatError(
+            f"a number with {value.adjusted() + 1} integer digits is past the "
+            f"{MAX_INT_DIGITS}-digit limit an int is read to"
+        )
+    return int(value)
 
 
 def as_int(value: Any) -> int | None:
@@ -626,16 +832,13 @@ def as_int(value: Any) -> int | None:
     if isinstance(value, int):
         return value
     if isinstance(value, Decimal):
-        # `int(Decimal('Infinity'))` is an `OverflowError` and
-        # `int(Decimal('NaN'))` a `ValueError`: two members of one family, one
-        # of which every stream catch contained and one of which took a socket
-        # down with it. Neither can arrive from a decode any more -- see
-        # `_decimalise` -- and this is the coercion answering for itself, so a
-        # caller holding a Decimal from somewhere else gets the same refusal
-        # rather than the raw arithmetic error.
-        if not value.is_finite():
-            raise WireFormatError(f"{value} is not a finite number")
-        return int(value)
+        # Neither a non-finite Decimal (see `_decimalise`) nor one too large
+        # to convert (see `MAX_ADJUSTED_EXPONENT`) can arrive from a decode
+        # any more. `decimal_to_int` refuses both anyway -- the second line
+        # of defence -- so a caller holding a Decimal from anywhere gets the
+        # refusal rather than the raw arithmetic error or a conversion that
+        # hangs.
+        return decimal_to_int(value)
     if isinstance(value, str):
         stripped = value.strip()
         return int(stripped) if stripped else None
@@ -718,10 +921,17 @@ def as_datetime(value: Any) -> datetime:
         else:
             digits, rest = tail, ""
         text = f"{head}.{digits[:6]:0<6}{rest}"
+    # Raised after the ``except``, not inside it: ``fromisoformat``'s own
+    # ``ValueError`` quotes the whole string, and chained as ``__cause__``, or
+    # left on ``__context__`` as ``from None`` would, it carries all of it
+    # into any logged traceback. The quote below is the only one, and bounded.
+    parsed: datetime | None
     try:
         parsed = datetime.fromisoformat(text)
-    except ValueError as exc:
-        raise WireFormatError(f"{value!r} is not an RFC-3339 timestamp") from exc
+    except ValueError:
+        parsed = None
+    if parsed is None:
+        raise WireFormatError(f"{bounded_repr(value)} is not an RFC-3339 timestamp")
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
@@ -739,10 +949,15 @@ def as_date(value: Any) -> date | None:
         return None
     if not isinstance(value, str):
         raise WireFormatError(f"expected a YYYY-MM-DD date, got {value!r}")
+    # Raised after the ``except``, for the reason ``as_datetime`` gives.
+    parsed: date | None
     try:
-        return date.fromisoformat(value.strip())
-    except ValueError as exc:
-        raise WireFormatError(f"{value!r} is not a YYYY-MM-DD date") from exc
+        parsed = date.fromisoformat(value.strip())
+    except ValueError:
+        parsed = None
+    if parsed is None:
+        raise WireFormatError(f"{bounded_repr(value)} is not a YYYY-MM-DD date")
+    return parsed
 
 
 # --------------------------------------------------------------------------

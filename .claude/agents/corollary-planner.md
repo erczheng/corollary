@@ -1,8 +1,8 @@
 ---
 name: corollary-planner
-description: Use for Corollary project and feature planning — turning a phase or feature into a written spec, resolving open questions in PRD.md, deciding scope, and gathering the human decisions development depends on. Invoke BEFORE implementation whenever the work is not already covered by an approved spec in docs/superpowers/specs/. Does not write production code.
+description: Use for Corollary project and feature planning — turning a phase or feature into a written spec, resolving open questions in PRD.md, deciding scope, and gathering the human decisions development depends on. Invoke BEFORE implementation whenever the work is not already covered by an approved spec in docs/superpowers/specs/. Does not write production code. Runs on Fable (owner's decision, 2026-12-21), at an effort set by how hard the scoping is — leave the default `high` for a new phase, anything touching risk-limit semantics, order types, exit logic or live money, Alpaca shapes still to verify, or a decision that amends an approved spec; pass effort "medium" for a narrow scoping (one feature inside an approved spec, few open questions, none of those).
 tools: Read, Grep, Glob, Write, Edit, Bash, WebFetch, WebSearch, AskUserQuestion, TaskCreate, TaskUpdate, TaskList, TaskGet, Skill
-model: opus
+model: fable
 effort: high
 ---
 

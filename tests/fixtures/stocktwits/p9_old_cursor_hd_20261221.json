@@ -1,0 +1,135 @@
+{
+  "provenance": "Recorded by scripts/probe_phase3_step9.py stocktwits-old-cursor (U0 item 6): ids, times and cursor fields only (S15).",
+  "recorded_at": "2026-12-21T19:43:36+00:00",
+  "symbol": "HD",
+  "walk_pages": 5,
+  "walked_messages": 150,
+  "walked_oldest": "2026-11-20T23:04:41+00:00",
+  "ages": {
+    "1.0": {
+      "cursor_id": 672082191,
+      "cursor_created_at": "2026-12-20T04:25:44+00:00",
+      "age_hours": 39.3,
+      "newer_in_walk": 1,
+      "at": "2026-12-21T19:43:56+00:00",
+      "params": {
+        "since": "672082191"
+      },
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "count": 1,
+      "newest_id": 672104275,
+      "oldest_id": 672104275,
+      "cursor": {
+        "more": false,
+        "since": 672104275,
+        "max": 672104275
+      },
+      "first_id": 672104275,
+      "expected_first_id": 672104275,
+      "follows": true,
+      "newest_first": true,
+      "sensible_more": true
+    },
+    "3.5": {
+      "cursor_id": 671941823,
+      "cursor_created_at": "2026-12-17T22:10:12+00:00",
+      "age_hours": 93.6,
+      "newer_in_walk": 8,
+      "at": "2026-12-21T19:44:16+00:00",
+      "params": {
+        "since": "671941823"
+      },
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "count": 8,
+      "newest_id": 672104275,
+      "oldest_id": 671989802,
+      "cursor": {
+        "more": false,
+        "since": 672104275,
+        "max": 671989802
+      },
+      "first_id": 671989802,
+      "expected_first_id": 671989802,
+      "follows": true,
+      "newest_first": true,
+      "sensible_more": true
+    },
+    "4.0": {
+      "cursor_id": 671912773,
+      "cursor_created_at": "2026-12-17T18:41:58+00:00",
+      "age_hours": 97.0,
+      "newer_in_walk": 9,
+      "at": "2026-12-21T19:44:36+00:00",
+      "params": {
+        "since": "671912773"
+      },
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "count": 9,
+      "newest_id": 672104275,
+      "oldest_id": 671941823,
+      "cursor": {
+        "more": false,
+        "since": 672104275,
+        "max": 671941823
+      },
+      "first_id": 671941823,
+      "expected_first_id": 671941823,
+      "follows": true,
+      "newest_first": true,
+      "sensible_more": true
+    },
+    "8.0": {
+      "cursor_id": 671478985,
+      "cursor_created_at": "2026-12-12T01:08:53+00:00",
+      "age_hours": 234.6,
+      "newer_in_walk": 27,
+      "at": "2026-12-21T19:44:56+00:00",
+      "params": {
+        "since": "671478985"
+      },
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "count": 27,
+      "newest_id": 672104275,
+      "oldest_id": 671529277,
+      "cursor": {
+        "more": false,
+        "since": 672104275,
+        "max": 671529277
+      },
+      "first_id": 671529277,
+      "expected_first_id": 671529277,
+      "follows": true,
+      "newest_first": true,
+      "sensible_more": true
+    },
+    "30.0": {
+      "cursor_id": 669856621,
+      "cursor_created_at": "2026-11-21T15:08:18+00:00",
+      "age_hours": 724.6,
+      "newer_in_walk": 147,
+      "at": "2026-12-21T19:45:16+00:00",
+      "params": {
+        "since": "669856621"
+      },
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "count": 30,
+      "newest_id": 670212546,
+      "oldest_id": 669876260,
+      "cursor": {
+        "more": true,
+        "since": 670212546,
+        "max": 669876260
+      },
+      "first_id": 669876260,
+      "expected_first_id": 669876260,
+      "follows": true,
+      "newest_first": true,
+      "sensible_more": true
+    }
+  }
+}

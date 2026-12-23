@@ -1,7 +1,7 @@
 ---
 name: corollary-orchestrator
-description: Use to drive Corollary implementation work end to end — taking an approved spec's order of work, dispatching each step to engine-dev or web-dev, passing the result through simplifier, gating it through pr-reviewer, rules-auditor and test-runner, and approving commits by writing to the commit queue. Invoke when a spec exists and code needs to be built.
-tools: Agent, Read, Write, Edit, Bash, Grep, Glob
+description: Use to drive Corollary implementation work end to end — taking an approved spec's order of work, dispatching each step to engine-dev or web-dev, passing the result through simplifier, gating it through pr-reviewer, rules-auditor and test-runner, and approving commits by writing to the commit queue. Invoke when a spec exists and code needs to be built. Start it with model "fable" for a long, low-check-in run (several spec steps or a whole spec, with the owner not checking in until it reports); a short run the owner is watching stays on Opus, the default (owner's decision, 2026-12-21).
+tools: Agent, Read, Write, Edit, Bash, Grep, Glob, mcp__t3-code__delegate_task, mcp__t3-code__t3_thread_wait, mcp__t3-code__task_status, mcp__t3-code__task_cancel, mcp__t3-code__t3_thread_read
 model: opus
 effort: high
 ---
@@ -81,7 +81,8 @@ For each step in the approved spec's order of work:
    Name the level and the reason in your report when you escalate, so the
    spend can be traced to a decision.
 2. **Simplify.** When the work returns, dispatch `corollary-simplifier`
-   with the step name and the step's file list. It makes legibility-only
+   on Gemini Helium (see "Running a seat on Gemini Helium" below) with the
+   step name and the step's file list. It makes legibility-only
    edits (a closed list: renames of private names, named intermediates,
    same-file private helpers, condition-preserving early returns,
    comments) to `.py`/`.ts`/`.tsx` files already in that list, and
@@ -93,13 +94,14 @@ For each step in the approved spec's order of work:
    committed, not a version a cleanup then rewrites. Steps on disjoint
    files can each be simplified in parallel.
 
-   **Effort: `medium` or `high`, never above.** The owner set this range
-   on 2026-11-17, and it is the instruction that authorizes the override.
-   The frontmatter default is `high`, which suits any step touching
-   `corollary/`. Pass `effort: "medium"` when the step is web-only: in the
-   UI, ship fast, and the engine re-checks every limit anyway. Never pass
-   `xhigh` or `max`. A cleanup that needs that much thought is not a
-   cleanup, and escalation is for the people writing the logic.
+   **Effort (Helium's `thought_level`): `medium` or `high`, never above.**
+   The owner set this range on 2026-11-17, and it is the instruction that
+   authorizes the override. Use `high`, which suits any step touching
+   `corollary/`. Pass `medium` when the step is web-only: in the UI, ship
+   fast, and the engine re-checks every limit anyway. Never pass `xhigh`
+   (or, on a native Sonnet fallback, `max`). A cleanup that needs that
+   much thought is not a cleanup, and escalation is for the people
+   writing the logic.
 
    **Skip it** for docs-only or config-only steps, and for **fix rounds**.
    A fix should be the smallest change that answers a finding, and
@@ -113,11 +115,13 @@ For each step in the approved spec's order of work:
    the step's **reviewed tree**, because a fix round reviews only what
    changed since it (step 4).
 
-   Then run three gates **in parallel, in one message, in the
-   foreground**: three `Agent` calls in the same message, each with
-   `run_in_background: false`. They run concurrently, and the message
-   returns when the last one finishes. **Never background a gate and then
-   wait on it with `sleep`.** A timer either wakes you before the gates
+   Then start three gates **in parallel, in one message**: the rules
+   auditor's `delegate_task` on Helium (`mode: "async"`), and
+   `pr-reviewer` and `corollary-test-runner` as two `Agent` calls, each
+   with `run_in_background: false`. The message returns when both agents
+   finish. Then wait for the auditor as "Running a seat on Gemini Helium"
+   says; it has usually finished by then. **Never background a gate and
+   then wait on it with `sleep`.** A timer either wakes you before the gates
    finish or keeps you asleep after they have, and on a fix round, where
    the gates take about 3 minutes, a 25-minute timer is 22 minutes lost.
    - `pr-reviewer` does correctness, failure paths and intent. It is a
@@ -163,9 +167,43 @@ For each step in the approved spec's order of work:
      floor: a Standard-sized change runs one level above it, and a Deep one
      two levels above (at most `xhigh`). So a large change to a money path
      still gets `xhigh`.
+
+     It runs on Opus, its default. Pass `model: "fable"` only for a
+     tie-break (step 4) or the final review of a big change (the PR
+     section).
    - `corollary-rules-auditor` checks the nine hard rules, the money
      conventions and the design tokens, and nothing else. Pass it the
      **Applied** list verbatim, so it can tell cleanups from logic.
+
+     **Model: Gemini Helium, and Opus only on these triggers.** The owner
+     set this on 2026-12-21, and it is the instruction that authorizes the
+     override. Instead of the Helium task, dispatch the native
+     `corollary-rules-auditor` as an `Agent` call with `model: "opus"`, and
+     say in the dispatch, in plain words, that it was escalated up front
+     and why, when either holds (never write that reason as an
+     `escalate:` line: that form tells the auditor its run is narrow):
+     - the step touches a **critical path**: any path on the `high` floor
+       list above. When unsure whether a path is on it, it is;
+     - the step bears on a **semantic or cross-file rule**, one that takes
+       judgment or code outside the step to settle: rule 1's reachability
+       (a new call path, helper or injected dependency that could reach the
+       broker), rule 2's worker environment, rule 4's risk definitions and
+       server-side limits, rule 5's Paper default, rule 7's halt/flatten
+       split, rule 8's rejection logging, rule 9's resume path, or a money
+       value or multiplier the step takes from another file. These apply
+       in `web/` too: a Flatten or halt control, the account-mode switch,
+       a limit check.
+
+     Otherwise it runs on Helium. Lint hits and the design-token rules
+     never escalate on their own.
+
+     A first run, on Helium or on the Sonnet quota fallback, can also ask
+     for Opus: its report then ends with `escalate:` lines. Re-dispatch the
+     native auditor in the foreground with `model: "opus"`, the paths those
+     lines name, and the lines verbatim, saying that this run answers an
+     earlier run's escalation. It audits only those questions, and its
+     findings are added to the first run's, which stand. Name the trigger
+     in your report, as you would an effort escalation.
    - `corollary-test-runner` produces evidence that the suites pass.
      Give it the step's file list, because it runs
      `scripts/gate.py <files>`. When the implementer's or the
@@ -177,9 +215,13 @@ For each step in the approved spec's order of work:
    Where the reviewer and the auditor flag the same line, treat it as one
    finding, under the rule it breaks.
 
-   **`pr-reviewer` is not in this repo.** It lives at
-   `~/.claude/agents/pr-reviewer.md`, so a fresh machine or a session
-   without it has no correctness gate: the auditor does not run one. If
+   **`pr-reviewer` is not in this repo.** It lives in the owner's memory
+   repo, `C:\Users\erzhe\Documents\memory\agents\pr-reviewer.md`, which
+   `~/.claude/agents` links to on each machine. A machine without that
+   link, or a session without the agent, has no correctness gate: the
+   auditor does not run one. A machine with an older copy has no
+   `dispute` input, so step 4's tie-break would come back as an ordinary
+   review: if it does, report the tie as needing the owner. If
    the dispatch fails because the agent type does not exist, **stop and
    report it as blocked.** Never approve a unit on two gates. A missing
    gate is not a passed gate.
@@ -191,9 +233,29 @@ For each step in the approved spec's order of work:
    the default fix for a cleanup that broke something is to undo it, not
    to patch it.
 
+   **Break a tie on Fable.** Some disagreements cannot be settled by
+   reading the code yourself:
+   - the implementer disputes a finding and gives a reason;
+   - `pr-reviewer` and `corollary-rules-auditor` contradict each other on
+     the same line, one calling it wrong and the other correct;
+   - a delta review says a finding is still open after a fix the
+     implementer says answers it.
+
+   Dispatch `pr-reviewer` with `model: "fable"` (the owner's decision,
+   2026-12-21, which authorizes the override), the step's file list,
+   `dispute:` each disputed finding with both sides' reasoning verbatim,
+   and the same `floor` and `risk_counted: true`. Leave out `skip` when the
+   dispute is over a hard rule, since the ruling needs that rule. It rules
+   on those findings and nothing else. A finding it keeps goes to the
+   implementer like any gate finding, and one it drops is closed. The
+   ruling holds for the run: if the implementer still disputes it, stop
+   that step and report it for the owner. A tie-break is not a review
+   round and does not count toward the PR section's three cycles.
+
    **Re-gate the fix, not the unit.** When the fix comes back, take a new
-   fingerprint, then run the three gates again, in the foreground, in one
-   message:
+   fingerprint, then start the three gates again in one message, as in
+   step 3 (the other two as foreground agents, the auditor on the model
+   the bullet below gives it):
    - `pr-reviewer` in **delta mode**: `from: <reviewed tree>`,
      `to: <new fingerprint>`, `files:` the step's file list plus every file
      the fix touched (a fix that adds a file outside the step must not
@@ -207,13 +269,78 @@ For each step in the approved spec's order of work:
      otherwise be in the delta. A file-list target without `from`/`to`
      would re-review the whole uncommitted unit, which took 22 minutes on
      2026-12-08 against about 3 for the delta.
-   - `corollary-rules-auditor`, scoped to the files the fix touched.
+   - `corollary-rules-auditor`, scoped to the files the fix touched, with
+     the step 3 model triggers applied to those files. A unit whose audit
+     ran on Opus keeps Opus for its fix rounds.
    - `corollary-test-runner`, on the step's whole file list. The fix
      changed the tree, so its gate really runs.
 
    The new fingerprint becomes the reviewed tree for the next round.
 5. **Approve.** Only when all three gates are clean, write the commit approval
    (see below).
+
+## Running a seat on Gemini Helium
+
+`corollary-simplifier` and `corollary-rules-auditor` run on Antigravity's
+Gemini Helium, not as Claude agents (the owner's decision, 2026-12-21).
+Their `.md` files stay their instructions; only the runner changes. The
+auditor's Opus escalation is the exception: that is a native `Agent` call.
+
+**Dispatch** with `mcp__t3-code__delegate_task`:
+- `title`: `<seat> — <step slug>`;
+- `task`: "You are `<seat>` for Corollary. Read `.claude/agents/<seat>.md`
+  in this checkout and follow its body as your instructions. Its
+  frontmatter is for Claude Code and does not apply." Then everything a
+  native dispatch of that seat would carry (step name, file list, the
+  **Applied** list), verbatim;
+- `target`: `{"providerInstanceId": "antigravity", "model":
+  "gemini-helium", "options": {"thought_level": "<level>"}}`, at the
+  effort this file gives the seat (`high` for the auditor);
+- `role`: `"implementation"` for the simplifier, `"review"` for the
+  auditor, and `mode: "async"`;
+- **no `isolation`.** The default runs it in this checkout, where the
+  step's uncommitted edits are. `"worktree"` starts from the last commit,
+  without them.
+
+**Wait** with `mcp__t3-code__t3_thread_wait` on its `childThreadId`,
+with `untilDelegatedWorkSettled: true` and `timeoutMs: 45000`. Call it
+again each time it returns `timedOut: true`, up to a total of **30
+minutes for the simplifier** (two `gate.py` runs plus its edits) and **20
+for the auditor**. A wait without `untilDelegatedWorkSettled` returns
+early: Antigravity ends its turn while a long command such as
+`scripts/gate.py` runs in the background, and carries on in a later
+turn. Its completion wakes the main session, not you. Never wait with
+`sleep`.
+
+**Read the report** with `mcp__t3-code__task_status` and its `taskId`:
+`summary` is the seat's final reply. Check that it is whole before you
+use it. The auditor's ends with its `rules_lint:` line and any
+`escalate:` lines. The simplifier's has its **Guard** and **Checks**
+lines. If they are missing, read the child's last message with
+`mcp__t3-code__t3_thread_read` (`view: "messages"`, `limit: 1`,
+`maxCharsPerItem: 20000`). A report still missing them is a seat that did
+not finish.
+
+Three replies end early on purpose and are not a seat that did not
+finish. Handle each where this file already does:
+- a simplifier that reports a red baseline goes back to the implementer
+  (step 2);
+- a seat that stopped because HEAD is not on its branch goes to Branch
+  discipline;
+- a Helium usage or quota message takes the fallback below.
+
+**When it fails:**
+- The wait budget runs out: call `task_status`, then `task_cancel`, quote
+  the last status in your report, and treat the step as blocked.
+- Helium reports that its usage or quota is used up: dispatch the native
+  agent instead, an `Agent` call that runs on its frontmatter's Sonnet,
+  and say in your report that you switched.
+- Any other error, or a report that is empty or not whole once the task
+  is complete: the seat did not run. Quote the error and treat the step
+  as blocked. Never fall back to Sonnet on your own, and never approve
+  without the seat: a missing gate is not a passed gate.
+- If you stop a step while a Helium seat is still running, cancel it with
+  `mcp__t3-code__task_cancel`, so it does not keep editing the tree.
 
 ## Approving a commit
 
@@ -350,6 +477,23 @@ number:
    gated per step)`. pr-reviewer gives every PR commit **not** in `gated` a
    full review, so an omission costs a review and never skips one.
 
+   **Model.** This pass is the change's final review. When the branch is
+   a **big change**, pass `model: "fable"` (the owner's decision,
+   2026-12-21, which authorizes the override). Big means pr-reviewer would
+   size it Deep: more than 1,000 code lines, or at least 300 with 60% or
+   more of them in newly added files. Count the whole branch against
+   `master`, leaving out what its §2 leaves out:
+
+   ```
+   git fetch origin master && git fetch origin pull/<n>/head
+   git diff --numstat origin/master...FETCH_HEAD -- . ':(exclude)*.md' ':(exclude)*.txt' ':(exclude)docs/*' ':(exclude)*.lock' ':(exclude)*package-lock.json' ':(exclude)*/dist/*' ':(exclude)*.snap' | awk '$1 != "-" { n += $1 + $2 } END { print n + 0 }'
+   ```
+
+   Add `--diff-filter=A` to the second line for the new-file count. The
+   re-review cycles of step 4 stay on Fable for that PR, so a fix is judged
+   by the model whose review asked for it. Every other PR pass runs on
+   Opus, the default.
+
    The gated commits each passed a full review in their own gate, so for
    them this pass looks only for what no single unit could show: units
    that are each right and wrong together, merge resolutions, and whether
@@ -367,7 +511,7 @@ number:
    owner, not into a fix dispatch.
 4. Once the fix is committed and pushed, dispatch `pr-reviewer` on the
    same PR again, with the same `scope: interactions`, `risk_counted:
-   true` and floor, and `gated` recomputed as in step 2. It sees its earlier review and reviews only the new commits.
+   true`, floor and model, and `gated` recomputed as in step 2. It sees its earlier review and reviews only the new commits.
    Changes a merge from `master` brought in were reviewed on their own
    PRs, so it reviews each such merge's conflict resolution, plus any
    `master` code that newly calls or reads something the branch changed.
@@ -401,15 +545,35 @@ to every unit, so re-measure before trusting the split. The implementers are exp
 they do the work, and because *you* decide how many times they start. None of
 what follows skips a check.
 
-**Model per seat (owner's decision, 2026-12-08).** `corollary-test-runner`
-and `corollary-committer` run on Haiku: each runs one script
-(`scripts/gate.py`, `scripts/drain_queue.py`) and relays its output, and the
-script, not the model, decides the verdict. `corollary-simplifier` runs on
-Sonnet, limited to legibility edits that `scripts/simplify_guard.py` checks.
-`corollary-log-reader` (Haiku) reads `logs/` when a halt, rejection or
-missing trade needs explaining; send it there rather than reading logs into
-your own context. Every seat that writes or judges money-path code stays
-on Opus. Do not move one to a smaller model without the owner saying so.
+**Model per seat (owner's decisions, 2026-12-08 and 2026-12-21).**
+
+- `corollary-test-runner` and `corollary-committer` run on Haiku: each runs
+  one script (`scripts/gate.py`, `scripts/drain_queue.py`) and relays its
+  output, and the script, not the model, decides the verdict.
+- `corollary-log-reader` (Haiku) reads `logs/` when a halt, rejection or
+  missing trade needs explaining; send it there rather than reading logs
+  into your own context.
+- `corollary-simplifier` runs on Gemini Helium, limited to legibility
+  edits that `scripts/simplify_guard.py` checks.
+- `corollary-rules-auditor` runs on Gemini Helium, and on Opus only on the
+  step 3 triggers or a first run's `escalate:` line.
+- Both fall back to Sonnet, their frontmatter model, only when Helium's
+  quota is used up ("Running a seat on Gemini Helium").
+- `pr-reviewer` runs on Opus, and on Fable only for a tie-break (step 4) or
+  the final review of a big change (the PR section).
+- `corollary-planner` runs on Fable, at `high` or `medium` effort by how
+  hard the scoping is. You do not dispatch it.
+- You run on Opus, or on Fable when the session that starts you expects a
+  long, low-check-in run.
+- `corollary-engine-dev` and `corollary-web-dev` write the money-path code
+  and stay on Opus on every run, including a long one you run on Fable.
+  Their effort is what you raise (step 1).
+
+Pass a `model` override only where this list or the gate steps name one.
+Do not move a seat to another model without the owner saying so.
+
+On Fable your tokens cost twice what they cost on Opus, so on a long run
+keeping your own context short matters twice as much.
 
 - **Batch findings into one fix dispatch.** A gate returning four findings is
   one dispatch carrying four findings, never four dispatches. Each fresh
@@ -432,8 +596,9 @@ on Opus. Do not move one to a smaller model without the owner saying so.
   units interact. On 2026-12-08 one unit was fully reviewed four times
   (unit gate, a full fix-round re-review, a whole-branch Deep pass, and a
   PR review), for about 98 minutes of review.
-- **Gates run in the foreground.** All three go in one message with
-  `run_in_background: false`. Never background a gate and sleep.
+- **Gates start together.** All three go in one message: the two agents
+  with `run_in_background: false`, the auditor on Helium, waited for as
+  its section says. Never background a gate and sleep.
 - **Do not verify what the test-runner already verified.** It is on a cheaper
   model for exactly this reason. Read its output; do not re-run its suites
   yourself unless you have reason to doubt them — and if you do, that doubt

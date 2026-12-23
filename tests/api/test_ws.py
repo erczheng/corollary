@@ -532,6 +532,41 @@ def test_malformed_json_is_refused_and_the_socket_survives(
     assert after["type"] == "quote"
 
 
+@pytest.mark.parametrize(
+    "text, cause",
+    [
+        # Each is JSON the parser refuses with something other than a
+        # JSONDecodeError, which is all `_handle` caught: the exception left
+        # the read loop and ended the connection with no refusal sent.
+        pytest.param("[" * 100_000 + "]" * 100_000, "RecursionError", id="nested"),
+        pytest.param('{"type": ' + "9" * 5_000 + "}", "ValueError", id="5000-digits"),
+    ],
+)
+def test_json_the_parser_cannot_hold_is_refused_and_the_socket_survives(
+    ws_client: TestClient,
+    caplog: pytest.LogCaptureFixture,
+    text: str,
+    cause: str,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="corollary.api.routes.ws"):
+        with ws_client.websocket_connect(WS) as socket:
+            socket.send_text(text)
+            refusal = socket.receive_json()
+            publish_quote(ws_client, AAPL_QUOTE)
+            after = socket.receive_json()
+
+    assert refusal["error"]["code"] == "invalid_request"
+    # The class names the cause; nothing of the frame is quoted back.
+    assert cause in refusal["error"]["message"]
+    assert len(refusal["error"]["message"]) < 200
+    assert after["type"] == "quote"
+    refusals = [r for r in caplog.records if getattr(r, "event", None) == "ws_refusal"]
+    assert [getattr(r, "rule", None) for r in refusals] == [
+        "a client message is JSON text or it is refused"
+    ]
+    assert getattr(refusals[0], "length", None) == len(text)
+
+
 def test_an_unexpected_field_is_refused(ws_client: TestClient) -> None:
     """``extra="forbid"`` on the request model, reaching the client as a reason."""
     with ws_client.websocket_connect(WS) as socket:

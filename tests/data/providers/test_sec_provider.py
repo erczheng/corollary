@@ -371,14 +371,35 @@ async def test_an_unparseable_document_raises() -> None:
     assert caught.value.__context__ is None and caught.value.__cause__ is None
 
 
-def one_holding(cusip: str) -> str:
+def one_holding(cusip: str, pct_val: str = "1.5") -> str:
     """SYNTHETIC one-holding document for the identifier-shape cases."""
     return (
         "<edgarSubmission><genInfo><seriesId>S000006415</seriesId>"
         "<repPdDate>2026-06-30</repPdDate></genInfo><invstOrSec><name>X Corp</name>"
-        f"<cusip>{cusip}</cusip><pctVal>1.5</pctVal><assetCat>EC</assetCat>"
+        f"<cusip>{cusip}</cusip><pctVal>{pct_val}</pctVal><assetCat>EC</assetCat>"
         "</invstOrSec></edgarSubmission>"
     )
+
+
+@pytest.mark.parametrize("pct", ["1e99999999", "1e-99999999", "0E-99999999", "1e4300"])
+async def test_a_pct_val_past_the_exponent_bound_is_skipped_quoting_none_of_it(
+    pct: str,
+) -> None:
+    """``pctVal`` is XML text this module turns into a Decimal itself, so the
+    JSON decoder's bound never sees it. The weight feeds the SPDR seed, which
+    ``format_spdr_seed`` writes with ``format(..., "f")`` -- a hundred-megabyte
+    string for ``1e-99999999``. Refused as a malformed row, like a NaN."""
+    doc = parse_nport_document(one_holding("67066G104", pct_val=pct))
+    assert doc.holdings == ()
+    assert doc.skipped == 1
+    (reason,) = doc.skipped_reasons
+    assert "X Corp" in reason
+    assert not any(pct[i : i + 4] in reason for i in range(len(pct) - 3)), reason
+
+
+async def test_a_pct_val_at_the_exponent_bound_still_parses() -> None:
+    doc = parse_nport_document(one_holding("67066G104", pct_val="1e-4299"))
+    assert [h.pct_val for h in doc.holdings] == [Decimal("1e-4299")]
 
 
 @pytest.mark.parametrize(

@@ -192,6 +192,14 @@ async def test_the_ipo_request_reads_the_ipo_calendar(make_provider: ProviderFac
         pytest.param((429, "{}"), CalendarProviderError, "429", id="429"),
         pytest.param((502, "<html>bad gateway</html>"), CalendarProviderError, "502", id="502"),
         pytest.param((200, "not json"), CalendarProviderError, "JSON", id="not JSON"),
+        pytest.param(
+            # One number past the exponent bound fails the whole body, not its
+            # row: decode_json refuses it in parse_float (module docstring).
+            (200, '{"ipoCalendar": [{"name": "A", "numberOfShares": 1e5000}]}'),
+            CalendarProviderError,
+            "4,299",
+            id="number past the exponent bound",
+        ),
         pytest.param((200, "[]"), CalendarProviderError, "not an object", id="a list"),
         pytest.param((200, "{}"), CalendarProviderError, "ipoCalendar", id="key missing"),
         pytest.param(
@@ -723,3 +731,59 @@ def test_a_share_count_past_sqlite_integer_skips_only_that_row(session: Session)
     assert [s.index for s in batch.skipped] == [0]
     upsert_events(session, batch.events, now=T0)
     session.commit()
+
+
+# --- skip-reason wording (PR #77's owner follow-ups) ------------------------
+
+
+def test_an_eps_string_past_the_exponent_bound_skips_its_row_naming_the_bound() -> None:
+    """A *string* never meets ``parse_float``, so it is refused here, one row.
+
+    The reason names the bound and never the value, and does not call a
+    number "not a number".
+    """
+    from corollary.wire import MAX_ADJUSTED_EXPONENT
+
+    batch = earnings_events(
+        [_earning(epsEstimate="1e5000"), _earning(symbol="AMD")], ["NVDA", "AMD"]
+    )
+    assert [event.ticker for event in batch.events] == ["AMD"]
+    (skipped,) = batch.skipped
+    assert "epsEstimate" in skipped.reason
+    assert f"{MAX_ADJUSTED_EXPONENT:,}" in skipped.reason
+    assert "5000" not in skipped.reason
+    assert "not a number" not in skipped.reason
+
+
+def test_an_unreadable_eps_string_is_quoted_once_not_twice() -> None:
+    batch = earnings_events([_earning(epsEstimate="abc")], ["NVDA"])
+    (skipped,) = batch.skipped
+    assert skipped.reason.count("'abc'") == 1
+
+
+def test_a_long_unreadable_eps_string_is_truncated_with_its_length() -> None:
+    value = "z" * 2_000_000
+    batch = earnings_events([_earning(epsEstimate=value)], ["NVDA"])
+    (skipped,) = batch.skipped
+    assert "epsEstimate" in skipped.reason
+    assert f"{len(value):,} characters" in skipped.reason
+    assert len(skipped.reason) < 300
+
+
+def test_numbers_own_finiteness_check_quotes_no_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The money path's second line of defence must not quote the raw value either.
+
+    ``as_decimal`` refuses a non-finite value of every type ``_number`` hands
+    it, so this check cannot fire today; the stub makes it fire, to pin that
+    it would still word the row's skip without the vendor's string.
+    """
+    import corollary.data.calendar_finnhub as calendar_finnhub
+
+    value = "z" * 2_000_000
+    monkeypatch.setattr(calendar_finnhub, "as_decimal", lambda raw: Decimal("NaN"))
+    with pytest.raises(calendar_finnhub._RowError) as caught:
+        calendar_finnhub._number({"epsEstimate": value}, "epsEstimate")
+    reason = str(caught.value)
+    assert "epsEstimate" in reason
+    assert "zz" not in reason
+    assert len(reason) < 200

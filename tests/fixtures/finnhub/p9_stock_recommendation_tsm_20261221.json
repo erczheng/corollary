@@ -1,0 +1,45 @@
+{
+  "recorded_at": "2026-12-21T23:55:20+00:00",
+  "request": "https://finnhub.io/api/v1/stock/recommendation?symbol=TSM",
+  "status_code": 200,
+  "content_type": "application/json; charset=utf-8",
+  "truncated": {},
+  "body": [
+    {
+      "symbol": "2330.TW",
+      "period": "2026-12-01",
+      "strongBuy": 12,
+      "buy": 28,
+      "hold": 2,
+      "sell": 0,
+      "strongSell": 0
+    },
+    {
+      "symbol": "2330.TW",
+      "period": "2026-11-01",
+      "strongBuy": 12,
+      "buy": 28,
+      "hold": 2,
+      "sell": 0,
+      "strongSell": 0
+    },
+    {
+      "symbol": "2330.TW",
+      "period": "2026-10-01",
+      "strongBuy": 12,
+      "buy": 28,
+      "hold": 2,
+      "sell": 0,
+      "strongSell": 0
+    },
+    {
+      "symbol": "2330.TW",
+      "period": "2026-09-01",
+      "strongBuy": 12,
+      "buy": 29,
+      "hold": 2,
+      "sell": 0,
+      "strongSell": 0
+    }
+  ]
+}

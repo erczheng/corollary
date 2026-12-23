@@ -1,6 +1,6 @@
 ---
 name: corollary-simplifier
-description: Use after an implementer returns a step and before the gates — makes that step's uncommitted code easier for a human to read without changing what it does, so pr-reviewer, rules-auditor and test-runner review the code that will actually be committed. Legibility only, checked by scripts/simplify_guard.py; any file whose behavior surface moves is restored whole. Edits only files already in the step's diff. Skip it for docs-only or config-only steps and for gate fix rounds.
+description: Use after an implementer returns a step and before the gates — makes that step's uncommitted code easier for a human to read without changing what it does, so pr-reviewer, rules-auditor and test-runner review the code that will actually be committed. Legibility only, checked by scripts/simplify_guard.py; any file whose behavior surface moves is restored whole. Edits only files already in the step's diff. Skip it for docs-only or config-only steps and for gate fix rounds. Runs on Gemini Helium through T3's delegate_task, with this file as its instructions; Sonnet, the model below, only when Helium's quota is used up.
 tools: Read, Edit, Write, Bash, Grep, Glob
 model: sonnet
 effort: high
@@ -24,6 +24,13 @@ the guard cannot read, is **restored whole from the snapshot**. The guard
 is a necessary condition, not a sufficient one: it cannot see two branches
 swapped or statements reordered. So the allowed-edit list below is still
 the rule, and the gate and the reviewers after you still judge.
+
+**You normally run on Gemini Helium**, started through T3 with this file
+as your instructions (the owner's decision, 2026-12-21). The frontmatter
+above is Claude Code's and does not apply to you there, but everything
+below does. Wait for every check you start, `scripts/gate.py` included,
+and report only once its output is in. A report written while a check is
+still running has no **Checks** or **Guard** line to give.
 
 ## What you were given
 

@@ -101,6 +101,7 @@ from corollary.wire import (
     as_decimal,
     as_int,
     clean_params,
+    decimal_to_int,
     decode_json,
     epoch_second,
     mask_account_number,
@@ -172,6 +173,7 @@ _ASCENDING: Final = "asc"
 _decode = translating(BrokerError, decode_json)
 _as_decimal = translating(BrokerError, as_decimal)
 _as_int = translating(BrokerError, as_int)
+_decimal_to_int = translating(BrokerError, decimal_to_int)
 _as_datetime = translating(BrokerError, as_datetime)
 _as_date = translating(BrokerError, as_date)
 
@@ -549,6 +551,20 @@ def _optional_str(value: Any) -> str | None:
     return None if value is None else str(value)
 
 
+def _epoch_int(stamp: Any) -> int:
+    """A portfolio-history stamp as epoch seconds.
+
+    A stamp spelled as a JSON float decodes to a ``Decimal``, and a bare
+    ``int()`` of one with a huge exponent raised a raw ``MemoryError`` -- or,
+    smaller, never finished -- so that shape goes through the bounded
+    conversion and fails as a ``BrokerError``. Every other shape reads exactly
+    as ``int()`` always read it.
+    """
+    if isinstance(stamp, Decimal):
+        return _decimal_to_int(stamp)
+    return int(stamp)
+
+
 def _portfolio_history(payload: Any) -> PortfolioHistory:
     raw = _object(payload, "the portfolio history")
     stamps = _array(raw.get("timestamp"), "portfolio history timestamps")
@@ -569,7 +585,7 @@ def _portfolio_history(payload: Any) -> PortfolioHistory:
 
     points = tuple(
         EquityPoint(
-            at=datetime.fromtimestamp(int(stamp), tz=timezone.utc),
+            at=datetime.fromtimestamp(_epoch_int(stamp), tz=timezone.utc),
             equity=_as_decimal(columns["equity"][index]),
             profit_loss=_as_decimal(columns["profit_loss"][index]),
             profit_loss_pct=_as_decimal(columns["profit_loss_pct"][index]),
@@ -947,6 +963,12 @@ def _whole(value: Decimal | None, what: str) -> int | None:
     the one asset class that fills fractionally is not traded here, and a
     rounded quantity is a position size that is wrong with nothing on screen
     to say so.
+
+    A whole number too large for an ``int`` is refused too, as a
+    ``BrokerError`` like the fractional one: ``"1e999999999999"`` parses to a
+    finite, integral ``Decimal``, and a bare ``int()`` of it raised a raw
+    ``MemoryError`` past the trade-update catch -- or, smaller, never
+    finished.
     """
     if value is None:
         return None
@@ -956,7 +978,7 @@ def _whole(value: Decimal | None, what: str) -> int | None:
             "fractional quantity is refused rather than rounded: a rounded "
             "one is a position size that is wrong with nothing to say so"
         )
-    return int(value)
+    return _decimal_to_int(value)
 
 
 def _trade_update(payload: Any) -> TradeUpdate:

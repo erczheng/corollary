@@ -1,0 +1,45 @@
+{
+  "recorded_at": "2026-12-21T23:50:40+00:00",
+  "request": "https://finnhub.io/api/v1/stock/recommendation?symbol=LIN",
+  "status_code": 200,
+  "content_type": "application/json; charset=utf-8",
+  "truncated": {},
+  "body": [
+    {
+      "symbol": "LIN",
+      "period": "2026-12-01",
+      "strongBuy": 6,
+      "buy": 19,
+      "hold": 7,
+      "sell": 2,
+      "strongSell": 0
+    },
+    {
+      "symbol": "LIN",
+      "period": "2026-11-01",
+      "strongBuy": 5,
+      "buy": 19,
+      "hold": 8,
+      "sell": 2,
+      "strongSell": 0
+    },
+    {
+      "symbol": "LIN",
+      "period": "2026-10-01",
+      "strongBuy": 5,
+      "buy": 18,
+      "hold": 8,
+      "sell": 2,
+      "strongSell": 0
+    },
+    {
+      "symbol": "LIN",
+      "period": "2026-09-01",
+      "strongBuy": 5,
+      "buy": 17,
+      "hold": 7,
+      "sell": 2,
+      "strongSell": 0
+    }
+  ]
+}

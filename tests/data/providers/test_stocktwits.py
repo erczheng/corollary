@@ -454,17 +454,22 @@ async def test_anything_else_raises_the_shape_error(
 
 
 #: Bodies the JSON decoder refuses with something other than
-#: ``JSONDecodeError`` -- the one failure ``wire.decode_json`` converts. An
+#: ``JSONDecodeError``; ``wire.decode_json`` converts these too. An
 #: integer past Python's 4,300-digit conversion limit raises a plain
-#: ``ValueError``; nesting past the recursion limit raises ``RecursionError``.
+#: ``ValueError``; nesting past the recursion limit raises ``RecursionError``;
+#: an exponent too large for ``Decimal`` (every JSON float is parsed as one)
+#: raises ``decimal.InvalidOperation``, an ``ArithmeticError``.
 #: Each must still surface as the typed shape error, or a per-symbol job that
 #: catches ``StockTwitsError`` loses its whole run to one answer (pr-reviewer,
-#: U1 gate round).
+#: U1 gate round; the exponent, PR #66 review).
 _UNDECODABLE_BODIES: dict[str, str] = {
     "huge-integer": '{"messages": [], "errors": [{"message": "Symbol not found"}], "n": '
     + "9" * 5000
     + "}",
     "deep-nesting": "[" * 200_000 + "]" * 200_000,
+    "deep-nesting-100000": "[" * 100_000 + "]" * 100_000,
+    "overflowing-exponent": '{"messages": [], "errors": [{"message": "Symbol not found"}], '
+    '"n": 1e999999999999999999999}',
 }
 
 
@@ -622,7 +627,18 @@ def test_every_fixture_message_holds_only_the_redacted_fields() -> None:
         payload = json.loads(path.read_text(encoding="utf-8")).get("payload")
         if not isinstance(payload, dict):
             continue
-        for message in payload.get("messages", []):
+        messages = payload.get("messages", [])
+        # U0 item 5 keeps an odd empty-page shape as served: ``null``, a
+        # number, or a string (an object or array it redacts to a "<dict>" or
+        # "<list>" tag). That scalar is the evidence, so it is skipped here.
+        # Anything else under ``messages`` -- an object, a list of non-objects
+        # -- is still refused. The key and credential scans above and below
+        # walk the whole payload whatever it holds.
+        if messages is None or isinstance(messages, (bool, int, float, str)):
+            continue
+        assert isinstance(messages, list), (path.name, type(messages).__name__)
+        for message in messages:
+            assert isinstance(message, dict), (path.name, type(message).__name__)
             assert set(message) <= allowed, (path.name, sorted(set(message) - allowed))
             for symbol in message.get("symbols", []):
                 assert set(symbol) == {"symbol"}, path.name
