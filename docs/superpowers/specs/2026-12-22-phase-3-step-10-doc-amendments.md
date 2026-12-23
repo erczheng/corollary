@@ -325,7 +325,8 @@ Every new PR gets a `pr-reviewer` pass (#52).
 5. **Whether the owner wants Phase 3 marked complete in PRD §11.** Phase 1
    reads *"Complete."*, and Phase 2 carries no marker. *Planner assumption*
    in U7 (decision T8). *Amended 2026-12-22:* PR #86 gives Phase 2 its
-   marker, so Phase 3's would follow the form both earlier phases carry.
+   marker, so once it merges Phase 3's would follow the form both earlier
+   phases carry.
 
 ---
 
@@ -417,8 +418,9 @@ by four rows the code sends today, in the same edit that fixes seven.
 *Rejected:* **a full doc audit.** Staleness that is not Phase 3's goes in
 the report, not here. Examples are PRD's *"Draft — pre-implementation"*
 header, CLAUDE.md's missing `engine/cash_session.py` and `logpreflight.py`,
-and Phase 2's missing completion marker. *(All three were fixed outside
-step 10 on 2026-12-22, by PR #86, at the owner's request.)*
+and Phase 2's missing completion marker. *(PR #86, opened 2026-12-22 at
+the owner's request, fixes all three outside step 10. Until it merges they
+stay stale on `master`.)*
 
 ### T6. The vendor-surface paragraph names the surface the guard walks
 
@@ -454,9 +456,11 @@ adds *"Complete."* and the date only if every step 1–9 reads done in the
 parent. *Planner assumption:* the marker follows Phase 1's form, even
 though Phase 2 has none. Phase 2's gap is reported, not fixed here. The
 owner can strike the marker and keep the criterion. *Amended 2026-12-22:*
-PR #86 gave Phase 2 its marker, so both earlier phases now carry one. U7
-also brings PRD's own header *Status* and *Last updated* lines (set by #86
-to "Phase 3 in progress") up to date when it marks Phase 3.
+PR #86 gives Phase 2 its marker, so once it merges both earlier phases
+carry one. U7 also brings PRD's own header *Status* and *Last updated*
+lines up to date when it marks Phase 3: #86 sets them to "Phase 3 in
+progress", and if #86 has not merged when U7 runs, U7 replaces the old
+"Draft — pre-implementation" lines instead.
 
 *Rejected:* **adding the criterion now.** It is a definition, but it names
 both of step 9's panels being real, which today they are not.
@@ -1102,6 +1106,8 @@ the owner says.
     with a reason** (the parent's own *Done when* for step 10);
   - the parent's step 10 reads done, and its header says so;
   - PRD §11's Phase 3 line carries its criterion.
+  - PRD's header *Status* and *Last updated* lines agree with §11 *(added
+    2026-12-22 after PR #87's review)*.
 - *Seat and gates:* main session; `pr-reviewer` at a low floor.
 
 **Parallelism.** Once the Q34 hold lifts: U0 → U1 → U2 → U3 → U4 in one
@@ -1117,8 +1123,9 @@ Then nothing until step 9's U11, then U6 → U7. **The longest path is step
   Step 10 confirms and never re-applies (T3).
 - **Any behaviour change.** U5 edits comments only, and no other unit
   touches code.
-- **Staleness outside Phase 3** (T5), reported instead. *All three were
-  fixed outside step 10 on 2026-12-22, by PR #86, at the owner's request:*
+- **Staleness outside Phase 3** (T5), reported instead. *PR #86 (opened
+  2026-12-22 at the owner's request) fixes all three outside step 10; until
+  it merges they stay stale on `master`:*
   - PRD's *"Version 0.1 / Draft — pre-implementation / Last updated
     2026-08-06"* header;
   - Phase 2's missing completion marker in §11;
