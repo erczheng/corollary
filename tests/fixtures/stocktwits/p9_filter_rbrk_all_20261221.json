@@ -1,0 +1,493 @@
+{
+  "provenance": "Recorded by scripts/probe_phase3_step9.py stocktwits-filter (U0 item 3), redacted per S15.",
+  "recorded_at": "2026-12-21T19:41:12+00:00",
+  "request": "https://api.stocktwits.com/api/2/streams/symbol/RBRK.json?filter=all",
+  "status_code": 200,
+  "content_type": "application/json; charset=utf-8",
+  "payload": {
+    "symbol": {
+      "id": 19721,
+      "symbol": "RBRK",
+      "symbol_display": "RBRK",
+      "instrument_class": "Stock"
+    },
+    "cursor": {
+      "more": true,
+      "since": 672161202,
+      "max": 671993443
+    },
+    "messages": [
+      {
+        "id": 672161202,
+        "created_at": "2026-12-21T19:16:49Z",
+        "entities": {
+          "sentiment": {
+            "basic": "Bullish"
+          }
+        },
+        "symbols": [
+          {
+            "symbol": "JUNS"
+          },
+          {
+            "symbol": "RBRK"
+          },
+          {
+            "symbol": "OKTA"
+          },
+          {
+            "symbol": "SERV"
+          },
+          {
+            "symbol": "BDRX"
+          }
+        ]
+      },
+      {
+        "id": 672154655,
+        "created_at": "2026-12-21T18:06:05Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672153534,
+        "created_at": "2026-12-21T17:55:10Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672147195,
+        "created_at": "2026-12-21T16:53:01Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672144774,
+        "created_at": "2026-12-21T16:30:29Z",
+        "entities": {
+          "sentiment": {
+            "basic": "Bullish"
+          }
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672141819,
+        "created_at": "2026-12-21T16:06:01Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672141309,
+        "created_at": "2026-12-21T16:02:04Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672136469,
+        "created_at": "2026-12-21T15:28:00Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "PGY"
+          },
+          {
+            "symbol": "PLTR"
+          },
+          {
+            "symbol": "RBRK"
+          },
+          {
+            "symbol": "CHKP"
+          },
+          {
+            "symbol": "FROG"
+          }
+        ]
+      },
+      {
+        "id": 672131147,
+        "created_at": "2026-12-21T14:55:42Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "PGY"
+          },
+          {
+            "symbol": "PLTR"
+          },
+          {
+            "symbol": "RBRK"
+          },
+          {
+            "symbol": "CHKP"
+          },
+          {
+            "symbol": "FROG"
+          }
+        ]
+      },
+      {
+        "id": 672119883,
+        "created_at": "2026-12-21T13:13:25Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "CRWD"
+          },
+          {
+            "symbol": "FTNT"
+          },
+          {
+            "symbol": "NET"
+          },
+          {
+            "symbol": "PANW"
+          },
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672119798,
+        "created_at": "2026-12-21T13:12:08Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672118288,
+        "created_at": "2026-12-21T12:46:50Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "PANW"
+          },
+          {
+            "symbol": "CRWD"
+          },
+          {
+            "symbol": "NET"
+          },
+          {
+            "symbol": "FTNT"
+          },
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672109694,
+        "created_at": "2026-12-21T05:14:28Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672100901,
+        "created_at": "2026-12-21T00:30:05Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672079595,
+        "created_at": "2026-12-20T01:18:35Z",
+        "entities": {
+          "sentiment": {
+            "basic": "Bullish"
+          }
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672066921,
+        "created_at": "2026-12-19T15:11:00Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672066200,
+        "created_at": "2026-12-19T14:44:08Z",
+        "entities": {
+          "sentiment": {
+            "basic": "Bullish"
+          }
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672053710,
+        "created_at": "2026-12-19T00:41:07Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          },
+          {
+            "symbol": "NTSK"
+          },
+          {
+            "symbol": "BUG"
+          },
+          {
+            "symbol": "HACK"
+          }
+        ]
+      },
+      {
+        "id": 672053042,
+        "created_at": "2026-12-19T00:27:02Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672053019,
+        "created_at": "2026-12-19T00:26:21Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672044758,
+        "created_at": "2026-12-18T21:55:38Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672040078,
+        "created_at": "2026-12-18T21:10:59Z",
+        "entities": {
+          "sentiment": {
+            "basic": "Bullish"
+          }
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672040059,
+        "created_at": "2026-12-18T21:10:54Z",
+        "entities": {
+          "sentiment": {
+            "basic": "Bullish"
+          }
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672038464,
+        "created_at": "2026-12-18T21:01:19Z",
+        "entities": {
+          "sentiment": {
+            "basic": "Bullish"
+          }
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672038116,
+        "created_at": "2026-12-18T20:59:31Z",
+        "entities": {
+          "sentiment": {
+            "basic": "Bullish"
+          }
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672031191,
+        "created_at": "2026-12-18T20:08:48Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 672029813,
+        "created_at": "2026-12-18T19:59:06Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      },
+      {
+        "id": 671999001,
+        "created_at": "2026-12-18T15:58:08Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "FFIV"
+          },
+          {
+            "symbol": "PANW"
+          },
+          {
+            "symbol": "PLTR"
+          },
+          {
+            "symbol": "RBRK"
+          },
+          {
+            "symbol": "SPY"
+          }
+        ]
+      },
+      {
+        "id": 671994132,
+        "created_at": "2026-12-18T15:30:07Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "CRWD"
+          },
+          {
+            "symbol": "PANW"
+          },
+          {
+            "symbol": "RBRK"
+          },
+          {
+            "symbol": "S"
+          }
+        ]
+      },
+      {
+        "id": 671993443,
+        "created_at": "2026-12-18T15:26:21Z",
+        "entities": {
+          "sentiment": {
+            "basic": "Bullish"
+          }
+        },
+        "symbols": [
+          {
+            "symbol": "RBRK"
+          }
+        ]
+      }
+    ],
+    "response": {
+      "status": 200
+    }
+  }
+}

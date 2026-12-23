@@ -1,0 +1,10 @@
+{
+  "recorded_at": "2026-12-21T23:55:25+00:00",
+  "request": "https://finnhub.io/api/v1/stock/recommendation?symbol=ZZZZQ",
+  "status_code": 200,
+  "content_type": "application/json; charset=utf-8",
+  "truncated": {},
+  "symbol_asked": "ZZZZQ",
+  "provenance": "Recorded by U0 item 1: the ZZZZQ (unknown symbol) answer, read as the no-coverage shape.",
+  "body": []
+}

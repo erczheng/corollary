@@ -1,0 +1,502 @@
+{
+  "provenance": "Recorded by scripts/probe_phase3_step9.py stocktwits-filter (U0 item 3), redacted per S15.",
+  "recorded_at": "2026-12-21T19:39:32+00:00",
+  "request": "https://api.stocktwits.com/api/2/streams/symbol/HD.json",
+  "status_code": 200,
+  "content_type": "application/json; charset=utf-8",
+  "payload": {
+    "symbol": {
+      "id": 5650,
+      "symbol": "HD",
+      "symbol_display": "HD",
+      "instrument_class": "Stock"
+    },
+    "cursor": {
+      "more": true,
+      "since": 672104275,
+      "max": 671436661
+    },
+    "messages": [
+      {
+        "id": 672104275,
+        "created_at": "2026-12-21T02:05:20Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 672082191,
+        "created_at": "2026-12-20T04:25:44Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 672082017,
+        "created_at": "2026-12-20T04:09:37Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          },
+          {
+            "symbol": "SPCX"
+          },
+          {
+            "symbol": "MRVL"
+          },
+          {
+            "symbol": "MU"
+          },
+          {
+            "symbol": "NFLX"
+          }
+        ]
+      },
+      {
+        "id": 672066917,
+        "created_at": "2026-12-19T15:10:58Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 672052935,
+        "created_at": "2026-12-19T00:23:57Z",
+        "entities": {
+          "sentiment": {
+            "basic": "Bearish"
+          }
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 672044618,
+        "created_at": "2026-12-18T21:54:05Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "ORLY"
+          },
+          {
+            "symbol": "HD"
+          },
+          {
+            "symbol": "WMT"
+          },
+          {
+            "symbol": "DG"
+          }
+        ]
+      },
+      {
+        "id": 672019386,
+        "created_at": "2026-12-18T18:33:33Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 671989802,
+        "created_at": "2026-12-18T15:08:22Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 671941823,
+        "created_at": "2026-12-17T22:10:12Z",
+        "entities": {
+          "sentiment": {
+            "basic": "Bullish"
+          }
+        },
+        "symbols": [
+          {
+            "symbol": "COST"
+          },
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 671912773,
+        "created_at": "2026-12-17T18:41:58Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 671844037,
+        "created_at": "2026-12-17T01:23:42Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "TSLA"
+          },
+          {
+            "symbol": "HD"
+          },
+          {
+            "symbol": "SPY"
+          }
+        ]
+      },
+      {
+        "id": 671842332,
+        "created_at": "2026-12-17T00:51:50Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 671841208,
+        "created_at": "2026-12-17T00:31:37Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 671833251,
+        "created_at": "2026-12-16T22:18:18Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "MU"
+          },
+          {
+            "symbol": "AMD"
+          },
+          {
+            "symbol": "AAPL"
+          },
+          {
+            "symbol": "HD"
+          },
+          {
+            "symbol": "NKE"
+          }
+        ]
+      },
+      {
+        "id": 671829158,
+        "created_at": "2026-12-16T21:28:18Z",
+        "entities": {
+          "sentiment": {
+            "basic": "Bullish"
+          }
+        },
+        "symbols": [
+          {
+            "symbol": "WMT"
+          },
+          {
+            "symbol": "TGT"
+          },
+          {
+            "symbol": "COST"
+          },
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 671822111,
+        "created_at": "2026-12-16T20:33:16Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 671768753,
+        "created_at": "2026-12-16T14:44:52Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          },
+          {
+            "symbol": "LEN"
+          }
+        ]
+      },
+      {
+        "id": 671739046,
+        "created_at": "2026-12-16T03:03:39Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 671714188,
+        "created_at": "2026-12-15T21:34:25Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 671693190,
+        "created_at": "2026-12-15T19:04:28Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 671689845,
+        "created_at": "2026-12-15T18:39:11Z",
+        "entities": {
+          "sentiment": {
+            "basic": "Bearish"
+          }
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 671659704,
+        "created_at": "2026-12-15T15:21:00Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 671627300,
+        "created_at": "2026-12-15T03:50:40Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "CLAW"
+          },
+          {
+            "symbol": "HD"
+          },
+          {
+            "symbol": "LOW"
+          },
+          {
+            "symbol": "TOTL"
+          },
+          {
+            "symbol": "DRIV"
+          }
+        ]
+      },
+      {
+        "id": 671604905,
+        "created_at": "2026-12-14T21:18:51Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 671589932,
+        "created_at": "2026-12-14T19:18:01Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "LOW"
+          },
+          {
+            "symbol": "WMT"
+          },
+          {
+            "symbol": "HD"
+          },
+          {
+            "symbol": "WHR"
+          }
+        ]
+      },
+      {
+        "id": 671554873,
+        "created_at": "2026-12-14T15:09:42Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 671529277,
+        "created_at": "2026-12-14T03:55:44Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          },
+          {
+            "symbol": "SPCX"
+          },
+          {
+            "symbol": "MRVL"
+          },
+          {
+            "symbol": "MU"
+          },
+          {
+            "symbol": "NFLX"
+          }
+        ]
+      },
+      {
+        "id": 671478985,
+        "created_at": "2026-12-12T01:08:53Z",
+        "entities": {
+          "sentiment": null
+        },
+        "symbols": [
+          {
+            "symbol": "HD"
+          }
+        ]
+      },
+      {
+        "id": 671478227,
+        "created_at": "2026-12-12T00:45:16Z",
+        "entities": {
+          "sentiment": {
+            "basic": "Bearish"
+          }
+        },
+        "symbols": [
+          {
+            "symbol": "DJT"
+          },
+          {
+            "symbol": "FOXA"
+          },
+          {
+            "symbol": "SPY"
+          },
+          {
+            "symbol": "HD"
+          },
+          {
+            "symbol": "DELL"
+          }
+        ]
+      },
+      {
+        "id": 671436661,
+        "created_at": "2026-12-11T17:07:12Z",
+        "entities": {
+          "sentiment": {
+            "basic": "Bearish"
+          }
+        },
+        "symbols": [
+          {
+            "symbol": "DJT"
+          },
+          {
+            "symbol": "FOXA"
+          },
+          {
+            "symbol": "HD"
+          }
+        ]
+      }
+    ],
+    "response": {
+      "status": 200
+    }
+  }
+}

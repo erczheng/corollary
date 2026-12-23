@@ -1,0 +1,37 @@
+{
+  "provenance": "Recorded by scripts/probe_phase3_step9.py stocktwits-empty (U0 item 5): HD with since = the newest id on SPY's stream a moment earlier. Redacted per S15.",
+  "recorded_at": "2026-12-21T19:42:13+00:00",
+  "request": "https://api.stocktwits.com/api/2/streams/symbol/HD.json?since=672163256",
+  "status_code": 200,
+  "content_type": "application/json; charset=utf-8",
+  "shape": {
+    "status": 200,
+    "content_type": "application/json; charset=utf-8",
+    "messages": "list of 0",
+    "cursor": {
+      "more": false,
+      "since": null,
+      "max": null
+    },
+    "cursor_extra_keys": [],
+    "u1_reads_it_as": "StreamPage"
+  },
+  "attempts": 1,
+  "payload": {
+    "symbol": {
+      "id": 5650,
+      "symbol": "HD",
+      "symbol_display": "HD",
+      "instrument_class": "Stock"
+    },
+    "cursor": {
+      "more": false,
+      "since": null,
+      "max": null
+    },
+    "messages": [],
+    "response": {
+      "status": 200
+    }
+  }
+}
