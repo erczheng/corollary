@@ -524,7 +524,7 @@ No article is ever manually reviewed. The system grades itself and reports when 
 | Cash session confirmed | ✓ | ✓ |
 | Cash session ended | ✓ | ✓ |
 
-The two sentiment rows are the self-audit's transitions (Phase 3 decisions 13 and 14): the weekly audit run withdrawing a labelling source from what the scanner may read, or restoring it. A demotion is a **warning**, not critical — the audit working as designed is a degradation report, the same reasoning that makes a stop loss `caution` — and a re-promotion is `info`. Both route to both channels, so a withdrawal and its restoration arrive the same way.
+The two sentiment rows are the self-audit's transitions (Phase 3 decisions 13 and 14): ~~the weekly audit run~~ an audit run, the Saturday one or one started by hand, withdrawing a labelling source from what the scanner may read, or restoring it *(corrected 2026-12-23: both triggers send these notices, through the scheduler's notice sink)*. A demotion is a **warning**, not critical — the audit working as designed is a degradation report, the same reasoning that makes a stop loss ~~`caution`~~ a `warning` — and a re-promotion is `info`. Both route to both channels, so a withdrawal and its restoration arrive the same way.
 
 **Sentiment audit run voided** (`sentiment_audit_voided`, `info`, belonging to no book) was added 2026-11-16 by the Phase 3 remainder spec (R4). It fires when an audit run is voided by `scripts/void_audit_run.py`: for example, a run graded under a rule the owner had already replaced. It names the run, the reason, and the status each source was restored to. It routes to both channels, like the transitions, because it changes what the scanner may read. It is not sent as a re-promotion, because a void is not one.
 
@@ -539,7 +539,7 @@ The two sentiment rows are the self-audit's transitions (Phase 3 decisions 13 an
 
 **The bell is a panel anchored to the header icon, not a page.** A notification you have to navigate to is one you miss while watching a position, and there is no `/notifications` route among the app's screens. It carries an unread badge scoped to the account on screen, and opening it marks nothing read — clearing is an explicit action, because glancing at a badge is not reading the feed. Each notification belongs to the book it happened in; an engine fault belongs to neither and appears in both.
 
-Severity is a property of the event, and it observes the same split the rest of the interface does: a rejected order, a loss halt and a dead connection are `error`; a **stop loss firing is `caution`, never `error`**, because a stop doing exactly what it was told to do is not a system failure.
+Severity is a property of the event, and it observes the same split the rest of the interface does: a rejected order, a loss halt and a dead connection are ~~`error`~~ `critical`; a **stop loss firing is ~~`caution`, never `error`~~ a `warning`, never `critical`**, because a stop doing exactly what it was told to do is not a system failure. *(Corrected 2026-12-23: the severities are `critical`, `warning` and `info` (`NotificationSeverity`). `error` and `caution` are the colour tokens the bell renders the first two in.)*
 
 Discord messages use rich embeds — a fill renders as a formatted block with contract, price, quantity, and P&L.
 

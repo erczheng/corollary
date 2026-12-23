@@ -456,9 +456,10 @@ export interface NewsItem {
   url: string
   /** The labelling source that produced `sentiment`; `null` with no label. */
   source: NewsLabelSource | null
-  /** That source's audit status (Q22); `null` with no label. **Every source
-   * is `unaudited` until step 6's audit runs** — never read that as "not
-   * demoted". The feed's *display only* suffix keys on `'demoted'` alone. */
+  /** That source's audit status (Q22); `null` with no label. **A source is
+   * `unaudited` until an audit run first moves it, and a void can put it
+   * back** — never read that as "not demoted". The feed's *display only*
+   * suffix keys on `'demoted'` alone. */
   sourceStatus: NewsSourceStatus | null
   /** The label that did **not** win display, when both sources labelled the
    * item; `null` otherwise. Shown on hover, never folded into `sentiment`. */
