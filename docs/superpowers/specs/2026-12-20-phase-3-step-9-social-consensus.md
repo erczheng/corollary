@@ -35,9 +35,9 @@ exceptions; *Feeds and budgets*, the `leader_holdings` type, the Monday
 example and U12's Good Friday cases are corrected.
 *Amended 2026-12-23 (status only):* U0–U10 and U12 are merged to `master`.
 U0 is done but for item 2 (iii), which passes to U11. U4, U5, U6, U8, U9
-and U10 wait on their live *Done when*: the weekday parts can first be
-checked in the 2026-12-23 session, and U5's and U6's Monday parts on
-Monday 2026-12-28.
+and U10 wait on their live *Done when*. Their weekday parts can first be
+checked in the 2026-12-23 session, U4's Saturday part on Saturday
+2026-12-26, and U4's, U5's and U6's Monday parts on Monday 2026-12-28.
 U11 is not started. Each unit's **Status** under *Order of work* holds the
 detail.
 **Parent spec:** `2026-09-23-phase-3-context-design.md`. This spec carries
