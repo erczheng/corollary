@@ -286,6 +286,24 @@ lands where it is labelled.
 - **The period range covers only the leaders in the bar.** An all-zero or
   no-coverage leader's month does not widen *"Nov–Dec 2026"* (S12; U9).
 
+## Owner decision — 2026-12-22 (Finnhub's share-class labels)
+
+U0 item 1's recording (PR #82) showed Finnhub answering some symbols with
+rows that name another one: `BRK.B` (and `BRK-B`) as `BRK.A`, `GOOG` as
+`GOOGL` with GOOGL's own counts, and `TSM` as `2330.TW`. U7 refused any row
+whose symbol is not the one sent, so BRK.B (12.08% of XLF) and GOOG (10.42%
+of XLC) would have failed every U8 run. Asked to choose between a fixed
+alias table, treating both as no coverage, and accepting any label, the
+owner chose **(a), a fixed table**:
+- **Exactly two aliases are accepted:** `BRK.B` answered as `BRK.A`, and
+  `GOOG` answered as `GOOGL` (`RECOMMENDATION_ECHO_ALIASES` in
+  `finnhub.py`). Each runs one way and belongs to its own symbol only.
+- **Every other mismatch still fails the whole symbol** (S10's retry), TSM's
+  `2330.TW` included. TSM is not a leader.
+- **The periods are reported under the symbol asked for**, so XLC's two
+  Alphabet leaders keep their own weights, as the Testing list's XLC case
+  already says. The `BRK.B` spelling stays the dot.
+
 ---
 
 ## Open questions
@@ -2577,10 +2595,13 @@ into `master`, and each is sized for one `corollary-engine-dev` or
 
 **U7. Finnhub recommendations and the roll-up, pure.**
 - *Status:* ~~not started.~~ **Built and gated 2026-12-20** on
-  `feat/step9-u7-finnhub-consensus`. **Pending U0 item 1**, each one
+  `feat/step9-u7-finnhub-consensus`. ~~**Pending U0 item 1**, each one
   skipped test: the `BRK.B` spelling (`FINNHUB_CLASS_SHARE_SEPARATOR`, read
   only by `finnhub_symbol()`) and the no-coverage shape (`is_no_coverage()`,
-  matching `[]` until a recording says otherwise). The calendar, news and
+  matching `[]` until a recording says otherwise).~~ **U0 item 1 answered
+  both on 2026-12-21** (the dot; `[]`), and both tests run on its
+  recordings, which also brought the two share-class aliases (*Owner
+  decision — 2026-12-22*). The calendar, news and
   consensus reads now share one 401/403/429 refusal helper. Exclusion
   reasons are `no_period` and `all_zero`. The two questions it left for
   U8/U9 were answered on 2026-12-21 (*Owner decisions — 2026-12-21*): a

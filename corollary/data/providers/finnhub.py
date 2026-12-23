@@ -157,10 +157,11 @@ a date-only first-of-month ``period``, recorded for AAPL in
 ``tests/fixtures/finnhub/p3_stock_recommendation_aapl.json``. The roll-up is
 :mod:`corollary.data.consensus`'s, not this file's. The calendar, news and
 consensus reads share one status rule (:meth:`FinnhubProvider._refuse_status`),
-so the JSON-403 refusal reads the same on all three. Two facts are **pending
-U0 item 1** and each lives in one place: the ``BRK.B`` spelling
-(:data:`FINNHUB_CLASS_SHARE_SEPARATOR`) and the no-coverage shape
-(:func:`is_no_coverage`).
+so the JSON-403 refusal reads the same on all three. U0 item 1's recording
+(2026-12-21) settled three facts, each in one place: the ``BRK.B`` spelling
+(:data:`FINNHUB_CLASS_SHARE_SEPARATOR`), the no-coverage shape
+(:func:`is_no_coverage`), and the two share-class labels Finnhub answers
+under (:data:`RECOMMENDATION_ECHO_ALIASES`).
 """
 
 import asyncio
@@ -171,6 +172,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from types import MappingProxyType
 from typing import Any, Final
 
 import httpx
@@ -220,6 +222,7 @@ __all__ = [
     "MILLION",
     "MarketNews",
     "PUBLISHER_CLOCK_FUTURE_TOLERANCE",
+    "RECOMMENDATION_ECHO_ALIASES",
     "RECOMMENDATION_PATH",
     "Recommendations",
     "correct_publisher_clock",
@@ -369,12 +372,23 @@ def _with_status(exc: Exception, status: int) -> Exception:
 #: The consensus endpoint, as recorded on 2026-09-24.
 RECOMMENDATION_PATH: Final = "/stock/recommendation"
 
-#: **PENDING U0 item 1.** The class-share separator Finnhub accepts on
-#: :data:`RECOMMENDATION_PATH`. The seed writes ``BRK.B``
-#: (:func:`corollary.data.seeds.normalize_symbol`), and that is sent as-is
-#: until U0 probes ``BRK.B`` / ``BRK-B`` / ``BRK/B`` live; its answer is this
-#: one character, read by :func:`finnhub_symbol` and nowhere else.
+#: The class-share separator Finnhub accepts on :data:`RECOMMENDATION_PATH`.
+#: The seed writes ``BRK.B`` (:func:`corollary.data.seeds.normalize_symbol`),
+#: and U0 item 1 found the dot answered (2026-12-21: ``BRK.B`` and ``BRK-B``
+#: returned the same rows, ``BRK/B`` none). Read by :func:`finnhub_symbol`
+#: and nowhere else.
 FINNHUB_CLASS_SHARE_SEPARATOR: str = "."
+
+#: Owner, 2026-12-22. The only rows accepted that name a symbol other than
+#: the one sent, keyed by this codebase's spelling (the seed's). U0 item 1
+#: recorded Finnhub answering ``BRK.B`` with rows naming ``BRK.A`` and ``GOOG``
+#: with rows naming ``GOOGL`` (the same counts as GOOGL's own answer): the
+#: same company's other share class. Every other mismatch still fails the
+#: whole symbol, ``TSM`` answered as ``2330.TW`` included, so a table, never
+#: a rule that guesses. The periods are reported under the symbol asked for.
+RECOMMENDATION_ECHO_ALIASES: Final[Mapping[str, str]] = MappingProxyType(
+    {"BRK.B": "BRK.A", "GOOG": "GOOGL"}
+)
 
 
 def finnhub_symbol(symbol: str) -> str:
@@ -389,14 +403,11 @@ def finnhub_symbol(symbol: str) -> str:
 def is_no_coverage(payload: Any) -> bool:
     """Whether a decoded 200 body is Finnhub's "no analyst coverage" answer.
 
-    **PENDING U0 item 1**, which records an unknown symbol and a fund. Until
-    then this matches only the spec's *"an empty answer"* in the endpoint's
-    recorded list shape: ``[]``. Any other shape that is not a list of
-    periods is a :class:`ConsensusProviderError` -- a failure, retried on the
-    next run (Q12) -- which is the safe way for this guess to be wrong: a
-    misread "no coverage" is recorded as a fetch, so it would not be
-    re-asked until the next ET day, and would sit as "no coverage" until
-    then.
+    ``[]``, as U0 item 1 recorded for an unknown symbol (``ZZZZQ``) and a fund
+    (``SPY``) on 2026-12-21. Any other shape that is not a list of periods is
+    a :class:`ConsensusProviderError` -- a failure, retried on the next run
+    (Q12) -- never a misread "no coverage", which is recorded as a fetch and
+    so would not be re-asked until the next ET day.
     """
     return isinstance(payload, list) and not payload
 
@@ -886,9 +897,11 @@ class FinnhubProvider(FundamentalsProvider):
         if not isinstance(row, Mapping):
             raise ConsensusProviderError(f"{where}: a row is a {type(row).__name__}, not an object")
         echoed = row.get("symbol")
-        if echoed != sent:
+        alias = RECOMMENDATION_ECHO_ALIASES.get(wanted)
+        if echoed != sent and (alias is None or echoed != alias):
+            expected = sent if alias is None else f"{sent} or its alias {alias}"
             raise ConsensusProviderError(
-                f"{where}: a row names symbol {self._scrub(repr(echoed))}, not {sent}"
+                f"{where}: a row names symbol {self._scrub(repr(echoed))}, not {expected}"
             )
         raw_period = row.get("period")
         if not isinstance(raw_period, str) or _ISO_DATE.fullmatch(raw_period) is None:
