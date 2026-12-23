@@ -22,7 +22,8 @@ import {
   type NewsMovers,
   type NewsMoverReason,
   type NewsSourceStatus,
-  type SectorConsensus,
+  type ConsensusExcludedReason,
+  type ConsensusSector,
   type SocialAttention,
   type SocialBaseline,
   type SocialIncompleteReason,
@@ -517,17 +518,51 @@ export function drainFront(rows: SocialRow[]): string | null {
 // Sector consensus
 // ---------------------------------------------------------------------- //
 
-/** Buy share minus sell share, in percentage points.
- *
- * The single number that orders the panel. Sorting on Buy alone ranks a
- * 55/38/7 sector above a 52/40/8 one while ignoring that the second has
- * barely more sells — the net is what "top rated" actually means. */
-export function consensusNet(c: SectorConsensus): number {
-  return c.buy - c.sell
+/** In place of `CONSENSUS_NOT_FETCHED_REASON` (`types.ts`): when the first fetch
+ * runs. The start-up catch-up normally fetches first (S9); 08:45 ET on a
+ * trading day is the scheduled slot for an app already running. */
+export const CONSENSUS_FIRST_FETCH_NOTE =
+  "First fetch at the app's next start, or 08:45 ET on a trading day if it is already running."
+
+/** With no SPDR seed there are no leaders to rate (`seed === null`). */
+export const CONSENSUS_NO_SEED_NOTE = 'Sector leaders appear once the SPDR seed is built.'
+
+/** S11's sentence for a sector with no leader in its bar. */
+export const CONSENSUS_NO_COVERAGE = 'no analyst coverage among its leaders'
+
+const CONSENSUS_EXCLUSION: Record<ConsensusExcludedReason, string> = {
+  // Finnhub's newest answer for the leader was empty (S10; owner,
+  // 2026-12-21): dropped from the bar, re-asked on the next ET day.
+  no_coverage: 'no analyst coverage',
+  // Nothing on record yet: never asked, so nothing is claimed about it.
+  not_fetched: 'not fetched yet',
+  // A stored month whose five counts are all zero (S11 step 1 has no total
+  // to divide by).
+  zero_analysts: 'no analysts in its latest month',
 }
 
-export function sortConsensus(rows: SectorConsensus[]): SectorConsensus[] {
-  return [...rows].sort((a, b) => consensusNet(b) - consensusNet(a))
+/** Why a leader is out of its sector's bar, in words (S10, S11). */
+export function consensusExclusionReason(reason: ConsensusExcludedReason): string {
+  return CONSENSUS_EXCLUSION[reason]
+}
+
+/** What a sector row says in place of its bar, or `null` when it has one.
+ *
+ * Keyed on the served `net`: `null` exactly when no leader is in the bar,
+ * and the bar is then never drawn — a 0/0/0 bar would state a rating nobody
+ * gave (S11). S11's sentence claims the leaders were asked and none is
+ * covered, which is false of a leader never fetched, so a sector whose
+ * leaders are all unfetched says so instead, and one only partly fetched
+ * limits the claim to the leaders that were. Wording over served reasons
+ * only; nothing here is counted into a figure. */
+export function consensusCoverageNote(sector: ConsensusSector): string | null {
+  if (sector.net !== null) return null
+  const unfetched = sector.leaders.filter((l) => l.excludedReason === 'not_fetched').length
+  if (sector.leaders.length > 0 && unfetched === sector.leaders.length) {
+    return 'leaders not fetched yet'
+  }
+  if (unfetched > 0) return 'no analyst coverage among the leaders fetched so far'
+  return CONSENSUS_NO_COVERAGE
 }
 
 // ---------------------------------------------------------------------- //

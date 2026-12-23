@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import {
   formatComposite,
   formatClockET,
@@ -13,6 +13,8 @@ import {
   formatExpiry,
   formatMarketCap,
   formatMarketCapCell,
+  formatPeriodMonth,
+  formatPeriodRange,
   formatSessionDateTimeET,
   formatSessionDay,
   formatSignedNumber,
@@ -327,5 +329,42 @@ describe('formatBaselineRate', () => {
     expect(formatBaselineRate(0.4)).toBe('0.40')
     expect(formatBaselineRate(187.5)).toBe('187.50')
     expect(formatBaselineRate(1701.03)).toBe('1,701.03')
+  })
+})
+
+/** Step 9 S12: a consensus period is `YYYY-MM-01`, the first of its month,
+ * so the ET slip formatDateOnly guards against lands in the *previous month*.
+ * Run under a New York process `TZ`, the zone the terminal is used in, so a
+ * formatter that fell back to local time would fail here rather than pass
+ * on a UTC CI box. */
+describe('formatPeriodMonth and formatPeriodRange', () => {
+  beforeEach(() => {
+    vi.stubEnv('TZ', 'America/New_York')
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('prints 2026-12-01 as Dec 2026 under a New York TZ', () => {
+    // The zone took: local time has 2026-12-01T00:00Z in November.
+    expect(new Date('2026-12-01T00:00:00Z').getMonth()).toBe(10)
+    expect(formatPeriodMonth('2026-12-01')).toBe('Dec 2026')
+  })
+
+  it('holds across the year boundary, where the slip would change the year', () => {
+    expect(formatPeriodMonth('2026-01-01')).toBe('Jan 2026')
+  })
+
+  it('is one month when both ends are the same', () => {
+    expect(formatPeriodRange('2026-12-01', '2026-12-01')).toBe('Dec 2026')
+  })
+
+  it('names the year once within a year', () => {
+    expect(formatPeriodRange('2026-11-01', '2026-12-01')).toBe('Nov–Dec 2026')
+  })
+
+  it('names both years across one', () => {
+    expect(formatPeriodRange('2025-12-01', '2026-01-01')).toBe('Dec 2025–Jan 2026')
   })
 })

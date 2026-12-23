@@ -179,13 +179,17 @@ async def test_the_json_403_is_access_denied_naming_the_plan(
     assert "not on this plan" in message
     assert "You don't have access to this resource." in message
     assert isinstance(excinfo.value, ConsensusProviderError)
+    # S9 logs a refusal "with the status": the code rides on the exception,
+    # typed, so the job need not log the message (which quotes the body).
+    assert excinfo.value.status == 403
 
 
 @pytest.mark.asyncio
 async def test_a_401_is_access_denied(make_provider: ProviderFactory) -> None:
     provider, _ = make_provider(lambda request: served({"error": "Invalid API key"}, 401))
-    with pytest.raises(ConsensusAccessDenied, match="401"):
+    with pytest.raises(ConsensusAccessDenied, match="401") as excinfo:
         await provider.recommendations("AAPL")
+    assert excinfo.value.status == 401
 
 
 @pytest.mark.parametrize("status", [429, 500, 502])
@@ -197,6 +201,7 @@ async def test_other_statuses_are_failures_not_refusals(
     with pytest.raises(ConsensusProviderError, match=str(status)) as excinfo:
         await provider.recommendations("AAPL")
     assert not isinstance(excinfo.value, ConsensusAccessDenied)
+    assert excinfo.value.status == status
 
 
 @pytest.mark.asyncio
@@ -210,6 +215,7 @@ async def test_a_transport_failure_is_a_failure_not_a_refusal(
     with pytest.raises(ConsensusProviderError) as excinfo:
         await provider.recommendations("AAPL")
     assert not isinstance(excinfo.value, ConsensusAccessDenied)
+    assert excinfo.value.status is None  # no response, so no status
 
 
 @pytest.mark.asyncio

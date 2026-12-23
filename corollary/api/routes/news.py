@@ -158,7 +158,13 @@ from corollary.api.operator import (
     notify_after_response,
     settings_notice,
 )
+from corollary.api.consensus import (
+    consensus_refusal,
+    consensus_response,
+    read_consensus,
+)
 from corollary.api.routes.markets import UNIVERSE_SYMBOLS
+from corollary.api.routes.settings import environment
 from corollary.api.schemas import (
     Composite,
     DiscoveryEvaluation,
@@ -181,6 +187,7 @@ from corollary.api.schemas import (
     NewsSentiment,
     NewsSort,
     NewsSourceStatus,
+    SectorConsensus,
     SocialAttention,
     WatchList,
 )
@@ -896,6 +903,36 @@ def read_social_route(
             positions=positions.current(),
             status=status,
             unknown=unknown,
+        )
+    )
+
+
+@router.get(
+    "/consensus",
+    summary="Analyst consensus: each SPDR sector's weighted buy/hold/sell shares and its leaders",
+)
+def read_consensus_route(
+    session: SessionDep,
+    now: NowDep,
+    seed: SpdrSeedDep,
+    refusal: Annotated[tuple[int | None, datetime] | None, Depends(consensus_refusal)],
+    env: Annotated[Mapping[str, str], Depends(environment)],
+) -> SectorConsensus:
+    """Step 9, U9: stored Finnhub recommendations rolled up per sector (S9-S14, *API*).
+
+    Read-only and account-independent: no broker, no runtime (rule 9).
+    Missing data is never a refusal (rule 8): no seed, unset key, not yet
+    fetched, partial and refused states all answer 200 with
+    ``unavailableReason``. ``stale`` is derived from the fetch timestamps and
+    the clock, never ``Scheduler.status()`` (S13).
+    """
+    return consensus_response(
+        read_consensus(
+            session,
+            now=now,
+            seed=seed,
+            refusal=refusal,
+            env=env,
         )
     )
 

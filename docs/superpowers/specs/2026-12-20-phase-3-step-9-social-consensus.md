@@ -277,9 +277,12 @@ lands where it is labelled.
   front by at least 30 minutes rather than seconds.
 - **A leader whose newest answer is no coverage is dropped** from its
   sector's roll-up, with reason `no_coverage`, even when older periods are
-  stored, and **it is re-asked each trading day** rather than after 7 days, so
-  a returning rating is served from the next trading morning, from the
-  newest period that answer carries (S9, S10; U8, U9).
+  stored, and **it is re-asked on any later ET day**, weekends included (a
+  Saturday app start asks again about Friday's), rather than after 7 days, so
+  a returning rating is served from the next morning. What is served is the
+  leader's **newest stored period**: a returning answer that stops short of
+  a month stored before the gap does not replace that month, which is
+  S10's rule (owner, 2026-12-21) (S9, S10; U8, U9).
 - **The period range covers only the leaders in the bar.** An all-zero or
   no-coverage leader's month does not widen *"Nov–Dec 2026"* (S12; U9).
 
@@ -1251,8 +1254,8 @@ possible later from the buckets (*Owner decisions*).
   launcher's window and before the open. Each run fetches only the leaders
   whose last *successful* fetch is **7 or more days old, or missing**, or
   **was a no-coverage answer on an earlier ET day** (owner, 2026-12-21:
-  such a leader is asked again each trading day, so a returning rating
-  shows the next morning). So the steady state is 55 calls once a week,
+  such a leader is asked again on any later ET day, weekends included, so a
+  returning rating shows the next morning). So the steady state is 55 calls once a week,
   plus one a day per no-coverage leader. A missed day is made up on the
   next one. *Planner assumption:* 08:45 and 7 days.
 - **The start-up catch-up runs the same body, at every app start**, and
@@ -1297,8 +1300,9 @@ possible later from the buckets (*Owner decisions*).
 - `analyst_consensus_fetch` records each symbol's last *successful* fetch
   and its outcome: `ok`, or `no_coverage` for an empty answer, whatever
   shape U0 finds that takes. *Amended 2026-12-21 (owner):* a
-  `no_coverage` symbol is **re-asked each trading day** (S9), not after 7 days, so
-  a rating that returns is served from the next trading morning; while its
+  `no_coverage` symbol is **re-asked on any later ET day**, weekends included
+  (S9), not after 7 days, so a rating that returns is served from the next
+  morning, from its newest stored period (the first bullet's rule); while its
   newest answer is no coverage it is dropped from the roll-up with reason
   `no_coverage`, even with older periods stored. **A failure is never recorded as a fetch**, so it is retried on the
   next run: the 08:45 slot the same morning after a 07:00 catch-up, or the
@@ -1381,7 +1385,7 @@ months.
 | Job | Slot | Catch-up at start | Writes |
 |---|---|---|---|
 | `social_attention` | `SocialCadence`: every 20 s while any walk is behind or from 90% of the overnight window until every walk has passed the close, every 60 s otherwise (S5) | the drain: each walk whose coverage ends within 96 h resumes; one further behind, or a joiner, restarts at the anchor, or fresh with no anchor (S4) | `social_cursor`, `social_coverage`, `social_bucket` |
-| `analyst_consensus` | `AtTime(08:45, trading_days)` | the same body, at every start (the 07:00 launch, the Saturday app): stale or missing leaders only. On a launcher day it, not 08:45, normally fetches (S9) | `analyst_consensus`, `analyst_consensus_fetch` |
+| `analyst_consensus` | `AtTime(08:45, trading_days)` | the same body, at every start (the 07:00 launch, the Saturday app): stale or missing leaders, and no-coverage leaders last asked on an earlier ET day (S9). On a launcher day it, not 08:45, normally fetches (S9) | `analyst_consensus`, `analyst_consensus_fetch` |
 
 - **`SocialCadence`** is a schedule beside `WatchTierCadence`. It is not a
   grid. Each `next_run` asks the job's state (behind or caught up, and
@@ -1934,14 +1938,16 @@ already `risk`-marked and pick up the new jobs from `context_jobs`.
   sent.
 
 **U8, the consensus job:**
-- Only leaders that are stale (7 days or more) or missing are fetched.
+- Only leaders that are stale (7 days or more), missing, or last answered
+  `no_coverage` on an earlier ET day (weekends included) are fetched.
 - **The start-up catch-up fetches the due leaders, and the same morning's
   08:45 slot then fetches none** (on a fake clock: start at 07:00, slot at
   08:45). A leader the catch-up failed on is fetched at 08:45.
 - A catch-up stopped partway (the Saturday app's stop) leaves the unfetched
   leaders due for the next run.
 - A failure is not recorded and is retried on the next run.
-- `no_coverage` is not re-asked within 7 days.
+- `no_coverage` is re-asked on the next ET day, and not again the same ET
+  day (owner, 2026-12-21; S9, S10).
 - A seed change fetches only the new leaders.
 - The 5-second spacing is honoured on a fake clock.
 - The job sits in `context_jobs`, so the `risk` isolation tests cover it.
@@ -2622,7 +2628,30 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   the gate is green.
 
 **U8. Consensus schema, store and job.**
-- *Status:* not started.
+- *Status:* built 2026-12-21 on `feat/step9-u8-consensus-store`, in two
+  commits: `934d5c8` (the schema, the store and the job body,
+  `corollary/data/consensus_store.py`), and a second with the
+  `analyst_consensus` job, its catch-up and `ContextServices.finnhub_recommendations`.
+  Choices made:
+  - **The no-coverage rule re-asks on any earlier ET day**, not the
+    previous trading day, so the Saturday app's catch-up also re-asks a
+    Friday `no_coverage`: one extra call per such leader.
+  - **A store-write failure stops the run**: it is the database's, which
+    every later symbol would hit too, and every leader stays due.
+  - **Any request exception is isolated to its symbol**, logged under rule
+    8 and retried at the next run. A 401/403 stops the run.
+  - **No overlapping runs, by the scheduler rather than a lock**: one task
+    per job awaits the catch-up before it asks for the first slot and each
+    run before the next, and the job cannot be woken. A catch-up that
+    overruns 08:45 is followed at once by the slot, which finds the leaders
+    it fetched fresh (`tests/engine/test_consensus_job.py`).
+  - **Finnhub consensus errors carry `status`**, so a 401, a 403, a 429 and
+    a 5xx are told apart in the log without quoting the body.
+  - The catch-up and the slot share one `ConsensusFailures` per job, and
+    their summaries carry the phase `catch_up` or `slot`.
+
+  The tests, `-m risk` and the gate passed on the branch. The **live**
+  Done-when below is pending until after merge.
 - *Depends on:* U7.
 - *What it does:*
   - the migration (number at merge) for `analyst_consensus` and
@@ -2644,19 +2673,39 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     catch-up, at the 07:00 launch or in the Saturday app, or the 08:45 slot
     if the app was already running) **fetches every current leader**, and
     **every later run that day and the next**, catch-ups and slots alike,
-    **fetches none, except exactly two kinds of leader, each recorded as
+    **fetches none, except exactly three kinds of leader, each recorded as
     such:** one the earlier run **failed on**, which S9 retries at the next
-    run (the 08:45 slot the same morning); and one **new to the seed**,
-    which a seed change brings in at the next run after it (a Monday 09:00
+    run (the 08:45 slot the same morning); one **new to the seed**, which a
+    seed change brings in at the next run after it (a Monday 09:00
     `spdr_holdings` change lands after 08:45, so Tuesday's 07:00 catch-up
-    fetches it). Anything else fetched is a failure of the Done-when. Each
+    fetches it); and one whose last answer was **no coverage on an earlier
+    ET day**, asked again at the next day's first run, weekends included,
+    and listed under `rechecked_no_coverage` (owner, 2026-12-21; S9).
+    Anything else fetched is a failure of the Done-when. Each
     run's INFO summary is the evidence, recorded with its phase
     (`catch_up` or the slot). A Saturday stop partway is recorded as such,
     with the rest fetched at the next start. The catch-up is not made a
     no-op or deferred to make 08:45 the first fetch (S9).
 
 **U9. The consensus route.**
-- *Status:* not started.
+- *Status:* ~~not started.~~ **Built and gated 2026-12-21** on
+  `feat/step9-u9-consensus-route` (`e7a4ea2`, PR #78, stacked on #73):
+  `GET /api/news/consensus`, read by `corollary/api/consensus.py`, its
+  schemas, and Settings' Finnhub row naming analyst consensus. The live
+  Done-when below is pending until after merge. **Owner, 2026-12-21,
+  accepted all three choices the build made:**
+  - **A Finnhub refusal is remembered for the route.** U8 stores nothing
+    when `/stock/recommendation` answers 401/403, so the job records the
+    latest refusal and its status in `ConsensusRefusal`
+    (`corollary/data/consensus_store.py`, wired through `scheduler.py` and
+    `app.py` like the social job's unknown symbols). It is in memory only:
+    the next successful fetch or a restart clears it.
+  - **Stale means more than 14 days by exact elapsed time**
+    (`STALE_AFTER_DAYS`), so a fetch exactly 14 days old is not stale.
+    U8's 7-day refetch counts New York calendar days; the two rules differ
+    on purpose.
+  - **A refusal outranks a missing key** in `unavailableReason`: refusal,
+    then missing key, then nothing fetched yet.
 - *Depends on:* U8's store and U7's roll-up. It can be built on a seeded
   store.
 - *What it does:* `GET /api/news/consensus` (*API*), its schemas, and
@@ -2668,7 +2717,22 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   range.
 
 **U10. News: the real Top rated by sector panel.**
-- *Status:* not started.
+- *Status:* ~~not started.~~ **Built and gated 2026-12-21** on
+  `feat/step9-u10-sector-panel`: `useSectorConsensus()` over U9's route,
+  the panel's states and leader expansion, `formatPeriodMonth` and
+  `formatPeriodRange` in UTC, the fixture `SectorConsensus` deleted and the
+  response type renamed to it, `consensusNet`/`sortConsensus` and
+  `SECTOR_CONSENSUS` removed (S14), the builders in
+  `web/src/test/consensusFixtures.ts`, `FIXTURE_DETAIL` and the marker
+  gone, so News carries no marker. The server's not-fetched reason is
+  mirrored in `types.ts` and pinned by `tests/api/test_schema_contract.py`.
+  **Owner, 2026-12-21:** a sector none of whose leaders has been fetched
+  reads "leaders not fetched yet", and one where only some have reads "no
+  analyst coverage among the leaders fetched so far" (S11's sentence claims
+  the leaders were asked); the meta line keeps the year ("as of Jun 30,
+  2026"), because a stale seed can be from an earlier year. The same commit
+  names the Social Attention and "also …" toggles' `aria-controls` only
+  while their detail rows exist, as U10's own toggle does.
 - *Depends on:* U9.
 - *What it does:*
   - `useSectorConsensus()`;

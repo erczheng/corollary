@@ -194,6 +194,15 @@ from corollary.data.calendar_finnhub import (
     possibly_truncated,
     read_earnings_by_day,
 )
+from corollary.data.consensus_store import (
+    CONSENSUS_INPUTS,
+    CONSENSUS_RULE,
+    ConsensusFailures,
+    ConsensusNotRun,
+    ConsensusRefusal,
+    RecommendationSource,
+    run_consensus,
+)
 from corollary.data.econ_first_prints import (
     ATTEMPT_DELAY as ECON_ATTEMPT_DELAY,
     ATTEMPT_EVERY as ECON_ATTEMPT_EVERY,
@@ -2733,6 +2742,16 @@ class ContextServices:
     #: ``app.state.social_unknown_symbols`` -- **the same object** -- so the
     #: social route reads what the job published.
     social_unknown: SocialUnknownSymbols = field(default_factory=SocialUnknownSymbols)
+    #: Finnhub's ``/stock/recommendation`` (step 9, S13), for the
+    #: ``analyst_consensus`` job -- or ``None`` when ``FINNHUB_API_KEY`` is
+    #: unset, and the job skips. In production the same ``FinnhubProvider`` as
+    #: :attr:`finnhub` and :attr:`finnhub_calendar`, so ``finnhub.io``'s
+    #: 60/min is counted once.
+    finnhub_recommendations: RecommendationSource | None = None
+    #: The latest Finnhub 401/403 refusal on ``/stock/recommendation`` (step 9,
+    #: U9). The lifespan passes ``app.state.consensus_refusal`` -- **the same
+    #: object** -- so the consensus route reads what the job recorded.
+    consensus_refusal: ConsensusRefusal = field(default_factory=ConsensusRefusal)
 
     def __post_init__(self) -> None:
         if self.seed_loader is None:
@@ -6121,6 +6140,102 @@ def _social_job(services: ContextServices, clock: UtcClock) -> ScheduledJob:
     )
 
 
+#: ``analyst_consensus`` (step 9, S9): 08:45 ET on trading days, inside the
+#: weekday launcher's window and before the open. *Planner assumption.*
+CONSENSUS_JOB: Final = "analyst_consensus"
+CONSENSUS_AT: Final = time(8, 45)
+#: The phase each run's INFO summary carries (U8's live Done-when reads it).
+CONSENSUS_CATCH_UP_PHASE: Final = "catch_up"
+CONSENSUS_SLOT_PHASE: Final = "slot"
+
+
+async def _analyst_consensus(
+    services: ContextServices,
+    clock: UtcClock,
+    sleep: Sleeper,
+    *,
+    failures: ConsensusFailures,
+    phase: str,
+) -> JobSkipped | None:
+    """One ``analyst_consensus`` run, the catch-up and the slot alike (S9, S13).
+
+    The whole body is :func:`~corollary.data.consensus_store.run_consensus`,
+    which logs each failed symbol (rule 8, with the rule and inputs) and the
+    run's one INFO summary itself; nothing here logs them again. Its
+    :class:`ConsensusRunIncomplete` propagates, so the scheduler records the
+    run as failed under this job's ``rule`` and ``inputs``.
+
+    * No provider or no seed: a skip with the reason, at INFO -- a missing
+      input, and the body logged nothing.
+    * Nothing due: a quiet skip -- the routine 08:45 answer after the 07:00
+      catch-up, already said by the summary at INFO.
+    """
+    seed_loader = services.seed_loader
+    assert seed_loader is not None  # filled by ContextServices.__post_init__
+    outcome = await run_consensus(
+        source=services.finnhub_recommendations,
+        seed_loader=seed_loader,
+        session_factory=services.session_factory,
+        failures=failures,
+        phase=phase,
+        now=clock,
+        sleep=sleep,
+        refusal=services.consensus_refusal,
+    )
+    if isinstance(outcome, ConsensusNotRun):
+        return JobSkipped(outcome.reason)
+    if not outcome.due:
+        return JobSkipped(
+            f"every one of the {outcome.leaders} current leaders was fetched "
+            "recently enough; nothing was due",
+            quiet=True,
+        )
+    return None
+
+
+def _consensus_job(services: ContextServices, clock: UtcClock, sleep: Sleeper) -> ScheduledJob:
+    """``analyst_consensus`` (step 9, U8): S9's slot and catch-up, S13's rule and inputs.
+
+    **One** :class:`ConsensusFailures` per job, shared by its catch-up and its
+    slot, so the 08:45 slot labels a leader the 07:00 catch-up failed on
+    ``retry``. The catch-up is the same body at **every** start, never a
+    no-op and never deferred to 08:45 (S9, clarified after PR #61's review).
+
+    **No overlapping runs**, with no lock: the scheduler gives each job one
+    task, which awaits the catch-up before it asks the schedule for the first
+    slot and awaits each run before it asks for the next
+    (:meth:`Scheduler._run_job_loop`); ``woken`` is ``None``, so nothing else
+    enters the body. A catch-up that overruns 08:45 is followed at once by
+    the slot, which finds the leaders it fetched fresh.
+    ``tests/engine/test_consensus_job.py`` pins it.
+
+    Never a rule 9 producer, and no notification (S13).
+    """
+    failures = ConsensusFailures()
+    return ScheduledJob(
+        name=CONSENSUS_JOB,
+        schedule=AtTime(CONSENSUS_AT, trading_days),
+        run=functools.partial(
+            _analyst_consensus,
+            services,
+            clock,
+            sleep,
+            failures=failures,
+            phase=CONSENSUS_SLOT_PHASE,
+        ),
+        catch_up=functools.partial(
+            _analyst_consensus,
+            services,
+            clock,
+            sleep,
+            failures=failures,
+            phase=CONSENSUS_CATCH_UP_PHASE,
+        ),
+        rule=CONSENSUS_RULE,
+        inputs=CONSENSUS_INPUTS,
+    )
+
+
 def context_jobs(
     services: ContextServices,
     *,
@@ -6192,6 +6307,7 @@ def context_jobs(
         _composite_prices_job(services, clock),
         _composite_put_call_job(services, clock),
         _social_job(services, clock),
+        _consensus_job(services, clock, sleep),
     ]
 
 

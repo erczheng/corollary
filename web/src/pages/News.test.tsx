@@ -1,10 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, within, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, within, fireEvent, waitFor } from '@testing-library/react'
 import App from '../App'
 import { queryClient } from '../lib/queryClient'
 import { useUIStore } from '../lib/store'
-import { SECTOR_CONSENSUS } from '../lib/mockData'
-import { SOCIAL_POLL_MS } from '../lib/queries'
+import { CONSENSUS_POLL_MS, SOCIAL_POLL_MS, queryKeys } from '../lib/queries'
 import { composite } from '../test/compositeFixtures'
 import {
   MONDAY_0810,
@@ -20,12 +19,29 @@ import {
   stalePanel,
   stalledPanel,
 } from '../test/socialFixtures'
+import {
+  NO_KEY_REASON,
+  POPULATED_ORDER,
+  POPULATED_SECTORS,
+  REFUSED_REASON,
+  SEED_STALE_SENTENCE,
+  STALE_NOTE,
+  consensus,
+  noKeyConsensus,
+  noSeedConsensus,
+  notFetchedConsensus,
+  partialConsensus,
+  refusedConsensus,
+  staleConsensus,
+  staleSeedConsensus,
+} from '../test/consensusFixtures'
 import type {
   CalendarRange,
   NewsFeed,
   NewsItem,
   NewsMover,
   NewsMovers,
+  SectorConsensus,
   SocialAttention,
   WatchList,
 } from '../lib/types'
@@ -287,6 +303,8 @@ interface Stub {
   movers?: (params: URLSearchParams) => Response | Promise<Response>
   /** Answers `GET /api/news/social`. Defaults to the populated weekday panel. */
   social?: () => Response | Promise<Response>
+  /** Answers `GET /api/news/consensus`. Defaults to the populated panel. */
+  consensus?: () => Response | Promise<Response>
 }
 
 let served: WatchList
@@ -301,6 +319,9 @@ function stubFetch(stub: Stub = {}) {
 
     if (path.endsWith('/calendar')) return Promise.resolve(jsonResponse(200, CALENDAR))
     if (path.endsWith('/news/composite')) return Promise.resolve(jsonResponse(200, composite()))
+    if (path.endsWith('/news/consensus')) {
+      return Promise.resolve(stub.consensus ? stub.consensus() : jsonResponse(200, consensus()))
+    }
     if (path.endsWith('/news/social')) {
       return Promise.resolve(stub.social ? stub.social() : jsonResponse(200, social()))
     }
@@ -379,6 +400,23 @@ function bodyRows(table: HTMLElement): HTMLElement[] {
 
 function column(table: HTMLElement, index: number): string[] {
   return bodyRows(table).map((r) => within(r).getAllByRole('cell')[index].textContent ?? '')
+}
+
+/** A key press as a browser delivers it to the focused element: keydown,
+ * keyup, and the activation click a native `<button>` gets — on keydown
+ * for Enter, on keyup for Space — unless a handler cancelled the key.
+ * jsdom implements no activation behaviour and the project carries no
+ * `@testing-library/user-event`, so this models exactly that much, and
+ * only for a real button: a clickable `<td>` or `<div>` gets no click
+ * from a key, as in a browser, so this fails for one. Shared by the Social
+ * Attention and Top rated by sector expansions. */
+function pressKey(key: 'Enter' | ' ') {
+  const el = document.activeElement as HTMLElement
+  const activates = el instanceof HTMLButtonElement && !el.disabled
+  const down = fireEvent.keyDown(el, { key })
+  if (key === 'Enter' && down && activates) fireEvent.click(el)
+  const up = fireEvent.keyUp(el, { key })
+  if (key === ' ' && down && up && activates) fireEvent.click(el)
 }
 
 describe('the News page', () => {
@@ -895,22 +933,6 @@ describe('social attention', () => {
     ).toBeInTheDocument()
   })
 
-  /** A key press as a browser delivers it to the focused element: keydown,
-   * keyup, and the activation click a native `<button>` gets — on keydown
-   * for Enter, on keyup for Space — unless a handler cancelled the key.
-   * jsdom implements no activation behaviour and the project carries no
-   * `@testing-library/user-event`, so this models exactly that much, and
-   * only for a real button: a clickable `<td>` or `<div>` gets no click
-   * from a key, as in a browser, so this fails for one. */
-  function pressKey(key: 'Enter' | ' ') {
-    const el = document.activeElement as HTMLElement
-    const activates = el instanceof HTMLButtonElement && !el.disabled
-    const down = fireEvent.keyDown(el, { key })
-    if (key === 'Enter' && down && activates) fireEvent.click(el)
-    const up = fireEvent.keyUp(el, { key })
-    if (key === ' ' && down && up && activates) fireEvent.click(el)
-  }
-
   it('expands a row by keyboard, Enter and Space, to its overnight and today', async () => {
     render(<App />)
     const table = await socialTable()
@@ -918,9 +940,12 @@ describe('social attention', () => {
     toggle.focus()
     expect(toggle).toHaveFocus()
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    // The detail row exists only while open, so it is named only then.
+    expect(toggle).not.toHaveAttribute('aria-controls')
 
     pressKey('Enter')
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(toggle).toHaveAttribute('aria-controls', 'social-detail-NVDA')
     const detail = document.getElementById(toggle.getAttribute('aria-controls')!)!
     expect(detail).toHaveTextContent('Overnight since Tue close, 17.5 h: 210 messages vs 187.50 usual · 90 labelled · 67% bull')
     expect(detail).toHaveTextContent('today 412 · 130 labelled · through 10:58')
@@ -1013,17 +1038,317 @@ describe('social attention', () => {
   })
 })
 
+/** Step 9, U10: the panel reads `GET /api/news/consensus`. Shares, `net`,
+ * coverage, exclusion reasons, the period range and the sector order are
+ * all served (S14); these check each designed state words what the server
+ * sent, from responses built in `test/consensusFixtures.ts`. Run under a New
+ * York `TZ`, so a month or date rendered in local time would slip back a
+ * month here (S12). */
 describe('top rated by sector', () => {
-  it('lists every sector, ranked by net rating', () => {
-    render(<App />)
-    const table = within(section('Top rated by sector')).getByRole('table')
-    expect(bodyRows(table)).toHaveLength(SECTOR_CONSENSUS.length)
-    expect(column(table, 0)[0]).toContain('Communication Services')
+  function serveConsensus(body: SectorConsensus | (() => Response | Promise<Response>)) {
+    stubFetch({ consensus: typeof body === 'function' ? body : () => jsonResponse(200, body) })
+  }
+
+  beforeEach(() => {
+    vi.stubEnv('TZ', 'America/New_York')
   })
 
-  it('states the as-of date, because it refreshes monthly', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  function panel(): HTMLElement {
+    return section('Top rated by sector')
+  }
+
+  async function consensusTable(): Promise<HTMLElement> {
+    const header = await within(panel()).findByRole('columnheader', { name: 'Leaders' })
+    return header.closest('table')!
+  }
+
+  function rowOf(table: HTMLElement, sector: string): HTMLElement {
+    return bodyRows(table).find((r) => within(r).queryByRole('button', { name: sector }) !== null)!
+  }
+
+  /** The interval the panel's query actually runs on, read off its live
+   * observer: removing `refetchInterval` from the hook fails this. */
+  it('reads the route, polled every 15 minutes', async () => {
     render(<App />)
-    expect(within(section('Top rated by sector')).getByText(/as of/i)).toBeInTheDocument()
+    await consensusTable()
+    expect(calls.some((c) => c.method === 'GET' && c.path.endsWith('/news/consensus'))).toBe(true)
+    expect(CONSENSUS_POLL_MS).toBe(15 * 60_000)
+    const query = queryClient.getQueryCache().find({ queryKey: queryKeys.consensus() })!
+    expect(query.observers.length).toBeGreaterThan(0)
+    for (const observer of query.observers) {
+      expect(observer.options.refetchInterval).toBe(CONSENSUS_POLL_MS)
+    }
+  })
+
+  it('keeps the last answer’s rows on screen when a re-read fails, and says so', async () => {
+    let fail = false
+    serveConsensus(() =>
+      fail
+        ? refusal(409, 'consensus_unreadable', 'Consensus could not be read.')
+        : jsonResponse(200, consensus()),
+    )
+    render(<App />)
+    expect(bodyRows(await consensusTable())).toHaveLength(11)
+
+    fail = true
+    await act(() => queryClient.refetchQueries({ queryKey: queryKeys.consensus() }))
+    const alert = await within(panel()).findByRole('alert')
+    expect(alert).toHaveTextContent('Consensus could not be read.')
+    expect(alert).toHaveClass('text-error')
+    expect(bodyRows(await consensusTable())).toHaveLength(11)
+  })
+
+  it('shows a skeleton while loading', () => {
+    serveConsensus(() => new Promise<Response>(() => {}))
+    render(<App />)
+    expect(within(panel()).getByText('Loading sector consensus')).toBeInTheDocument()
+  })
+
+  /** A failed read is a system failure, so `error` text. */
+  it('says the request failed when it did, in error text', async () => {
+    serveConsensus(() => refusal(409, 'consensus_unreadable', 'Consensus could not be read.'))
+    render(<App />)
+    const alert = await within(panel()).findByRole('alert')
+    expect(alert).toHaveTextContent('Consensus could not be read.')
+    expect(alert).toHaveClass('text-error')
+    expect(within(panel()).queryByRole('table')).not.toBeInTheDocument()
+  })
+
+  it('lists the eleven sectors in the server’s order', async () => {
+    render(<App />)
+    const table = await consensusTable()
+    expect(POPULATED_ORDER).toHaveLength(11)
+    expect(column(table, 0)).toEqual(POPULATED_ORDER)
+  })
+
+  it('re-sorts nothing: a reversed answer renders reversed', async () => {
+    serveConsensus(consensus({ sectors: [...POPULATED_SECTORS].reverse() }))
+    render(<App />)
+    expect(column(await consensusTable(), 0)).toEqual([...POPULATED_ORDER].reverse())
+  })
+
+  it('draws the bar and its figures from the served integers', async () => {
+    render(<App />)
+    const row = rowOf(await consensusTable(), 'Communication Services')
+    expect(within(row).getByRole('img')).toHaveAccessibleName(
+      'Communication Services: 75% buy, 20% hold, 5% sell',
+    )
+    expect(within(row).getAllByRole('cell')[2]).toHaveTextContent('75 / 20 / 5')
+  })
+
+  it('states the leaders covered in mono figures, "5 of 5" when all are', async () => {
+    render(<App />)
+    const cell = within(rowOf(await consensusTable(), 'Technology')).getAllByRole('cell')[1]
+    expect(cell).toHaveTextContent('5 of 5')
+    expect(cell).toHaveClass('text-data-md')
+  })
+
+  describe('partial', () => {
+    beforeEach(() => serveConsensus(partialConsensus()))
+
+    it('reads "4 of 5" where a leader is out of the bar, and keeps the bar', async () => {
+      render(<App />)
+      const table = await consensusTable()
+      for (const sector of ['Technology', 'Materials']) {
+        const row = rowOf(table, sector)
+        expect(within(row).getAllByRole('cell')[1]).toHaveTextContent('4 of 5')
+        expect(within(row).getByRole('img')).toBeInTheDocument()
+      }
+    })
+
+    /** S11: never a 0/0/0 bar. */
+    it('says an uncovered sector has no coverage among its leaders, with no bar, last', async () => {
+      render(<App />)
+      const table = await consensusTable()
+      expect(column(table, 0).at(-1)).toBe('Real Estate')
+      const row = rowOf(table, 'Real Estate')
+      expect(within(row).getAllByRole('cell')[1]).toHaveTextContent('0 of 5')
+      expect(row).toHaveTextContent('no analyst coverage among its leaders')
+      expect(within(row).queryByRole('img')).not.toBeInTheDocument()
+      expect(row).not.toHaveTextContent('0 / 0 / 0')
+    })
+
+    it('expands by keyboard to the leaders in served order, with exclusion words', async () => {
+      render(<App />)
+      const table = await consensusTable()
+      const toggle = within(table).getByRole('button', { name: 'Technology' })
+      toggle.focus()
+      expect(toggle).toHaveFocus()
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      // Names its detail only while the detail exists.
+      expect(toggle).not.toHaveAttribute('aria-controls')
+
+      pressKey('Enter')
+      expect(toggle).toHaveAttribute('aria-expanded', 'true')
+      expect(toggle).toHaveAttribute('aria-controls', 'consensus-detail-XLK')
+      const detail = document.getElementById(toggle.getAttribute('aria-controls')!)!
+      const items = within(detail).getAllByRole('listitem')
+      expect(items.map((li) => li.textContent?.split(' ')[0])).toEqual([
+        'NVDA',
+        'AAPL',
+        'MSFT',
+        'AVGO',
+        'ORCL',
+      ])
+      expect(items[0]).toHaveTextContent(
+        'NVDA 14.83% of fund · Dec 2026 20 analysts: 8 strong buy, 6 buy, 5 hold, 1 sell, 0 strong sell',
+      )
+      expect(items[1]).toHaveTextContent('40 analysts: 16 strong buy, 12 buy, 10 hold, 2 sell, 0 strong sell')
+      // The no-coverage leader is out of the bar but still listed, with why.
+      expect(items[4]).toHaveTextContent('ORCL 3.12% of fund no analyst coverage')
+      expect(items[4]).not.toHaveTextContent('analysts:')
+
+      pressKey(' ')
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      expect(toggle).not.toHaveAttribute('aria-controls')
+      expect(document.getElementById('consensus-detail-XLK')).toBeNull()
+      pressKey(' ')
+      expect(toggle).toHaveAttribute('aria-expanded', 'true')
+      pressKey('Enter')
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    })
+
+    it('words a leader with no analysts in its latest month', async () => {
+      render(<App />)
+      const table = await consensusTable()
+      fireEvent.click(within(table).getByRole('button', { name: 'Materials' }))
+      const detail = document.getElementById('consensus-detail-XLB')!
+      expect(within(detail).getAllByRole('listitem').at(-1)).toHaveTextContent(
+        'APD 4.92% of fund · Dec 2026 no analysts in its latest month',
+      )
+    })
+  })
+
+  /** S12, in UTC: `2026-12-01` is Dec 2026 under a New York zone. */
+  it('prints each leader’s month in UTC', async () => {
+    render(<App />)
+    const table = await consensusTable()
+    fireEvent.click(within(table).getByRole('button', { name: 'Technology' }))
+    const items = within(document.getElementById('consensus-detail-XLK')!).getAllByRole('listitem')
+    expect(items[0]).toHaveTextContent('· Dec 2026')
+    expect(items[4]).toHaveTextContent('· Nov 2026')
+    expect(document.getElementById('consensus-detail-XLK')).not.toHaveTextContent('Oct 2026')
+  })
+
+  it('names both as-of dates, the period range and the fetch on its meta line', async () => {
+    render(<App />)
+    await consensusTable()
+    expect(
+      within(panel()).getByText(
+        'Leaders from SPDR holdings as of Jun 30, 2026 · Finnhub, Nov–Dec 2026 · checked Dec 21, 2026',
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('omits a meta part the server left null rather than inventing it', async () => {
+    serveConsensus(notFetchedConsensus())
+    render(<App />)
+    expect(
+      await within(panel()).findByText('Leaders from SPDR holdings as of Jun 30, 2026'),
+    ).toBeInTheDocument()
+  })
+
+  it('says leaders appear once the SPDR seed is built, with no seed', async () => {
+    serveConsensus(noSeedConsensus())
+    render(<App />)
+    expect(
+      await within(panel()).findByText('Sector leaders appear once the SPDR seed is built.'),
+    ).toBeInTheDocument()
+    expect(within(panel()).queryByRole('table')).not.toBeInTheDocument()
+    expect(within(panel()).queryByText(/no SPDR seed yet/)).not.toBeInTheDocument()
+  })
+
+  it('says when the first fetch runs, before anything is fetched', async () => {
+    serveConsensus(notFetchedConsensus())
+    render(<App />)
+    expect(
+      await within(panel()).findByText(
+        "First fetch at the app's next start, or 08:45 ET on a trading day if it is already running.",
+      ),
+    ).toBeInTheDocument()
+    expect(within(panel()).queryByText(/has not been fetched yet/)).not.toBeInTheDocument()
+    // Eleven rows of "not fetched yet" would say one thing eleven times.
+    expect(within(panel()).queryByRole('table')).not.toBeInTheDocument()
+  })
+
+  it('prints a missing key in the server’s words', async () => {
+    serveConsensus(noKeyConsensus())
+    render(<App />)
+    expect(await within(panel()).findByText(NO_KEY_REASON)).toBeInTheDocument()
+    expect(within(panel()).queryByText(/First fetch/)).not.toBeInTheDocument()
+  })
+
+  /** A refusal is the vendor failing: `error`, as Social Attention's is. A
+   * missing key or a fetch not yet run is a notice, never `error`. */
+  it('prints a refusal in error text, and the no-key and first-fetch notices not', async () => {
+    serveConsensus(refusedConsensus())
+    const { unmount } = render(<App />)
+    expect(await within(panel()).findByText(`${REFUSED_REASON}.`)).toHaveClass('text-error')
+    unmount()
+
+    queryClient.clear()
+    serveConsensus(noKeyConsensus())
+    const second = render(<App />)
+    const noKey = await within(panel()).findByText(NO_KEY_REASON)
+    expect(noKey).toHaveClass('text-on-surface-variant')
+    expect(noKey).not.toHaveClass('text-error')
+    second.unmount()
+
+    queryClient.clear()
+    serveConsensus(notFetchedConsensus())
+    render(<App />)
+    const firstFetch = await within(panel()).findByText(/^First fetch at the app/)
+    expect(firstFetch).not.toHaveClass('text-error')
+  })
+
+  /** S9: a refusal leaves the rows already stored on screen below it. */
+  it('prints a refusal verbatim and keeps the stored rows below it', async () => {
+    serveConsensus(refusedConsensus())
+    render(<App />)
+    const status = await within(panel()).findByText(`${REFUSED_REASON}.`)
+    const table = await consensusTable()
+    expect(bodyRows(table)).toHaveLength(11)
+    expect(status.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('shows the server’s stale note as a warning', async () => {
+    serveConsensus(staleConsensus())
+    render(<App />)
+    const note = await within(panel()).findByText(STALE_NOTE)
+    expect(note).toHaveClass('text-caution')
+    expect(bodyRows(await consensusTable())).toHaveLength(11)
+  })
+
+  it('shows the seed’s staleness sentences as warnings', async () => {
+    serveConsensus(staleSeedConsensus())
+    render(<App />)
+    const note = await within(panel()).findByText(
+      `Sector leaders may be out of date: ${SEED_STALE_SENTENCE}.`,
+    )
+    expect(note).toHaveClass('text-caution')
+  })
+
+  it('shows no warning on a fresh, populated answer', async () => {
+    render(<App />)
+    await consensusTable()
+    expect(within(panel()).queryByRole('status')).not.toBeInTheDocument()
+  })
+
+  /** Confidence is not direction, and neither is coverage: only the bar and
+   * its figures carry the bar's colours. */
+  it('colours no consensus text outside the bar’s figures', async () => {
+    serveConsensus(partialConsensus())
+    render(<App />)
+    const table = await consensusTable()
+    fireEvent.click(within(table).getByRole('button', { name: 'Technology' }))
+    const detail = document.getElementById('consensus-detail-XLK')!
+    expect(detail.querySelector('.text-bullish, .text-bearish')).toBeNull()
+    const uncovered = rowOf(table, 'Real Estate')
+    expect(uncovered.querySelector('.text-bullish, .text-bearish')).toBeNull()
   })
 })
 
@@ -1037,52 +1362,21 @@ describe('the market calendar', () => {
   })
 })
 
-/** Phase 2 decision 8, and the Settings precedent once a page is mixed. The
- * feed and the watch list are real since Phase 3 step 4, so a marker on the
- * title would label them invented; each panel that is still a fixture says
- * so itself, and the real ones say nothing. */
+/** Phase 2 decision 8: a marker labels sample data, and News has none since
+ * step 9 (U10). A stray marker would label the engine's data invented, which
+ * is worse than none — so no panel, and not the title, carries one, and no
+ * sr-only detail rides along either. */
 describe('the fixture markers', () => {
-  const MARKER = 'Sample data — Phase 1'
-
-  it('leaves the title and the real panels unmarked', async () => {
+  it('no News panel carries a marker', async () => {
     render(<App />)
     await feedTable()
-
-    const title = screen.getByRole('heading', { level: 1, name: 'News' })
-    expect(within(title.parentElement!).queryByText(MARKER)).not.toBeInTheDocument()
-    expect(within(feedSection()).queryByText(MARKER)).not.toBeInTheDocument()
-    expect(within(section('Watch list')).queryByText(MARKER)).not.toBeInTheDocument()
     await within(section('Market calendar')).findByText('G20 summit')
-    expect(within(section('Market calendar')).queryByText(MARKER)).not.toBeInTheDocument()
-    // The composite is the engine's since step 8 (U8).
     await within(section('Market Sentiment')).findByText('58')
-    expect(within(section('Market Sentiment')).queryByText(MARKER)).not.toBeInTheDocument()
-    // Social Attention is the engine's since step 9 (U6).
     await within(section('Social Attention')).findByRole('columnheader', { name: 'O/N' })
-    expect(within(section('Social Attention')).queryByText(MARKER)).not.toBeInTheDocument()
-  })
+    await within(section('Top rated by sector')).findByRole('columnheader', { name: 'Leaders' })
 
-  it('marks the panel that is still sample data', () => {
-    render(<App />)
-    expect(within(section('Top rated by sector')).getByText(MARKER)).toBeInTheDocument()
-  })
-
-  it('is a status label, not a control', () => {
-    render(<App />)
-    for (const marker of screen.getAllByText(MARKER)) {
-      expect(marker.closest('button')).toBeNull()
-    }
-  })
-
-  /** On a non-focusable span the tooltip is mouse-only, so the detail rides
-   * along for a screen reader in the tooltip's own words. */
-  it('puts a fixture panel’s detail in reach without a pointer', () => {
-    render(<App />)
-    const panel = section('Top rated by sector')
-    const detail = within(panel).getByText(/these ratings are invented/)
-
-    expect(detail).toHaveClass('sr-only')
-    expect(detail.textContent).toBe(within(panel).getByText(MARKER).getAttribute('title'))
+    expect(screen.queryByText(/Sample data/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/invented/i)).not.toBeInTheDocument()
   })
 })
 
@@ -1179,13 +1473,18 @@ describe('the feed’s labels', () => {
 
     expect(toggle).toHaveAttribute('title', 'Massive labelled this Bearish: Margins compress on mix.')
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    // The detail row exists only while open, so it is named only then.
+    expect(toggle).not.toHaveAttribute('aria-controls')
     expect(within(row).getByText('BULL')).toHaveClass('text-bullish')
 
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    const detail = document.getElementById(toggle.getAttribute('aria-controls')!)!
+    expect(detail).toHaveTextContent('Margins compress on mix.')
     expect(within(table).getByText(/“Margins compress on mix\.”/)).toBeInTheDocument()
 
     fireEvent.click(toggle)
+    expect(toggle).not.toHaveAttribute('aria-controls')
     expect(within(table).queryByText(/“Margins compress on mix\.”/)).not.toBeInTheDocument()
   })
 

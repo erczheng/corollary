@@ -37,6 +37,10 @@ MIRRORED: Mapping[str, type[ApiModel]] = {
     # "not filled yet" reason is removed), and this pins that it stays gone.
     "CalendarNotices": schemas.CalendarNotices,
     "ChainSpec": schemas.ChainSpec,
+    # Phase 3 step 9, U9: GET /api/news/consensus (SectorConsensus below).
+    "ConsensusLeader": schemas.ConsensusLeader,
+    "ConsensusSector": schemas.ConsensusSector,
+    "ConsensusSeed": schemas.ConsensusSeed,
     "DataFeed": schemas.DataFeed,
     "DataSourceStatus": schemas.DataSourceStatus,
     "DiscoveryEvaluation": schemas.DiscoveryEvaluation,
@@ -66,6 +70,7 @@ MIRRORED: Mapping[str, type[ApiModel]] = {
     "PositionLeg": schemas.PositionLeg,
     "PricePoint": schemas.PricePoint,
     "RiskLimit": schemas.RiskLimit,
+    "SectorConsensus": schemas.SectorConsensus,
     "StockQuote": schemas.StockQuote,
     "Trend": schemas.Trend,
     "UnderlyingQuote": schemas.UnderlyingQuote,
@@ -125,6 +130,8 @@ MIRRORED_UNIONS: Mapping[str, object] = {
     "SentimentEligibilityKind": schemas.SentimentEligibilityKind,
     # U6f: an economic row's R8 display state.
     "CalendarValueState": schemas.CalendarValueState,
+    # Phase 3 step 9, U9.
+    "ConsensusExcludedReason": schemas.ConsensusExcludedReason,
 }
 
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
@@ -263,3 +270,47 @@ def test_sentiment_thresholds_match_the_engine() -> None:
     assert _ts_const("SENTIMENT_REPROMOTE") == audit.REPROMOTE_AT_PCT
     assert _ts_const("SENTIMENT_DEMOTE_SAMPLE") == audit.DEMOTION_FLOOR
     assert _ts_const("SENTIMENT_REPROMOTE_SAMPLE") == audit.REPROMOTION_FLOOR
+
+
+def _ts_string_const(path: Path, name: str) -> str:
+    """A single-quoted ``export const NAME = '...'`` string, read from ``path``."""
+    match = re.search(
+        rf"^export const {name} = '([^'\\]*)'\s*$",
+        path.read_text(encoding="utf-8"),
+        re.MULTILINE,
+    )
+    assert match is not None, f"{name} not found in {path}"
+    return match.group(1)
+
+
+def test_consensus_not_fetched_reason_matches_the_server() -> None:
+    """News' consensus panel tells "not fetched yet" from a refusal by this text.
+
+    ``unavailableReason`` is a sentence, not an enum, so ``types.ts`` restates
+    the server's not-fetched wording to recognise it and print the first-fetch
+    timing in its place (step 9 U10). A change on one side only would leave the
+    panel printing the server's bare sentence where it should say when the
+    first fetch runs.
+    """
+    from corollary.api.consensus import NOT_FETCHED_REASON
+
+    assert (
+        _ts_string_const(TYPES_TS, "CONSENSUS_NOT_FETCHED_REASON") == NOT_FETCHED_REASON
+    )
+
+
+def test_consensus_refused_prefix_matches_the_server() -> None:
+    """News' consensus panel prints a Finnhub refusal in ``error`` by this prefix.
+
+    ``types.ts`` restates how ``refused_reason()`` begins, so the panel can
+    tell a refusal (a vendor failure, ``error``) from the no-key and
+    not-fetched notices (``on-surface-variant``). A change to the server's
+    wording that is not made here would print a refusal in the notices' grey.
+    """
+    from corollary.api import consensus
+
+    prefix = _ts_string_const(TYPES_TS, "CONSENSUS_REFUSED_PREFIX")
+    assert prefix == consensus.refused_reason(None)
+    assert consensus.refused_reason(403).startswith(prefix)
+    assert not consensus.NO_KEY_REASON.startswith(prefix)
+    assert not consensus.NOT_FETCHED_REASON.startswith(prefix)

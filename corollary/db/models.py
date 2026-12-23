@@ -67,6 +67,7 @@ from corollary.data.calendar_event import (
     EarningsSession,
     IpoStatus,
 )
+from corollary.data.consensus import ConsensusOutcome
 from corollary.data.news.article import FEED_VENDOR, NewsFeed
 from corollary.data.news.labels import SOURCE_TIER, Direction, LabelSource, SentimentTier
 from corollary.db.types import ActivityId, Money, UtcDateTime
@@ -75,6 +76,8 @@ __all__ = [
     "ACCOUNT_MODES",
     "ACCURACY_BASES",
     "ACCURACY_SCOPES",
+    "AnalystConsensus",
+    "AnalystConsensusFetch",
     "AUDIT_RUN_STATUSES",
     "AUDIT_RUN_TRIGGERS",
     "AuditLog",
@@ -85,6 +88,7 @@ __all__ = [
     "COMPOSITE_COMPONENTS",
     "COMPOSITE_UNIVERSE_COMPONENTS",
     "CompositeComponentValue",
+    "CONSENSUS_OUTCOMES",
     "CASH_SESSION_ACTIVE_PREFIX",
     "CASH_SESSION_AUDIT_FIELD",
     "CASH_SESSION_INACTIVE",
@@ -2928,3 +2932,90 @@ class SocialCoverage(Base):
     ticker: Mapped[str] = mapped_column(String(16), nullable=False)
     start_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
     end_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+
+
+# --------------------------------------------------------------------- #
+# Step 9, U8: analyst consensus periods and fetch records
+# --------------------------------------------------------------------- #
+
+#: A successful fetch's outcome (S10). A failure is never recorded as a fetch
+#: (Q12), so there is no third value.
+CONSENSUS_OUTCOMES: tuple[str, ...] = tuple(outcome.value for outcome in ConsensusOutcome)
+
+#: ``period`` is the date-only first of a month, as ``YYYY-MM-DD`` text.
+#: ``date(period, 'start of month')`` is NULL for text that is no date (and
+#: ``IS`` then fails, where ``=`` would answer NULL and pass), a different
+#: day for any other day of the month, and different text for an instant or
+#: a number -- so this one comparison refuses all of them.
+_FIRST_OF_MONTH_CHECK = "date(period, 'start of month') IS period"
+
+
+class AnalystConsensus(Base):
+    """One month of one symbol's Finnhub analyst counts (step 9, U8; migration ``*_analyst_consensus``).
+
+    Spec ``2026-12-20-phase-3-step-9-social-consensus.md``, S10 and
+    *Database*. **Every period a response returns** is stored, upserted on
+    ``(symbol, period)``, so an answer that omits a month never overwrites a
+    newer stored one. Raw counts only: shares, the roll-up and ``net`` are
+    derived on read (``corollary.data.consensus``). A period whose five counts
+    are all zero is stored, and the roll-up treats it as no coverage.
+
+    Written only by ``corollary.data.consensus_store``. Rows are never
+    deleted: a leader that leaves the seed keeps its history (S9).
+    """
+
+    __tablename__ = "analyst_consensus"
+    __table_args__ = (
+        CheckConstraint(_FIRST_OF_MONTH_CHECK, name="ck_analyst_consensus_period"),
+        CheckConstraint(
+            _non_negative_count("strong_buy"), name="ck_analyst_consensus_strong_buy"
+        ),
+        CheckConstraint(_non_negative_count("buy"), name="ck_analyst_consensus_buy"),
+        CheckConstraint(_non_negative_count("hold"), name="ck_analyst_consensus_hold"),
+        CheckConstraint(_non_negative_count("sell"), name="ck_analyst_consensus_sell"),
+        CheckConstraint(
+            _non_negative_count("strong_sell"), name="ck_analyst_consensus_strong_sell"
+        ),
+    )
+
+    #: This codebase's spelling, the seed's (``BRK.B``), not the vendor's.
+    symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
+    #: The first of the month. Formats as a month **in UTC** (S12).
+    period: Mapped[dt.date] = mapped_column(Date, primary_key=True)
+    strong_buy: Mapped[int] = mapped_column(Integer, nullable=False)
+    buy: Mapped[int] = mapped_column(Integer, nullable=False)
+    hold: Mapped[int] = mapped_column(Integer, nullable=False)
+    sell: Mapped[int] = mapped_column(Integer, nullable=False)
+    strong_sell: Mapped[int] = mapped_column(Integer, nullable=False)
+    #: The fetch that last wrote this row, UTC.
+    fetched_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+
+
+class AnalystConsensusFetch(Base):
+    """One symbol's last **successful** consensus fetch (step 9, U8; S9, S10).
+
+    ``outcome`` is ``ok`` (``periods`` > 0 rows came back) or ``no_coverage``
+    (an empty answer, ``periods`` = 0). A failure never writes this row, so a
+    failed symbol stays due and is retried at the next run (Q12). An ``ok``
+    row 7 or more New York days old is due again; a ``no_coverage`` row is
+    due on any later New York day (S9; owner, 2026-12-21).
+    """
+
+    __tablename__ = "analyst_consensus_fetch"
+    __table_args__ = (
+        CheckConstraint(
+            "outcome IN (" + ", ".join(f"'{o}'" for o in CONSENSUS_OUTCOMES) + ")",
+            name="ck_analyst_consensus_fetch_outcome",
+        ),
+        CheckConstraint(_non_negative_count("periods"), name="ck_analyst_consensus_fetch_periods"),
+        CheckConstraint(
+            "(outcome = 'no_coverage') = (periods = 0)",
+            name="ck_analyst_consensus_fetch_coverage",
+        ),
+    )
+
+    symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
+    fetched_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    #: How many periods that answer carried.
+    periods: Mapped[int] = mapped_column(Integer, nullable=False)
