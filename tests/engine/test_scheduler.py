@@ -641,6 +641,38 @@ def test_a_schedule_past_the_published_calendar_has_no_next_run() -> None:
     far = datetime(2100, 1, 4, 12, 0, tzinfo=UTC)
     assert EveryWhileOpen(timedelta(minutes=15)).next_run(far) is None
     assert AtTime(time(7, 0), days=trading_days).next_run(far) is None
+    assert AtTime(time(7, 0), days=trading_days).last_run(far) is None
+
+
+def test_an_at_time_jobs_latest_slot_is_todays_once_its_time_has_come() -> None:
+    """``last_run`` is the latest slot at or before the instant: the calendar
+    catch-up's evidence line. At 07:00:06 ET it is today's 07:00, at 07:00:00
+    exactly still today's, and at 06:59:59 yesterday's."""
+    schedule = AtTime(time(7, 0), days=every_day)
+    today = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)  # Wednesday, 07:00 ET
+    assert schedule.last_run(today + timedelta(seconds=6)) == today
+    assert schedule.last_run(today) == today
+    assert schedule.last_run(today - timedelta(seconds=1)) == today - timedelta(days=1)
+
+
+def test_an_at_time_jobs_latest_slot_on_trading_days_reaches_back_past_closed_days() -> None:
+    """Thanksgiving 2026 is Thursday 26 Nov; Friday 27 Nov is a half-day,
+    which is still a session."""
+    schedule = AtTime(time(10, 0), days=trading_days)
+    saturday_0800 = datetime(2026, 11, 28, 13, 0, tzinfo=UTC)
+    assert schedule.last_run(saturday_0800) == datetime(2026, 11, 27, 15, 0, tzinfo=UTC)
+    friday_0900 = datetime(2026, 11, 27, 14, 0, tzinfo=UTC)
+    assert schedule.last_run(friday_0900) == datetime(2026, 11, 25, 15, 0, tzinfo=UTC)
+
+
+def test_an_at_time_jobs_latest_slot_follows_dst() -> None:
+    """Monday 2 Nov 2026 is the first weekday after the clocks go back: its
+    07:00 ET is 12:00 UTC, and before it the latest is Friday's, 11:00 UTC."""
+    schedule = AtTime(time(7, 0), days=trading_days)
+    monday_0800 = datetime(2026, 11, 2, 13, 0, tzinfo=UTC)
+    assert schedule.last_run(monday_0800) == datetime(2026, 11, 2, 12, 0, tzinfo=UTC)
+    monday_0630 = datetime(2026, 11, 2, 11, 30, tzinfo=UTC)
+    assert schedule.last_run(monday_0630) == datetime(2026, 10, 30, 11, 0, tzinfo=UTC)
 
 
 def test_schedules_refuse_naive_instants_and_nonsense_intervals() -> None:
@@ -650,6 +682,8 @@ def test_schedules_refuse_naive_instants_and_nonsense_intervals() -> None:
         EveryWhileOpen(timedelta(0))
     with pytest.raises(ValueError):
         AtTime(time(7, 0, tzinfo=UTC), days=trading_days)
+    with pytest.raises(ValueError):
+        AtTime(time(7, 0), days=trading_days).last_run(datetime(2026, 11, 25, 12))
     with pytest.raises(ValueError):
         on_weekdays(7)
 

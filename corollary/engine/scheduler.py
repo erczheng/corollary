@@ -361,7 +361,6 @@ __all__ = [
     "ALPACA_NEWS_IN_SESSION",
     "ALPACA_NEWS_OTHERWISE",
     "ASSET_DIRECTORY_AT",
-    "CALENDAR_CATCH_UP_AFTER",
     "CALENDAR_CENTRAL_BANKS_AT",
     "CALENDAR_DIVIDENDS_AT",
     "CALENDAR_EARNINGS_AT",
@@ -639,6 +638,27 @@ class AtTime:
                 timezone.utc
             )
             if candidate > moment:
+                return candidate
+        return None
+
+    def last_run(self, at_or_before: datetime) -> datetime | None:
+        """The latest slot **at or before** ``at_or_before``, as an aware UTC datetime.
+
+        ``None`` when no day ``days`` allows falls within the horizon back
+        from it (a date past the published calendar, for a session rule).
+        The calendar catch-up reads it: a row written since this instant was
+        written by the slot's own run or later (:func:`_calendar_catch_up`).
+        """
+        moment = _require_utc(at_or_before)
+        last_day = moment.astimezone(NYSE_TZ).date()
+        for offset in range(_HORIZON_DAYS):
+            day = last_day - timedelta(days=offset)
+            if not self.days(day):
+                continue
+            candidate = datetime.combine(day, self.at, tzinfo=NYSE_TZ).astimezone(
+                timezone.utc
+            )
+            if candidate <= moment:
                 return candidate
         return None
 
@@ -4486,10 +4506,6 @@ CALENDAR_CENTRAL_BANKS_AT: Final = time(6, 45)
 #: FRED's release dates: the feeds table's FRED row, 10:00 ET on trading days
 #: -- the same clock as ``fred_dgs3mo``, the other half of that row.
 CALENDAR_RELEASES_AT: Final = FRED_DAILY_AT
-#: The start-up catch-up fetches when the newest stored row of the job's
-#: source and kind was written longer ago than this -- its period. See
-#: :func:`_calendar_catch_up` for why "written" and not "fetched".
-CALENDAR_CATCH_UP_AFTER: Final = timedelta(days=1)
 #: The jobs a newly confirmed Cash session may wake early: the two whose
 #: ticker scope Cash joins (:func:`_calendar_scope`). The lifespan binds its
 #: :class:`JobWake` to exactly these names.
@@ -5167,11 +5183,12 @@ async def _calendar_catch_up(
     clock: UtcClock,
     run: JobBody,
     *,
+    schedule: AtTime,
     source: CalendarSource,
     kind: CalendarKind,
     universe: UniverseSource | None = None,
 ) -> JobSkipped | None:
-    """At start: fetch only when the stored rows are older than the job's period.
+    """At start: fetch unless a row was written since the job's latest slot.
 
     The FRED/SPDR pattern -- decide from the rows. There is no fetch log, so
     the evidence is the newest ``updated_at`` of the job's source and kind
@@ -5180,18 +5197,35 @@ async def _calendar_catch_up(
     only towards fetching, and a stale window is never mistaken for a fresh
     one.
 
+    **Since the latest slot, not "under a day old"** (owner, 2026-12-22;
+    step 9 spec, *Not verified* 9). The launcher starts the app at the same
+    wall time every day, and a sweep stamps its rows seconds after that
+    day's check, so under a one-day age the next morning's check found them
+    23 h 59 m old and skipped. When the job's slot had already passed (the
+    07:00 launch and earnings' 07:00 slot; the dividends skip on 2026-12-17
+    under the 08:30 launch), nothing fetched that day. The latest slot at
+    or before now (:meth:`AtTime.last_run`) is the run that should have
+    happened most recently: a row written since was written by it or later,
+    and a row written before it, however recent, cannot vouch for it. A
+    start just before a slot finds yesterday's sweep after yesterday's slot
+    and leaves the fetching to today's. No slot in the horizon fetches.
+
     **A stated deviation from "catch up only when stale".** A *quiet* feed --
-    the vendor answered and changed nothing for a day -- leaves no newer
-    stamp, so every restart fetches again until something changes. An
-    *empty* feed -- nothing ever stored for this source and kind, say no IPO
-    in the window -- has no stamp at all and costs exactly the same: one
-    request per restart per job, never more (pinned by
-    ``test_a_quiet_feed_and_an_empty_feed_each_cost_one_request_per_restart``).
-    That is within the feeds table's budget: each of these jobs is one
-    request against a bucket that allows dozens a minute, and restarts are
-    rare. The proper fix is a persisted per-job fetch record, read here
-    instead of the rows' stamps; it is **deferred** (a new table, unit
-    7.2c-2 review), not forgotten.
+    the vendor answered and changed nothing since the latest slot -- leaves
+    no newer stamp, so every restart after that slot fetches again until
+    something changes. An *empty* feed -- nothing ever stored for this source
+    and kind, say no IPO in the window -- has no stamp at all and costs
+    exactly the same: one fetch per restart per job, never more (one request;
+    for earnings one sweep, a request per day of its window), pinned by
+    ``test_a_quiet_feed_and_an_empty_feed_each_cost_one_request_per_restart``.
+    Most sweeps are quiet: from 2026-12-16 to 12-22 the earnings and IPO
+    windows were empty and FRED's release dates unchanged on every run, so
+    those jobs fetched at every start under the one-day rule as well. That
+    rule saved a fetch only on a restart within a day of a change. One start
+    a day (the launchers) is well within the feeds table's budget; a
+    ``dev_app --reload`` session pays it on every save. The proper fix is a
+    persisted per-job fetch record, read here instead of the rows' stamps;
+    it is **deferred** (a new table, unit 7.2c-2 review), not forgotten.
 
     **The per-ticker jobs read only the watch universe's rows** (``universe``
     given: earnings and dividends; cash-session unit 2b audit). A woken run
@@ -5215,6 +5249,12 @@ async def _calendar_catch_up(
     record above closes it too. The market-wide jobs (IPO, FRED) are never
     woken and keep reading every row of their source and kind.
     """
+    # Read first: the scheduler asks for the first slot from the instant
+    # just before this catch-up, so the decision is made at that instant too.
+    # Read after the universe build and the query, it could fall past a slot
+    # those straddled; the catch-up would then fetch and the slot sweep again
+    # straight after it (PR #85 review).
+    latest_slot = schedule.last_run(_require_utc(clock()))
     tickers: frozenset[str] | None = None
     if universe is not None:
         built = await universe()
@@ -5222,12 +5262,12 @@ async def _calendar_catch_up(
     newest = await asyncio.to_thread(
         _newest_calendar_write_blocking, services.session_factory, source, kind, tickers
     )
-    now = _require_utc(clock())
-    if newest is not None and now - newest < CALENDAR_CATCH_UP_AFTER:
+    if newest is not None and latest_slot is not None and newest >= latest_slot:
         return JobSkipped(
             f"the newest stored {source.value} {kind.value} row was written at "
-            f"{newest.isoformat()}, less than {days_in_words(CALENDAR_CATCH_UP_AFTER)} "
-            "ago; the start-up catch-up does not fetch again, and the daily slot will",
+            f"{newest.isoformat()}, since this job's latest slot, "
+            f"{latest_slot.isoformat()}; the start-up catch-up does not fetch "
+            "again, and the next slot will",
             fresh_as_of=newest,
         )
     return await run()
@@ -5248,22 +5288,31 @@ def _calendar_jobs(
 
     def catch_up(
         run: JobBody,
+        schedule: AtTime,
         source: CalendarSource,
         kind: CalendarKind,
         *,
         per_ticker: bool = False,
     ) -> JobBody:
-        # ``per_ticker``: freshness is judged from the watch universe's rows
-        # only, so a woken Cash-only write is never a sweep's evidence.
+        # ``schedule`` is the job's own: the catch-up asks whether a row was
+        # written since its latest slot. ``per_ticker``: freshness is judged
+        # from the watch universe's rows only, so a woken Cash-only write is
+        # never a sweep's evidence.
         return functools.partial(
             _calendar_catch_up,
             services,
             clock,
             run,
+            schedule=schedule,
             source=source,
             kind=kind,
             universe=universe if per_ticker else None,
         )
+
+    earnings_at = AtTime(CALENDAR_EARNINGS_AT, every_day)
+    ipo_at = AtTime(CALENDAR_IPO_AT, every_day)
+    dividends_at = AtTime(CALENDAR_DIVIDENDS_AT, every_day)
+    releases_at = AtTime(CALENDAR_RELEASES_AT, trading_days)
 
     earnings: JobBody = functools.partial(_calendar_earnings, services, universe, clock)
     ipos: JobBody = functools.partial(_calendar_ipos, services, clock)
@@ -5280,10 +5329,14 @@ def _calendar_jobs(
     return [
         ScheduledJob(
             name="calendar_earnings",
-            schedule=AtTime(CALENDAR_EARNINGS_AT, every_day),
+            schedule=earnings_at,
             run=earnings,
             catch_up=catch_up(
-                earnings, CalendarSource.FINNHUB, CalendarKind.EARNINGS, per_ticker=True
+                earnings,
+                earnings_at,
+                CalendarSource.FINNHUB,
+                CalendarKind.EARNINGS,
+                per_ticker=True,
             ),
             woken=earnings_woken,
             rule=(
@@ -5295,9 +5348,9 @@ def _calendar_jobs(
         ),
         ScheduledJob(
             name="calendar_ipo",
-            schedule=AtTime(CALENDAR_IPO_AT, every_day),
+            schedule=ipo_at,
             run=ipos,
-            catch_up=catch_up(ipos, CalendarSource.FINNHUB, CalendarKind.IPO),
+            catch_up=catch_up(ipos, ipo_at, CalendarSource.FINNHUB, CalendarKind.IPO),
             rule=(
                 "Q15's upcoming IPOs, market-wide, today to "
                 f"+{days_in_words(IPO_WINDOW)}; a 403 is a "
@@ -5308,10 +5361,14 @@ def _calendar_jobs(
         ),
         ScheduledJob(
             name="calendar_dividends",
-            schedule=AtTime(CALENDAR_DIVIDENDS_AT, every_day),
+            schedule=dividends_at,
             run=dividends,
             catch_up=catch_up(
-                dividends, CalendarSource.ALPACA, CalendarKind.DIVIDEND, per_ticker=True
+                dividends,
+                dividends_at,
+                CalendarSource.ALPACA,
+                CalendarKind.DIVIDEND,
+                per_ticker=True,
             ),
             woken=dividends_woken,
             rule=(
@@ -5329,9 +5386,9 @@ def _calendar_jobs(
         ),
         ScheduledJob(
             name="calendar_releases",
-            schedule=AtTime(CALENDAR_RELEASES_AT, trading_days),
+            schedule=releases_at,
             run=releases,
-            catch_up=catch_up(releases, CalendarSource.FRED, CalendarKind.ECONOMIC),
+            catch_up=catch_up(releases, releases_at, CalendarSource.FRED, CalendarKind.ECONOMIC),
             rule=(
                 "Q3's economic calendar: FRED release dates for the next "
                 f"{days_in_words(timedelta(days=FRED_RELEASES_HORIZON_DAYS))} "

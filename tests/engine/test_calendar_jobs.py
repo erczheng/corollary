@@ -60,7 +60,6 @@ from corollary.db.models import Base, CalendarEvent
 from corollary.db.session import create_db_engine, sqlite_url
 from corollary.engine import scheduler as scheduler_module
 from corollary.engine.scheduler import (
-    CALENDAR_CATCH_UP_AFTER,
     EARNINGS_SHARP_DROP_KEEPS_BELOW,
     EARNINGS_SHARP_DROP_MIN_STORED,
     HELD_POSITIONS_STALE_AFTER,
@@ -1308,11 +1307,22 @@ async def test_a_catch_up_on_an_empty_table_fetches(db_engine: Engine) -> None:
     assert len(dividends.calls) == 1 and len(releases.calls) == 1
 
 
+#: Each vendor job's latest slot at :data:`NOW`, Tuesday 10 Nov 2026 08:00 ET:
+#: today's 07:00 / 07:05 / 07:10 for the every-day jobs, and Monday's 10:00 for
+#: ``calendar_releases``, which runs on trading days only.
+LATEST_SLOT_AT_NOW = {
+    "calendar_earnings": datetime(2026, 11, 10, 12, 0, tzinfo=UTC),
+    "calendar_ipo": datetime(2026, 11, 10, 12, 5, tzinfo=UTC),
+    "calendar_dividends": datetime(2026, 11, 10, 12, 10, tzinfo=UTC),
+    "calendar_releases": datetime(2026, 11, 9, 15, 0, tzinfo=UTC),
+}
+
+
 @pytest.mark.asyncio
-async def test_a_catch_up_on_rows_written_within_a_day_skips_and_asks_nothing(
+async def test_a_catch_up_on_rows_written_since_the_latest_slot_skips_and_asks_nothing(
     db_engine: Engine,
 ) -> None:
-    fresh = NOW - CALENDAR_CATCH_UP_AFTER + timedelta(minutes=1)
+    fresh = NOW - timedelta(minutes=30)
     for kind, source, vendor_id, ticker in (
         (CalendarKind.EARNINGS, CalendarSource.FINNHUB, "NVDA:2027Q3", "NVDA"),
         (CalendarKind.IPO, CalendarSource.FINNHUB, "symbol:IAM", None),
@@ -1338,24 +1348,175 @@ async def test_a_catch_up_on_rows_written_within_a_day_skips_and_asks_nothing(
     )
     finnhub, dividends, releases = FakeFinnhubCalendar(), FakeDividends(), FakeReleases()
     jobs = _jobs(_services(db_engine, finnhub=finnhub, dividends=dividends, releases=releases))
-    for name in ("calendar_earnings", "calendar_ipo", "calendar_dividends", "calendar_releases"):
+    for name, slot in LATEST_SLOT_AT_NOW.items():
         catch_up = jobs[name].catch_up
         assert catch_up is not None
         outcome = await catch_up()
         assert isinstance(outcome, JobSkipped), name
         assert fresh.isoformat() in outcome.reason, name
         # The skip carries the instant, so a reader can say "up to date" in
-        # its own zone instead of quoting this UTC text; the period is words.
+        # its own zone instead of quoting this UTC text.
         assert outcome.fresh_as_of == fresh, name
-        assert "less than 1 day ago" in outcome.reason, name
-        assert "0:00:00" not in outcome.reason, name
+        assert f"since this job's latest slot, {slot.isoformat()}" in outcome.reason, name
     assert finnhub.calls == [] and dividends.calls == [] and releases.calls == []
+
+
+@pytest.mark.parametrize(
+    ("job", "start", "stamped"),
+    [
+        # The 07:00 launch: the app is up at 07:00:06 ET, seconds after
+        # earnings' own slot, and yesterday's sweep stamped its rows twenty
+        # seconds after yesterday's start -- 23 h 59 m 40 s before this check.
+        pytest.param(
+            "calendar_earnings",
+            datetime(2026, 11, 10, 12, 0, 6, tzinfo=UTC),
+            datetime(2026, 11, 9, 12, 0, 26, tzinfo=UTC),
+            id="earnings-at-the-0700-launch",
+        ),
+        # app.log, 2026-12-17, under the 08:30 launch: the dividend rows were
+        # stamped 23 h 59 m 56 s before the check, so the catch-up skipped and
+        # nothing refreshed them that day.
+        pytest.param(
+            "calendar_dividends",
+            datetime(2026, 11, 10, 13, 30, 14, tzinfo=UTC),
+            datetime(2026, 11, 9, 13, 30, 17, tzinfo=UTC),
+            id="dividends-at-the-0830-launch",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_yesterdays_rows_never_vouch_for_a_slot_missed_today(
+    db_engine: Engine, job: str, start: datetime, stamped: datetime
+) -> None:
+    """The alternate-day skip (step 9 spec, *Not verified* 9): rows under a
+    day old, written before today's slot, are yesterday's sweep, not today's."""
+    if job == "calendar_earnings":
+        kind, source, vendor_id, ticker = (
+            CalendarKind.EARNINGS, CalendarSource.FINNHUB, "NVDA:2027Q3", "NVDA"
+        )
+    else:
+        kind, source, vendor_id, ticker = (
+            CalendarKind.DIVIDEND, CalendarSource.ALPACA, "div-aapl", "AAPL"
+        )
+    _seed_row(
+        db_engine,
+        kind=kind,
+        source=source,
+        vendor_id=vendor_id,
+        day=date(2026, 11, 20),
+        ticker=ticker,
+        stamped=stamped,
+    )
+    finnhub = FakeFinnhubCalendar(earnings=[_earning()])
+    dividends = FakeDividends(CashDividendRead(dividends=(_dividend(),), skipped=()))
+    catch_up = _jobs(_services(db_engine, finnhub=finnhub, dividends=dividends), now=start)[
+        job
+    ].catch_up
+    assert catch_up is not None
+    assert await catch_up() is None
+    if job == "calendar_earnings":
+        assert [call[0] for call in finnhub.calls] == ["earnings"] * _EARNINGS_DAYS
+    else:
+        assert len(dividends.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_start_just_before_the_slot_leaves_the_fetch_to_the_slot(
+    db_engine: Engine,
+) -> None:
+    """06:59:58 ET: the latest slot is yesterday's 07:00, and yesterday's sweep
+    came after it. Today's slot, two seconds away, does the fetching."""
+    _seed_row(
+        db_engine,
+        kind=CalendarKind.EARNINGS,
+        source=CalendarSource.FINNHUB,
+        vendor_id="NVDA:2027Q3",
+        day=date(2026, 11, 20),
+        ticker="NVDA",
+        stamped=datetime(2026, 11, 9, 12, 0, 26, tzinfo=UTC),
+    )
+    finnhub = FakeFinnhubCalendar(earnings=[_earning()])
+    start = datetime(2026, 11, 10, 11, 59, 58, tzinfo=UTC)
+    catch_up = _jobs(_services(db_engine, finnhub=finnhub), now=start)["calendar_earnings"].catch_up
+    assert catch_up is not None
+    assert isinstance(await catch_up(), JobSkipped)
+    assert finnhub.calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_catch_up_decides_at_the_instant_it_starts(
+    db_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #85 review: the scheduler asks for the first slot from the instant
+    just before the catch-up, so the catch-up decides at that instant too.
+    Started at 06:59:58 ET with its reads ending after 07:00, a catch-up that
+    read the clock last would fetch, and the 07:00 slot would then sweep again
+    straight after it."""
+    _seed_row(
+        db_engine,
+        kind=CalendarKind.EARNINGS,
+        source=CalendarSource.FINNHUB,
+        vendor_id="NVDA:2027Q3",
+        day=date(2026, 11, 20),
+        ticker="NVDA",
+        stamped=datetime(2026, 11, 9, 12, 0, 26, tzinfo=UTC),
+    )
+    now = [datetime(2026, 11, 10, 11, 59, 58, tzinfo=UTC)]
+    read_newest = scheduler_module._newest_calendar_write_blocking
+
+    def slow_read(*args: Any) -> Any:
+        found = read_newest(*args)
+        now[0] = datetime(2026, 11, 10, 12, 0, 1, tzinfo=UTC)  # the reads took three seconds
+        return found
+
+    monkeypatch.setattr(scheduler_module, "_newest_calendar_write_blocking", slow_read)
+    finnhub = FakeFinnhubCalendar(earnings=[_earning()])
+    services = _services(db_engine, finnhub=finnhub)
+    jobs = {job.name: job for job in context_jobs(services, clock=lambda: now[0])}
+    catch_up = jobs["calendar_earnings"].catch_up
+    assert catch_up is not None
+    assert isinstance(await catch_up(), JobSkipped)
+    assert finnhub.calls == []
+
+
+@pytest.mark.parametrize(
+    ("stamped", "fetches"),
+    [
+        pytest.param(datetime(2026, 11, 13, 15, 0, 5, tzinfo=UTC), False, id="written-friday"),
+        pytest.param(datetime(2026, 11, 12, 15, 0, 5, tzinfo=UTC), True, id="written-thursday"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_releases_at_the_weekend_are_vouched_for_by_fridays_slot(
+    db_engine: Engine, stamped: datetime, fetches: bool
+) -> None:
+    """``calendar_releases`` runs on trading days only, so at Saturday 08:00 ET
+    its latest slot is Friday's 10:00: Friday's write vouches for it, and
+    Thursday's does not."""
+    _seed_row(
+        db_engine,
+        kind=CalendarKind.ECONOMIC,
+        source=CalendarSource.FRED,
+        vendor_id="10:2026-11-17",
+        day=date(2026, 11, 17),
+        at=datetime(2026, 11, 17, 13, 30, tzinfo=UTC),
+        stamped=stamped,
+    )
+    releases = FakeReleases([_cpi(date(2026, 11, 17))])
+    saturday_0800 = datetime(2026, 11, 14, 13, 0, tzinfo=UTC)
+    catch_up = _jobs(_services(db_engine, releases=releases), now=saturday_0800)[
+        "calendar_releases"
+    ].catch_up
+    assert catch_up is not None
+    outcome = await catch_up()
+    assert len(releases.calls) == (1 if fetches else 0)
+    assert isinstance(outcome, JobSkipped) is not fetches
 
 
 @pytest.mark.asyncio
 async def test_a_fresh_catch_up_is_recorded_apart_from_a_real_skip(db_engine: Engine) -> None:
     """``last_skip_fresh_as_of`` marks the calm skip, and a later real skip clears it."""
-    fresh = NOW - timedelta(hours=2)
+    fresh = NOW - timedelta(minutes=30)
     _seed_row(
         db_engine,
         kind=CalendarKind.EARNINGS,
@@ -1381,7 +1542,10 @@ async def test_a_fresh_catch_up_is_recorded_apart_from_a_real_skip(db_engine: En
 
 
 @pytest.mark.asyncio
-async def test_a_catch_up_on_rows_older_than_a_day_fetches(db_engine: Engine) -> None:
+async def test_a_catch_up_on_rows_written_before_the_latest_slot_fetches(
+    db_engine: Engine,
+) -> None:
+    """An hour old is not fresh when the hour began before today's 07:00 slot."""
     _seed_row(
         db_engine,
         kind=CalendarKind.EARNINGS,
@@ -1389,7 +1553,7 @@ async def test_a_catch_up_on_rows_older_than_a_day_fetches(db_engine: Engine) ->
         vendor_id="NVDA:2027Q3",
         day=date(2026, 11, 19),
         ticker="NVDA",
-        stamped=NOW - CALENDAR_CATCH_UP_AFTER - timedelta(minutes=1),
+        stamped=LATEST_SLOT_AT_NOW["calendar_earnings"] - timedelta(minutes=1),
     )
     # Fresh rows of *another* kind from the same vendor do not count.
     _seed_row(
@@ -1462,7 +1626,7 @@ async def test_a_quiet_feed_and_an_empty_feed_each_cost_one_request_per_restart(
     assert len(empty.calls) == 3
 
     quiet = FakeFinnhubCalendar(earnings=[_earning()])
-    written = NOW - CALENDAR_CATCH_UP_AFTER - timedelta(hours=1)
+    written = NOW - timedelta(days=1, hours=1)
     first = _jobs(_services(db_engine, finnhub=quiet), now=written)["calendar_earnings"]
     assert await first.run() is None
     for _restart in range(3):
