@@ -1,7 +1,9 @@
 # Durable, redacted application logging for the app process
 
 Status: approved by the owner 2026-12-08 (design below is the owner's
-proposal; deviations are recorded with a reason).
+proposal; deviations are recorded with a reason). **Done 2026-12-08**
+*(marked 2026-12-23)*: both steps of *Order of work* merged in PR #44
+(`72b1817`).
 
 ## Problem
 

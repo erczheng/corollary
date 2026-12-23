@@ -1,7 +1,9 @@
 # Phase 3, steps 5–7: what is left
 
 **Date:** 2026-11-09
-**Status:** Draft. The owner decisions it rests on were taken on 2026-11-09 and
+**Status:** ~~Draft.~~ **Done** *(marked 2026-12-23)*: every unit, U1–U7,
+merged or ran by 2026-11-16, the last in PR #16 (`99e5ee7`). The parent
+marks steps 5, 6 and 7 done, each in its *Amended 2026-12-22* note. The owner decisions it rests on were taken on 2026-11-09 and
 are recorded under *Owner decisions* (Q23). Nothing here is blocked on a
 question.
 **Amended 2026-11-11 with Q24** (four owner decisions taken while U5 and U6
