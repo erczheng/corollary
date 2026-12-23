@@ -1443,6 +1443,42 @@ async def test_a_start_just_before_the_slot_leaves_the_fetch_to_the_slot(
     assert finnhub.calls == []
 
 
+@pytest.mark.asyncio
+async def test_the_catch_up_decides_at_the_instant_it_starts(
+    db_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #85 review: the scheduler asks for the first slot from the instant
+    just before the catch-up, so the catch-up decides at that instant too.
+    Started at 06:59:58 ET with its reads ending after 07:00, a catch-up that
+    read the clock last would fetch, and the 07:00 slot would then sweep again
+    straight after it."""
+    _seed_row(
+        db_engine,
+        kind=CalendarKind.EARNINGS,
+        source=CalendarSource.FINNHUB,
+        vendor_id="NVDA:2027Q3",
+        day=date(2026, 11, 20),
+        ticker="NVDA",
+        stamped=datetime(2026, 11, 9, 12, 0, 26, tzinfo=UTC),
+    )
+    now = [datetime(2026, 11, 10, 11, 59, 58, tzinfo=UTC)]
+    read_newest = scheduler_module._newest_calendar_write_blocking
+
+    def slow_read(*args: Any) -> Any:
+        found = read_newest(*args)
+        now[0] = datetime(2026, 11, 10, 12, 0, 1, tzinfo=UTC)  # the reads took three seconds
+        return found
+
+    monkeypatch.setattr(scheduler_module, "_newest_calendar_write_blocking", slow_read)
+    finnhub = FakeFinnhubCalendar(earnings=[_earning()])
+    services = _services(db_engine, finnhub=finnhub)
+    jobs = {job.name: job for job in context_jobs(services, clock=lambda: now[0])}
+    catch_up = jobs["calendar_earnings"].catch_up
+    assert catch_up is not None
+    assert isinstance(await catch_up(), JobSkipped)
+    assert finnhub.calls == []
+
+
 @pytest.mark.parametrize(
     ("stamped", "fetches"),
     [

@@ -5192,17 +5192,21 @@ async def _calendar_catch_up(
     and leaves the fetching to today's. No slot in the horizon fetches.
 
     **A stated deviation from "catch up only when stale".** A *quiet* feed --
-    the vendor answered and changed nothing for a day -- leaves no newer
-    stamp, so every restart fetches again until something changes. An
-    *empty* feed -- nothing ever stored for this source and kind, say no IPO
-    in the window -- has no stamp at all and costs exactly the same: one
-    request per restart per job, never more (pinned by
-    ``test_a_quiet_feed_and_an_empty_feed_each_cost_one_request_per_restart``).
-    That is within the feeds table's budget: each of these jobs is one
-    request against a bucket that allows dozens a minute, and restarts are
-    rare. The proper fix is a persisted per-job fetch record, read here
-    instead of the rows' stamps; it is **deferred** (a new table, unit
-    7.2c-2 review), not forgotten.
+    the vendor answered and changed nothing since the latest slot -- leaves
+    no newer stamp, so every restart after that slot fetches again until
+    something changes. An *empty* feed -- nothing ever stored for this source
+    and kind, say no IPO in the window -- has no stamp at all and costs
+    exactly the same: one fetch per restart per job, never more (one request;
+    for earnings one sweep, a request per day of its window), pinned by
+    ``test_a_quiet_feed_and_an_empty_feed_each_cost_one_request_per_restart``.
+    Most sweeps are quiet: from 2026-12-16 to 12-22 the earnings and IPO
+    windows were empty and FRED's release dates unchanged on every run, so
+    those jobs fetched at every start under the one-day rule as well. That
+    rule saved a fetch only on a restart within a day of a change. One start
+    a day (the launchers) is well within the feeds table's budget; a
+    ``dev_app --reload`` session pays it on every save. The proper fix is a
+    persisted per-job fetch record, read here instead of the rows' stamps;
+    it is **deferred** (a new table, unit 7.2c-2 review), not forgotten.
 
     **The per-ticker jobs read only the watch universe's rows** (``universe``
     given: earnings and dividends; cash-session unit 2b audit). A woken run
@@ -5226,6 +5230,12 @@ async def _calendar_catch_up(
     record above closes it too. The market-wide jobs (IPO, FRED) are never
     woken and keep reading every row of their source and kind.
     """
+    # Read first: the scheduler asks for the first slot from the instant
+    # just before this catch-up, so the decision is made at that instant too.
+    # Read after the universe build and the query, it could fall past a slot
+    # those straddled; the catch-up would then fetch and the slot sweep again
+    # straight after it (PR #85 review).
+    latest_slot = schedule.last_run(_require_utc(clock()))
     tickers: frozenset[str] | None = None
     if universe is not None:
         built = await universe()
@@ -5233,7 +5243,6 @@ async def _calendar_catch_up(
     newest = await asyncio.to_thread(
         _newest_calendar_write_blocking, services.session_factory, source, kind, tickers
     )
-    latest_slot = schedule.last_run(_require_utc(clock()))
     if newest is not None and latest_slot is not None and newest >= latest_slot:
         return JobSkipped(
             f"the newest stored {source.value} {kind.value} row was written at "
