@@ -563,10 +563,16 @@ Categories:
 | F4 | *(found)* `api/schemas.py`: three "until step 6" comments | **N** | Step 6 is done; the audit runner emits | U5; applied 2026-12-23 |
 | F5 | *(found)* CLAUDE.md Layout: `api/operator.py`, `pricing/rates.py`, `data/econ_*.py`, `providers/{fred,massive,sec,openfigi}.py` | **N** | All on `master`, all Phase 3 | U4; applied 2026-12-23 |
 | F6 | *(found)* CLAUDE.md Layout: step 9 modules U11 does not name (`api/social.py`, `api/consensus.py`, `data/consensus_store.py`, `data/news/social_walk.py`) | **W** | `api/social.py` is merged; the rest are on #70, #73 and #78 | U6 |
+| F7 | *(found 2026-12-23, U4's run)* CLAUDE.md's broker paragraph: `sockets.py`'s transport *"lives outside the surface"* | **N** | U4's vendor paragraph puts `sockets.py` on the surface (`VENDOR_PACKAGES`). What it lives outside is the two Alpaca files | Follow-up; applied 2026-12-23 |
+| F8 | *(found 2026-12-23, #92's description)* `web/src/lib/types.ts`, `NewsItem.sourceStatus`: *"`unaudited` until step 6's audit runs"*; the same in `News.test.tsx`'s comment (#93's review) | **N** | Step 6 is done. A run moves a source, and `audit_void.py` can put it back to `unaudited` | Follow-up; applied 2026-12-23 |
+| F9 | *(found 2026-12-23, U3's run)* PRD §10: a stop loss is *"`caution`"*, and the others *"`error`"* | **N** | Pre-dates Phase 3, but it sits in §10, the section U3 edited. The severities are `critical`, `warning` and `info` (`NotificationSeverity`); `stop_loss_hit` is `warning` (`notifications.ts`). `error` and `caution` are the colours the bell renders them in | Follow-up; applied 2026-12-23 |
+| F10 | *(found 2026-12-23, #92's review)* PRD §10: only *"the weekly audit run"* sends the transitions; `schemas.py`'s two *"until an audit run makes the source eligible"*; *"the weekly audit run"* as the only writer of a status, three times in `db/models.py` and once in `db/seed.py` (#93's review) | **N** | Both triggers emit through `_audit_notice_sink` (U5's finding). *Eligible* is a sample-size condition (PRD §8.7, §9), not something a run does, and a void undoes the move. A void also writes a status and its `audit_log` row (`audit_void.py`, R4). Migration 0014's docstring is left as the record of its day | Follow-up; applied 2026-12-23 |
 
 **Counts, over the parent's 39 items:** 6 already applied (A), 3 step 9's
 (S9), 28 applicable now (N), 1 waiting on step 9 (W), and 1 struck (X).
-The found items add 5 applicable now and 1 waiting.
+The found items add 5 applicable now and 1 waiting. *Added 2026-12-23:*
+F7–F10, found by U3's and U4's runs and #92's review, add 4 more, applied
+the same day by the owner's word (see *Follow-up* in the Order of work).
 
 ---
 
@@ -1121,6 +1127,30 @@ wait on step 9's U11.
   the tree, and the ledger rows are marked.
 - *Seat and gates:* engine-dev at its default effort, comments only; no
   simplifier; backend gate; `pr-reviewer` at a low floor.
+
+**Follow-up. The overnight run's four questions (F7–F10).**
+- *Status:* **Done 2026-12-23.** The overnight run that built U0–U5 left
+  four questions for the owner. After #90–#92 merged the owner said *"fix
+  1-4 right now then"*. None waits on step 9, and none touches what step
+  9's U11 edits (PRD §7 and §8.3, CLAUDE.md's Layout and frontend list).
+- *Ledger:* F7, F8, F9, F10.
+- *What it does:*
+  - CLAUDE.md's broker paragraph says the shared transport lives outside
+    the two Alpaca files, not outside the surface (F7);
+  - `types.ts`'s `sourceStatus` comment, and `News.test.tsx`'s matching
+    one, drop *"until step 6's audit runs"* (F8);
+  - PRD §10 names the severities, `critical` and `warning`, where it named
+    their colours, with the old words struck (F9);
+  - PRD §10 says either audit run sends the transitions, and `schemas.py`'s
+    two `unaudited` comments use the wording #92's review suggested (F10).
+    `db/models.py` and `db/seed.py` stop calling the weekly run the only
+    writer of a status: a manual run writes one, and a void restores one
+    (F10, found by #93's review).
+- *Files:* `CLAUDE.md`, `PRD.md`, `web/src/lib/types.ts`,
+  `web/src/pages/News.test.tsx`, `corollary/api/schemas.py`,
+  `corollary/db/models.py`, `corollary/db/seed.py`, this spec.
+- *Seat and gates:* main session; the backend and web gate; `pr-reviewer`
+  at a low floor.
 
 **U6. After step 9's U11: confirm its share, and sweep what it left.**
 - *Status:* not started. Held (Q34), and waiting on step 9's U11 either

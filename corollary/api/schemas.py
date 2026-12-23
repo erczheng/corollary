@@ -1701,8 +1701,8 @@ class NewsItem(ApiModel):
 
     ``demoted`` is gone (Q22, *rejected: a boolean ``demoted: false`` in step
     5*): it would claim a source passed an audit that has never run.
-    ``sourceStatus`` replaces it, ``unaudited`` until an audit run makes the
-    source eligible.
+    ``sourceStatus`` replaces it, ``unaudited`` until an audit run first
+    moves it (a void can restore it).
     """
 
     #: ``"{canonical article id}:{ticker}"`` -- unique per row served.
@@ -1795,7 +1795,7 @@ class NewsMoverReason(ApiModel):
     tier: NewsSentimentTier
     #: The source's audit status (Q22), served per reason so the Movers panel
     #: states its own sources' status rather than borrowing the feed's.
-    #: ``unaudited`` until an audit run makes the source eligible.
+    #: ``unaudited`` until an audit run first moves it (a void can restore it).
     source_status: NewsSourceStatus
     #: The pattern that fired, for a rules reason; ``None`` for Massive.
     rule_id: str | None

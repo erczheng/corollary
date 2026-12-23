@@ -152,7 +152,8 @@ NOTIFICATION_ROUTE_DEFAULTS: tuple[tuple[str, str, bool], ...] = (
 #: Decision 13: every sentiment source starts ``unaudited``. Seeded here as
 #: well as by migration 0014 so a ``create_all()`` database matches a migrated
 #: one. ``seed()`` only ever inserts an *absent* row, so it can never undo a
-#: transition -- the weekly audit run stays the only writer of a status.
+#: transition -- only an audit run, or a void restoring an earlier status,
+#: writes one.
 SENTIMENT_SOURCE_STATUS_DEFAULTS: tuple[str, ...] = ("rules", "massive")
 
 
