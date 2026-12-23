@@ -518,20 +518,20 @@ Categories:
 
 | # | Parent item | Cat. | Evidence and reason | Unit |
 |---|---|---|---|---|
-| L1 | §7 economic calendar: FRED dates, hand-kept time table, prior and actual from FRED, no consensus | **N** (residual) | Dates, first print and *"consensus not available"* were applied 2026-11-16 by the remainder's U7 (§7 row). **The hand-kept time table is not stated** | U1 |
+| L1 | §7 economic calendar: FRED dates, hand-kept time table, prior and actual from FRED, no consensus | **N** (residual) | Dates, first print and *"consensus not available"* were applied 2026-11-16 by the remainder's U7 (§7 row). **The hand-kept time table is not stated** | U1; applied 2026-12-23 |
 | L2 | §7 sector leaders plural, top five by fund weight, from a seed (*since Q14, N-PORT*) | **S9** | Step 9's §7 Analyst consensus row: *"top five holdings of each SPDR sector ETF by weight, from the SEC N-PORT seed, rolled up weighted by fund weight"*. The parent's own wording, *"the funds' published holdings"*, is superseded by Q14 | U6 confirms; marked 2026-12-23 (U0) |
-| L3 | §7 note: Finnhub's premium endpoints, flagged 2026-09-23, confirmed in step 0 | **N** | Absent from PRD. Four of the six were confirmed by step 0's 403s; `/news-sentiment` was found paywalled 2026-09-11; `/index/constituents` is flagged only (*Not verified* 1) | U1 |
-| L4 | §7 dividends from Alpaca corporate actions (or removed per step 0) | **N** | Built (`calendar_dividends.py`, step 7). The "or removed" branch is moot. §7 has no dividends row | U1 |
-| L5 | §7 News sentiment row: rules and Massive, LLM from Phase 4 | **N** | The row still reads *"Rules → LLM"* | U1 |
-| L6 | §7 News row, two tiers, no scraping | **N** | Built (decision 21, `pollers.py`). The row still reads *"Alpaca news feed + Finnhub"* | U1 |
+| L3 | §7 note: Finnhub's premium endpoints, flagged 2026-09-23, confirmed in step 0 | **N** | Absent from PRD. Four of the six were confirmed by step 0's 403s; `/news-sentiment` was found paywalled 2026-09-11; `/index/constituents` is flagged only (*Not verified* 1) | U1; applied 2026-12-23 |
+| L4 | §7 dividends from Alpaca corporate actions (or removed per step 0) | **N** | Built (`calendar_dividends.py`, step 7). The "or removed" branch is moot. §7 has no dividends row | U1; applied 2026-12-23 |
+| L5 | §7 News sentiment row: rules and Massive, LLM from Phase 4 | **N** | The row still reads *"Rules → LLM"* | U1; applied 2026-12-23 |
+| L6 | §7 News row, two tiers, no scraping | **N** | Built (decision 21, `pollers.py`). The row still reads *"Alpaca news feed + Finnhub"* | U1; applied 2026-12-23 |
 | L7 | §8.3 composite's proxies, daily cadence, *"N of 7"* | **A** | Step 8 U11, 2026-12-11, the dated §8.3 sub-bullets | none; already noted, checked 2026-12-23 (U0) |
 | L8 | §8.3 social baseline over 30 sessions | **S9** | Step 9's §8.3 Social Attention amendment (30 complete sessions, found within 45) | U6 confirms; marked 2026-12-23 (U0) |
-| L9 | §8.3 earnings carry a session, not a time | **N** | Built (`EarningsSession`, `calendar.ts` *"Before open"*). Merged with F1 | U1 |
+| L9 | §8.3 earnings carry a session, not a time | **N** | Built (`EarningsSession`, `calendar.ts` *"Before open"*). Merged with F1 | U1; applied 2026-12-23 |
 | L10 | §8.3 consensus as counts | **S9** | Step 9's §8.3 Top rated amendment (*"Counts are shown with derived shares"*) | U6 confirms; marked 2026-12-23 (U0) |
 | L11 | §8.3 economic releases show no consensus | **A** | Remainder U7, 2026-11-16 (§8.3's first-print sub-bullet: *"Consensus is not available."*) | none; marked 2026-12-23 (U0) |
-| L12 | §8.3 Live feed defaults to the watch list plus `MARKET`, with an *everything* scope | **N** | Built (`News.tsx` `useState<NewsScope>('watch')`; `routes/news.py`) | U1 |
-| L13 | §8.3 new *Movers in the news* bullet | **N** | Built (decision 21, Q10–Q13; `signals.py`, `tradeability.py`, `/api/news/movers`) | U1 |
-| L14 | §8.3 social attention and consensus stay on their own sets | **N** | True on `master`: S1's social set and S9's 55 leaders exclude movers and manual watches. Worded inside the Movers bullet | U1 |
+| L12 | §8.3 Live feed defaults to the watch list plus `MARKET`, with an *everything* scope | **N** | Built (`News.tsx` `useState<NewsScope>('watch')`; `routes/news.py`) | U1; applied 2026-12-23 |
+| L13 | §8.3 new *Movers in the news* bullet | **N** | Built (decision 21, Q10–Q13; `signals.py`, `tradeability.py`, `/api/news/movers`) | U1; applied 2026-12-23 |
+| L14 | §8.3 social attention and consensus stay on their own sets | **N** | True on `master`: S1's social set and S9's 55 leaders exclude movers and manual watches. Worded inside the Movers bullet | U1; applied 2026-12-23 |
 | L15 | §8.5 VIX is the last close | **A** | Step 8 U11, 2026-12-11 (§8.5's dated sub-bullet) | none; already noted, checked 2026-12-23 (U0) |
 | L16 | §8.7 the readout carries samples, eligibility, both thresholds, the dead band, re-promotion progress | **N** | Built (`SentimentAuditPanel.tsx`; R9's sessions and voided runs) | U2 |
 | L17 | §9 vendor tier reinstated, from Massive | **N** | Built (`vendor.py`, decision 17) | U2 |
@@ -557,7 +557,7 @@ Categories:
 | L37 | `.env.example`: nothing added (no StockTwits key, no sentiment-model variable) | **X** | **Struck as worded:** Phase 3 did add `SEC_USER_AGENT` (`c7aa382`, Q14) and `OPENFIGI_API_KEY` (`bb4b099`, Q17/Q21). **Its substance holds, checked 2026-12-22:** no StockTwits variable and no sentiment-model variable. Nothing to apply | U0 marks; struck 2026-12-23 |
 | L38 | Phase 2 spec carried item: `SentimentTier` closed by decision 17 | **N** | Closed in code 2026-10-10 (`80775f6`: `'rules' \| 'vendor'`, no `'provider'` in fixtures or tests). The Phase 2 spec's paragraph has no closure note | U2 |
 | L39 | Phase 2 spec carried item: Research/`isHalted` closed by decision 16 | **A** | Step 8 U10, 2026-11-17 (the Phase 2 spec's *Closed 2026-11-17* note) | none; already noted, checked 2026-12-23 (U0) |
-| F1 | *(found)* §8.3 Market Calendar: *"exact scheduled times"* and the missing IPOs | **N** | Earnings carry a session, dividends and BoE/BoJ rows are dated (Q23d), and IPOs are built (Q15) | U1 |
+| F1 | *(found)* §8.3 Market Calendar: *"exact scheduled times"* and the missing IPOs | **N** | Earnings carry a session, dividends and BoE/BoJ rows are dated (Q23d), and IPOs are built (Q15) | U1; applied 2026-12-23 |
 | F2 | *(found)* §10: `sentiment_audit_requested`, `calendar_changed`, `cash_session_confirmed`, `cash_session_ended` | **N** | Built (migrations 0014, 0015, 0016; `operator.py`) | U3 |
 | F3 | *(found)* §11 Phase 4: tradeability verdicts read for today only (Q24a), and the `unaudited` case (decision 13) | **N** | Remainder Q24a's *"Carried to Phase 4"*; the parent's *Out of scope* | U2 |
 | F4 | *(found)* `api/schemas.py`: three "until step 6" comments | **N** | Step 6 is done; the audit runner emits | U5 |
@@ -988,8 +988,12 @@ wait on step 9's U11.
 - *Seat and gates:* main session; `pr-reviewer` at a low floor.
 
 **U1. PRD §7 and §8.3: sources, news, Movers, the calendar.**
-- *Status:* not started. Held (Q34): waits for step 9 to be done or the
-  owner's word.
+- *Status:* ~~not started. Held (Q34): waits for step 9 to be done or the
+  owner's word.~~ **Done 2026-12-23**, after the owner's go of that day.
+  Every ledger row below is in PRD §7 and §8.3 and marked in the parent's
+  list. One fact had moved: a manual calendar entry notifies but is kept
+  out of the configuration audit log (decision 9, `routes/calendar.py`), so
+  the Market Calendar sub-bullet says that instead of *"audit-logged"*.
 - *Depends on:* U0 (same files).
 - *Ledger:* L1, L3, L4, L5, L6, L9, L12, L13, L14, F1.
 - *What it does:* applies *U1: PRD §7 and §8.3* above, and marks each item

@@ -2632,7 +2632,9 @@ by this spec; these are the amendments it owes.
 - **PRD §7** —
   - Economic calendar: **FRED release dates plus a hand-kept per-release time
     table, with prior and actual from FRED; consensus unavailable** — not
-    Finnhub.
+    Finnhub. *(Applied 2026-12-23 by step 10, U1: the time table. The dates,
+    the first print and "consensus not available" were applied 2026-11-16 by
+    the remainder's U7.)*
   - Sector leaders become plural: *"the top five holdings of each SPDR sector
     ETF, weighted by fund weight, from a committed seed of the funds' published
     holdings"*. *(Since Q14 the seed is built from the funds' SEC N-PORT
@@ -2642,9 +2644,13 @@ by this spec; these are the amendments it owes.
   - A note that Finnhub's economic calendar, ETF holdings, both dividends
     endpoints, index constituents and `/news-sentiment` are premium, verified
     from Finnhub's own OpenAPI document (`premium` field) on 2026-09-23, and
-    confirmed against the key in step 0.
+    confirmed against the key in step 0. *(Applied 2026-12-23 by step 10,
+    U1.)*
   - Dividends from Alpaca corporate actions (or removed, per step 0).
+    *(Applied 2026-12-23 by step 10, U1, as a new §7 row. Built in step 7, so
+    the "or removed" branch is moot.)*
   - News sentiment row: *Rules + Massive (vendor); LLM tier from Phase 4*.
+    *(Applied 2026-12-23 by step 10, U1.)*
   - **News row, two tiers** (Q9, decision 21): *watch tier:* Finnhub
     `/company-news` per symbol for the watch universe. *Discovery tier:*
     Alpaca news untickered (all Benzinga), Finnhub market news, and Massive
@@ -2652,23 +2658,26 @@ by this spec; these are the amendments it owes.
     store. Add the note that the market-wide sweep is through vendor feeds, and
     that there is no scraping of publisher sites. A source the feeds miss is a
     vendor decision (Benzinga Pro, or Marketaux, which is already on the
-    deferred list).
+    deferred list). *(Applied 2026-12-23 by step 10, U1.)*
 - **PRD §8.3** — the composite's proxies stated, its daily cadence and *"N of 7
   components"* *(applied 2026-12-11 by step 8, U11, with its as-of rule)*; social baseline forms over 30 sessions *(step 9's (its U11);
   step 10 confirms in U6)*; earnings carry a
-  session, not a time; consensus as counts *(step 9's (its U11); step 10
+  session, not a time *(applied 2026-12-23 by step 10, U1, in §8.3's Market
+  Calendar sub-bullet, with found item F1)*; consensus as counts *(step 9's (its U11); step 10
   confirms in U6)*; economic releases show no
   consensus *(applied 2026-11-16 by the remainder's U7, in §8.3's
   first-print sub-bullet)*. *(Marked 2026-12-23 by step 10, U0.)*
   - **Live feed** defaults to the watch list plus `MARKET`, with an
-    *everything* scope.
+    *everything* scope. *(Applied 2026-12-23 by step 10, U1.)*
   - **A new *Movers in the news* bullet.** It lists off-watch-list tickers
     with a high-signal rules event or a directional Massive label, filtered
     to names with standard listed options, ≥1M shares SIP ADV and a ≥$5
     close. Each row gives its reason and its articles, plus a one-click,
     audit-logged Watch. The panel surfaces and never triggers, it carries no
     price move, and nothing is promoted to the watch list automatically.
-  - Social attention and consensus stay on their own sets.
+    *(Applied 2026-12-23 by step 10, U1.)*
+  - Social attention and consensus stay on their own sets. *(Applied
+    2026-12-23 by step 10, U1, inside the Movers bullet.)*
 - **PRD §8.5** — VIX on Market Pulse is the last close unless an intraday
   source is confirmed in step 0. *Applied 2026-12-11 by step 8 (U11), with
   Pulse's other two cards.*
