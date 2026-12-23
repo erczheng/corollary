@@ -273,8 +273,11 @@ times are a committed table (`econ_release_times.csv`).
 `fred.py`, `massive.py`, `sec.py`, `openfigi.py`, `stocktwits.py` (step 9 U1,
 merged), plus the interfaces `interface.py` and `fundamentals.py`.
 `tests/test_hard_rules.py` `VENDOR_PACKAGES` is `engine/execution/`,
-`data/providers/` and `sockets.py`. No write verb is allowed on it, except
-OpenFIGI's one mapping POST to one URL. `engine/notify.py` imports `httpx`
+`data/providers/` and `sockets.py`. No write verb is allowed on it, with
+**two** exemptions: `self._connection.send(...)` in `sockets.py`, which
+writes websocket frames held to an action allowlist, and OpenFIGI's one
+mapping POST to one URL. *(Corrected 2026-12-22 after PR #87's review,
+which found the draft named only OpenFIGI's.)* `engine/notify.py` imports `httpx`
 for Discord, outside the vendor surface.
 
 **Stale code comments** (grep for pending-step wording under `corollary/`):
@@ -321,7 +324,8 @@ Every new PR gets a `pr-reviewer` pass (#52).
    reviewer checks each sentence against the files the unit cites.
 5. **Whether the owner wants Phase 3 marked complete in PRD §11.** Phase 1
    reads *"Complete."*, and Phase 2 carries no marker. *Planner assumption*
-   in U7 (decision T8).
+   in U7 (decision T8). *Amended 2026-12-22:* PR #86 gives Phase 2 its
+   marker, so Phase 3's would follow the form both earlier phases carry.
 
 ---
 
@@ -413,7 +417,8 @@ by four rows the code sends today, in the same edit that fixes seven.
 *Rejected:* **a full doc audit.** Staleness that is not Phase 3's goes in
 the report, not here. Examples are PRD's *"Draft — pre-implementation"*
 header, CLAUDE.md's missing `engine/cash_session.py` and `logpreflight.py`,
-and Phase 2's missing completion marker.
+and Phase 2's missing completion marker. *(All three were fixed outside
+step 10 on 2026-12-22, by PR #86, at the owner's request.)*
 
 ### T6. The vendor-surface paragraph names the surface the guard walks
 
@@ -423,7 +428,8 @@ three more: `sec.py` (Q14), `openfigi.py` (Q17/Q21) and `finnhub.py` (Phase
 2, which grew five Phase 3 reads). The guard in `tests/test_hard_rules.py`
 also walks `engine/execution/` and `sockets.py`. So the paragraph names all
 seven vendor files, says what each is for, names `VENDOR_PACKAGES` as the
-surface, states OpenFIGI's one exempted POST, and says Discord
+surface, states the guard's two exemptions (the websocket frame `send` in
+`sockets.py` and OpenFIGI's one POST), and says Discord
 (`engine/notify.py`) is a notification channel outside the surface. It keeps
 the `alpaca`-import sentence unchanged.
 
@@ -447,7 +453,10 @@ U7 adds Phase 3's done-criterion to §11, from the parent's *Done when*. It
 adds *"Complete."* and the date only if every step 1–9 reads done in the
 parent. *Planner assumption:* the marker follows Phase 1's form, even
 though Phase 2 has none. Phase 2's gap is reported, not fixed here. The
-owner can strike the marker and keep the criterion.
+owner can strike the marker and keep the criterion. *Amended 2026-12-22:*
+PR #86 gave Phase 2 its marker, so both earlier phases now carry one. U7
+also brings PRD's own header *Status* and *Last updated* lines (set by #86
+to "Phase 3 in progress") up to date when it marks Phase 3.
 
 *Rejected:* **adding the criterion now.** It is a definition, but it names
 both of step 9's panels being real, which today they are not.
@@ -468,7 +477,8 @@ docs-only work.*
     cites.
   - **U4 also gets the rules auditor**, because it rewrites the paragraph
     that states rule 3's vendor boundary. The auditor checks the new
-    wording against `VENDOR_PACKAGES`, the OpenFIGI exemption and
+    wording against `VENDOR_PACKAGES`, both exemptions (the websocket `send`
+    and OpenFIGI's POST) and
     `scripts/rules_lint.py`.
 - **U5 (comments under `corollary/`):** engine-dev at its default effort,
   scoped to comments only. Skip the simplifier, because a comment-only
@@ -804,7 +814,9 @@ says *"belong to no book"* only for the events whose emitter sets
 >
 > `engine/execution/`, `data/providers/` and `sockets.py` are the vendor
 > surface that `tests/test_hard_rules.py` (`VENDOR_PACKAGES`) walks, and
-> nothing on it may send a write verb to a vendor. Discord, in
+> nothing on it may call a write verb on a vendor, with two exemptions:
+> `sockets.py`'s websocket frame `send`, whose frames are held to an action
+> allowlist, and `openfigi.py`'s one mapping POST to one URL. Discord, in
 > `engine/notify.py`, is a notification channel, not a data vendor, and
 > sits outside it.
 
@@ -885,7 +897,7 @@ No behaviour changes, so no test is added or changed.
     `corollary/api/routes/*.py` other than `__init__.py`.
   - **U1:** the Movers bullet's three thresholds equal `tradeability.py`'s
     `MIN_AVG_DAILY_VOLUME`, `ADV_SESSIONS` and `MIN_LAST_CLOSE`, and the
-    cap equals `MANUAL_WATCH_CAP`.
+    cap equals `watchlist.py`'s `MANUAL_WATCH_CAP`.
 - **Context packs.** A docs unit that moves lines in the parent spec or PRD
   can stale a context pack an in-flight step 9 dispatch cites. After each
   docs unit merges, the orchestrator runs `uv run python
@@ -1013,7 +1025,8 @@ the owner says.
   - *Testing*'s U4 check holds;
   - the items are marked;
   - the rules auditor reports the vendor paragraph consistent with
-    `VENDOR_PACKAGES` and the OpenFIGI exemption.
+    `VENDOR_PACKAGES` and both exemptions (the websocket `send` and
+    OpenFIGI's POST).
 - *Seat and gates:* main session; the rules auditor and `pr-reviewer` at a
   low floor.
 
@@ -1063,6 +1076,9 @@ the owner says.
   - adds Phase 3's done-criterion to PRD §11, from the parent's *Done
     when* (below);
   - adds *"Complete."* with the date if steps 1–9 all read done (T8);
+  - updates PRD's header *Status* line to match (Phase 3 complete, or what
+    it still waits on) and its *Last updated* date *(added 2026-12-22 after
+    PR #87's review)*;
   - copies U5's marks to the parent's list;
   - re-reads every row applied by U1–U5 against the tree as of that day.
     A fact that moved is re-worded, and the PR says which and why;
@@ -1101,7 +1117,8 @@ Then nothing until step 9's U11, then U6 → U7. **The longest path is step
   Step 10 confirms and never re-applies (T3).
 - **Any behaviour change.** U5 edits comments only, and no other unit
   touches code.
-- **Staleness outside Phase 3** (T5), reported instead:
+- **Staleness outside Phase 3** (T5), reported instead. *All three were
+  fixed outside step 10 on 2026-12-22, by PR #86, at the owner's request:*
   - PRD's *"Version 0.1 / Draft — pre-implementation / Last updated
     2026-08-06"* header;
   - Phase 2's missing completion marker in §11;
