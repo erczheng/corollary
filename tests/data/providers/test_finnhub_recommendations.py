@@ -8,11 +8,13 @@ Fixtures:
   **hand-built** from that recorded shape and from the recorded premium 403
   body (``p3_premium_etf_holdings``). Each file says so in ``hand_built``.
 
-Two cases are **pending U0 item 1** (a live probe the owner runs) and are
-skipped rather than asserted against a guess: the spelling Finnhub accepts for
-``BRK.B``, and the exact shape of a no-coverage answer. The code keeps each in
-one place -- :data:`FINNHUB_CLASS_SHARE_SEPARATOR` and :func:`is_no_coverage`
--- so U0's answer is a one-line change plus un-skipping a test.
+* ``p9_stock_recommendation_{brk_dot_b,goog,tsm,spy}_20261221`` and
+  ``p9_stock_recommendation_no_coverage`` (ZZZZQ) -- **recorded** by U0 item 1
+  on 2026-12-21. They answered its two questions: ``BRK.B`` is accepted with
+  the dot, and no coverage is ``[]`` with a 200. They also showed that Finnhub
+  labels some answers with the company's other share class (``BRK.B`` ->
+  ``BRK.A``, ``GOOG`` -> ``GOOGL``); the owner accepted exactly those two on
+  2026-12-22 (:data:`RECOMMENDATION_ECHO_ALIASES`).
 """
 
 import json
@@ -25,6 +27,7 @@ import corollary.data.providers.finnhub as finnhub_module
 from corollary.data.consensus import ConsensusOutcome, RecommendationPeriod, latest_period
 from corollary.data.providers.finnhub import (
     FINNHUB_TOKEN_HEADER,
+    RECOMMENDATION_ECHO_ALIASES,
     RECOMMENDATION_PATH,
     ConsensusAccessDenied,
     ConsensusProviderError,
@@ -332,21 +335,89 @@ async def test_the_class_share_separator_is_the_one_place_the_spelling_lives(
     assert got.periods[0].symbol == "BRK.B"
 
 
-@pytest.mark.skip(
-    reason="pending U0 item 1: the BRK.B spelling Finnhub accepts on "
-    "/stock/recommendation has not been probed. Set "
-    "FINNHUB_CLASS_SHARE_SEPARATOR to U0's answer, record the response as "
-    "p9_stock_recommendation_brk_b, and un-skip."
-)
 @pytest.mark.asyncio
-async def test_brk_b_is_sent_in_the_spelling_u0_found(
+async def test_brk_b_is_sent_with_the_dot_and_its_brk_a_rows_are_accepted(
     make_provider: ProviderFactory,
 ) -> None:
-    provider, transport = make_provider(lambda request: "p9_stock_recommendation_brk_b")
+    """U0 item 1, recorded: ``BRK.B`` goes out as it is spelled, and Finnhub's
+    rows name ``BRK.A``. They are Berkshire's ratings, reported as ``BRK.B``."""
+    provider, transport = make_provider(
+        lambda request: "p9_stock_recommendation_brk_dot_b_20261221"
+    )
     got = await provider.recommendations("BRK.B")
-    assert transport.symbols_requested() == ["BRK.B"]  # replace with U0's spelling
+
+    assert transport.symbols_requested() == ["BRK.B"]
     assert got.outcome is ConsensusOutcome.OK
     assert got.symbol == "BRK.B"
+    assert {item.symbol for item in got.periods} == {"BRK.B"}
+    assert got.periods[0] == RecommendationPeriod("BRK.B", date(2026, 12, 1), 0, 1, 3, 3, 3)
+
+
+@pytest.mark.asyncio
+async def test_goog_is_answered_with_googl_rows_and_reported_as_goog(
+    make_provider: ProviderFactory,
+) -> None:
+    """U0 item 1, recorded: Alphabet's class C is answered under class A.
+    XLC holds both as two leaders, so each keeps its own weight (S11)."""
+    provider, transport = make_provider(lambda request: "p9_stock_recommendation_goog_20261221")
+    got = await provider.recommendations("GOOG")
+
+    assert transport.symbols_requested() == ["GOOG"]
+    assert got.outcome is ConsensusOutcome.OK
+    assert {item.symbol for item in got.periods} == {"GOOG"}
+    assert got.periods[0] == RecommendationPeriod("GOOG", date(2026, 12, 1), 20, 39, 9, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_an_echo_outside_the_two_aliases_still_fails_the_whole_symbol(
+    make_provider: ProviderFactory,
+) -> None:
+    """U0 item 1, recorded: ``TSM`` is answered as ``2330.TW``, the Taiwan
+    listing. Only the owner's two aliases are accepted; this one is not."""
+    provider, _ = make_provider(lambda request: "p9_stock_recommendation_tsm_20261221")
+    with pytest.raises(ConsensusProviderError) as excinfo:
+        await provider.recommendations("TSM")
+    assert not isinstance(excinfo.value, ConsensusAccessDenied)
+    assert "2330.TW" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("asked", "echoed"),
+    [
+        # An alias runs one way: GOOGL is never answered as GOOG.
+        pytest.param("GOOGL", "GOOG", id="googl-answered-as-goog"),
+        pytest.param("BRK.A", "BRK.B", id="brk-a-answered-as-brk-b"),
+        # An alias belongs to its own symbol only.
+        pytest.param("BRK.B", "GOOGL", id="brk-b-answered-as-googl"),
+        pytest.param("GOOG", "BRK.A", id="goog-answered-as-brk-a"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_alias_is_accepted_only_for_the_symbol_it_belongs_to(
+    make_provider: ProviderFactory, asked: str, echoed: str
+) -> None:
+    provider, _ = make_provider(lambda request: served([row(symbol=echoed)]))
+    with pytest.raises(ConsensusProviderError):
+        await provider.recommendations(asked)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_mixing_the_symbol_and_its_alias_is_one_symbols_answer(
+    make_provider: ProviderFactory,
+) -> None:
+    """SYNTHETIC: should Finnhub ever label some months one way and some the
+    other, each is still a period of the symbol asked for."""
+    body = [row(symbol="GOOGL", period="2026-12-01"), row(symbol="GOOG", period="2026-11-01")]
+    provider, _ = make_provider(lambda request: served(body))
+    got = await provider.recommendations("GOOG")
+    assert [item.period for item in got.periods] == [date(2026, 12, 1), date(2026, 11, 1)]
+    assert {item.symbol for item in got.periods} == {"GOOG"}
+
+
+def test_the_aliases_are_exactly_the_two_the_owner_accepted() -> None:
+    """Owner, 2026-12-22: a fixed table, never a rule that guesses. Widening
+    it is a deliberate change with its own recorded answer."""
+    assert dict(RECOMMENDATION_ECHO_ALIASES) == {"BRK.B": "BRK.A", "GOOG": "GOOGL"}
 
 
 # --------------------------------------------------------------------------
@@ -354,21 +425,23 @@ async def test_brk_b_is_sent_in_the_spelling_u0_found(
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.skip(
-    reason="pending U0 item 1: the no-coverage response shape (an unknown "
-    "symbol, a fund) has not been recorded. Record it as "
-    "p9_stock_recommendation_no_coverage, make is_no_coverage match it, and "
-    "un-skip."
+@pytest.mark.parametrize(
+    ("fixture", "symbol"),
+    [
+        pytest.param("p9_stock_recommendation_no_coverage", "ZZZZQ", id="unknown-symbol"),
+        pytest.param("p9_stock_recommendation_spy_20261221", "SPY", id="a-fund"),
+    ],
 )
 @pytest.mark.asyncio
 async def test_the_recorded_no_coverage_answer_is_typed_no_coverage(
-    make_provider: ProviderFactory,
+    make_provider: ProviderFactory, fixture: str, symbol: str
 ) -> None:
-    provider, _ = make_provider(lambda request: "p9_stock_recommendation_no_coverage")
-    got = await provider.recommendations("SPY")
+    """U0 item 1, recorded: an unknown symbol and a fund both answer ``[]``."""
+    provider, _ = make_provider(lambda request: fixture)
+    got = await provider.recommendations(symbol)
     assert got.outcome is ConsensusOutcome.NO_COVERAGE
     assert got.periods == ()
-    assert got.symbol == "SPY"
+    assert got.symbol == symbol
 
 
 @pytest.mark.asyncio
