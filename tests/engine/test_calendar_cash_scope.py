@@ -519,9 +519,10 @@ async def test_a_fresh_watched_row_still_lets_the_catch_up_skip_beside_a_woken_o
     db_engine: Engine, name: str
 ) -> None:
     """The restriction keeps the skip it exists for: a watched row written
-    within the period is still the evidence, whatever a Cash-only row says."""
+    since the job's latest slot (07:00 or 07:10 ET; NOW is 08:00 ET) is still
+    the evidence, whatever a Cash-only row says."""
     kind, source, vendor_id, ticker = _SCOPED_KINDS[name]
-    fresh = NOW - timedelta(hours=2)
+    fresh = NOW - timedelta(minutes=30)
     _seed_row(
         db_engine,
         kind=kind,

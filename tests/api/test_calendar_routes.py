@@ -1531,11 +1531,14 @@ def test_a_scheduled_failure_keeps_the_sweep_wording(
 def test_a_fresh_catch_up_reads_up_to_date_in_eastern_time(
     app: FastAPI, calendar: TestClient
 ) -> None:
-    newest = datetime(2026, 10, 14, 10, 0, tzinfo=UTC)  # 06:00 EDT
+    # The 07:00 EDT slot's sweep, twenty seconds in; a restart at 10:00 EDT
+    # finds it written since that slot.
+    newest = datetime(2026, 10, 14, 11, 0, 20, tzinfo=UTC)
     raw_reason = (
         "the newest stored finnhub earnings row was written at "
-        f"{newest.isoformat()}, less than 1 day ago; the start-up catch-up does "
-        "not fetch again, and the daily slot will"
+        f"{newest.isoformat()}, since this job's latest slot, "
+        "2026-10-14T11:00:00+00:00; the start-up catch-up does not fetch "
+        "again, and the next slot will"
     )
     app.state.scheduler = FakeScheduler(
         {
@@ -1554,14 +1557,14 @@ def test_a_fresh_catch_up_reads_up_to_date_in_eastern_time(
     notice = _notice(calendar, "calendar_earnings", "2026-10-14", "2026-10-20")
 
     assert notice["state"] == "fresh_at_start"
-    assert notice["freshAsOf"] == "2026-10-14T10:00:00Z"
+    assert notice["freshAsOf"] == "2026-10-14T11:00:20Z"
     assert notice["lastSkipReason"] is None
     assert notice["coveredThrough"] == "2026-11-04"
     message = notice["message"]
-    assert "up to date as of 2026-10-14 06:00 EDT" in message
+    assert "up to date as of 2026-10-14 07:00 EDT" in message
     assert "next fetch 2026-10-15 07:00 EDT" in message
     assert "none in this range" in message
-    for alarming_or_utc in ("+00:00", "T10:00", "0:00:00", "nothing fetched", "Stale"):
+    for alarming_or_utc in ("+00:00", "T11:00", "0:00:00", "nothing fetched", "Stale"):
         assert alarming_or_utc not in message
 
 
