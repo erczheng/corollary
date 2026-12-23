@@ -265,7 +265,7 @@ corollary/
 │   ├── schemas.py           # Pydantic response models — the API contract
 │   ├── composite.py         # the one stored-composite reader both News and Pulse serve
 │   ├── fanout.py            # one published frame to every connected browser
-│   ├── operator.py          # every operator action notifies, on the bell and Discord (decision 20)
+│   ├── operator.py          # every operator action notifies once after its commit; routed per PRD §10, most to Discord only (decision 20)
 │   └── routes/              # account, activity, calendar, engine, markets, news, notifications, positions, sentiment, settings, ws
 ├── db/                      # models, session, Money type, seed, Alembic migrations
 ├── wire.py                  # vendor-neutral decode: exact Decimal, aware UTC, error redaction
