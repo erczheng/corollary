@@ -32,6 +32,15 @@ beside it. Q33 moves the weekday launcher's start from 08:30 to 07:00 ET
 (that spec's U12). **Step 10 (doc amendments) has not been released by
 name** and stays under Q20 until the owner says so; steps 8 and 9 apply
 their own shares of it.
+*Amended 2026-12-22:* **Step 10 scoped 2026-12-22, not released**, by
+`2026-12-22-phase-3-step-10-doc-amendments.md`, which carries it as units
+U0–U7 over a ledger of every item under *Doc amendments* (applied, step 9's,
+applicable now, waiting on step 9, or struck). Its Q34 asks whether to
+release it, and Q35 asks how §9 words the 52% floor. Until Q34 is answered,
+step 10 stays under Q20.
+*Amended 2026-12-22, later:* **Step 10 released from Q20 (Q34) and held.**
+No unit starts until step 9 is done or the owner says to start. Q35 is (a).
+See the Q34/Q35 entry under *Owner decisions*.
 **Amended 2026-11-09 (Q23) and 2026-11-11 (Q24)** by
 `2026-11-09-phase-3-steps-5-7-remainder.md`, which carries what was left of
 steps 5–7. It amends decision 13 (a five-session eligibility floor) and Q6
@@ -1244,6 +1253,21 @@ short:
   stop (the later of close + 30 minutes and 18:05 ET) is unchanged. The
   launcher's logic does not change; its docstring, its tests and the Task
   Scheduler trigger do (that spec's U12).
+
+**Q34 and Q35: Step 10 is released and held, and §9 states the 52% floor
+as a judgement (2026-12-22).** Recorded in full, with the owner's words,
+under *Owner decisions — 2026-12-22 (Q34, Q35)* in
+`2026-12-22-phase-3-step-10-doc-amendments.md`, which carries step 10. In
+short:
+- **Q34:** *"yes release it from the pause, but dont start anything until
+  step 9 is fully done/I say so"* (the owner wrote "Q32", read as Q34).
+  Step 10 is released from Q20, and every unit is held until step 9 is done
+  or the owner says to start. The release is read as the owner's go-ahead
+  for that spec's CLAUDE.md text.
+- **Q35:** option (a). PRD §9 says the 52% floor is a set threshold, just
+  above a coin flip, not one derived from data. The owner added that every
+  hand-set cutoff may need re-setting through backtesting or validation.
+  That is recorded there as intent, and no step or phase has been given it.
 
 ---
 
@@ -2704,7 +2728,10 @@ Nothing below is blocked on an owner question any longer. The one question
 step 0 could send back — the rules tier's volume against the demotion window
 (decision 13's second known risk) — was put to the owner as Q9 and answered:
 company news covers the whole watch universe, and a discovery tier is added
-(decision 21). Step 5's re-measurement can still reopen it.
+(decision 21). ~~Step 5's re-measurement can still reopen it.~~ *Closed
+2026-12-22:* it did not. The re-measurement's mean (2.4) and median (1.5)
+are neither below 1.5, P1 settled which governs (Q23), and step 5 reads
+done.
 *Since 2026-09-30 two things wait on the owner again:* step 4's sector leaders
 and sector column wait on Q17's guard decision, and Q20 pauses step 5 and
 everything after it until the owner says to go on. *Since 2026-10-10 (Q22):*
@@ -2715,7 +2742,10 @@ step 8 is released, U10 first. Step 9 remains paused under Q20. *Since
 released in full, carried by `2026-12-20-phase-3-step-9-social-consensus.md`
 as U0–U12, U12 (the 07:00 weekday launcher, Q33) and the social units
 first. Step 10 has not been released by name and remains under Q20; step
-9, like step 8, applies its own share of step 10's list.
+9, like step 8, applies its own share of step 10's list. *Since 2026-12-22
+(Q34):* step 10 is released from Q20 and held, carried by
+`2026-12-22-phase-3-step-10-doc-amendments.md` as U0–U7. No unit starts
+until step 9 is done or the owner says to start.
 
 **0. Keyed probes.** One script, run with the launcher's `--env-file .env` so no
 agent reads the file, recording redacted fixtures. Checks: Finnhub's premium
@@ -3226,6 +3256,16 @@ geopolitical.**
   composite rows of *Feeds and budgets* above (as dated notes), CLAUDE.md's
   `data/macro/` layout entry, and the Research/`isHalted` carried item
   (with U10, 2026-11-17). Step 10 does not re-apply them.
+  *Amended 2026-12-22:* **scoped, not released.** The work is broken into
+  units U0–U7 by `2026-12-22-phase-3-step-10-doc-amendments.md`, which
+  checks each item below against the tree. 6 are already applied, 3 are
+  step 9's (confirmed, never re-applied), 28 can be applied now, 1 waits on
+  step 9, and 1 is struck. That spec adds six items the list missed. U0–U5
+  describe merged code and can run while step 9 finishes. U6 and U7 wait
+  on step 9's U11. It is blocked on Q34 (release, which is also the owner's
+  go-ahead for its CLAUDE.md text), with one clause blocked on Q35.
+  *Amended 2026-12-22, later:* **released (Q34), held, not started.** No
+  unit starts until step 9 is done or the owner says to start. Q35 is (a).
 - *Files:* `PRD.md`, `CLAUDE.md`, this file.
 - *Done when:* every item under *Doc amendments* is applied or struck with a
   reason.
