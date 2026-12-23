@@ -578,13 +578,21 @@ what its answer changes.
    **Answered by U0 items 2 and 4, Tue 2026-12-22:** the weekday walk
    (07:02–16:09 ET, all 26 names) read **10,764 messages with one id/time
    inversion**, between two consecutive ids (672230672 and 672230673), and
-   no page out of newest-first order. The probe kept the pair's ids, not
-   their times. Item 4's backward walk over RDDT's session re-checked 60
-   messages: no inversion, no page overlap. **Nothing changes:** the
-   anchor refresh already reads one bucket earlier (owner, 2026-12-21), and
-   case 2's anchor is the smallest id of the half hour before the close.
-   To be stepped over, a message created after the close would need an id
-   below a message about 30 minutes older, not a neighbour's.
+   no page out of newest-first order. Item 4's backward walk over RDDT's
+   session re-checked 60 messages: no inversion, no page overlap.
+   - The probe compares neighbours in id order and kept no times, so one
+     inversion alone could have been a message far from its place. **The
+     pair's times were fetched afterwards** (2026-12-22, two keyless GETs
+     of `/api/2/messages/show/{id}.json`): 672230672 at 16:44:07Z (TSLA)
+     and 672230673 at 16:44:06Z (SPY, QQQ). **They are one second apart**,
+     at 11:44 ET, mid-session: the order within one second, not a
+     misplaced message.
+   - **Nothing changes.** The anchor refresh already reads one bucket
+     earlier (owner, 2026-12-21). Case 2's anchor still reads the last half
+     hour (S4). So a joining symbol could miss a message only when that
+     bucket's smallest id falls in the close's last second or two and a
+     message created just after the close carries a smaller id. The one
+     measured disagreement is that size, and was nowhere near a close.
 4. **Overnight and whole-session volumes, and so every drain time in S5.**
    The weekday-evening and pre-market rates were not sampled. S5's figures
    bracket them between the measured weekend-night floor (~100 an hour)
@@ -597,12 +605,24 @@ what its answer changes.
    **The weekday half answered by U0 item 2, Mon 2026-12-21 18:07 ET to
    Tue 2026-12-22 16:09 ET** (26 of 26 names; no refusal, no stall, no
    vendor error):
-   - **Overnight (Mon 18:05 → Tue 09:30, 15.4 h): 5,257 messages, about
-     340 an hour**, above the assumed weeknight ceiling of ~250. NVDA was
-     2,545 of them, SPY 1,272 and QQQ 717; fourteen names had under 20.
+   - **Overnight (Mon 18:05 → Tue 09:30, 15.4 h): 5,257 messages**, an
+     average of about 340 an hour *with the pre-market included*. NVDA
+     was 2,545 of them, SPY 1,272 and QQQ 717; fourteen names had under
+     20. These counts are per stream: a message under several symbols
+     counts once in each, as S3 counts it. The 10,764 in *Not verified* 3
+     are distinct ids.
+   - **The probe does not split the night from the pre-market.** It does
+     bound it. 142 requests had caught up by 07:49:04. The fourteen quiet
+     names took at least one each and held 97 overnight messages between
+     them, so the other twelve read at most 128 pages. So **at most about
+     3,940 messages** arrived from 18:05 to 07:49, at most about 290 an
+     hour: at or somewhat above the assumed weeknight ceiling of ~250.
+     **At least about 1,320 arrived from 07:49 to 09:30**, at least about
+     780 an hour, so the pre-market carried much of the window.
    - **The drain:** started 07:02:01, **caught up 07:49:04** after 142
-     requests, every walk **past the open at 09:40:04**, so the overnight
-     was complete one cycle after 09:30 as S5 estimated.
+     requests (9 minutes past the weekday estimate's latest, ~07:40),
+     every walk **past the open at 09:40:04**, so the overnight was
+     complete one cycle after 09:30 as S5 estimated.
    - **The session (09:30–16:00): 7,363 messages, about 1,130 an hour or
      38 full pages**, in line with Friday midday's ~40. In session at most
      one walk was behind (09:30:04), the largest lag was 11 minutes
@@ -617,8 +637,8 @@ what its answer changes.
    before the first weekend, so the probe refuses, and **U4's live Monday
    record stands in**: U11 records the drains of Sat 2026-12-26 and Mon
    2026-12-28 onward. Until then S5's Monday and long-weekend rows stay
-   estimates, and since the one measured night ran above the assumed
-   ceiling, read them at their slower end.
+   estimates. The one measured weekday caught up 9 minutes after its
+   estimate's latest, so read them at their slower end.
 5. **StockTwits' real limit and its key** (IP or cookie). It is still
    unpublished: 180 an hour drew nothing on 2026-09-24, and neither did 61
    in 27 minutes on 2026-12-20. *Changes:* S5's pace, if U4's first live
@@ -1100,8 +1120,9 @@ every other context job.** *Planner assumption.*
 (b)).** These are estimates: they rest on *Not verified* 4, and U0 item 2
 and U11 replace them with measured ones. **U0 measured the weekday row on
 2026-12-22** (the row below it gives the measurement beside the
-estimate); the Monday and long-weekend rows wait on U11's live records,
-and the measured night ran above the assumed ceiling (*Not verified* 4).
+estimate); the Monday and long-weekend rows wait on U11's live records.
+The measured weekday caught up 9 minutes after its estimate's latest
+(*Not verified* 4).
 - **"Provisional"** means printed with its rate so far (S7): the walk is
   within 30 minutes of now and 90% of the window has elapsed, which is
   07:45 after a weekday and about 03:00 Monday after a weekend.
@@ -1111,7 +1132,7 @@ and the measured night ran above the assumed ceiling (*Not verified* 4).
 | Case | Backlog at start | Pages (est.) | Caught up | Overnight provisional | Overnight complete | Session counts current |
 |---|---|---|---|---|---|---|
 | A weekday after a weekday (18:05 → 07:00, 12.9 h) | ~1,300–3,200 messages at 100–250 an hour | ~45–110 | ~07:15–07:40 | **07:45** (the 90% rule, not the drain, sets it) | **~09:40** | ~09:40, with the open |
-| *Measured, Tue 2026-12-22* (start 07:02) | 5,257 messages over the whole overnight window to 09:30, ~340 an hour | 142 requests to catch up | **07:49:04** | not recorded by the probe; by 07:49 at the latest | **09:40:04** | with the open: in-session lag at most 11 min |
+| *Measured, Tue 2026-12-22* (start 07:02) | at most ~3,940 messages from 18:05 to the catch-up (5,257 over the whole window to 09:30, pre-market included) | 142 requests to catch up | **07:49:04** | not recorded by the probe; by 07:49 at the latest | **09:40:04** | with the open: in-session lag at most 11 min |
 | **Monday, the ordinary week** (Fri 18:05 → Mon 07:00, less the Saturday app's ~45 pages) | ~6,100–9,100 at 100–150 an hour, less ~1,350 | ~160–260 | ~08:00–08:35 | **when caught up, ~08:00–08:35** | **~09:40** | ~09:40 |
 | Monday with no Saturday run (60.9 h) | ~6,100–9,100 | ~205–305 | ~08:15–08:50 | **when caught up, ~08:15–08:50** | **~09:40** | ~09:40 |
 | **After a long weekend, the ordinary case** (Thu 18:05 → Mon 07:00, or Fri 18:05 → Tue 07:00; 84.9 h, less the Saturday app's ~45 pages) | ~8,500–12,700, less ~1,350 | ~240–380 | ~08:25–09:15 | **when caught up, ~08:25–09:15** | **~09:40** | ~09:40 |
@@ -1595,9 +1616,10 @@ consensus is not news.
   in-session count lags. U0's whole session on Tue Dec 22 averaged 38
   pages an hour, and no walk lagged more than 11 minutes (*Not verified*
   4).
-- **Overnight:** about 3.4 pages an hour on a weekend night, and about 11
-  on the weeknight U0 measured (Mon Dec 21 18:05 to Tue 09:30, ~340
-  messages an hour). The morning drains are S5's table.
+- **Overnight:** about 3.4 pages an hour on a weekend night. On the
+  weeknight U0 measured (Mon Dec 21 18:05 to Tue 07:49), at most about 10
+  (≤ ~290 messages an hour), and at least about 26 in the pre-market from
+  07:49 to 09:30 (*Not verified* 4). The morning drains are S5's table.
 - **A full trading day, measured:** 1,643 requests from 07:02 to 16:09 on
   Tue Dec 22, 180 in every full hour; with the evening tail at 60 an hour
   that is about 1,760.
