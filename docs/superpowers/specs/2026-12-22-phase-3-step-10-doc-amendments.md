@@ -553,14 +553,14 @@ Categories:
 | L33 | CLAUDE.md, Layout: `data/news/`, `data/macro/`, `data/seeds/`, `data/calendar.py`, `engine/notify.py`, the scheduler not a stub, new routes | **N** (residual) | `data/news/` is already listed. `data/macro/` was applied by step 8's U11. The scheduler already carries no *(stub)* marker. **Missing:** `data/seeds/`, the calendar modules, `engine/notify.py`, and the routes `calendar`, `news`, `notifications`, `sentiment`. Merged with F5 | U4; applied 2026-12-23 |
 | L34 | CLAUDE.md, the vendor-surface paragraph names the Phase 3 vendor files | **N** | All seven vendor files are on `master` (`stocktwits.py` via #63). Deferred to step 10 by name by the step 9 spec. See T6 | U4; applied 2026-12-23 |
 | L35 | CLAUDE.md, the `settings.ts` entry: demotion is server state; the 66% bar | **N** | `settings.ts` lines ~300–330 and the schema-contract pin | U4; applied 2026-12-23 |
-| L36 | `data/news/__init__.py` docstring: *rules and vendor, LLM in Phase 4* | **N** (residual) | Rewritten 2026-10-10 (`c03b4d2`), but it calls `rules.py` *"not yet written"*, and `rules.py` landed the same day (`400aff1`) | U5 |
+| L36 | `data/news/__init__.py` docstring: *rules and vendor, LLM in Phase 4* | **N** (residual) | Rewritten 2026-10-10 (`c03b4d2`), but it calls `rules.py` *"not yet written"*, and `rules.py` landed the same day (`400aff1`) | U5; applied 2026-12-23 |
 | L37 | `.env.example`: nothing added (no StockTwits key, no sentiment-model variable) | **X** | **Struck as worded:** Phase 3 did add `SEC_USER_AGENT` (`c7aa382`, Q14) and `OPENFIGI_API_KEY` (`bb4b099`, Q17/Q21). **Its substance holds, checked 2026-12-22:** no StockTwits variable and no sentiment-model variable. Nothing to apply | U0 marks; struck 2026-12-23 |
 | L38 | Phase 2 spec carried item: `SentimentTier` closed by decision 17 | **N** | Closed in code 2026-10-10 (`80775f6`: `'rules' \| 'vendor'`, no `'provider'` in fixtures or tests). The Phase 2 spec's paragraph has no closure note | U2; applied 2026-12-23 |
 | L39 | Phase 2 spec carried item: Research/`isHalted` closed by decision 16 | **A** | Step 8 U10, 2026-11-17 (the Phase 2 spec's *Closed 2026-11-17* note) | none; already noted, checked 2026-12-23 (U0) |
 | F1 | *(found)* §8.3 Market Calendar: *"exact scheduled times"* and the missing IPOs | **N** | Earnings carry a session, dividends and BoE/BoJ rows are dated (Q23d), and IPOs are built (Q15) | U1; applied 2026-12-23 |
 | F2 | *(found)* §10: `sentiment_audit_requested`, `calendar_changed`, `cash_session_confirmed`, `cash_session_ended` | **N** | Built (migrations 0014, 0015, 0016; `operator.py`) | U3; applied 2026-12-23 |
 | F3 | *(found)* §11 Phase 4: tradeability verdicts read for today only (Q24a), and the `unaudited` case (decision 13) | **N** | Remainder Q24a's *"Carried to Phase 4"*; the parent's *Out of scope* | U2; applied 2026-12-23 |
-| F4 | *(found)* `api/schemas.py`: three "until step 6" comments | **N** | Step 6 is done; the audit runner emits | U5 |
+| F4 | *(found)* `api/schemas.py`: three "until step 6" comments | **N** | Step 6 is done; the audit runner emits | U5; applied 2026-12-23 |
 | F5 | *(found)* CLAUDE.md Layout: `api/operator.py`, `pricing/rates.py`, `data/econ_*.py`, `providers/{fred,massive,sec,openfigi}.py` | **N** | All on `master`, all Phase 3 | U4; applied 2026-12-23 |
 | F6 | *(found)* CLAUDE.md Layout: step 9 modules U11 does not name (`api/social.py`, `api/consensus.py`, `data/consensus_store.py`, `data/news/social_walk.py`) | **W** | `api/social.py` is merged; the rest are on #70, #73 and #78 | U6 |
 
@@ -1101,8 +1101,16 @@ wait on step 9's U11.
   low floor.
 
 **U5. Stale Phase 3 code comments.**
-- *Status:* not started. Held (Q34): waits for step 9 to be done or the
-  owner's word.
+- *Status:* ~~not started. Held (Q34): waits for step 9 to be done or the
+  owner's word.~~ **Done 2026-12-23**. The four comment edits are in, and
+  L36 and F4 are marked in this spec's ledger (U7 copies them to the
+  parent's list). One fact had moved:
+  - *The transition notices' emitter:* not the weekly run alone. Both
+    triggers (`AuditTrigger`, `scheduled` and `manual`) build their deps
+    through `sentiment_audit_deps`, whose `emit` is `_audit_notice_sink`
+    (`engine/scheduler.py`), so the Saturday slot and the manual `POST`
+    both emit. The comment says *"Emitted by an audit run, scheduled or
+    manual, through the scheduler's notice sink."*
 - *Depends on:* the Q34 hold only. It runs in parallel with U0–U4, and
   touches no file they touch.
 - *Ledger:* L36, F4. Marked in this spec's ledger. U7 copies the mark to

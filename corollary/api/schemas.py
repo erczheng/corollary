@@ -392,8 +392,8 @@ NotificationEvent: TypeAlias = Literal[
     "spdr_seed_amended",
     # The self-audit's transitions (Phase 3 decisions 13 and 14, migration
     # 0014): a source demoted (``warning`` -- the audit working as designed,
-    # not a failure) or re-promoted (``info``). No emitter until step 6's
-    # transition unit lands.
+    # not a failure) or re-promoted (``info``). Emitted by an audit run,
+    # scheduled or manual, through the scheduler's notice sink.
     "sentiment_demoted",
     "sentiment_repromoted",
     # A sentiment audit run voided by the owner (R4, migration 0018):
@@ -1701,7 +1701,8 @@ class NewsItem(ApiModel):
 
     ``demoted`` is gone (Q22, *rejected: a boolean ``demoted: false`` in step
     5*): it would claim a source passed an audit that has never run.
-    ``sourceStatus`` replaces it, ``unaudited`` for both sources until step 6.
+    ``sourceStatus`` replaces it, ``unaudited`` until an audit run makes the
+    source eligible.
     """
 
     #: ``"{canonical article id}:{ticker}"`` -- unique per row served.
@@ -1794,7 +1795,7 @@ class NewsMoverReason(ApiModel):
     tier: NewsSentimentTier
     #: The source's audit status (Q22), served per reason so the Movers panel
     #: states its own sources' status rather than borrowing the feed's.
-    #: ``unaudited`` for both sources until step 6.
+    #: ``unaudited`` until an audit run makes the source eligible.
     source_status: NewsSourceStatus
     #: The pattern that fired, for a rules reason; ``None`` for Massive.
     rule_id: str | None
