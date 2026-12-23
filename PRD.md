@@ -2,8 +2,8 @@
 
 **Version:** 0.1
 **Owner:** Eric
-**Status:** Draft — pre-implementation
-**Last updated:** 2026-08-06
+**Status:** Living document — Phases 1 and 2 complete, Phase 3 in progress (see §11)
+**Last updated:** 2026-12-22
 
 ---
 
@@ -487,7 +487,7 @@ Implemented behind a `Notifier` interface with pluggable channels, so adding SMS
 
 An eighth route catches everything else. Without it an unknown URL rendered the header, the account badge and the bell over an empty `<main>` — every control present and nothing beneath them, which on a terminal that otherwise always shows numbers reads as a crash rather than a wrong address. The page says nothing lives there, **says the engine is unaffected**, and lists every real destination. That middle sentence is the reason it is worth designing: a blank screen here should never be ambiguous about whether the engine is still standing. It is neutral, not `error` — mistyping a URL is not a system fault.
 
-**Phase 2 — Read-only, real data.** Alpaca paper connected. Dashboard, Activity, Markets, Account show live values. No execution. *Done when: you'd open it in the morning and learn something true.*
+**Phase 2 — Read-only, real data.** Alpaca paper connected. Dashboard, Activity, Markets, Account show live values. No execution. *Done when: you'd open it in the morning and learn something true.* **Complete.** Dashboard, Activity, Markets and Account show live values from Alpaca through the API, realized P&L comes from Corollary's own FIFO ledger because Alpaca reports none, and the vendor sockets give rule 9's dead-man's switch its producers. The broker interface gained only its read half, so no order reaches a broker; the last step landed 2026-09-23, per the Phase 2 design spec's order of work.
 
 **Phase 3 — Context.** News, calendar, sentiment composite, social attention, analyst consensus. Self-audit job running.
 

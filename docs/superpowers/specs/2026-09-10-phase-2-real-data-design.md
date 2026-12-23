@@ -9,6 +9,13 @@ entry with a status, its dependencies and its files, and landed steps name the
 commit that landed them. Step 8's six sub-steps and the work decisions 17 and 18
 created are tracked there rather than in `.claude/scratch/`, which `.gitignore`
 excludes from the repo. See *Order of work*.
+**Done 2026-09-23** *(noted 2026-12-22)*. Step 10's entry under *Order of
+work* records that Phase 2 has no outstanding step. Every other Phase 2 entry
+there reads landed, done or satisfied, except step 8's own status line, which
+still says *partially landed*. That line dates from 2026-09-14, when two of
+its six sub-steps were unwritten, and all six (8a, 8b, 8c-1, 8c-2, 8d, 8e)
+now read landed or satisfied. The Phase 4 checklist (U1–U10) and the two
+Phase 4 doc amendments in this spec are not Phase 2 work.
 **Scope:** The backend (`corollary/`), and the Dashboard, Activity, Markets and Account pages
 **Phase:** 2 — Alpaca paper connected, read-only. **No order reaches a broker.**
 
