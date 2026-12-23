@@ -16,9 +16,9 @@ cursor** (S2, U1): the store computes it from the messages and never reads
 ``cursor.since`` for it (U3). The page carries the vendor's ``cursor`` fields
 only as served, each optional, for the store's mismatch log and its ``more``
 reading. ``max`` pages backwards and is never sent from here; the walk has no
-use for it. ``filter`` is not sent either: whether the default stream is
-every message is the spec's *Not verified* 2, and U0's answer changes that one
-parameter.
+use for it. ``filter`` is not sent either: U0 item 3 (2026-12-21) found the
+plain stream identical to ``filter=all`` on HD, SPY and RBRK (the spec's
+*Not verified* 2), so the default stream is every message.
 
 **Errors (S15, rule 8).** Every failure is a :class:`StockTwitsError` carrying
 the HTTP status, the response's content type and the symbol, and its message

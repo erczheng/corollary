@@ -217,10 +217,16 @@ _EMPTY_PAGE_CURSORS: dict[str, tuple[Any, StreamCursor]] = {
 }
 
 
+#: U0 item 5's two recorded empty pages (2026-12-21): HD asked from its own
+#: newest id, and from the newest id on SPY's stream (*Not verified* 10).
+RECORDED_EMPTY_PAGES = ("p9_empty_page_hd_own_id.json", "p9_empty_page_hd_spy_id.json")
+
+
+@pytest.mark.parametrize("fixture", RECORDED_EMPTY_PAGES)
 @pytest.mark.asyncio
-async def test_the_empty_page_fixture_parses_to_no_messages() -> None:
-    async with make(serve("hand_u1_since_empty.json")) as provider:
-        page = await provider.stream("HD", since=672082417)
+async def test_a_recorded_empty_page_parses_to_no_messages(fixture: str) -> None:
+    async with make(serve(fixture)) as provider:
+        page = await provider.stream("HD", since=672104275)
     assert page.messages == ()
     assert page.unknown_labels == ()
     assert page.cursor == StreamCursor(more=False, since=None, max=None)
@@ -229,7 +235,7 @@ async def test_the_empty_page_fixture_parses_to_no_messages() -> None:
 @pytest.mark.parametrize("variant", [*_EMPTY_PAGE_CURSORS, "cursor-absent"])
 @pytest.mark.asyncio
 async def test_an_empty_page_parses_with_its_cursor_fields_as_given(variant: str) -> None:
-    payload = load("hand_u1_since_empty.json")["payload"]
+    payload = load(RECORDED_EMPTY_PAGES[0])["payload"]
     if variant == "cursor-absent":
         del payload["cursor"]
         expected = StreamCursor(None, None, None)
