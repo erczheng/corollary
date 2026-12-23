@@ -512,10 +512,30 @@ No article is ever manually reviewed. The system grades itself and reports when 
 | Sentiment source demoted | ✓ | ✓ |
 | Sentiment source re-promoted | ✓ | ✓ |
 | Sentiment audit run voided | ✓ | ✓ |
+| Engine halted by operator | ✓ | ✓ |
+| Engine resumed by operator | ✓ | ✓ |
+| Risk limits changed | — | ✓ |
+| Data feeds changed | — | ✓ |
+| Notification routing changed | — | ✓ |
+| News watchlist changed | — | ✓ |
+| SPDR seed amended | — | ✓ |
+| Calendar entry changed | — | ✓ |
+| Sentiment audit started by operator | — | ✓ |
+| Cash session confirmed | ✓ | ✓ |
+| Cash session ended | ✓ | ✓ |
 
 The two sentiment rows are the self-audit's transitions (Phase 3 decisions 13 and 14): the weekly audit run withdrawing a labelling source from what the scanner may read, or restoring it. A demotion is a **warning**, not critical — the audit working as designed is a degradation report, the same reasoning that makes a stop loss `caution` — and a re-promotion is `info`. Both route to both channels, so a withdrawal and its restoration arrive the same way.
 
 **Sentiment audit run voided** (`sentiment_audit_voided`, `info`, belonging to no book) was added 2026-11-16 by the Phase 3 remainder spec (R4). It fires when an audit run is voided by `scripts/void_audit_run.py`: for example, a run graded under a rule the owner had already replaced. It names the run, the reason, and the status each source was restored to. It routes to both channels, like the transitions, because it changes what the scanner may read. It is not sent as a re-promotion, because a void is not one.
+
+**The owner's own actions** (added 2026-12-23; Phase 3 decision 20, Q18, the remainder spec, rule 5). The owner, 2026-09-24: *"any action i do should be put into the discord."*
+- Each state-changing operator route notifies once, after its commit. The notification is built from what the route stored (the audit row it wrote, or a calendar entry's own row, which the audit log does not keep) and the server's own reads, never from the request body.
+- Halting is a **warning**: nothing opens until someone resumes. The rest are `info`.
+- Configuration changes, watch-list changes, manual calendar entries and a manual audit start go to Discord with the bell off.
+- Halt, resume and the Cash session go to both, since which book the engine may read is worth the bell.
+- *SPDR seed amended* is the weekly holdings job adopting an amended N-PORT filing (Q18), not an operator action. It routes like the configuration changes.
+- The watch list, the seed, the calendar and the audit start belong to no book and show in both bells. So do the Cash session's two events: their notices carry no `account`.
+- Reading or dismissing a notification never notifies.
 
 **The bell is a panel anchored to the header icon, not a page.** A notification you have to navigate to is one you miss while watching a position, and there is no `/notifications` route among the app's screens. It carries an unread badge scoped to the account on screen, and opening it marks nothing read — clearing is an explicit action, because glancing at a badge is not reading the feed. Each notification belongs to the book it happened in; an engine fault belongs to neither and appears in both.
 

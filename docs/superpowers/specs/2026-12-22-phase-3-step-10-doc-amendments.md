@@ -541,11 +541,11 @@ Categories:
 | L21 | §9 per-source demotion, 52/66 hysteresis, automatic re-promotion; *"the 52% floor stated as PRD-given"* | **N** | `audit.py` constants. **Must add R3's five-session floor** (Q23b), which postdates the parent's wording. The provenance clause is **Q35 (a)**, answered 2026-12-22 | U2; applied 2026-12-23 |
 | L22 | §9 no backfill; the audit starts empty | **N** | Q7 | U2; applied 2026-12-23 |
 | L23 | §9 what is graded: watch uncapped, at most 250 discovery tickers a run, split shown, combined figure acts | **N** | `DISCOVERY_TICKER_CAP`; the panel's split | U2; applied 2026-12-23 |
-| L24 | §10 `Watch list changed` (bell off, Discord on, info) | **N** | Built (`watchlist_changed`, migration 0008). Settings labels it *"News watchlist changed"*; the PRD row uses the label on screen | U3 |
+| L24 | §10 `Watch list changed` (bell off, Discord on, info) | **N** | Built (`watchlist_changed`, migration 0008). Settings labels it *"News watchlist changed"*; the PRD row uses the label on screen | U3; applied 2026-12-23 |
 | L25 | §10 the two sentiment transition rows | **A** | Already in PRD §10's table, with their severity paragraph | none; marked 2026-12-23 (U0) |
-| L26 | §10 the five operator rows (decision 20) | **N** | Built (`api/operator.py`, migration 0006) | U3 |
-| L27 | §10 bell reads and dismissals never notify | **N** | `routes/notifications.py` imports nothing from `operator.py` | U3 |
-| L28 | §10 `SPDR seed amended` (Q18) | **N** | Built (migration 0011) | U3 |
+| L26 | §10 the five operator rows (decision 20) | **N** | Built (`api/operator.py`, migration 0006) | U3; applied 2026-12-23 |
+| L27 | §10 bell reads and dismissals never notify | **N** | `routes/notifications.py` imports nothing from `operator.py` | U3; applied 2026-12-23 |
+| L28 | §10 `SPDR seed amended` (Q18) | **N** | Built (migration 0011) | U3; applied 2026-12-23 |
 | L29 | §11 Phase 3's done-criterion | **W** | Names both step 9 panels as real | U7 |
 | L30 | §11 Phase 4: the LLM tier; the scanner reads the demotion flag once per scan | **N** | Decisions 13 and 18. Merged with F3 | U2; applied 2026-12-23 |
 | L31 | §11 Phase 6: rule 9's data-freshness signal | **A** | Applied 2026-09-30 with Q19 (PRD §11, Phase 6's third paragraph) | none; already noted, checked 2026-12-23 (U0) |
@@ -558,7 +558,7 @@ Categories:
 | L38 | Phase 2 spec carried item: `SentimentTier` closed by decision 17 | **N** | Closed in code 2026-10-10 (`80775f6`: `'rules' \| 'vendor'`, no `'provider'` in fixtures or tests). The Phase 2 spec's paragraph has no closure note | U2; applied 2026-12-23 |
 | L39 | Phase 2 spec carried item: Research/`isHalted` closed by decision 16 | **A** | Step 8 U10, 2026-11-17 (the Phase 2 spec's *Closed 2026-11-17* note) | none; already noted, checked 2026-12-23 (U0) |
 | F1 | *(found)* §8.3 Market Calendar: *"exact scheduled times"* and the missing IPOs | **N** | Earnings carry a session, dividends and BoE/BoJ rows are dated (Q23d), and IPOs are built (Q15) | U1; applied 2026-12-23 |
-| F2 | *(found)* §10: `sentiment_audit_requested`, `calendar_changed`, `cash_session_confirmed`, `cash_session_ended` | **N** | Built (migrations 0014, 0015, 0016; `operator.py`) | U3 |
+| F2 | *(found)* §10: `sentiment_audit_requested`, `calendar_changed`, `cash_session_confirmed`, `cash_session_ended` | **N** | Built (migrations 0014, 0015, 0016; `operator.py`) | U3; applied 2026-12-23 |
 | F3 | *(found)* §11 Phase 4: tradeability verdicts read for today only (Q24a), and the `unaudited` case (decision 13) | **N** | Remainder Q24a's *"Carried to Phase 4"*; the parent's *Out of scope* | U2; applied 2026-12-23 |
 | F4 | *(found)* `api/schemas.py`: three "until step 6" comments | **N** | Step 6 is done; the audit runner emits | U5 |
 | F5 | *(found)* CLAUDE.md Layout: `api/operator.py`, `pricing/rates.py`, `data/econ_*.py`, `providers/{fred,massive,sec,openfigi}.py` | **N** | All on `master`, all Phase 3 | U4 |
@@ -1034,8 +1034,20 @@ wait on step 9's U11.
 - *Seat and gates:* main session; `pr-reviewer` at a low floor.
 
 **U3. PRD §10: eleven rows and one paragraph.**
-- *Status:* not started. Held (Q34): waits for step 9 to be done or the
-  owner's word.
+- *Status:* ~~not started. Held (Q34): waits for step 9 to be done or the
+  owner's word.~~ **Done 2026-12-23**, after the owner's go of that day.
+  PRD §10 has the eleven rows and the dated paragraph, and every ledger row
+  below is marked in the parent's list. The table holds one row per
+  `NotificationEvent` member (22), each with its seeded routes (`seed.py`,
+  migrations 0001, 0006, 0008, 0011, 0014, 0015, 0016, 0018; no later
+  migration changes a route). Two facts had moved:
+  - *Calendar entries:* a manual calendar entry writes no audit row
+    (decision 9), so its notice is built from the stored `calendar_event`
+    row. The paragraph's first bullet says the notice is built from *"what
+    the route stored"* instead of *"the audit row it wrote"*.
+  - *The Cash pair's book:* `operator.py` builds `cash_session_confirmed`
+    and `cash_session_ended` with no `account`, like every operator notice,
+    so they show in both bells. The no-book bullet says so.
 - *Depends on:* U2 (same files).
 - *Ledger:* L24, L26, L27, L28, F2.
 - *Files:* `PRD.md`, the parent spec, this spec.

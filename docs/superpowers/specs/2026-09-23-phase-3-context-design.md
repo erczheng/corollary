@@ -2709,8 +2709,10 @@ by this spec; these are the amendments it owes.
     watch/discovery split is displayed, and transitions act on the combined
     figure (decision 12). *(Applied 2026-12-23 by step 10, U2.)*
 - **PRD §10** — a `Watch list changed` row (bell off, Discord ✓, info),
-  decision 21. Then two rows: `Sentiment source demoted` (bell ✓ Discord ✓,
-  warning) and `Sentiment source re-promoted` (bell ✓ Discord ✓, info).
+  decision 21. *(Applied 2026-12-23 by step 10, U3, as the row Settings
+  labels "News watchlist changed".)* Then two rows: `Sentiment source
+  demoted` (bell ✓ Discord ✓, warning) and `Sentiment source re-promoted`
+  (bell ✓ Discord ✓, info).
   *(Applied 2026-10-13 by step 6, with the routes themselves (`4ee9925`,
   merged in #7): both rows and their severity paragraph are in §10.)*
   Five more, from decision 20: `Engine halted by operator` (bell ✓ Discord ✓,
@@ -2718,6 +2720,8 @@ by this spec; these are the amendments it owes.
   changed`, `Data feeds changed` and `Notification routing changed` (each bell
   off, Discord ✓, info). Add the note that bell reads and dismissals never
   notify. And from Q18: `SPDR seed amended` (bell off, Discord ✓, info).
+  *(Applied 2026-12-23 by step 10, U3: the five rows, the note and the Q18
+  row, with a dated paragraph on the owner's own actions.)*
 - **PRD §11** — Phase 3's done-criterion (below). And under Phase 4: the LLM
   sentiment tier (decision 18), and the scanner reading the demotion flag once
   per scan (decision 13). *(The Phase 4 items applied 2026-12-23 by step 10,
