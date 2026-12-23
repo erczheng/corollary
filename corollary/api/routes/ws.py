@@ -412,6 +412,25 @@ def _handle(websocket: WebSocket, subscription: Subscription, text: str) -> None
             inputs={"length": len(text)},
         )
         return
+    except (ValueError, RecursionError) as error:
+        # JSON the parser cannot hold: an integer past Python's 4,300-digit
+        # conversion limit (a plain ValueError) or nesting past the recursion
+        # limit. Both escaped this catch, left the read loop and closed the
+        # connection with no refusal sent and no rule logged. Named by class
+        # only: the text of either is not ours to vouch for, and the frame
+        # behind it is the client's.
+        _refuse(
+            websocket,
+            subscription,
+            code="invalid_request",
+            message=(
+                "The message is JSON this socket cannot read "
+                f"({type(error).__name__})."
+            ),
+            rule="a client message is JSON text or it is refused",
+            inputs={"length": len(text)},
+        )
+        return
 
     if not isinstance(payload, dict):
         _refuse(

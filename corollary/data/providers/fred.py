@@ -66,6 +66,7 @@ from corollary.wire import (
     STORED_DETAIL_MAX,
     WireFormatError,
     as_date,
+    bounded_decimal,
     clean_params,
     decode_json,
     vendor_detail,
@@ -221,7 +222,14 @@ def _observation_value(series_id: str, day: date, raw: object) -> Decimal | None
         ) from exc
     if not value.is_finite():
         raise FredError(f"{series_id} {day.isoformat()}: {text[:40]!r} is not finite")
-    return value
+    # The value is a string this function parses itself, so neither
+    # `decode_json`'s `parse_float` nor `as_decimal` ever sees it: the
+    # exponent bound has to be applied here or nowhere. Its message quotes
+    # nothing, and neither does this one.
+    try:
+        return bounded_decimal(value)
+    except WireFormatError as exc:
+        raise FredError(f"{series_id} {day.isoformat()}: {exc}") from exc
 
 
 def parse_observations(series_id: str, payload: Any) -> list[FredObservation]:

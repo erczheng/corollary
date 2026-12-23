@@ -1,0 +1,45 @@
+{
+  "recorded_at": "2026-12-21T23:51:15+00:00",
+  "request": "https://finnhub.io/api/v1/stock/recommendation?symbol=GOOG",
+  "status_code": 200,
+  "content_type": "application/json; charset=utf-8",
+  "truncated": {},
+  "body": [
+    {
+      "symbol": "GOOGL",
+      "period": "2026-12-01",
+      "strongBuy": 20,
+      "buy": 39,
+      "hold": 9,
+      "sell": 0,
+      "strongSell": 0
+    },
+    {
+      "symbol": "GOOGL",
+      "period": "2026-11-01",
+      "strongBuy": 20,
+      "buy": 41,
+      "hold": 7,
+      "sell": 0,
+      "strongSell": 0
+    },
+    {
+      "symbol": "GOOGL",
+      "period": "2026-10-01",
+      "strongBuy": 20,
+      "buy": 41,
+      "hold": 6,
+      "sell": 0,
+      "strongSell": 0
+    },
+    {
+      "symbol": "GOOGL",
+      "period": "2026-09-01",
+      "strongBuy": 20,
+      "buy": 43,
+      "hold": 7,
+      "sell": 0,
+      "strongSell": 0
+    }
+  ]
+}

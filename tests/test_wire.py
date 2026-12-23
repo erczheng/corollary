@@ -13,19 +13,29 @@ handler, every traceback holding the object that raised, and rule 9's watchdog
 path.
 """
 
+import json
+import sys
+import traceback
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from typing import Any
 
 import msgpack
 import pytest
 
 from corollary.wire import (
     ERROR_BODY_MAX,
+    QUOTED_VALUE_MAX,
     REDACTED,
     WireFormatError,
+    as_date,
     as_datetime,
     as_decimal,
+    MAX_INT_DIGITS,
+    MAX_ADJUSTED_EXPONENT,
     as_int,
+    bounded_decimal,
+    decimal_to_int,
     decode_json,
     decode_msgpack,
     operator_text,
@@ -365,6 +375,60 @@ def test_json_non_finite_arrives_as_a_float_and_is_refused_by_type() -> None:
 
 
 # --------------------------------------------------------------------------
+# decode_json -- every way the decoder refuses a body is a WireFormatError
+# --------------------------------------------------------------------------
+
+#: Bodies ``json.loads`` refuses with something other than ``JSONDecodeError``,
+#: each with the exception it raises. ``decode_json`` must convert all three,
+#: or every caller that catches ``WireFormatError`` lets them escape untyped.
+_REFUSED_OUTRIGHT: dict[str, tuple[str, type[BaseException]]] = {
+    # Past Python's 4,300-digit int conversion limit: a plain ValueError.
+    "5000-digit-integer": ('{"n": ' + "9" * 5_000 + "}", ValueError),
+    # Past the recursion limit: RecursionError.
+    "nested-100000-deep": ("[" * 100_000 + "]" * 100_000, RecursionError),
+    # Every JSON float is parsed as a Decimal, and an exponent past what a
+    # Decimal can hold raises decimal.InvalidOperation, an ArithmeticError.
+    # ``1e999999999999`` is *not* past it: on a 64-bit build a Decimal holds an
+    # exponent of up to 18 digits, so that body decodes to
+    # ``Decimal('1E+999999999999')``.
+    "overflowing-exponent": ('{"n": 1e999999999999999999999}', InvalidOperation),
+}
+
+
+@pytest.mark.parametrize("kind", list(_REFUSED_OUTRIGHT))
+def test_a_body_the_decoder_cannot_hold_is_a_wire_error_that_quotes_none_of_it(
+    kind: str,
+) -> None:
+    body, raised = _REFUSED_OUTRIGHT[kind]
+    with pytest.raises(WireFormatError) as caught:
+        decode_json(body)
+    # The original is chained, not lost: a log keyed on the cause still tells
+    # the three apart.
+    cause = caught.value.__cause__
+    assert isinstance(cause, raised)
+    assert not isinstance(cause, json.JSONDecodeError)
+    # Rule 6: the message names the failure, and quotes no part of the body.
+    message = str(caught.value)
+    assert type(cause).__name__ in message
+    quoted = {body[i : i + 4] for i in range(len(body) - 3)} & {
+        message[i : i + 4] for i in range(len(message) - 3)
+    }
+    assert not quoted, f"{kind}: the message quotes {sorted(quoted)!r} from the body"
+
+
+def test_a_body_that_is_not_json_is_still_a_wire_error() -> None:
+    """The one failure ``decode_json`` always converted, as the control."""
+    with pytest.raises(WireFormatError, match="not JSON") as caught:
+        decode_json("<html>")
+    assert isinstance(caught.value.__cause__, json.JSONDecodeError)
+
+
+def test_wire_format_error_is_a_value_error() -> None:
+    """Why a caller's ``except ValueError`` still catches every conversion."""
+    assert issubclass(WireFormatError, ValueError)
+
+
+# --------------------------------------------------------------------------
 # operator_text -- the boundary for owner-typed free text (rule 6)
 # --------------------------------------------------------------------------
 #
@@ -618,3 +682,377 @@ def test_an_account_number_too_short_or_absent_has_no_mask(raw: object) -> None:
     from corollary.wire import mask_account_number
 
     assert mask_account_number(raw) is None
+
+
+# -- a decoded number too large to be an int ---------------------------------
+#
+# `decode_json` parses every JSON float as a Decimal, and a Decimal holds an
+# exponent near 10**18, so `1e999999999999` decodes. Turning it into an int is
+# what fails: `int()` of it raised a raw MemoryError, and a smaller exponent is
+# worse -- `int(Decimal("1e99999999"))` ran past 20 s without finishing, on the
+# loop that serves the socket it arrived on.
+
+
+def test_the_int_digit_bound_is_the_decoders_own_integer_limit() -> None:
+    """A JSON integer literal past this many digits is already refused whole
+    by `decode_json` (Python's own str-to-int limit), so the same number
+    spelled with an exponent is held to the same ceiling."""
+    assert MAX_INT_DIGITS == sys.int_info.default_max_str_digits == 4_300
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        pytest.param(Decimal("1e4299"), 10**4299, id="4300-digits-exactly"),
+        pytest.param(Decimal("-1e4299"), -(10**4299), id="negative-4300-digits"),
+        pytest.param(Decimal("9" * 4_300), int("9" * 4_300), id="largest-4300-digit"),
+        pytest.param(Decimal("1786492800"), 1786492800, id="an-epoch-second"),
+        pytest.param(Decimal("1.7864928E+18"), 1786492800000000000, id="an-epoch-ns"),
+        pytest.param(Decimal("12.9"), 12, id="truncates-as-before"),
+        pytest.param(Decimal("0E+999999999999"), 0, id="zero-at-any-exponent"),
+        pytest.param(Decimal("1E-999999999999"), 0, id="a-tiny-fraction"),
+    ],
+)
+def test_a_decimal_inside_the_bound_converts_exactly_as_int_did(
+    value: Decimal, expected: int
+) -> None:
+    assert decimal_to_int(value) == expected
+    assert as_int(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(Decimal("1e4300"), id="4301-digits"),
+        pytest.param(Decimal("-1e4300"), id="negative-4301-digits"),
+        pytest.param(Decimal("1e999999999999"), id="memoryerror-before"),
+        # Before the bound this one did not fail at all: it hung in int().
+        pytest.param(Decimal("1e99999999"), id="hung-before"),
+    ],
+)
+def test_a_decimal_past_the_bound_is_refused_typed_and_quotes_no_digits(
+    value: Decimal,
+) -> None:
+    for convert in (decimal_to_int, as_int):
+        with pytest.raises(WireFormatError) as raised:
+            convert(value)
+        message = str(raised.value)
+        # The digit count, never the digits: the value is the sender's.
+        assert str(MAX_INT_DIGITS) in message.replace(",", "")
+        assert len(message) < ERROR_BODY_MAX
+
+
+def test_a_body_with_a_huge_exponent_no_longer_reaches_as_int() -> None:
+    """The reported path end to end. It used to decode, leaving the count to be
+    refused in ``as_int``; the exponent bound now refuses it at the decoder, so
+    ``decimal_to_int`` is the second line rather than the only one."""
+    with pytest.raises(WireFormatError):
+        decode_json('{"volume": 1e999999999999}')
+
+
+@pytest.mark.parametrize("value", [Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity")])
+def test_a_non_finite_decimal_is_still_refused_by_the_shared_conversion(
+    value: Decimal,
+) -> None:
+    with pytest.raises(WireFormatError, match="not a finite number"):
+        decimal_to_int(value)
+
+
+# -- the exponent bound, where numbers enter ---------------------------------
+#
+# A Decimal with a huge exponent is a valid number to `json.loads` and to
+# `Decimal`, and ruinous downstream: `int(Decimal("1e99999999"))` hangs for many
+# seconds and `format(Decimal("1e-99999999"), "f")` exhausts memory, on the one
+# event loop rule 9's watchdog shares. So every number is held, where it enters,
+# to `-MAX_ADJUSTED_EXPONENT <= adjusted() <= MAX_ADJUSTED_EXPONENT`. Nothing in
+# this section can hang: each refusal is asserted on the decode or the
+# coercion, which build a Decimal and never convert it.
+
+#: Values a vendor or a client really sends, each as the literal text it
+#: arrives as. Every one must be admitted, by the decoder and by as_decimal.
+REALISTIC_NUMBERS: list[str] = [
+    "4.15",  # a price
+    "99728.08",  # the largest figure on this account
+    "100.0",  # a quantity written as a float
+    "1.7864928E+18",  # an epoch in ns, written as a float
+    "1786492800000000000.0",  # the same, spelled out
+    "1e-12",  # a tiny rate
+    "1E-10",  # the composite's raw quantum
+    "0E+2",  # a zero carrying an exponent, as Decimal arithmetic writes one
+    "0E-8",
+    "0.00000000",
+    "-0.0",
+    "5e-324",  # the smallest float64 a serializer can print
+    "2.2250738585072014e-308",  # the smallest normal float64
+    "1.7976931348623157e+308",  # the largest float64
+    "-1.7976931348623157e+308",
+]
+
+#: The bound's own edge, admitted: a leading digit exactly 4,299 places out.
+AT_THE_BOUND: list[str] = [
+    "1e4299",
+    "-1e4299",
+    "9.999e4299",
+    "1e-4299",
+    "-1e-4299",
+    "0E+4299",
+    "0E-4299",
+]
+
+#: One place past it, and the values that hung or exhausted memory before.
+PAST_THE_BOUND: list[str] = [
+    "1e4300",
+    "-1e4300",
+    "1e-4300",
+    "-1e-4300",
+    "0E+4300",
+    "0E-4300",
+    "1e99999999",  # int() hung on it
+    "1e-99999999",  # format(..., "f") exhausts memory on it
+    "0E-99999999",  # and on this zero
+    "0E+99999999",
+    "1e999999999999",  # int() raised a raw MemoryError on it
+]
+
+
+def _quotes_any_of(message: str, literal: str) -> set[str]:
+    """Every four-character run of ``literal`` that also appears in ``message``."""
+    return {literal[i : i + 4] for i in range(len(literal) - 3)} & {
+        message[i : i + 4] for i in range(len(message) - 3)
+    }
+
+
+def test_the_exponent_bound_is_the_int_digit_bound() -> None:
+    """A leading digit 4,299 places up is a 4,300-digit integer: the most
+    ``decimal_to_int`` converts and the most a JSON integer literal may have.
+    The bound and the conversion agree, so a decoded number never reaches the
+    second line of defence."""
+    assert MAX_ADJUSTED_EXPONENT == MAX_INT_DIGITS - 1 == 4_299
+    assert decimal_to_int(Decimal("9" * MAX_INT_DIGITS)) == int("9" * MAX_INT_DIGITS)
+
+
+@pytest.mark.risk
+@pytest.mark.parametrize("literal", REALISTIC_NUMBERS + AT_THE_BOUND)
+def test_a_realistic_number_is_admitted_by_the_decoder_exactly(literal: str) -> None:
+    decoded = decode_json('{"n": ' + literal + "}")["n"]
+    assert isinstance(decoded, Decimal)
+    assert decoded == Decimal(literal)
+    assert str(decoded) == str(Decimal(literal))
+
+
+@pytest.mark.risk
+@pytest.mark.parametrize("literal", REALISTIC_NUMBERS + AT_THE_BOUND)
+def test_a_realistic_number_is_admitted_by_as_decimal_in_every_shape(
+    literal: str,
+) -> None:
+    exact = Decimal(literal)
+    assert str(as_decimal(literal)) == str(exact)
+    assert str(as_decimal(exact)) == str(exact)
+    assert bounded_decimal(exact) is exact
+
+
+@pytest.mark.risk
+@pytest.mark.parametrize("literal", PAST_THE_BOUND)
+def test_a_number_past_the_bound_is_refused_by_the_decoder_quoting_none_of_it(
+    literal: str,
+) -> None:
+    with pytest.raises(WireFormatError) as caught:
+        decode_json('{"n": ' + literal + "}")
+    message = str(caught.value)
+    assert f"{MAX_ADJUSTED_EXPONENT:,}" in message
+    assert not _quotes_any_of(message, literal), message
+
+
+@pytest.mark.risk
+@pytest.mark.parametrize("literal", PAST_THE_BOUND)
+def test_a_number_past_the_bound_is_refused_by_as_decimal_in_every_shape(
+    literal: str,
+) -> None:
+    for shape in (literal, f"  {literal} ", Decimal(literal)):
+        with pytest.raises(WireFormatError) as caught:
+            as_decimal(shape)
+        message = str(caught.value)
+        assert f"{MAX_ADJUSTED_EXPONENT:,}" in message
+        assert not _quotes_any_of(message, literal), message
+
+
+@pytest.mark.risk
+def test_an_integer_is_held_to_the_same_bound() -> None:
+    """A JSON integer past 4,300 digits never decodes (Python's own limit), so
+    as_decimal sees one only if a process raised that limit. The bound does
+    not depend on the process setting."""
+    assert as_decimal(10**MAX_ADJUSTED_EXPONENT) == Decimal(10**MAX_ADJUSTED_EXPONENT)
+    with pytest.raises(WireFormatError):
+        as_decimal(10 ** (MAX_ADJUSTED_EXPONENT + 1))
+
+
+def test_a_json_integer_past_the_digit_limit_is_typed_and_a_4300_digit_one_decodes() -> None:
+    """``parse_int`` is left to Python's own 4,300-digit limit; its refusal is
+    already a WireFormatError (see ``_REFUSED_OUTRIGHT``). The largest integer
+    it admits is exactly the largest as_decimal admits."""
+    largest = "9" * MAX_INT_DIGITS
+    decoded = decode_json('{"n": ' + largest + "}")["n"]
+    assert decoded == int(largest)
+    assert as_decimal(decoded) == Decimal(largest)
+    with pytest.raises(WireFormatError):
+        decode_json('{"n": ' + largest + "9}")
+
+
+@pytest.mark.risk
+@pytest.mark.parametrize("value", [Decimal("NaN"), Decimal("sNaN"), Decimal("Infinity")])
+def test_a_non_finite_decimal_is_refused_by_the_bound_too(value: Decimal) -> None:
+    """``adjusted()`` of a NaN is 0, so finiteness is checked first: a value
+    that is not a number is never "inside" the bound."""
+    with pytest.raises(WireFormatError, match="not finite"):
+        bounded_decimal(value)
+    with pytest.raises(WireFormatError):
+        as_decimal(value)
+
+
+def test_json_non_finite_still_arrives_as_a_float_past_the_bound() -> None:
+    """``NaN`` and ``Infinity`` go through ``parse_constant``, not
+    ``parse_float``, so the bound does not see them; as_decimal's TypeError
+    still does (``test_json_non_finite_arrives_as_a_float_and_is_refused_by_type``)."""
+    assert isinstance(decode_json("[NaN]")[0], float)
+
+
+@pytest.mark.parametrize(
+    "value", [5e-324, -5e-324, 2.2250738585072014e-308, 1.7976931348623157e308]
+)
+def test_a_msgpack_float_cannot_carry_an_exponent_past_the_bound(value: float) -> None:
+    """A float64's leading digit sits within 324 places of the point, so
+    ``_decimalise`` never builds a Decimal near the bound: its extremes decode,
+    and pass as_decimal unchanged."""
+    decoded = decode_msgpack(msgpack.packb({"p": value}))["p"]
+    assert decoded == Decimal(repr(value))
+    assert abs(decoded.adjusted()) <= 324
+    assert as_decimal(decoded) is decoded
+
+
+@pytest.mark.risk
+def test_a_msgpack_string_past_the_bound_is_refused_where_it_is_read() -> None:
+    """msgpack leaves a string a string; the bound reaches it in as_decimal."""
+    decoded = decode_msgpack(msgpack.packb({"p": "1e99999999"}))
+    with pytest.raises(WireFormatError):
+        as_decimal(decoded["p"])
+
+
+# --------------------------------------------------------------------------
+# Refusal wording (PR #77's owner follow-ups): a bound refusal is its own
+# type, and a quoted vendor string is bounded.
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value", ["1e5000", "-1e-5000", Decimal("1e5000"), Decimal("-1e-4300")]
+)
+def test_an_exponent_bound_refusal_is_its_own_wire_format_error(value: object) -> None:
+    """Told apart by type, never by message text, and still caught as before.
+
+    Every existing ``except WireFormatError`` / ``except ValueError`` must keep
+    catching it, so it is a subclass of both.
+    """
+    from corollary.wire import NumberPastBound
+
+    with pytest.raises(NumberPastBound) as caught:
+        as_decimal(value)
+    assert isinstance(caught.value, WireFormatError)
+    assert isinstance(caught.value, ValueError)
+    message = str(caught.value)
+    assert f"{MAX_ADJUSTED_EXPONENT:,}" in message
+    assert "5000" not in message and "4300" not in message
+
+
+@pytest.mark.parametrize("value", ["abc", "NaN", "Infinity", Decimal("NaN")])
+def test_a_value_that_is_not_a_finite_number_is_not_a_bound_refusal(value: object) -> None:
+    from corollary.wire import NumberPastBound
+
+    with pytest.raises(WireFormatError) as caught:
+        as_decimal(value)
+    assert not isinstance(caught.value, NumberPastBound)
+
+
+def test_the_decoders_bound_refusal_is_the_same_type() -> None:
+    from corollary.wire import NumberPastBound
+
+    with pytest.raises(NumberPastBound):
+        decode_json('{"eps": 1e5000}')
+
+
+def test_bounded_repr_quotes_a_short_value_exactly_as_repr_does() -> None:
+    from corollary.wire import bounded_repr
+
+    assert bounded_repr("abc") == repr("abc")
+    assert bounded_repr("") == "''"
+
+
+def test_bounded_repr_truncates_a_long_value_and_states_its_length() -> None:
+    from corollary.wire import QUOTED_VALUE_MAX, bounded_repr
+
+    text = bounded_repr("7" * 3_000_000)
+    assert text.startswith(repr("7" * QUOTED_VALUE_MAX))
+    assert "3,000,000 characters" in text
+    assert len(text) < QUOTED_VALUE_MAX + 64
+    # Exactly at the cap is quoted whole; one past it is cut.
+    assert bounded_repr("7" * QUOTED_VALUE_MAX) == repr("7" * QUOTED_VALUE_MAX)
+    assert "characters" in bounded_repr("7" * (QUOTED_VALUE_MAX + 1))
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["x" * 2_000_000, "NaN" + "1" * 2_000_000],
+    ids=["not a number", "not finite (NaN with a payload)"],
+)
+def test_a_long_vendor_string_is_quoted_bounded_by_as_decimal(value: str) -> None:
+    with pytest.raises(WireFormatError) as caught:
+        as_decimal(value)
+    message = str(caught.value)
+    assert len(message) < 200
+    assert f"{len(value):,} characters" in message
+    assert value[:16] in message
+
+
+def test_a_long_vendor_string_is_quoted_bounded_by_the_date_readers() -> None:
+    from corollary.wire import as_date
+
+    value = "2026-" + "9" * 2_000_000
+    for read in (as_datetime, as_date):
+        with pytest.raises(WireFormatError) as caught:
+            read(value)
+        message = str(caught.value)
+        assert len(message) < 200
+        assert f"{len(value):,} characters" in message
+
+
+def _linked(error: BaseException) -> list[BaseException]:
+    """``error`` and everything reachable from it by ``__cause__`` or ``__context__``."""
+    seen: list[BaseException] = []
+    pending: list[BaseException] = [error]
+    while pending:
+        current = pending.pop()
+        if any(current is known for known in seen):
+            continue
+        seen.append(current)
+        pending.extend(e for e in (current.__cause__, current.__context__) if e is not None)
+    return seen
+
+
+@pytest.mark.parametrize(
+    "read", [as_datetime, as_date, as_decimal], ids=["as_datetime", "as_date", "as_decimal"]
+)
+def test_a_refusals_chained_errors_do_not_carry_the_long_string(read: Any) -> None:
+    """Bounding the message is not enough if the chain still holds the whole string.
+
+    ``fromisoformat`` quotes its entire argument in its own ``ValueError``, so a
+    refusal chained to it carried the vendor's string, whole, into any logged
+    traceback. ``as_decimal``'s chained ``InvalidOperation`` (the C
+    implementation's) quotes nothing, and this pins that it stays so.
+    """
+    value = "x" * 2_000_000
+    unbounded = value[: QUOTED_VALUE_MAX + 1]
+    with pytest.raises(WireFormatError) as caught:
+        read(value)
+    for linked in _linked(caught.value):
+        assert unbounded not in str(linked), type(linked).__name__
+    printed = "".join(traceback.format_exception(caught.value))
+    assert unbounded not in printed

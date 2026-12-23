@@ -627,3 +627,29 @@ async def test_an_unreadable_binary_frame_is_logged_and_dropped(
         rendered = record.getMessage() + repr(record.__dict__)
         assert KEY not in rendered
         assert SECRET not in rendered
+
+
+@pytest.mark.parametrize(
+    "qty",
+    [
+        pytest.param("1e4300", id="4301-digits"),
+        pytest.param("1e999999999999", id="memoryerror-before"),
+        # Before the bound this hung in int(): a whole number, so `_whole`
+        # let it through to a conversion that never finished.
+        pytest.param("1e99999999", id="hung-before"),
+    ],
+)
+async def test_a_quantity_too_large_for_an_int_is_refused_like_a_fractional_one(
+    qty: str,
+) -> None:
+    """Alpaca's quantities are strings, and ``"1e999999999999"`` parses to a
+    finite Decimal that is a whole number. Converting it raised a raw
+    ``MemoryError``, which the event's catch does not contain, so the socket
+    went down with it. Now it is the event that is dropped."""
+    client, _, _, received = build(
+        [AUTHORIZED, LISTENING, fill_event(qty=qty), fill_event()]
+    )
+    with pytest.raises(SocketClosed):
+        await client.run_session()
+    assert len(received) == 1
+    assert received[0].fill_quantity == 1

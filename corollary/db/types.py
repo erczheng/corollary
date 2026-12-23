@@ -102,6 +102,8 @@ from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.functions import Function
 from sqlalchemy.types import TypeDecorator, TypeEngine
 
+from corollary.wire import bounded_decimal
+
 __all__ = [
     "ActivityId",
     "ActivityIdComparisonError",
@@ -249,6 +251,29 @@ def _describe(element: Any, fallback: str) -> str:
     return str(key or fallback)
 
 
+def _within_exponent_bound(value: Decimal) -> Decimal:
+    """A stored ``Money`` value, held to ``wire.MAX_ADJUSTED_EXPONENT`` if finite.
+
+    ``process_bind_param`` writes ``format(value, "f")``, which never carries
+    an exponent, but not every ``Money`` column has the ``_money_shape`` CHECK,
+    and a raw-SQL write or an edited file can store ``'1E-99999999'``. That
+    reads back as a valid ``Decimal`` and then costs a hundred-megabyte string
+    at the next ``format(d, "f")`` -- the API's ``DecimalString``, the next
+    write back through this type -- on the loop rule 9's watchdog shares. So
+    it is refused here, as a ``WireFormatError`` that quotes nothing: the
+    check every number entering from a vendor or a client already passes.
+
+    **A non-finite value passes through exactly as before.** ``Decimal('NaN')``
+    read back is not this bound's business: ``_money_shape`` refuses it on the
+    way in where the CHECK exists, and the readers that can meet one (the econ
+    store, which marks the release unavailable) already refuse it with their
+    own typed, recorded reason. Refusing it here as well would replace theirs.
+    """
+    if not value.is_finite():
+        return value
+    return bounded_decimal(value)
+
+
 class Money(TypeDecorator[Decimal]):
     """An exact decimal. No float ever touches it, and SQL never orders it.
 
@@ -338,9 +363,9 @@ class Money(TypeDecorator[Decimal]):
         if value is None:
             return None
         if isinstance(value, Decimal):
-            return value
+            return _within_exponent_bound(value)
         if isinstance(value, str):
-            return Decimal(value)
+            return _within_exponent_bound(Decimal(value))
         raise TypeError(
             f"money came back from the database as {type(value).__name__} "
             f"({value!r}); it must be an exact decimal"

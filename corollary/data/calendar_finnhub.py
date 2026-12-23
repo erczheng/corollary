@@ -48,16 +48,31 @@ price (low == high), null or ``""`` none; parsed with an ASCII-only pattern
 straight to ``Decimal``. Anything else skips the row.
 
 **What skips a row, and what only nulls a field.** A value that cannot be
-read *exactly* -- an EPS that is a bool, NaN or text that is not a number;
-an offer price that does not parse; a share count that is not a whole
-number; no date; no identity; a number too wide for its column (an EPS of
-``1e50``, a share count past 64 bits) -- **skips the row**, reported in
-:attr:`FinnhubCalendarBatch.skipped` and logged with its rule. A *label*
-the vendor spelled in a way not recognised (``hour``, ``status``) nulls that
-field and keeps the row, logged, per decision 7's "empty or unknown ->
-NULL". A share count of ``0`` is treated as absent, logged: the recorded
-``totalSharesValue`` uses 0 for "unknown", and 0 shares offered is not an
-offering.
+read *exactly* -- an EPS that is a bool, NaN or text that is not a number,
+or text spelling a number past :data:`corollary.wire.MAX_ADJUSTED_EXPONENT`
+(``"1e5000"``); an offer price that does not parse; a share count that is
+not a whole number; no date; no identity; a number too wide for its column
+(an EPS of ``1e50``, a share count past 64 bits) -- **skips the row**,
+reported in :attr:`FinnhubCalendarBatch.skipped` and logged with its rule.
+A *label* the vendor spelled in a way not recognised (``hour``, ``status``)
+nulls that field and keeps the row, logged, per decision 7's "empty or
+unknown -> NULL". A share count of ``0`` is treated as absent, logged: the
+recorded ``totalSharesValue`` uses 0 for "unknown", and 0 shares offered is
+not an offering.
+
+**What fails the whole response instead.** A JSON *number* literal past
+that bound (any literal whose ``adjusted()`` sits past ±4,299 -- e.g.
+``1e4300``, ``-1e4300``, ``1e-4300``, or ``0E-4300`` -- anywhere in the
+body) never reaches a row: :func:`corollary.wire.decode_json` refuses the
+body in ``parse_float``, as it refuses a body that is not JSON. The
+provider raises :class:`~corollary.data.providers.finnhub.CalendarProviderError`
+for it, which the scheduler's calendar job does not catch: the run fails
+before anything is written, so the stored window is left exactly as the
+last good run wrote it -- nothing upserted, nothing withdrawn -- and the
+failure is logged as ``context_job_failed`` with that error type, the job
+running again at its next slot. For earnings, fetched one request per day,
+one such day fails the whole run. A *string* spelling the same number is
+not decoded as one, so it still only skips its row, as above.
 
 **One key twice in one response.** Identical rows collapse to one.
 Conflicting rows under one key are **all** skipped and reported: nothing
@@ -94,7 +109,7 @@ from corollary.data.calendar_event import (
     IpoStatus,
 )
 from corollary.data.providers.finnhub import FinnhubProvider
-from corollary.wire import WireFormatError, as_decimal
+from corollary.wire import NumberPastBound, WireFormatError, as_decimal
 
 __all__ = [
     "EARNINGS_POSSIBLY_TRUNCATED_AT",
@@ -227,9 +242,16 @@ def _number(row: Mapping[str, object], field: str) -> Decimal | None:
     """A money-path number as an exact ``Decimal``, or ``None``.
 
     The vendor shapes (bool, NaN, Infinity, a list, text that is not a
-    number) are row errors. A *finite* float passes through to
-    :func:`corollary.wire.as_decimal`, which raises ``TypeError``: that is a
-    bypassed decoder, our bug, and is meant to be loud.
+    number, text spelling a number past
+    :data:`~corollary.wire.MAX_ADJUSTED_EXPONENT`) are row errors. A *finite*
+    float passes through to :func:`corollary.wire.as_decimal`, which raises
+    ``TypeError``: that is a bypassed decoder, our bug, and is meant to be
+    loud.
+
+    The reason quotes the vendor's value at most once, and bounded: the
+    ``as_decimal`` refusal already carries it, cut by
+    :func:`corollary.wire.bounded_repr`, so it is not quoted again here. A
+    bound refusal is told apart by type and quotes no value at all.
     """
     raw = row.get(field)
     if raw is None:
@@ -244,10 +266,16 @@ def _number(row: Mapping[str, object], field: str) -> Decimal | None:
         raise _RowError(f"{field} is a {type(raw).__name__}, not a number")
     try:
         value = as_decimal(raw)
+    except NumberPastBound as exc:
+        raise _RowError(f"{field} is a number out of range: {exc}") from exc
     except (WireFormatError, ArithmeticError) as exc:
-        raise _RowError(f"{field} {raw!r} is not a number: {exc}") from exc
+        raise _RowError(f"{field} could not be read as a number: {exc}") from exc
+    # Defensive, and unreachable today: ``as_decimal`` refuses a non-finite
+    # value of every type admitted above (a Decimal or an int in
+    # ``bounded_decimal``, a string by its own check). Kept because this is a
+    # money path, and worded without ``raw``, which may be any length.
     if value is not None and not value.is_finite():
-        raise _RowError(f"{field} is {raw!r}, which no arithmetic here can use")
+        raise _RowError(f"{field} is not a finite number, which no arithmetic here can use")
     return value
 
 

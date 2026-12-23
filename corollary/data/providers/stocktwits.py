@@ -109,14 +109,13 @@ _LABEL_VALUE_MAX: Final = 80
 
 _TIMEOUT_SECONDS: Final = 15.0
 
-#: Every way the JSON decoder refuses a body. ``decode_json`` converts only
-#: ``JSONDecodeError`` (to ``WireFormatError``); an integer past Python's
-#: 4,300-digit conversion limit raises a plain ``ValueError`` and nesting past
-#: the recursion limit a ``RecursionError``. All of them are the vendor's
-#: malformed answer, so all become :class:`ShapeError` and none escapes
-#: ``stream()`` untyped (pr-reviewer, U1 gate round). ``WireFormatError`` is a
-#: ``ValueError``; it is named for the reader.
-_UNDECODABLE: Final = (WireFormatError, ValueError, RecursionError)
+#: Every way the JSON decoder refuses a body. ``decode_json`` raises
+#: ``WireFormatError`` for all of them: not JSON, an integer past the digit
+#: limit, nesting past the recursion limit, an exponent past ``Decimal``'s
+#: range. Each is the vendor's malformed answer, so each becomes
+#: :class:`ShapeError` and none escapes ``stream()`` untyped (pr-reviewer, U1
+#: gate round; the exponent, PR #66 review).
+_UNDECODABLE: Final = (WireFormatError,)
 
 
 class Sentiment(StrEnum):
