@@ -2931,8 +2931,8 @@ tradeability and the watch list.**
 
 **5. Sentiment labelling: rules and Massive; `SentimentTier` resolved; the
 discovery panel.**
-- *Status:* **code landed 2026-10-13; the re-measurement is borderline and
-  with the owner.** Commits: 80775f6 and 65e5512 `SentimentTier`
+- *Status:* **code landed 2026-10-13; ~~the re-measurement is borderline and
+  with the owner~~.** Commits: 80775f6 and 65e5512 `SentimentTier`
   `rules|vendor`, c03b4d2 and 67a1c0a the Massive labeller, 400aff1 the rules
   labeller, 9ae662d `sentiment_label` (migration 0013, provisional under
   Q22; *final, amended 2026-11-16*) with labels at ingest, 5f14d6c the earnings single-tag exclusion,
@@ -2966,7 +2966,16 @@ discovery panel.**
   per session. The 20-minute Motley Fool twins are linked by
   `SYNDICATION_SKEWS` at ingest (`phase3-fixes`, merged in PR #13) and in the
   store by the remainder's re-link (92 links, 2026-11-10), and since Q24b a
-  twin group is graded from its earliest stamp. *Depends on:* 4.
+  twin group is graded from its earliest stamp.
+  *Amended 2026-12-22:* **done.** Every *Done when* is met. The labels and
+  the Movers panel landed in the commits above; `SentimentTier` is
+  `'rules' | 'vendor'` (`web/src/lib/types.ts`), and no panel on News
+  carries a fixture marker. The re-measurement ran, and its condition for
+  sending decision 13's second risk back to the owner is a watch-universe
+  figure *below* 1.5. Neither statistic is below it: the mean is 2.4 and the
+  median 1.5. Which one governs was closed by planner resolution P1 (the
+  2026-11-16 note above, and Q23). The owner may still override P1, but
+  either answer leaves this step done. *Depends on:* 4.
 - *Files:* `corollary/data/news/{rules,vendor,discovery}.py`,
   `corollary/data/providers/massive.py` (insights), migration for
   `sentiment_label`, `GET /api/news/movers`, the *Movers in the news* panel,
@@ -2988,8 +2997,8 @@ discovery panel.**
     goes back to the owner.
 
 **6. The self-audit and the demotion state.**
-- *Status:* **code landed 2026-10-15; "the run" waits on the first real
-  Saturday (2026-10-17 at the earliest).** Commits: 4ee9925 the schema
+- *Status:* **code landed 2026-10-15; ~~"the run" waits on the first real
+  Saturday (2026-10-17 at the earliest)~~.** Commits: 4ee9925 the schema
   (migration 0014, provisional under Q22, *final, amended 2026-11-16*:
   `label_outcome`, `audit_run`,
   `sentiment_accuracy`, `sentiment_source_status`, the `sentiment` category,
@@ -3037,6 +3046,22 @@ discovery panel.**
   - **Run 4** (2026-11-15 03:52Z, a start-up catch-up) moved rules to
     `active` and Massive to `demoted`, under the pre-Q24 rules. A void of runs
     4 and 3 and a re-grade under Q24 is planned (remainder spec, U5).
+  *Amended 2026-12-22:* **done.** Every *Done when* is met. Read from the
+  live database (opened read-only) and `logs/weekly-audit.log`:
+  - **Run 3 no longer stands.** The planned void ran on 2026-11-16: run 4 at
+    23:49:53Z, then run 3 at 23:50:04Z (remainder spec, U5). **Run 5**
+    (23:50:56Z, trigger `scheduled`) re-graded under Q24 and stands. It
+    graded the watch universe (3,797 outcomes) and 250 discovery tickers
+    (3,758), and recorded 6,476 with their `skip_reason`.
+  - **The data bucket**, not checked above, held on every run. Every
+    `audit_run` row has `fetch_aborted` null and no bar faults. Run 5 made
+    1,313 bar requests in 12 provider requests.
+  - **The Saturday slot itself:** run 9 started at 10:00 ET on 2026-12-12
+    (15:00:00Z) and run 10 at 10:00 ET on 2026-12-19, with 8 and 11 provider
+    requests, no faults and 250 discovery tickers each. Runs 5 to 10 all
+    `succeeded`, and none is voided.
+  - Settings, the transitions and the marker were already met in code and
+    test (above).
   *Depends on:* 1 (for the two alerts), 5.
 - *Carries:* Q5 (excess-return scoring, neutral excluded), Q6 (per source,
   52/66 hysteresis, automatic re-promotion, ≥30 / ≥100 floors), Q7 (no
@@ -3062,7 +3087,7 @@ discovery panel.**
 
 **7. Calendar: earnings, dividends, central banks, economic releases, manual
 geopolitical.**
-- *Status:* **code landed 2026-10-10; one done-criterion waits on the owner.**
+- *Status:* **code landed 2026-10-10; ~~one done-criterion waits on the owner~~.**
   Commits: df39145 probes, e910173 seeds, 17a602e seed-test baselines,
   2298e11 `calendar_event` (migration 0013, provisional under Q22; *amended
   2026-11-16:* final number **0015**, renumbered at merge), 67afd97
@@ -3101,7 +3126,16 @@ geopolitical.**
   sidebar confirms that meeting. BoE: all sixteen match, and both years are
   headed "confirmed dates". BoJ: all sixteen meetings match on both days.
   The ECB calendar page itself states no time. The 14:15 comes from the
-  seed's separate `time_source_url`, as its note says. *Depends on:* 0, 2, 3, all
+  seed's separate `time_source_url`, as its note says.
+  *Amended 2026-12-22:* **done 2026-11-17.** The status above left one
+  criterion open, actuals filled after release, and it is met: the
+  remainder's U6 records every past release in the stored window `filled`
+  or stating why not, and the first releases after deploy (Retail Sales,
+  Import and Export Prices, then G.17) filled on their day, verified
+  2026-11-17 against the live database. A start-up catch-up gap found
+  later, a day's earnings or dividends sweep skipped under the launchers,
+  is fixed in PR #85 (merged 2026-12-22). It reopens no criterion.
+  *Depends on:* 0, 2, 3, all
   done, so it runs in parallel with step 5 under Q22's migration rule.
 - *Carries:* Q15 (Finnhub's IPO calendar). **Probe `/calendar/ipo` on this
   project's key first**: its swagger flags are null, and a premium 403 goes
