@@ -615,10 +615,14 @@ what its answer changes.
      bound it. 142 requests had caught up by 07:49:04. The fourteen quiet
      names took at least one each and held 97 overnight messages between
      them, so the other twelve read at most 128 pages. So **at most about
-     3,940 messages** arrived from 18:05 to 07:49, at most about 290 an
-     hour: at or somewhat above the assumed weeknight ceiling of ~250.
-     **At least about 1,320 arrived from 07:49 to 09:30**, at least about
-     780 an hour, so the pre-market carried much of the window.
+     3,940 messages had been read by 07:49:04.** That counts each walk up
+     to its last poll, not to 07:49, so what arrived since a walk's last
+     poll (its lag then was up to about 47 minutes) comes on top: perhaps
+     a hundred more. **The night to 07:49 was therefore about 4,000
+     messages, about 290 an hour**: at or somewhat above the assumed
+     weeknight ceiling of ~250. **The pre-market from 07:49 to 09:30 took
+     the rest, roughly 1,200–1,300**, some 700–800 an hour, so it carried
+     much of the window.
    - **The drain:** started 07:02:01, **caught up 07:49:04** after 142
      requests (9 minutes past the weekday estimate's latest, ~07:40),
      every walk **past the open at 09:40:04**, so the overnight was
@@ -1132,7 +1136,7 @@ The measured weekday caught up 9 minutes after its estimate's latest
 | Case | Backlog at start | Pages (est.) | Caught up | Overnight provisional | Overnight complete | Session counts current |
 |---|---|---|---|---|---|---|
 | A weekday after a weekday (18:05 → 07:00, 12.9 h) | ~1,300–3,200 messages at 100–250 an hour | ~45–110 | ~07:15–07:40 | **07:45** (the 90% rule, not the drain, sets it) | **~09:40** | ~09:40, with the open |
-| *Measured, Tue 2026-12-22* (start 07:02) | at most ~3,940 messages from 18:05 to the catch-up (5,257 over the whole window to 09:30, pre-market included) | 142 requests to catch up | **07:49:04** | not recorded by the probe; by 07:49 at the latest | **09:40:04** | with the open: in-session lag at most 11 min |
+| *Measured, Tue 2026-12-22* (start 07:02) | about 4,000 messages from 18:05 to the catch-up (at most ~3,940 read by 07:49:04; 5,257 over the whole window to 09:30, pre-market included) | 142 requests to catch up | **07:49:04** | not recorded by the probe; by 07:49 at the latest | **09:40:04** | with the open: in-session lag at most 11 min |
 | **Monday, the ordinary week** (Fri 18:05 → Mon 07:00, less the Saturday app's ~45 pages) | ~6,100–9,100 at 100–150 an hour, less ~1,350 | ~160–260 | ~08:00–08:35 | **when caught up, ~08:00–08:35** | **~09:40** | ~09:40 |
 | Monday with no Saturday run (60.9 h) | ~6,100–9,100 | ~205–305 | ~08:15–08:50 | **when caught up, ~08:15–08:50** | **~09:40** | ~09:40 |
 | **After a long weekend, the ordinary case** (Thu 18:05 → Mon 07:00, or Fri 18:05 → Tue 07:00; 84.9 h, less the Saturday app's ~45 pages) | ~8,500–12,700, less ~1,350 | ~240–380 | ~08:25–09:15 | **when caught up, ~08:25–09:15** | **~09:40** | ~09:40 |
@@ -1617,9 +1621,9 @@ consensus is not news.
   pages an hour, and no walk lagged more than 11 minutes (*Not verified*
   4).
 - **Overnight:** about 3.4 pages an hour on a weekend night. On the
-  weeknight U0 measured (Mon Dec 21 18:05 to Tue 07:49), at most about 10
-  (≤ ~290 messages an hour), and at least about 26 in the pre-market from
-  07:49 to 09:30 (*Not verified* 4). The morning drains are S5's table.
+  weeknight U0 measured (Mon Dec 21 18:05 to Tue 07:49), about 10 (~290
+  messages an hour), and roughly 24–26 in the pre-market from 07:49 to
+  09:30 (*Not verified* 4). The morning drains are S5's table.
 - **A full trading day, measured:** 1,643 requests from 07:02 to 16:09 on
   Tue Dec 22, 180 in every full hour; with the evening tail at 60 an hour
   that is about 1,760.
