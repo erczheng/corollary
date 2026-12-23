@@ -1079,18 +1079,15 @@ def test_sources_say_which_panels_are_real_and_which_are_fixtures(
 def test_finnhub_says_what_its_key_serves(
     settings_client: TestClient,
 ) -> None:
-    """The key is read: market cap, the news feed and the earnings calendar.
-    The row used to call all of it a later step, which stopped being true.
-    Consensus is not named until U9 adds its job and route."""
+    """The key is read: market cap, the news feed, the earnings calendar and analyst consensus."""
     response = settings_client.get("/api/settings/sources")
     finnhub = next(row for row in response.json() if row["name"].startswith("Finnhub"))
     detail = finnhub["detail"]
 
     assert finnhub["status"] == "connected"
     assert "key present" in detail.lower()
-    for served in ("market cap", "news", "earnings calendar"):
+    for served in ("market cap", "news", "earnings calendar", "analyst consensus"):
         assert served in detail.lower()
-    assert "consensus" not in detail.lower()
     assert "later step" not in detail.lower()
     assert "nothing reads it" not in detail.lower()
     # Rule 6: the row names the variable, never its value.

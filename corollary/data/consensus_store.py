@@ -92,6 +92,7 @@ __all__ = [
     "ConsensusFailures",
     "ConsensusNotRun",
     "ConsensusPlan",
+    "ConsensusRefusal",
     "ConsensusRunIncomplete",
     "ConsensusRunSummary",
     "DueLeader",
@@ -222,6 +223,29 @@ class ConsensusFailures:
 
     def snapshot(self) -> frozenset[str]:
         return frozenset(self._symbols)
+
+
+class ConsensusRefusal:
+    """The latest Finnhub 401/403 refusal on ``/stock/recommendation``, for U9's route.
+
+    Defined outside ``corollary.api`` so the job's rule 9 import scan stays
+    clean. The lifespan hangs the same object on
+    ``app.state.consensus_refusal`` and hands it to the job. In memory only:
+    recorded on :class:`ConsensusAccessDenied` and cleared when any later
+    fetch succeeds.
+    """
+
+    def __init__(self) -> None:
+        self._state: tuple[int | None, datetime] | None = None
+
+    def record(self, status: int | None, at: datetime) -> None:
+        self._state = (status, _utc(at, "at"))
+
+    def clear(self) -> None:
+        self._state = None
+
+    def current(self) -> tuple[int | None, datetime] | None:
+        return self._state
 
 
 @dataclass(frozen=True, slots=True)
@@ -571,6 +595,7 @@ async def run_consensus(
     phase: str,
     now: UtcClock,
     sleep: Sleeper = asyncio.sleep,
+    refusal: ConsensusRefusal | None = None,
 ) -> ConsensusRunSummary | ConsensusNotRun:
     """One ``analyst_consensus`` run: the catch-up and the 08:45 slot alike (S9, S13).
 
@@ -644,6 +669,7 @@ async def run_consensus(
         error_type: str,
         status: int | None = None,
         detail: str | None = None,
+        at: datetime | None = None,
     ) -> None:
         failed.append(item.symbol)
         failures.add(item.symbol)
@@ -656,7 +682,7 @@ async def run_consensus(
             detail=detail,
             phase=phase,
             correlation_id=correlation_id,
-            at=_utc(now(), "now()"),
+            at=_utc(now(), "now()") if at is None else at,
         )
 
     try:
@@ -667,11 +693,15 @@ async def run_consensus(
                 answer = await source.recommendations(item.symbol)
             except ConsensusAccessDenied as exc:
                 refused = True
+                refused_at = _utc(now(), "now()")
+                if refusal is not None:
+                    refusal.record(exc.status, refused_at)
                 fail(
                     "consensus_refused",
                     item,
                     error_type=type(exc).__name__,
                     status=exc.status,
+                    at=refused_at,
                 )
                 break
             except Exception as exc:
@@ -703,6 +733,8 @@ async def run_consensus(
                 fail("analyst_consensus_store_failed", item, error_type=type(exc).__name__)
                 raise
             failures.discard(item.symbol)
+            if refusal is not None:
+                refusal.clear()
             if answer.outcome is ConsensusOutcome.OK:
                 ok.append(item.symbol)
             else:

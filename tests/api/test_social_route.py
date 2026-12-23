@@ -1122,10 +1122,8 @@ def test_finnhub_without_a_key_names_what_it_serves(
     assert finnhub["status"] == "disconnected"
     detail = finnhub["detail"]
     assert "FINNHUB_API_KEY not set" in detail
-    for served in ("news", "earnings calendar"):
+    for served in ("news", "earnings calendar", "analyst consensus"):
         assert served in detail.lower()
-    # Nothing reads consensus in this tree; U9 adds it with its job and route.
-    assert "consensus" not in detail.lower()
     assert "later step" not in detail.lower()
 
 

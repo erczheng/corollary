@@ -2149,3 +2149,84 @@ export interface SocialAttention {
   /** In the server's order: session velocity desc, then forming, then none. */
   rows: SocialRow[]
 }
+
+/* -------------------------------------------------------------------------
+ * Analyst consensus (Phase 3 step 9, U9)
+ *
+ * Mirrors `corollary/api/schemas.py`'s `SectorConsensus`, `ConsensusSector`,
+ * `ConsensusLeader` and `ConsensusSeed`: `GET /api/news/consensus`. The
+ * response type is named `SectorConsensusResponse` here until U10 removes
+ * the existing fixture `SectorConsensus` interface and renames this to
+ * `SectorConsensus`.
+ *
+ * The server derives every share, `net`, exclusion reason and sector order
+ * (S14); the client words them and derives nothing. `weight` arrives as a
+ * JSON number (display only; roll-up arithmetic is `Decimal`). Dates are
+ * bare `YYYY-MM-DD` (format in UTC); `period` is `YYYY-MM-01` (format as a
+ * month in UTC). Instants are ISO UTC.
+ * ---------------------------------------------------------------------- */
+
+/** Why a sector leader is excluded from its fund's weighted roll-up (S10, S11). */
+export type ConsensusExcludedReason = 'no_coverage' | 'not_fetched' | 'zero_analysts'
+
+/** The current accepted SPDR seed behind the consensus leaders (S12). */
+export interface ConsensusSeed {
+  /** Date-only: the seed's report date (format in UTC). */
+  asOf: string
+  /** Date-only: N-PORT filing date, if known (format in UTC). */
+  filedDate: string | null
+  /** `SpdrSeed.staleness()` warning sentences; empty when fresh. */
+  stale: string[]
+}
+
+/** One leader in a fund's sector roll-up (S11 step 4). */
+export interface ConsensusLeader {
+  symbol: string
+  /** This fund's own holding weight (display only). */
+  weight: number
+  /** Date-only `YYYY-MM-01` (format as a month in UTC), or `null` when unserved. */
+  period: string | null
+  strongBuy: number | null
+  buy: number | null
+  hold: number | null
+  sell: number | null
+  strongSell: number | null
+  analysts: number | null
+  excludedReason: ConsensusExcludedReason | null
+}
+
+/** One SPDR sector fund's weighted consensus roll-up (S11, S12). */
+export interface ConsensusSector {
+  sector: string
+  etf: string
+  /** Integer percentages summing to 100; `null` when no leader has coverage. */
+  buy: number | null
+  hold: number | null
+  sell: number | null
+  /** `buy - sell` in points; `null` when no leader has coverage. */
+  net: number | null
+  leadersCovered: number
+  leadersTotal: number
+  /** Date-only `YYYY-MM-01` spanning covered leaders only (owner, 2026-12-21). */
+  periodFrom: string | null
+  /** Date-only `YYYY-MM-01` spanning covered leaders only (owner, 2026-12-21). */
+  periodTo: string | null
+  leaders: ConsensusLeader[]
+}
+
+/** `GET /api/news/consensus`. U10 renames this to `SectorConsensus` once the
+ * existing fixture interface of that name is removed. */
+export interface SectorConsensusResponse {
+  seed: ConsensusSeed | null
+  /** Date-only `YYYY-MM-01` spanning covered leaders only (owner, 2026-12-21). */
+  periodFrom: string | null
+  /** Date-only `YYYY-MM-01` spanning covered leaders only (owner, 2026-12-21). */
+  periodTo: string | null
+  /** ISO instant: newest successful fetch among served leaders. */
+  fetchedAt: string | null
+  stale: boolean
+  staleNote: string | null
+  unavailableReason: string | null
+  /** Server order: `net` desc, sectors without coverage last, sector name asc. */
+  sectors: ConsensusSector[]
+}

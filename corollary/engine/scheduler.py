@@ -199,6 +199,7 @@ from corollary.data.consensus_store import (
     CONSENSUS_RULE,
     ConsensusFailures,
     ConsensusNotRun,
+    ConsensusRefusal,
     RecommendationSource,
     run_consensus,
 )
@@ -2747,6 +2748,10 @@ class ContextServices:
     #: :attr:`finnhub` and :attr:`finnhub_calendar`, so ``finnhub.io``'s
     #: 60/min is counted once.
     finnhub_recommendations: RecommendationSource | None = None
+    #: The latest Finnhub 401/403 refusal on ``/stock/recommendation`` (step 9,
+    #: U9). The lifespan passes ``app.state.consensus_refusal`` -- **the same
+    #: object** -- so the consensus route reads what the job recorded.
+    consensus_refusal: ConsensusRefusal = field(default_factory=ConsensusRefusal)
 
     def __post_init__(self) -> None:
         if self.seed_loader is None:
@@ -6175,6 +6180,7 @@ async def _analyst_consensus(
         phase=phase,
         now=clock,
         sleep=sleep,
+        refusal=services.consensus_refusal,
     )
     if isinstance(outcome, ConsensusNotRun):
         return JobSkipped(outcome.reason)

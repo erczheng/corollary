@@ -37,6 +37,11 @@ MIRRORED: Mapping[str, type[ApiModel]] = {
     # "not filled yet" reason is removed), and this pins that it stays gone.
     "CalendarNotices": schemas.CalendarNotices,
     "ChainSpec": schemas.ChainSpec,
+    # Phase 3 step 9, U9: GET /api/news/consensus. U10 renames
+    # SectorConsensusResponse once the fixture SectorConsensus leaves types.ts.
+    "ConsensusLeader": schemas.ConsensusLeader,
+    "ConsensusSector": schemas.ConsensusSector,
+    "ConsensusSeed": schemas.ConsensusSeed,
     "DataFeed": schemas.DataFeed,
     "DataSourceStatus": schemas.DataSourceStatus,
     "DiscoveryEvaluation": schemas.DiscoveryEvaluation,
@@ -66,6 +71,7 @@ MIRRORED: Mapping[str, type[ApiModel]] = {
     "PositionLeg": schemas.PositionLeg,
     "PricePoint": schemas.PricePoint,
     "RiskLimit": schemas.RiskLimit,
+    "SectorConsensusResponse": schemas.SectorConsensus,
     "StockQuote": schemas.StockQuote,
     "Trend": schemas.Trend,
     "UnderlyingQuote": schemas.UnderlyingQuote,
@@ -125,6 +131,8 @@ MIRRORED_UNIONS: Mapping[str, object] = {
     "SentimentEligibilityKind": schemas.SentimentEligibilityKind,
     # U6f: an economic row's R8 display state.
     "CalendarValueState": schemas.CalendarValueState,
+    # Phase 3 step 9, U9.
+    "ConsensusExcludedReason": schemas.ConsensusExcludedReason,
 }
 
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
