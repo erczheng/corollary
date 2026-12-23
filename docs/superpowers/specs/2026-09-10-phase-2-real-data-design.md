@@ -11,11 +11,14 @@ created are tracked there rather than in `.claude/scratch/`, which `.gitignore`
 excludes from the repo. See *Order of work*.
 **Done 2026-09-23** *(noted 2026-12-22)*. Step 10's entry under *Order of
 work* records that Phase 2 has no outstanding step. Every other Phase 2 entry
-there reads landed, done or satisfied, except step 8's own status line, which
-still says *partially landed*. That line dates from 2026-09-14, when two of
+there reads landed, done or satisfied. Step 8's own status line said
+*partially landed* until 2026-12-22: it dated from 2026-09-14, when two of
 its six sub-steps were unwritten, and all six (8a, 8b, 8c-1, 8c-2, 8d, 8e)
 now read landed or satisfied. The Phase 4 checklist (U1–U10) and the two
 Phase 4 doc amendments in this spec are not Phase 2 work.
+**Amended 2026-12-22.** Commit ids rewritten to master's: the 2026-09-23
+history rewrite left the old ids unreachable. All 45 matched by patch-id, so
+none is left as written.
 **Scope:** The backend (`corollary/`), and the Dashboard, Activity, Markets and Account pages
 **Phase:** 2 — Alpaca paper connected, read-only. **No order reaches a broker.**
 
@@ -2040,7 +2043,7 @@ four of them was in hand and reconstructing it later is how a doc pass turns
 into archaeology.
 
 - ~~**PRD §8.1** — equity curve is Alpaca's, with a t₀ marker.~~ **Done 2026-09-11.**
-- **PRD §12** — one process, resolved.
+- ~~**PRD §12** — one process, resolved.~~ **Done 2026-09-14** in `4c17ba5`, which struck §12's open question *(marked 2026-12-22)*.
 - ~~**PRD §8.2** — the realized-P&L ledger exists; expiry and assignment are ledger states.~~ **Done 2026-09-11**, as three sub-bullets under the header stats.
 - ~~**PRD §8.6** — *"keeps no ledger"* scoped to cash transfers, and *"Paper is a margin account at 2× cash"* dropped.~~ **Done 2026-09-11.** The scoping sentence now states the boundary in both directions: money moved is the broker's record, money made is Corollary's arithmetic. The multiplier is read from the account object; this one reports `4`.
 - ~~**PRD §8.4** — the "highest IV" and "highest open interest" screens.~~ **Done 2026-09-11**, per decision 10's amended finding: both screens survive, vendor analytics pass through where they exist, derived values are labelled as derived, and a null open interest stays null and never ranks.
@@ -2180,13 +2183,13 @@ sizes candidates crosses decision 10's own *"fine for a column and not fine for
 sizing"* boundary before any order does. The Phase 4 checklist is U1–U10 below.
 
 **1. Type extraction and vite proxy** — pure refactors.
-- *Status:* landed `2b36bf4`.
+- *Status:* landed `fcdf628`.
 - *Files:* `web/src/lib/types.ts`, `web/vite.config.ts`.
 
 **2. DB and Alembic wired; three config tables, audit log, engine state.**
-- *Status:* landed `f4786c9`; ledger schema `141eaec`, the `activity_id` SQL
-  guard `39aecea`, an explicit 5000ms `busy_timeout` `d3a830d`, migration 0004
-  `1824191`. Head is **0004**.
+- *Status:* landed `f789a56`; ledger schema `e344001`, the `activity_id` SQL
+  guard `27edc2d`, an explicit 5000ms `busy_timeout` `18e0ab0`, migration 0004
+  `f9ac1b3`. Head is **0004**.
 - *Correction, kept so it is not re-derived:* this entry used to end *"Settings
   goes server-backed"*, which over-claimed — the tables existed and nothing
   served them. That work is step 7's. Recorded under *Doc amendments*.
@@ -2194,54 +2197,56 @@ sizing"* boundary before any order does. The Phase 4 checklist is U1–U10 below
 
 **3. `MarketDataProvider` + `AlpacaProvider`** — quotes, snapshots, bars,
 chain, contracts; rate limiter, feed config.
-- *Status:* landed `508cb5a`, with vendor-neutral decode and error redaction
-  `8f746b0` and the markets-route provider surface `aa06b3a`.
+- *Status:* landed `0729216`, with vendor-neutral decode and error redaction
+  `9fe9181` and the markets-route provider surface `6d144a4`.
 - *Files:* `corollary/data/providers/`, `corollary/wire.py`,
   `corollary/ratelimit.py`.
 
 **4. `BrokerAccount` + `AlpacaBroker` read surface.**
-- *Status:* landed `6a08db6`; recorded trading-endpoint fixtures, with
-  redaction that sees into prose, `26dfa62`.
+- *Status:* landed `ac012cd`; recorded trading-endpoint fixtures, with
+  redaction that sees into prose, `0c09e36`.
 - *Files:* `corollary/engine/execution/{interface,alpaca}.py`,
   `tests/fixtures/alpaca/`.
 
 **5. Fill ingestion, FIFO matcher, `realized_trade`.**
-- *Status:* landed — the matcher `430c327`, ingestion validated against a real
-  settlement `3219403`. The reconciliation identity in *Open questions 2* is the
+- *Status:* landed — the matcher `28397eb`, ingestion validated against a real
+  settlement `3f894c6`. The reconciliation identity in *Open questions 2* is the
   check to re-run whenever the ledger changes.
 - *Files:* `corollary/engine/{ingest,ledger}.py`.
 
 **6. Multi-leg grouping.**
-- *Status:* landed `05032bc`.
+- *Status:* landed `db2d012`.
 - *Files:* `corollary/engine/grouping.py`.
 
 **7.** API routes and schemas; frontend query migration page by page — Account, Activity, Dashboard, Markets, **and Settings**. Settings was added 2026-09-12: it sizes risk ceilings against `ACCOUNT_SNAPSHOTS` fixture equity, so its raise-confirm quotes a dollar consequence computed from $100,000 of fake money rather than the real balance. It cannot place a trade and the engine enforces the true ceiling server-side regardless, so this is a misquote rather than a hole -- but rule 4's whole point is that the number a human approves is the real one. Its endpoints already exist. **Ingestion must fetch contract terms for any symbol carrying an option event — this is now load-bearing, not optional.** Added 2026-09-11 after steps 5 and 6 landed. `contracts` was described earlier in this spec as optional and touching no money; that is no longer true. The matcher takes `multiplier` per contract and **refuses to book a P&L it cannot state correctly**, so a symbol whose terms were never fetched produces no realized trade at all when it expires or is exercised. That is the same "terminal that believes you never win" failure as a wrong `net_amount`, arriving by refusal rather than by bad arithmetic — visible rather than silent, since every refusal logs its rule, inputs and timestamp, but a gap in lifetime P&L either way.
-- *Status:* landed. The HTTP layer `2713707`, the typed client and query hooks
-  `8374da1`, Account `6746e7f`, then Activity/Settings/Dashboard/Markets
-  `9462ff0`, with `fdf0616`, `733beab`, `b76cf05`, `fd53a40`, `ef4d7c4`,
-  `fe7efb9`, `ff4e766` and `36b5497` behind them.
+- *Status:* landed. The HTTP layer `4850b05`, the typed client and query hooks
+  `4b327d9`, Account `28f81a8`, then Activity/Settings/Dashboard/Markets
+  `0f03186`, with `5f928f6`, `292b487`, `a036d86`, `fa3eec7`, `4434d8f`,
+  `a63c4ad`, `1f631b6` and `d91cd07` behind them.
 - *Files:* `corollary/api/routes/`, `corollary/api/schemas.py`,
   `web/src/lib/{api,queries,types}.ts`, `web/src/pages/`.
 
 **8.** WS fan-out, `EngineRuntime`, watchdog; simplify `store.tick()`. **Also persist the matcher's refusals — decision 14.** `EngineRuntime` owns the ingest loop and therefore owns `IngestResult`, which is the cheapest point to hand a rejection's rule and inputs to the API; doing it here is what lets the Activity page name a gap's cause instead of only counting it.
-- *Status:* **partially landed — six sub-steps, two of which are not written.**
+- *Status:* ~~**partially landed — six sub-steps, two of which are not written.**~~
+  **Landed** *(marked 2026-12-22)*: all six sub-steps read landed or satisfied,
+  the last of them 8d's vendor half (`6a0c2bc`, 2026-09-16).
   They are listed individually below rather than behind this one line, which is
   the change this rewrite exists to make.
 
 **8a. `engine/stream.py` — the subscription budget, enforced rather than noted.**
-- *Status:* landed `d8cd358`, **on a premise the spec now contradicts.** It
+- *Status:* landed `ec0a47c`, **on a premise the spec now contradicts.** It
   rations one 30-symbol pool across both streams; decision 17 establishes that
   the 30 is the *equity* stream alone and options carry a separate 200-quote
   budget. Its logic is right and its inputs are wrong. Not a money bug — it
   under-subscribes rather than over-subscribes — but a full eight-position book
   reports position contracts as *"not streamed"* with ~170 option slots free,
   and a stale mark looks exactly like a quiet market. **Step 11 is the fix and
-  has landed** — `bea4190`, `56e7041`, `84e85f5`.
+  has landed** — `15176ce`, `5c59fc4`, `ba4746f`.
 - *Files:* `corollary/engine/stream.py`, `tests/engine/test_stream.py`.
 
 **8b. `engine/runtime.py` and the FastAPI lifespan.**
-- *Status:* landed `977c055`, with `a049596` (a late halt record names the alert
-  it belongs to) and `d3a830d` behind it. The watchdog, the halt-once rule and
+- *Status:* landed `7054eb6`, with `ba7c53b` (a late halt record names the alert
+  it belongs to) and `18e0ab0` behind it. The watchdog, the halt-once rule and
   the never-auto-resume rule are all here and tested; what it does not have is a
   producer, which is 8d.
 - *Carries three follow-ups and one open design question*, in *Carried items*
@@ -2249,7 +2254,7 @@ chain, contracts; rate limiter, feed config.
 - *Files:* `corollary/engine/runtime.py`, `corollary/api/app.py`.
 
 **8c-1. The `ledger_rejection` table — decision 14's persistence half.**
-- *Status:* landed `1824191`, migration 0004, plus `wire.py` gaining a separate
+- *Status:* landed `f9ac1b3`, migration 0004, plus `wire.py` gaining a separate
   storage bound so a stored cause is not cut off mid-sentence while the log
   keeps `ERROR_BODY_MAX`. One scrubber, two limits — never a second redactor.
   Rows are written and **nothing serves them**; that is 8c-2.
@@ -2262,11 +2267,13 @@ chain, contracts; rate limiter, feed config.
   Verified by grep rather than assumed: `store.tick()` and `store.flatten()`
   have **zero production callers** in `web/src` — only comments in
   `mockData.ts`, `queries.ts`, `Dashboard.tsx`, `Activity.tsx` and
-  `CommandPalette.tsx` describing what they used to do. Step 7 moved all six
-  pages onto the API, which is what the step existed to achieve: the hazard was
-  a simulated fill applied to a live position, and nothing in production calls
-  the simulator. The inert store survives to Phase 6 on the web agent's
-  reasoning, recorded in PRD's Phase 6 section — `flatten()`'s test is where
+  `CommandPalette.tsx` describing what they used to do. Step 7 moved all ~~six~~
+  five pages onto the API *(corrected 2026-12-22: step 7 names Account,
+  Activity, Dashboard, Markets and Settings, and News and Research still read
+  fixtures when this was written)*, which is what the step existed to achieve:
+  the hazard was a simulated fill applied to a live position, and nothing in
+  production calls the simulator. The inert store survives to Phase 6 on the
+  web agent's reasoning, recorded in PRD's Phase 6 section — `flatten()`'s test is where
   rule 7's halt-versus-flatten distinction is actually written down, so deleting
   the function would take the explanation with it.
 - *Consequence to carry into step 14:* two fixture-era hooks are orphaned with
@@ -2275,7 +2282,7 @@ chain, contracts; rate limiter, feed config.
 
 **9. Finnhub market cap; fixture markers.**
 - *Status:* landed — market cap plus regular-trading-hours series scoping
-  `6d9c196`, per-page fixture markers `96d47bf`. The same commit carries the two
+  `486f79a`, per-page fixture markers `0b2a7f3`. The same commit carries the two
   series-ceiling findings now recorded under *Constraints*: the ~2.46× fetch/serve
   asymmetry that makes `MAX_RESPONSE_POINTS` a byte ceiling rather than a
   round-trip one, and `1H`'s inability to begin a bar at the open, which is why
@@ -2293,8 +2300,8 @@ lifting the status line out of it would orphan the argument. Read the *Status:*
 line, not the section title.
 
 **A standing correction, recorded 2026-09-16 because it has now been violated
-twice.** Six commits — `de24ca2`, `bea4190`, `56e7041`, `84e85f5`, `f706563`,
-`fa4216c` — landed against steps 8c-2, 8d and 11 without touching this file, so
+twice.** Six commits — `b927f46`, `15176ce`, `5c59fc4`, `ba4746f`, `eead6eb`,
+`6a0c2bc` — landed against steps 8c-2, 8d and 11 without touching this file, so
 the order of work claimed three steps were unstarted or in flight while their
 code was on the branch. **A step's status entry changes in the same commit as
 the thing it describes.** The spec's own rewrite exists because this was
@@ -2303,8 +2310,8 @@ status line, because the next agent plans against it.
 
 **8d. `api/routes/ws.py` — the websocket transport.** Fan quotes and
 `trade_updates` out to the browser, and give the watchdog its producers.
-- *Status:* **landed.** Browser half `dc09147`; vendor half `f706563` and
-  `fa4216c`. `corollary/sockets.py` and `corollary/engine/sockets.py` exist,
+- *Status:* **landed.** Browser half `d94530c`; vendor half `eead6eb` and
+  `6a0c2bc`. `corollary/sockets.py` and `corollary/engine/sockets.py` exist,
   and `record_message` / `record_stream_open` / `record_stream_closed` have
   real callers in `corollary/data/providers/alpaca.py` and
   `corollary/engine/execution/alpaca.py` — so rule 9's dead-man's switch has a
@@ -2317,7 +2324,7 @@ status line, because the next agent plans against it.
     `subscribe` filter, kind-aware eviction under backlog, and rule 8 on
     every refusal. `api/routes/__init__.py` imports `ws_router` and no
     longer says *"Still to land: `ws`"*.
-  - *Landed (part 2), `f706563` and `fa4216c`:* the **vendor sockets** and with
+  - *Landed (part 2), `eead6eb` and `6a0c2bc`:* the **vendor sockets** and with
     them the watchdog's producers. `corollary/sockets.py` holds the vendor
     socket supervision; `corollary/engine/sockets.py` wires it to the runtime;
     the activity recorders are called from
@@ -2363,9 +2370,9 @@ status line, because the next agent plans against it.
   `web/src/lib/api.ts`, `web/src/lib/store.ts`.
 
 **8c-2. A refusal's cause reaches the screen — decision 14's reporting half.**
-- *Status:* **landed `de24ca2`.** The account below is what the step was
+- *Status:* **landed `b927f46`.** The account below is what the step was
   against, kept because it states why a count without a cause is only half of
-  decision 14: `1824191` touched no `api/routes/` and no `web/`.
+  decision 14: `f9ac1b3` touched no `api/routes/` and no `web/`.
   As of that commit: `ledger_rejection` appeared nowhere under `corollary/api/`, and
   Activity's `notBooked` / `notBookedSymbols` are computed by `unbooked_closes()`
   over fills and trades — a count and a list of symbols, **not a cause**. The
@@ -2380,7 +2387,7 @@ status line, because the next agent plans against it.
 Phase 2. Split `STREAM_SYMBOL_CAP` into an equity cap of 30 and an option cap of
 200, plan each stream separately, and reject a subscription unit whose symbols
 would land in two different budgets.
-- *Status:* **landed** — `bea4190`, `56e7041`, and `84e85f5` for the Settings
+- *Status:* **landed** — `15176ce`, `5c59fc4`, and `ba4746f` for the Settings
   plan table that names the option quote budget. `corollary/engine/stream.py`
   exports `EQUITY_STREAM_SYMBOL_CAP = 30` and `OPTION_STREAM_QUOTE_CAP = 200`,
   with the one-name-two-budgets rationale in the module docstring. This also
@@ -2450,7 +2457,7 @@ Phase 2. Make one quote map safe for two writers.
   - `DELIBERATE_ADDITIONS`' two `at` entries came out with this commit, as
     planned: once `types.ts` declares the field,
     `test_the_server_sends_nothing_undeclared` fails on the stale listing.
-  Server half, landed earlier in `86a239f`: rule 1's server side is in:
+  Server half, landed earlier in `bf1b87c`: rule 1's server side is in:
   `StockQuote` and `UnderlyingQuote` in `corollary/api/schemas.py` both carry
   `at`, a **non-null aware-UTC `datetime`** — the same kind of instant
   `WsQuote.at` carries, which is what makes rule 2's comparison meaningful
@@ -3029,7 +3036,7 @@ actually on screen.
 - *What the browser half actually needs — an unstated prerequisite, verified
   2026-09-16 and re-verified 2026-09-17.* This entry says the hint is sent
   *"on the existing socket"*. **There is no existing client socket.**
-  `grep -rn "new WebSocket" web/src/` returns nothing; `dc09147` ("the
+  `grep -rn "new WebSocket" web/src/` returns nothing; `d94530c` ("the
   browser socket, which deliberately arms nothing") touched only
   `corollary/api/{app,fanout,schemas}.py`, `corollary/api/routes/{__init__,ws}.py`
   and tests, nothing under `web/`. The only `WebSocket` mentions under
@@ -3493,7 +3500,7 @@ actually on screen.
     needs a discriminator the frame contract cannot currently provide —
     making that a **server** change, not a client one. That coupling is now
     written at the effect, which is the finding's real content.
-    **WEB-7 closed 2026-09-17 (`e8e33fb`), structurally rather than by a
+    **WEB-7 closed 2026-09-17 (`913d579`), structurally rather than by a
     test alone.** The claim *"never between two pages of the same table"*
     held only because the rebuilt observer's first delivery usually beat the
     400ms debounce; a throttled tab or a long main-thread block sent `[]` and
@@ -3770,8 +3777,8 @@ actually on screen.
 **10. Doc amendments.** Phase 2, **last**, so they describe what was actually
 built.
 - *Status:* **landed 2026-09-23, on the repo owner's go-ahead.** PRD's five
-  amendments landed 2026-09-11 (`53d5097`, `3f8ca60`); PRD §12 and the
-  two-budget / Phase 4 corrections landed in `073c9a6`, which also amended
+  amendments landed 2026-09-11 (`2cf37fe`, `40e7e4f`); PRD §12 and the
+  two-budget / Phase 4 corrections landed in `4c17ba5`, which also amended
   CLAUDE.md's cap sentences. The CLAUDE.md amendment below landed in the
   same commit as this status line, and went slightly past the letter of it
   because the tree had: the layout names every module Phase 2 actually
@@ -3807,7 +3814,7 @@ behind it is more expensive to rebuild than to record.
   and assert the resulting record is canonical. Hardening, not a defect; worth
   doing before Phase 3 touches the matcher.
 - **Three test files still outside the `-m risk` gate.** The marker now collects
-  64 tests rather than 1 (`04e0864`), but `tests/api/test_account_mode.py`
+  64 tests rather than 1 (`744d0ea`), but `tests/api/test_account_mode.py`
   (rules 1 and 5 — including the structural order-verb and vendor-SDK guards
   applied to the API package, plus cold-start-in-Paper), `tests/db/test_risk_limit_bounds.py`
   (rule 4 — `Decimal('Inf')`, NaN and a negative ceiling each round-tripped
@@ -3849,7 +3856,7 @@ behind it is more expensive to rebuild than to record.
 Checked against the tree rather than assumed, because a carried item that is
 already fixed costs the next session a dispatch to rediscover that.
 
-- **`_write_trades`'s canonical-symbol premise — CLOSED**, `8cd8a94`. Two
+- **`_write_trades`'s canonical-symbol premise — CLOSED**, `d94bd23`. Two
   `@pytest.mark.risk` tests in `tests/engine/test_ledger.py` now drive a
   lower-cased, padded vendor symbol through `build_ledger` and assert the
   record is canonical, on both the close-matches-open and the expiry path.
