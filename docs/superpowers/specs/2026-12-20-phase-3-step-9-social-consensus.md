@@ -541,16 +541,50 @@ what its answer changes.
    *Changes:* `finnhub.py`'s symbol mapping (one table, if any), S10's
    `no_coverage` test, and whether the 7-day refetch catches a new month
    promptly enough (S9).
+
+   **Answered by U0 item 1, Mon 2026-12-21 18:50 ET** (60 calls, no vendor
+   error; recordings in PR #82):
+   - `BRK.B` and `BRK-B` both answer with 4 periods; `BRK/B` answers `[]`.
+     **Both rows name `BRK.A`**, and `GOOG`'s rows name `GOOGL` with
+     GOOGL's own counts. The owner's fixed alias table (2026-12-22, PR #83)
+     accepts exactly those two, and the spelling stays the dot.
+   - `LIN` answers with 4 periods. `TSM` answers with 4 periods named
+     `2330.TW`, which still fails the symbol; TSM is not a leader.
+   - **No coverage is `200` with `[]`**, for `SPY` (a fund) and `ZZZZQ`
+     (unknown) alike: no error body and no 4xx. S10's `no_coverage` test
+     reads exactly that.
+   - **0 of the 55 leaders** returned no periods.
+   - **Every newest `period` was 2026-12-01**, fetched 2026-12-21: a lag of
+     20 days on all 57 symbols with data. One fetch shows that December's
+     period was out by the 21st. It does not show how early in a month the
+     new period appears, so whether the 7-day refetch catches January's
+     promptly is first seen in U8's runs after 2027-01-01.
 2. **Whether the default symbol stream is every message.** The endpoint
    takes a `filter` (`all`, `top`, `links`, `charts`, `videos`) and the
    default is not documented anywhere this session read. HD's 30 messages
    over seven days are plausible for HD, and are also what a filtered
    stream would look like. U0 item 3 compares the plain stream with
    `filter=all` on three names. *Changes:* one request parameter in U1.
+
+   **Answered by U0 item 3, Mon 2026-12-21 14:39 ET:** on HD, SPY and RBRK
+   the plain stream and `filter=all` returned the same 30 ids, with none
+   on one side only. **The default stream is every message**, so U1 sends
+   no `filter` and nothing changes.
 3. **Global id order over a whole day.** It was checked on 825 messages,
    all off-hours. U0 item 4 re-checks over a full trading day. *Changes:*
    S4's anchor. If ids and times disagree near a boundary, the anchor
    moves one bucket earlier.
+
+   **Answered by U0 items 2 and 4, Tue 2026-12-22:** the weekday walk
+   (07:02–16:09 ET, all 26 names) read **10,764 messages with one id/time
+   inversion**, between two consecutive ids (672230672 and 672230673), and
+   no page out of newest-first order. The probe kept the pair's ids, not
+   their times. Item 4's backward walk over RDDT's session re-checked 60
+   messages: no inversion, no page overlap. **Nothing changes:** the
+   anchor refresh already reads one bucket earlier (owner, 2026-12-21), and
+   case 2's anchor is the smallest id of the half hour before the close.
+   To be stepped over, a message created after the close would need an id
+   below a message about 30 minutes older, not a neighbour's.
 4. **Overnight and whole-session volumes, and so every drain time in S5.**
    The weekday-evening and pre-market rates were not sampled. S5's figures
    bracket them between the measured weekend-night floor (~100 an hour)
@@ -559,6 +593,32 @@ what its answer changes.
    Monday's, and U11 records two weeks of real ones. *Changes:* the
    figures in S5 and *Feeds and budgets*. (It no longer changes Q33, which
    the owner answered (b), 07:00.)
+
+   **The weekday half answered by U0 item 2, Mon 2026-12-21 18:07 ET to
+   Tue 2026-12-22 16:09 ET** (26 of 26 names; no refusal, no stall, no
+   vendor error):
+   - **Overnight (Mon 18:05 → Tue 09:30, 15.4 h): 5,257 messages, about
+     340 an hour**, above the assumed weeknight ceiling of ~250. NVDA was
+     2,545 of them, SPY 1,272 and QQQ 717; fourteen names had under 20.
+   - **The drain:** started 07:02:01, **caught up 07:49:04** after 142
+     requests, every walk **past the open at 09:40:04**, so the overnight
+     was complete one cycle after 09:30 as S5 estimated.
+   - **The session (09:30–16:00): 7,363 messages, about 1,130 an hour or
+     38 full pages**, in line with Friday midday's ~40. In session at most
+     one walk was behind (09:30:04), the largest lag was 11 minutes
+     (10:30:04), and every walk **passed the close at 16:09:25**.
+   - **Spend:** 1,643 requests from 07:02 to 16:09, 180 in every full
+     hour, 971 of them pages with messages and 672 empty. The probe stopped
+     at the close, so the evening tail at 60 an hour was not run; with it
+     the day comes to about 1,760, the top of *Feeds and budgets*'
+     1,700–1,765.
+
+   **The Monday half (item 2 (iii)) was not run.** U4 merged on 2026-12-22,
+   before the first weekend, so the probe refuses, and **U4's live Monday
+   record stands in**: U11 records the drains of Sat 2026-12-26 and Mon
+   2026-12-28 onward. Until then S5's Monday and long-weekend rows stay
+   estimates, and since the one measured night ran above the assumed
+   ceiling, read them at their slower end.
 5. **StockTwits' real limit and its key** (IP or cookie). It is still
    unpublished: 180 an hour drew nothing on 2026-09-24, and neither did 61
    in 27 minutes on 2026-12-20. *Changes:* S5's pace, if U4's first live
@@ -580,6 +640,14 @@ what its answer changes.
    meanwhile a refused old cursor makes no-progress polls, which stall the
    walk with a log line and an `incomplete` (`stalled`) reason rather than
    looping (S5).
+
+   **Answered by U0 item 6, Mon 2026-12-21 14:42 ET:** HD was asked from
+   ids **39.3, 93.6, 97.0, 234.6 and 724.6 hours old**. Every one answered
+   200 with the messages that follow the cursor, in order, and a sensible
+   `more` (`true` only for the 30-day id, which has more than a page after
+   it). **StockTwits honours a `since` at least 30 days old**, so neither
+   the 96-hour cap nor the refresh's 91-hour bound needs lowering. Item 2
+   (iii)'s 61-hour Monday ask is covered by these ages and is not needed.
 8. **Finnhub's 30-calls-a-second ceiling** is not enforced by the shared
    limiter (parent *Not verified*). The consensus job paces one call every
    5 seconds (S9), so it cannot approach it.
@@ -598,6 +666,15 @@ what its answer changes.
    *"less than 1 day ago; the start-up catch-up does not fetch again"*.
    *Changes:* nothing in step 9. It is reported to the coordinator as a
    separate engine fix (U12).
+
+   **Confirmed and fixed, 2026-12-22.** `logs/app.log` showed it on
+   2026-12-17: the dividends catch-up checked at 13:30:14Z, found the
+   previous sweep's stamp of 2026-12-16 13:30:17Z under a day old, and
+   skipped, so dividends were not refreshed that day. The owner chose to
+   catch up **when nothing was written since the job's latest slot**, and
+   PR #85 (master `6130537`, not a step 9 unit) did it:
+   `CALENDAR_CATCH_UP_AFTER` is gone, and `AtTime.last_run` gives each
+   calendar job's latest slot at or before the start.
 10. **What an empty page looks like** (raised by PR #61's review). The
     probe saw pages of 30 and of 3, never 0, so `cursor.since` on an empty
     page (`null`, `0`, absent, or the request's own `since`) and whether
@@ -608,6 +685,15 @@ what its answer changes.
     answer is a shape S2 does not list, such as a non-200 status or a
     missing `messages` array, in which case U1's typed result gains a case
     and S2 says how it is read.
+
+    **Answered by U0 item 5, Mon 2026-12-21 14:41 ET:** both cases (HD from
+    its own newest id, and from SPY's) were empty at the first attempt,
+    with the same shape: **200 `application/json`, `messages: []`, and
+    `cursor` `{more: false, since: null, max: null}`**, no other cursor
+    key. That is a shape S2 lists, and U1 reads it as an ordinary page.
+    **Nothing changes.** The recordings (`p9_empty_page_hd_own_id.json`,
+    `p9_empty_page_hd_spy_id.json`) now serve U1's empty-page tests, in
+    place of the hand-built guess, which had the same cursor.
 
 ---
 
@@ -1012,7 +1098,10 @@ every other context job.** *Planner assumption.*
 
 **When the overnight figure is ready, under the 07:00 ET launcher (Q33
 (b)).** These are estimates: they rest on *Not verified* 4, and U0 item 2
-and U11 replace them with measured ones.
+and U11 replace them with measured ones. **U0 measured the weekday row on
+2026-12-22** (the row below it gives the measurement beside the
+estimate); the Monday and long-weekend rows wait on U11's live records,
+and the measured night ran above the assumed ceiling (*Not verified* 4).
 - **"Provisional"** means printed with its rate so far (S7): the walk is
   within 30 minutes of now and 90% of the window has elapsed, which is
   07:45 after a weekday and about 03:00 Monday after a weekend.
@@ -1022,6 +1111,7 @@ and U11 replace them with measured ones.
 | Case | Backlog at start | Pages (est.) | Caught up | Overnight provisional | Overnight complete | Session counts current |
 |---|---|---|---|---|---|---|
 | A weekday after a weekday (18:05 → 07:00, 12.9 h) | ~1,300–3,200 messages at 100–250 an hour | ~45–110 | ~07:15–07:40 | **07:45** (the 90% rule, not the drain, sets it) | **~09:40** | ~09:40, with the open |
+| *Measured, Tue 2026-12-22* (start 07:02) | 5,257 messages over the whole overnight window to 09:30, ~340 an hour | 142 requests to catch up | **07:49:04** | not recorded by the probe; by 07:49 at the latest | **09:40:04** | with the open: in-session lag at most 11 min |
 | **Monday, the ordinary week** (Fri 18:05 → Mon 07:00, less the Saturday app's ~45 pages) | ~6,100–9,100 at 100–150 an hour, less ~1,350 | ~160–260 | ~08:00–08:35 | **when caught up, ~08:00–08:35** | **~09:40** | ~09:40 |
 | Monday with no Saturday run (60.9 h) | ~6,100–9,100 | ~205–305 | ~08:15–08:50 | **when caught up, ~08:15–08:50** | **~09:40** | ~09:40 |
 | **After a long weekend, the ordinary case** (Thu 18:05 → Mon 07:00, or Fri 18:05 → Tue 07:00; 84.9 h, less the Saturday app's ~45 pages) | ~8,500–12,700, less ~1,350 | ~240–380 | ~08:25–09:15 | **when caught up, ~08:25–09:15** | **~09:40** | ~09:40 |
@@ -1502,9 +1592,15 @@ consensus is not news.
 **Real volume against the budget.**
 - **In session:** about 40 pages an hour measured mid-session (Fri Dec
   18), so the 180 an hour pace has about 4.5 times headroom before an
-  in-session count lags.
-- **Overnight:** about 3.4 pages an hour on a weekend night. The morning
-  drains are S5's table.
+  in-session count lags. U0's whole session on Tue Dec 22 averaged 38
+  pages an hour, and no walk lagged more than 11 minutes (*Not verified*
+  4).
+- **Overnight:** about 3.4 pages an hour on a weekend night, and about 11
+  on the weeknight U0 measured (Mon Dec 21 18:05 to Tue 09:30, ~340
+  messages an hour). The morning drains are S5's table.
+- **A full trading day, measured:** 1,643 requests from 07:02 to 16:09 on
+  Tue Dec 22, 180 in every full hour; with the evening tail at 60 an hour
+  that is about 1,760.
 
 **Against the parent's rows.**
 - **Social:** *"budgeted round-robin, 180/hr"* becomes paced, backlog-first,
@@ -2122,9 +2218,20 @@ into `master`, and each is sized for one `corollary-engine-dev` or
 
 **U0. Probes. Operational. Item 1 is launched by the owner.**
 - *Status:* ~~not started.~~ **Script built and gated 2026-12-20** on
-  `feat/step9-u0-probes`, stacked on U1. **No item has run yet;** each
-  *Done when* below is open. *Done by the planning session, 2026-12-20:*
-  the keyless shape and paging checks (*Constraints*). Notes on the script:
+  `feat/step9-u0-probes`, stacked on U1. ~~**No item has run yet;** each
+  *Done when* below is open.~~ **Done 2026-12-22, but for item 2 (iii),
+  which passes to U11.** Every item ran, 2026-12-21/22, from the scheduled
+  probe tasks:
+  - item 1 Mon 18:50 ET (the 18:20 run found no `.env` at its path and
+    made no call), items 3, 5 and 6 Mon 14:39–14:42, item 2 (i) Mon
+    18:07, items 2 (ii) and (iv) Tue 07:02–16:09, item 4 Tue 16:09;
+  - the recordings merged in PR #82, and the results are struck into
+    *Not verified* 1–4, 7 and 10, and S5's table;
+  - **item 2 (iii) cannot run:** U4 merged on 2026-12-22, before the first
+    weekend, so the probe refuses, and U4's live Saturday and Monday
+    records stand in (U11).
+  *Done by the planning session, 2026-12-20:* the keyless shape and paging
+  checks (*Constraints*). Notes on the script:
   - `tests/test_hard_rules.py` treats a call named `stream` under
     `scripts/` as a write verb, so the script sends each GET itself, shaped
     exactly as U1 sends it, and parses with U1's `_read_response`.
@@ -2168,7 +2275,11 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     `p9_stock_recommendation_brk_b` (when exactly one BRK spelling answered
     with data; it records which) and `p9_stock_recommendation_no_coverage`
     (ZZZZQ's answer, when it is a no-coverage one), or says in a `RESULT`
-    line why it wrote neither.
+    line why it wrote neither. *In the event (2026-12-21):* two spellings
+    answered, so it wrote no `brk_b`; PR #83 un-skipped U7's BRK test on
+    the per-spelling recording `p9_stock_recommendation_brk_dot_b_20261221`
+    instead, and its no-coverage test on `no_coverage` (ZZZZQ) and on
+    `p9_stock_recommendation_spy_20261221`.
   - After a Saturday drain, the Monday line counts from Saturday's
     cursors and says so.
 - *What it does:* `scripts/probe_phase3_step9.py`, GET-only (the vendor
@@ -2242,12 +2353,16 @@ into `master`, and each is sized for one `corollary-engine-dev` or
 - *Done when:*
   - each item's `RESULT` lines are struck into *Not verified* 1–4, 7 and
     10, with S5's drain table re-stated from item 2's measured pages,
-    including the Saturday drain's;
+    including the Saturday drain's; **done 2026-12-22, but for the
+    Saturday drain**, which is item 2 (iii)'s and passes to U11;
   - item 5's empty-page fixture is committed, and if its shape is one S2
-    does not list, S2 and U1 are amended before U1 merges;
-  - item 4's recount equals item 2's count exactly;
+    does not list, S2 and U1 are amended before U1 merges; **done**: PR
+    #82, and the shape is one S2 lists;
+  - item 4's recount equals item 2's count exactly; **done**: RDDT's
+    session, 33 backward and 33 forward, the same ids;
   - if item 1 shows a `BRK.B` spelling other than the dot, that spelling
-    is recorded for U7.
+    is recorded for U7; **done**: the dot and the dash both answered (as
+    `BRK.A`), and the spelling stays the dot (owner, 2026-12-22).
 
 **U1. The StockTwits provider.**
 - *Status:* ~~not started.~~ **Built and gated 2026-12-20** on
@@ -2256,8 +2371,11 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   provider file, so neither `ratelimit.py` nor `test_hard_rules.py`
   changed. The cursor fields are optional and passed through as served; the
   provider decides nothing about them. A timeout or connection failure
-  raises `TransportFailed`, which S15 does not name. The hand-built
-  empty-page fixture stands until U0 item 5's recording replaces it.
+  raises `TransportFailed`, which S15 does not name. ~~The hand-built
+  empty-page fixture stands until U0 item 5's recording replaces it.~~
+  **Replaced 2026-12-22:** the empty-page tests read U0 item 5's two
+  recordings, and `hand_u1_since_empty.json` is deleted. Its guessed
+  cursor was the recorded one, so no assertion changed.
 - *Depends on:* nothing. U0's fixtures replace the hand-built ones when
   they land.
 - *What it does:* S15: `stream(symbol, *, since=None)`, its typed page and
@@ -2939,6 +3057,9 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     already passed, rather than "older than one day". An alternative that
     needs no code is a 06:55 trigger, which puts the earnings slot inside
     the run; that would depart from the owner's 07:00 and is not taken.
+    **Fixed 2026-12-22 by PR #85**, the likely fix above (owner's option
+    (b)): the catch-up now skips only when something was written at or
+    after the job's latest slot (*Not verified* 9).
   - **Every interval job runs its off-session cadence 90 minutes longer**,
     read from the constants: about 18 more Alpaca news polls (5 minutes
     off-session), 18 more Finnhub market-news polls, 6 more Massive polls,
@@ -3014,7 +3135,8 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   trigger and the launcher's logic stay as Q24d left them.
 - **The `calendar_earnings` catch-up defect** (*Not verified* 9). It
   predates Q33 and is engine code outside step 9's tables; it is reported
-  as a separate fix, not made here.
+  as a separate fix, not made here. *It was fixed outside step 9 by PR #85
+  (2026-12-22).*
 - **A retention prune of `social_bucket`** (*Database*).
 - **StockTwits' own derived figures:** `volume_change`, `sentiment_change`
   and `trending_score` (parent decision 10).
