@@ -263,15 +263,18 @@ Recommendations expire at market close and are archived, not deleted.
 | Execution + account | **Alpaca** | Level 3 options approval; paper and live |
 | Real-time equities + options | **Alpaca Basic** (free), upgrading at Phase 4 | Equities: IEX for live, SIP free for historical >15 min. Options `indicative` feed. 200 req/min. **Two websocket budgets, not one: 30 equity symbols and 200 option quotes.** |
 | Historical options | **Alpaca** | From Feb 2024; bars only beyond 7 days (see §5.3) |
-| News | **Alpaca news feed** + **Finnhub** | Ticker-tagged |
-| News sentiment | Rules → LLM | See §9. **Neither Alpaca nor Finnhub ships a score** — probed 2026-09-11, provider tier removed |
-| Economic + earnings calendar | **Finnhub** (earnings, IPOs) · **FRED** (economic releases) | Earnings: Finnhub's EPS estimate and actual. Economic releases: **amended 2026-11-16** — dates from FRED's release calendar (Finnhub's economic calendar is premium, Q3); `actual` and `prior` are the first print computed from FRED's release-day vintage and never revised (§8.3); consensus not available. Supersedes *"Finnhub: consensus, prior, actual"* for economic releases |
+| News | **Alpaca news feed** + **Finnhub** + **Massive** | Ticker-tagged. **Amended 2026-12-23 (Phase 3, decision 21, Q9):** two tiers into one store. *Watch tier:* Finnhub `/company-news`, one symbol per request, for the watch universe: the Markets names, open-position underlyings, the sector leaders and manual watches. *Discovery tier:* Alpaca news untickered (all Benzinga), Finnhub market news, and Massive news untickered. Every article is ticker-tagged and deduplicated across vendors, with each copy's provenance kept. The market-wide sweep is the vendors' own feeds. Nothing scrapes a publisher's site, and a source the feeds miss is a vendor decision (Benzinga Pro, or Marketaux, already deferred below). |
+| News sentiment | **Rules** + **Massive** (vendor); LLM tier from Phase 4 | See §9. **Neither Alpaca nor Finnhub ships a score** — probed 2026-09-11, provider tier removed. **Amended 2026-12-23 (Phase 3, decisions 4, 17, 18):** Massive's per-ticker `insights[]` label is the vendor tier, on the free key. The LLM tier is Phase 4's. |
+| Economic + earnings calendar | **Finnhub** (earnings, IPOs) · **FRED** (economic releases) | Earnings: Finnhub's EPS estimate and actual. Economic releases: **amended 2026-11-16** — dates from FRED's release calendar (Finnhub's economic calendar is premium, Q3); `actual` and `prior` are the first print computed from FRED's release-day vintage and never revised (§8.3); consensus not available. Supersedes *"Finnhub: consensus, prior, actual"* for economic releases. Release **times** come from a hand-kept per-release table (`econ_release_times.csv`), since FRED publishes dates, not times. |
+| Dividends | **Alpaca** corporate actions | Added 2026-12-23 (Phase 3, decision 7): announced cash dividends by ex-date, up to 90 days ahead, date-only. Finnhub's dividends endpoints are premium |
 | Central bank dates | **Official sources**, seeded annually | Fed/ECB/BoE/BoJ publish years ahead |
 | Geopolitical events | **Manual entry** | No clean API; editorial control preferred |
 | Analyst consensus | **Finnhub** `recommendation-trends` | Monthly granularity. Sector leaders = top holding of each SPDR sector ETF (XLK, XLV, XLF, XLY, XLC, XLI, XLP, XLE, XLU, XLRE, XLB). Alpha Vantage benched as documented fallback — not built in v1 |
 | Social attention | **StockTwits public API** | Keyless, 200 req/hr per IP |
 | Macro series | **FRED** | Free API key |
 | Market sentiment composite | **Computed in-house** | See §8.3. Inputs: Alpaca SIP daily bars (SPY, TLT, the SPDR seed's names), SPY's option chain snapshot, and FRED `VIXCLS` and `BAMLH0A0HYM2` |
+
+**Finnhub's free key, checked 2026-09-23 and 2026-09-24 (Phase 3 design).** Finnhub's own OpenAPI document flags as premium the economic calendar, ETF holdings, both dividends endpoints, index constituents and `/news-sentiment`. The economic calendar, ETF holdings and both dividends endpoints answered this project's key with a JSON 403 on 2026-09-24, and `/news-sentiment` answered a 502 on 2026-09-11 (§9). Index constituents is known from the flag alone. The free key carries what Phase 3 uses: company and market news, the earnings and IPO calendars, recommendation trends and company profiles.
 
 **Provider abstraction is mandatory.** All market data flows through a `MarketDataProvider` interface. Swapping Alpaca for ThetaData or Polygon must be a config change, not a refactor.
 
@@ -335,6 +338,11 @@ Scoped to the account whose keys are in use. Paper and Cash are separate books, 
 ### 8.3 News
 
 - **Live feed:** each item carries a ticker (or `MARKET`), a sentiment label, and a publisher. Filterable by sector, publisher, sentiment. Sortable by time. Historical lookback supported.
+  - **Amended 2026-12-23 (Phase 3, decision 21).** The feed opens on the **watch list**, meaning the watch universe plus `MARKET`, with an **Everything** scope beside it. An item no source labelled reads `Unclassified` (§9), and that is most rows.
+- **Movers in the news** (added 2026-12-23, Phase 3 decision 21, Q9–Q13). Off-watch-list tickers carrying a high-signal rules event or a directional Massive label. The list is filtered to names with standard listed options and no adjusted root, at least 1,000,000 shares of 20-session average daily volume on the historical SIP feed, and a last close of at least $5. A recent IPO qualifies from its first completed session once its options list.
+  - Each row gives its reason and its articles, plus a one-click **Watch**, which is audit-logged and notifies (§10). Manual watches are capped at 34.
+  - The panel surfaces and never triggers. It carries no price move, nothing joins the watch list automatically, and nothing on it is an input to anything.
+  - Social attention and analyst consensus are not extended to movers or manual watches. Each keeps its own set.
 - **Market Sentiment** (replaces "Global Sentiment"): a 0–100 composite computed in-house from seven components, modelled on CNN's published methodology — momentum (SPX vs 125d MA), strength (52w highs/lows), breadth (advance/decline volume), put/call ratio, volatility (VIX vs 50d MA), safe-haven demand (20d equity minus Treasury return), and junk bond demand (FRED `BAMLH0A0HYM2`). Each z-scored on a trailing window, equally weighted. ~~Component breakdown visible on hover.~~
   - **Amended 2026-12-11 (Phase 3 step 8, `2026-11-17-phase-3-step-8-composite.md`, C2–C8).** As built:
   - **Every component is a stated proxy**, and the panel says which. Momentum is SPY's close against the mean of its 125 closes, standing in for the S&P 500, which this plan cannot read as an index. Strength and breadth are counted over the committed SPDR seed's ~500 names on SIP daily bars, standing in for NYSE highs/lows and advance/decline volume. Put/call is SPY's own option chain, standing in for CBOE's ratio. Volatility is FRED's `VIXCLS` against its 50-observation mean. Safe-haven is SPY's 20-session total return minus TLT's. Junk is the `BAMLH0A0HYM2` spread as published. CNN's exact formulas were never readable, so these are Corollary's definitions, not CNN's.
@@ -347,6 +355,15 @@ Scoped to the account whose keys are in use. Paper and Cash are separate books, 
 - **Top rated by sector:** consensus buy/hold/sell distribution from Finnhub, rolled up by sector via each sector's largest constituents. Displays an as-of date; refreshes monthly.
 - **Market Calendar:** earnings, economic releases, central bank decisions, dividends, and manually entered geopolitical events, with exact scheduled times. Forward-looking only.
   - **An economic release shows its first print.** Amended 2026-11-16 (Phase 3 remainder spec, Q23c): `actual` and `prior` are the release's headline figure as first printed, computed in `Decimal` from **FRED's release-day vintage** of one fixed series per release (CPI as the monthly change, the jobs report as the `PAYEMS` change), with the prior taken from that same vintage. They are kept as printed and never revised afterwards, and each is labelled *computed from FRED's levels* with its series ID, so a 0.1 difference from the agency's printed figure has an explanation on screen. Until the figure lands the row says so in words: awaiting it, or unavailable with the reason, such as Existing Home Sales, which FRED's vintage store refuses under NAR's copyright. Consensus is not available. This supersedes §7's *"Finnhub: consensus, prior, actual"* for economic releases; §7's row was amended to match on 2026-11-16.
+  - **Amended 2026-12-23 (Phase 3, decisions 7–9, Q15).**
+    - Earnings carry a **session** (before the open, after the close, or during market hours) when Finnhub supplies one, and most rows have none. No time is ever composed from it.
+    - Dividends are Alpaca's announced cash dividends on their ex-date, with no time.
+    - Central-bank decisions come from a committed seed per year, with a time where the bank publishes one.
+    - Economic releases are at the hand-kept table's times (§7).
+    - Upcoming IPOs from Finnhub are listed daily. An IPO reaches Movers only through Movers' own checks, never from its calendar row.
+    - Manual entries notify (§10). They are kept out of the configuration audit log (decision 9).
+
+    *"Exact scheduled times"* holds where a time is published. Earnings and dividends are dated, not timed.
 
 ### 8.4 Markets
 
@@ -399,6 +416,15 @@ Replaces the user menu. No authentication while bound to `127.0.0.1`.
 - Data source status, and **feed selection**: the three `ALPACA_*_FEED` variables, with values the current plan cannot serve shown as requiring an upgrade rather than silently failing. Historical bars on IEX draws a warning, because every `min_avg_volume` threshold in a strategy is measured against whatever feed produced them.
 - Theme (light / dark). The **one** preference that persists across a restart, deliberately — every other piece of session state, the account mode above all, is required to come up fresh.
 - **Sentiment accuracy readout** (§9), with the demotion banner when a source falls below the 52% floor in either window.
+  - **Amended 2026-12-23 (Phase 3, decision 13, R3, R9).** For each source, the readout shows:
+    - its status: `unaudited`, `active` or `demoted`;
+    - graded counts and accuracy per window, with the watch/discovery split;
+    - how many more labels and sessions it needs to be eligible;
+    - both thresholds and the dead band between them;
+    - a demoted source's re-promotion progress;
+    - the last run, and any voided run.
+
+    The status is the audit's. The page derives nothing that could disagree with it, and there is no manual control over it: its only action is *Run audit now*, which starts an audit run at most once an hour.
 - **Configuration audit log** — risk limits, feeds and routing in one log, newest first, each row carrying the value it replaced. One log rather than three: on a bad day the question is simply whether anything changed first.
 
 ---
@@ -408,7 +434,14 @@ Replaces the user menu. No authentication while bound to `127.0.0.1`.
 Two tiers, in order:
 
 1. **Rules** — deterministic headline patterns for high-signal events: beat/miss vs estimates, guidance raised/cut, upgrade/downgrade, M&A, secondary offering, buyback, executive departure, FDA action.
-2. **LLM** — batched (20 headlines per call), cached by article ID.
+2. ~~**LLM** — batched (20 headlines per call), cached by article ID.~~
+
+**Amended 2026-12-23 (Phase 3, decisions 4, 12, 13, 17, 18; remainder R3).** As built, Phase 3 has two sources, and neither is an LLM.
+- **Rules**, as above.
+- **Vendor: Massive**, reinstated. This is the *bought for $0* case below. Its per-ticker `insights[]` label is published as shipped, with its reasoning. `mixed` is not a label of its own: it is stored as `neutral` and reads Neutral.
+- **The LLM tier moves to Phase 4**, with the confidence gating below. Until then, `Unclassified` means no source labelled the item for that ticker. A Massive `neutral` is a label and reads Neutral.
+
+Every source labels every headline it can reach, independently. The feed displays one label, by precedence rules then vendor, and each source is graded on its own.
 
 **A provider-supplied tier was removed 2026-09-11, on evidence.** It read *"Finnhub / Alpaca ship a score. Published as-is"*, and neither of them does. Probed against this project's own keys:
 
@@ -441,7 +474,20 @@ Either way the rule stands: **probe it before it is written in here.** This sect
 
 **Confidence gating.** Tier 2 publishes a direction only above a confidence threshold. Below it, the item displays as `Unclassified`. Silence beats a wrong label.
 
-**Self-auditing.** A weekly job scores every published label against that ticker's realized forward return at 1 hour and 1 day, producing an accuracy figure per source and per tier. That figure lives in Settings. If accuracy falls below 52% — coin-flip territory — the system fires a notification and **automatically demotes news sentiment from a scanner input to display-only**.
+**Self-auditing.** A weekly job scores every published label against that ticker's realized forward return at 1 hour and 1 day, producing an accuracy figure per source ~~and per tier~~. That figure lives in Settings. If accuracy falls below 52% — coin-flip territory — the system fires a notification and ~~**automatically demotes news sentiment from a scanner input to display-only**~~.
+
+**Amended 2026-12-23 (Phase 3, decisions 12 and 13; remainder R3, Q23b).**
+- **Scoring.** A directional label is correct when its sign matches the ticker's return in excess of SPY's over the window. The windows are one hour and one full session (390 minutes) of regular-session time, from the story's earliest publication stamp across its copies. `MARKET` and SPY labels grade raw. An exact zero is incorrect. Neutral labels are excluded from accuracy, and counted.
+- **No backfill.** The audit started empty and grades forward.
+- **What is graded.** Every label on the watch universe, uncapped, plus at most 250 tradeable discovery tickers a run. Discovery labels count toward the floors. Settings shows the watch/discovery split, and transitions act on the combined figure.
+- **Demotion is per source, with hysteresis, and re-promotion is automatic.**
+  - *Eligible:* each window holds at least 30 graded directional labels, spanning at least five sessions, over the trailing 28 calendar days.
+  - *Promoted or demoted:* an `unaudited` source becomes `active` at 52% or better in both windows. Below 52% in either window demotes it.
+  - *Re-promoted:* a demoted source is re-promoted at 66% or better in both windows, with at least 100 graded labels spanning five sessions in each since the demotion.
+  - *Dead band:* between 52% and 66% a source keeps its status.
+  - The 52% floor is a set threshold, just above a coin flip, not one derived from data.
+- **Notification and control.** A demotion or re-promotion notifies (§10). Only the audit changes a status, or a void by script (§10). There is no manual control over a status.
+- **Effect.** A demoted source is withdrawn from what the scanner may read (Phase 4) and stays on display.
 
 No article is ever manually reviewed. The system grades itself and reports when it stops working.
 
@@ -466,10 +512,30 @@ No article is ever manually reviewed. The system grades itself and reports when 
 | Sentiment source demoted | ✓ | ✓ |
 | Sentiment source re-promoted | ✓ | ✓ |
 | Sentiment audit run voided | ✓ | ✓ |
+| Engine halted by operator | ✓ | ✓ |
+| Engine resumed by operator | ✓ | ✓ |
+| Risk limits changed | — | ✓ |
+| Data feeds changed | — | ✓ |
+| Notification routing changed | — | ✓ |
+| News watchlist changed | — | ✓ |
+| SPDR seed amended | — | ✓ |
+| Calendar entry changed | — | ✓ |
+| Sentiment audit started by operator | — | ✓ |
+| Cash session confirmed | ✓ | ✓ |
+| Cash session ended | ✓ | ✓ |
 
 The two sentiment rows are the self-audit's transitions (Phase 3 decisions 13 and 14): the weekly audit run withdrawing a labelling source from what the scanner may read, or restoring it. A demotion is a **warning**, not critical — the audit working as designed is a degradation report, the same reasoning that makes a stop loss `caution` — and a re-promotion is `info`. Both route to both channels, so a withdrawal and its restoration arrive the same way.
 
 **Sentiment audit run voided** (`sentiment_audit_voided`, `info`, belonging to no book) was added 2026-11-16 by the Phase 3 remainder spec (R4). It fires when an audit run is voided by `scripts/void_audit_run.py`: for example, a run graded under a rule the owner had already replaced. It names the run, the reason, and the status each source was restored to. It routes to both channels, like the transitions, because it changes what the scanner may read. It is not sent as a re-promotion, because a void is not one.
+
+**The owner's own actions** (added 2026-12-23; Phase 3 decision 20, Q18, the remainder spec, rule 5). The owner, 2026-09-24: *"any action i do should be put into the discord."*
+- Each state-changing operator route notifies once, after its commit. The notification is built from what the route stored (the audit row it wrote, or a calendar entry's own row, which the audit log does not keep) and the server's own reads, never from the request body.
+- Halting is a **warning**: nothing opens until someone resumes. The rest are `info`.
+- Configuration changes, watch-list changes, manual calendar entries and a manual audit start go to Discord with the bell off.
+- Halt, resume and the Cash session go to both, since which book the engine may read is worth the bell.
+- *SPDR seed amended* is the weekly holdings job adopting an amended N-PORT filing (Q18), not an operator action. It routes like the configuration changes.
+- The watch list, the seed, the calendar and the audit start belong to no book and show in both bells. So do the Cash session's two events: their notices carry no `account`.
+- Reading or dismissing a notification never notifies.
 
 **The bell is a panel anchored to the header icon, not a page.** A notification you have to navigate to is one you miss while watching a position, and there is no `/notifications` route among the app's screens. It carries an unread badge scoped to the account on screen, and opening it marks nothing read — clearing is an explicit action, because glancing at a badge is not reading the feed. Each notification belongs to the book it happened in; an engine fault belongs to neither and appears in both.
 
@@ -497,6 +563,11 @@ An eighth route catches everything else. Without it an unknown URL rendered the 
 
 - **Research reads a different halt from every other page.** `Research.tsx` takes `isHalted` from the Zustand fixture store; the Dashboard, the command palette and the order tickets all read `GET /api/engine/state`. So Research can show a halted engine as running. It is bounded while its Execute button is fixture-backed and unbounded the moment it submits anything, which is this phase. The fix is a hook swap to `useEngineState()`. It was deliberately deferred in Phase 2 — the page is rewritten here anyway — but the halt source must not survive the rewrite. **Two halts in one application is the exact divergence that produced four Phase 2 bugs**: a Flatten that confirmed and closed nothing, a Close that did the same on a real position, Halt/Resume writing a flag nothing read, and order tickets quoting risk ceilings Settings no longer wrote. *Resolved 2026-11-17, in Phase 3 step 8 (U10, decision C12):* Research, the chain ticket and the command palette read the engine's halt through one shared gate, in Manual as in Auto, and stay closed while the engine state is unknown. The palette no longer ORs in the fixture flag, and a source-level test keeps the fixture flag out of every production module but the store.
 - **Three surfaces say "Submits to the risk manager" and none of them submits.** Research's confirm, the command palette's hint and the Dashboard panel all promise it; Phase 2 has no endpoint behind any of them. It is *consistent*, so it is not the silent-no-op class that the four bugs above were — but it becomes a true sentence only when `RiskManager.approve()` exists in Phase 6, and it is claimed from here. Change all three together or none: a per-surface fix leaves two surfaces making a promise the third has withdrawn.
+
+**Carried forward from Phase 3: what the scanner owes the sentiment audit.**
+- The LLM sentiment tier is built here, with §9's confidence gating, as a third source graded like the other two (Phase 3 decision 18).
+- The scanner reads each source's audit status once per scan and never uses a `demoted` source's labels. This phase decides what an `unaudited` source means to it (decision 13).
+- It reads a tradeability verdict only for today's session, never a backfilled older one as current (remainder spec, Q24a).
 
 **Phase 5 — Backtesting.** Parquet bulk download, DuckDB queries, spread model, walk-forward harness, promotion gate.
 

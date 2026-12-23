@@ -41,6 +41,12 @@ step 10 stays under Q20.
 *Amended 2026-12-22, later:* **Step 10 released from Q20 (Q34) and held.**
 No unit starts until step 9 is done or the owner says to start. Q35 is (a).
 See the Q34/Q35 entry under *Owner decisions*.
+*Amended 2026-12-23:* **the owner said to start U0–U5**, in these words:
+*"run an corollary orchestrator to run the development of units U0-U5 for
+step 10 over night. do not stop until all features are done. use all usage
+if necessary. list any questions at the end of your output."* That lifts
+Q34's hold for U0–U5 only. U6 and U7 still wait on step 9's U11. Step 10 is
+in progress (U0).
 **Amended 2026-11-09 (Q23) and 2026-11-11 (Q24)** by
 `2026-11-09-phase-3-steps-5-7-remainder.md`, which carries what was left of
 steps 5–7. It amends decision 13 (a five-session eligibility floor) and Q6
@@ -2626,17 +2632,25 @@ by this spec; these are the amendments it owes.
 - **PRD §7** —
   - Economic calendar: **FRED release dates plus a hand-kept per-release time
     table, with prior and actual from FRED; consensus unavailable** — not
-    Finnhub.
+    Finnhub. *(Applied 2026-12-23 by step 10, U1: the time table. The dates,
+    the first print and "consensus not available" were applied 2026-11-16 by
+    the remainder's U7.)*
   - Sector leaders become plural: *"the top five holdings of each SPDR sector
     ETF, weighted by fund weight, from a committed seed of the funds' published
     holdings"*. *(Since Q14 the seed is built from the funds' SEC N-PORT
-    filings; step 10 words the PRD line to match.)*
+    filings; step 10 words the PRD line to match.)* *(Step 9's (its U11);
+    step 10 confirms in U6. Step 9's spec now carries this row's wording,
+    so step 10 does not write it. Marked 2026-12-23 by step 10, U0.)*
   - A note that Finnhub's economic calendar, ETF holdings, both dividends
     endpoints, index constituents and `/news-sentiment` are premium, verified
     from Finnhub's own OpenAPI document (`premium` field) on 2026-09-23, and
-    confirmed against the key in step 0.
+    confirmed against the key in step 0. *(Applied 2026-12-23 by step 10,
+    U1.)*
   - Dividends from Alpaca corporate actions (or removed, per step 0).
+    *(Applied 2026-12-23 by step 10, U1, as a new §7 row. Built in step 7, so
+    the "or removed" branch is moot.)*
   - News sentiment row: *Rules + Massive (vendor); LLM tier from Phase 4*.
+    *(Applied 2026-12-23 by step 10, U1.)*
   - **News row, two tiers** (Q9, decision 21): *watch tier:* Finnhub
     `/company-news` per symbol for the watch universe. *Discovery tier:*
     Alpaca news untickered (all Benzinga), Finnhub market news, and Massive
@@ -2644,56 +2658,76 @@ by this spec; these are the amendments it owes.
     store. Add the note that the market-wide sweep is through vendor feeds, and
     that there is no scraping of publisher sites. A source the feeds miss is a
     vendor decision (Benzinga Pro, or Marketaux, which is already on the
-    deferred list).
+    deferred list). *(Applied 2026-12-23 by step 10, U1.)*
 - **PRD §8.3** — the composite's proxies stated, its daily cadence and *"N of 7
-  components"* *(applied 2026-12-11 by step 8, U11, with its as-of rule)*; social baseline forms over 30 sessions; earnings carry a
-  session, not a time; consensus as counts; economic releases show no
-  consensus.
+  components"* *(applied 2026-12-11 by step 8, U11, with its as-of rule)*; social baseline forms over 30 sessions *(step 9's (its U11);
+  step 10 confirms in U6)*; earnings carry a
+  session, not a time *(applied 2026-12-23 by step 10, U1, in §8.3's Market
+  Calendar sub-bullet, with found item F1)*; consensus as counts *(step 9's (its U11); step 10
+  confirms in U6)*; economic releases show no
+  consensus *(applied 2026-11-16 by the remainder's U7, in §8.3's
+  first-print sub-bullet)*. *(Marked 2026-12-23 by step 10, U0.)*
   - **Live feed** defaults to the watch list plus `MARKET`, with an
-    *everything* scope.
+    *everything* scope. *(Applied 2026-12-23 by step 10, U1.)*
   - **A new *Movers in the news* bullet.** It lists off-watch-list tickers
     with a high-signal rules event or a directional Massive label, filtered
     to names with standard listed options, ≥1M shares SIP ADV and a ≥$5
     close. Each row gives its reason and its articles, plus a one-click,
     audit-logged Watch. The panel surfaces and never triggers, it carries no
     price move, and nothing is promoted to the watch list automatically.
-  - Social attention and consensus stay on their own sets.
+    *(Applied 2026-12-23 by step 10, U1.)*
+  - Social attention and consensus stay on their own sets. *(Applied
+    2026-12-23 by step 10, U1, inside the Movers bullet.)*
 - **PRD §8.5** — VIX on Market Pulse is the last close unless an intraday
   source is confirmed in step 0. *Applied 2026-12-11 by step 8 (U11), with
   Pulse's other two cards.*
 - **PRD §8.7** — the accuracy readout carries sample sizes and eligibility,
   both thresholds and the dead band, and re-promotion progress for a demoted
-  source.
+  source. *(Applied 2026-12-23 by step 10, U2.)*
 - **PRD §9** —
   - The vendor tier is **reinstated, sourced from Massive** (the *bought for
     $0* case §9 already anticipated), labelling per ticker with its reasoning.
+    *(Applied 2026-12-23 by step 10, U2.)*
   - The **LLM tier moves to Phase 4**, with its confidence gating; the Phase 3
-    meaning of `Unclassified` is decision 4's.
+    meaning of `Unclassified` is decision 4's. *(Applied 2026-12-23 by step
+    10, U2.)*
   - Sources label independently and are graded independently; display is
-    rules first (decision 4).
+    rules first (decision 4). *(Applied 2026-12-23 by step 10, U2.)*
   - Scoring is sign vs return in excess of SPY; neutral excluded and counted.
+    *(Applied 2026-12-23 by step 10, U2.)*
   - Demotion becomes **per source, with 52/66 hysteresis and automatic
     re-promotion**: below 52% in either window demotes (≥30 labels, trailing 28
     days); at or above 66% in both windows re-promotes (≥100 labels since the
     demotion); the dead band holds state. §9's *"demotes news sentiment"* reads
     as all of it and is replaced. The 52% floor is stated as PRD-given with no
-    empirical derivation.
-  - No backfill; the audit starts empty.
+    empirical derivation. *(Applied 2026-12-23 by step 10, U2, with R3's
+    five-session floor (Q23b), and the floor's provenance worded as Q35 (a).)*
+  - No backfill; the audit starts empty. *(Applied 2026-12-23 by step 10,
+    U2.)*
   - What is graded: the watch universe uncapped, plus ≤250 tradeable
     discovery tickers a run. Discovery labels count toward the floors. The
     watch/discovery split is displayed, and transitions act on the combined
-    figure (decision 12).
+    figure (decision 12). *(Applied 2026-12-23 by step 10, U2.)*
 - **PRD §10** — a `Watch list changed` row (bell off, Discord ✓, info),
-  decision 21. Then two rows: `Sentiment source demoted` (bell ✓ Discord ✓,
-  warning) and `Sentiment source re-promoted` (bell ✓ Discord ✓, info).
+  decision 21. *(Applied 2026-12-23 by step 10, U3, as the row Settings
+  labels "News watchlist changed".)* Then two rows: `Sentiment source
+  demoted` (bell ✓ Discord ✓, warning) and `Sentiment source re-promoted`
+  (bell ✓ Discord ✓, info).
+  *(Applied 2026-10-13 by step 6, with the routes themselves (`4ee9925`,
+  merged in #7): both rows and their severity paragraph are in §10.)*
   Five more, from decision 20: `Engine halted by operator` (bell ✓ Discord ✓,
   warning), `Engine resumed by operator` (bell ✓ Discord ✓, info), `Risk limits
   changed`, `Data feeds changed` and `Notification routing changed` (each bell
   off, Discord ✓, info). Add the note that bell reads and dismissals never
   notify. And from Q18: `SPDR seed amended` (bell off, Discord ✓, info).
+  *(Applied 2026-12-23 by step 10, U3: the five rows, the note and the Q18
+  row, with a dated paragraph on the owner's own actions.)*
 - **PRD §11** — Phase 3's done-criterion (below). And under Phase 4: the LLM
   sentiment tier (decision 18), and the scanner reading the demotion flag once
-  per scan (decision 13). Under Phase 6, rule 9's data-freshness signal
+  per scan (decision 13). *(The Phase 4 items applied 2026-12-23 by step 10,
+  U2, as one carried-forward paragraph that also carries found item F3:
+  tradeability verdicts read for today only (Q24a), and what `unaudited`
+  means to the scanner.)* Under Phase 6, rule 9's data-freshness signal
   (Q19) — *applied 2026-09-30*, with the owner decision.
 - **CLAUDE.md, Working with market data** — one sentence beside the
   `min_avg_volume` warning: decision 21's discovery ADV filter is the first
@@ -2710,10 +2744,16 @@ by this spec; these are the amendments it owes.
   news sentiment pipeline: provider-supplied, rules, LLM"*. Rewritten with
   step 5 to *rules and vendor, LLM in Phase 4*.
 - **`.env.example`** — nothing added. No StockTwits key (it is keyless), no
-  sentiment-model variable (decision 18).
+  sentiment-model variable (decision 18). *(Struck 2026-12-23 by step 10,
+  U0: "nothing added" is false as worded, since Phase 3 added
+  `SEC_USER_AGENT` (`c7aa382`, Q14) and `OPENFIGI_API_KEY` (`bb4b099`, Q17,
+  Q21). Its substance holds: there is no StockTwits variable and no
+  sentiment-model variable. Nothing to apply.)*
 - **Phase 2 spec, carried items** — the `SentimentTier` follow-up is closed by
   decision 17; the Research/`isHalted` item by decision 16. *(The
-  `isHalted` half applied 2026-11-17 by step 8's U10.)*
+  `isHalted` half applied 2026-11-17 by step 8's U10.)* *(The `SentimentTier`
+  half applied 2026-12-23 by step 10, U2: a closure note on the Phase 2
+  spec's paragraph, citing `80775f6`.)*
 
 ---
 
@@ -2745,7 +2785,9 @@ first. Step 10 has not been released by name and remains under Q20; step
 9, like step 8, applies its own share of step 10's list. *Since 2026-12-22
 (Q34):* step 10 is released from Q20 and held, carried by
 `2026-12-22-phase-3-step-10-doc-amendments.md` as U0–U7. No unit starts
-until step 9 is done or the owner says to start.
+until step 9 is done or the owner says to start. *Since 2026-12-23:* the
+owner said to start U0–U5, so the hold is lifted for those units only. U6
+and U7 still wait on step 9's U11.
 
 **0. Keyed probes.** One script, run with the launcher's `--env-file .env` so no
 agent reads the file, recording redacted fixtures. Checks: Finnhub's premium
@@ -3266,6 +3308,15 @@ geopolitical.**
   go-ahead for its CLAUDE.md text), with one clause blocked on Q35.
   *Amended 2026-12-22, later:* **released (Q34), held, not started.** No
   unit starts until step 9 is done or the owner says to start. Q35 is (a).
+  *Amended 2026-12-23:* **in progress (U0).** The owner said to start
+  U0–U5 on 2026-12-23 (*"run an corollary orchestrator to run the
+  development of units U0-U5 for step 10 over night. do not stop until all
+  features are done. use all usage if necessary. list any questions at the
+  end of your output."*), which lifts the hold for those units only. U6 and
+  U7 still wait on step 9's U11. U0 marked the list below: notes on two of
+  the six items already applied (the §8.3 no-consensus item and §10's two
+  sentiment rows; the other four already named where), step 9's three, and
+  the struck `.env.example` item.
 - *Files:* `PRD.md`, `CLAUDE.md`, this file.
 - *Done when:* every item under *Doc amendments* is applied or struck with a
   reason.
