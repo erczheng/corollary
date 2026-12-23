@@ -157,7 +157,8 @@ ENGINE_STATE_ID = 1
 #: ``AuditCategory`` union so a row renders without translation, plus Phase 3
 #: decision 21's ``watchlist`` -- a manual watch added or removed (migration
 #: 0008), plus step 6's ``sentiment`` -- a source's audit status changed
-#: (decision 13, migration 0014). Only the weekly audit run writes it. Plus
+#: (decision 13, migration 0014). Only an audit run, scheduled or manual,
+#: writes it, and a void (``audit_void.py``) for each status it restores. Plus
 #: ``account`` -- a Cash session confirmed or ended (rule 5, migration 0016).
 AUDIT_CATEGORIES = (
     "risk",
@@ -639,8 +640,9 @@ class AuditLog(Base):
     arithmetic; typing it as a decimal would also mean a feed change had no
     home in the same log.
 
-    The ``sentiment`` category is the exception to "a human changed": the
-    weekly audit run writes it, one row per source transition, and
+    The ``sentiment`` category is the exception to "a human changed": an
+    audit run, scheduled or manual, writes it, one row per source
+    transition, and a void writes one per status it restores;
     ``ck_audit_log_sentiment_row`` holds its shape (see
     :class:`SentimentSourceStatus` for how a row joins back to its run).
 
@@ -2401,8 +2403,10 @@ class SentimentSourceStatus(Base):
     Both rows (``rules``, ``massive``) are seeded ``unaudited`` by migration
     0014 and by ``db.seed.seed()``, which only fills an absent row.
 
-    **The weekly audit run is the only writer; there is no human route to
-    change it.** ``ck_sentiment_source_status_transition`` holds the part of
+    **Only an audit run, scheduled or manual, decides a status, and a void
+    (``data/news/audit_void.py``) only restores one an earlier run decided,
+    or the seed's; there is no route to set it by hand.**
+    ``ck_sentiment_source_status_transition`` holds the part of
     that a schema can: an ``unaudited`` row is the untouched seed -- no
     ``changed_at``, ``reason`` or ``audit_run_id`` -- and any other status
     carries all three.

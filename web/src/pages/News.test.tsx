@@ -1382,8 +1382,8 @@ describe('the fixture markers', () => {
 
 /** Phase 3 step 5: the feed carries real labels. The server's invariants
  * hold in every stub here — tier, source and sourceStatus are null exactly
- * when the item is unclassified, and every source is `unaudited` until
- * step 6 runs an audit. */
+ * when the item is unclassified, and every source is `unaudited`, as it is
+ * until an audit run first moves it. */
 describe('the feed’s labels', () => {
   const RULES = item({
     id: '201:NVDA',
