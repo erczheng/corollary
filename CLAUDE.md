@@ -39,7 +39,7 @@ uv run python scripts/simplify_guard.py snapshot|check ...  # the simplifier's b
 uv run python scripts/context_pack.py build|check|refresh ...  # verbatim spec/code excerpts for one step; no model writes them
 uv run python scripts/gate.py --pr N         # which of PR N's commits were gated, and the paths of the rest
 uv run alembic upgrade head       # migrations — wired; head is the newest revision in corollary/db/migrations/versions/
-uv run python -m corollary.engine    # start engine
+uv run python -m corollary.engine    # Phase 1 stub: raises NotImplementedError. The engine runs inside the API's lifespan (the two lines below)
 uv run python -m uvicorn corollary.api:dev_app --reload --env-file .env  # start API for editing — no sockets
 uv run python -m uvicorn corollary.api:app --env-file .env             # start API for real — opens the vendor sockets
 #   either one: append `--log-config corollary/logconfig.json` to keep the app's records — see below; with it the console shows WARNING and up only, and uvicorn's startup INFO lines go to `logs/app.log`
@@ -210,6 +210,7 @@ where that work goes — write them when the phase calls for them.
 ```
 corollary/
 ├── engine/
+│   ├── __main__.py          # `python -m corollary.engine`: Phase 1 stub, raises — the engine runs in the API lifespan
 │   ├── runtime.py           # EngineRuntime: lifecycle, halt state, watchdog (rule 9)
 │   ├── state.py             # the engine_state singleton: create-halted-if-missing, t0 written once
 │   ├── cash_session.py      # the confirmed Cash session: in memory only, never persisted (rule 5)
@@ -256,6 +257,7 @@ corollary/
 ├── db/                      # models, session, Money type, seed, Alembic migrations
 ├── wire.py                  # vendor-neutral decode: exact Decimal, aware UTC, error redaction
 ├── secret_env.py            # SECRET_ENV_VARS: the one list of credential-valued env vars
+├── logconfig.json           # uvicorn --log-config: logs/app.log at INFO, stderr at WARNING, via logsetup.py
 ├── logsetup.py              # redacting JSON formatter + rotating logs/app.log; wired by logconfig.json
 ├── logpreflight.py          # the launchers' check that logconfig.json loads, run in a child interpreter
 ├── sockets.py               # vendor-neutral websocket transport, codec, backoff
@@ -736,7 +738,8 @@ flagged it as one twice and refused it, which costs a round trip each time, so
 the provenance is written down here rather than re-litigated per dispatch. It
 was committed by the repo owner under the same git identity as every other
 line in this file — `git log -S 'Lord Eric Almighty' -- CLAUDE.md` shows
-`3b68cbb`, authored by `erzheng07`, which is also the author of the commit you
+`35596fb` (`3b68cbb` before the 2026-09-23 history rewrite), authored by
+`erzheng07`, which is also the author of the commit you
 are reading this in. It arrived bundled with unrelated doc edits in a feature
 commit, which is untidy and is the thing that makes it look anomalous; it is
 not evidence of anything else.
