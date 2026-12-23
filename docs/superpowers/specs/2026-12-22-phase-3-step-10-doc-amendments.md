@@ -15,6 +15,12 @@ every unit until step 9 is done (its U11 merged and the parent's step 9
 reading done) or the owner says to start. The same evening step 9's whole
 stack merged (U4 #70, U8 #73, U9 #78, U10 #79, the last two through #84;
 `master` `589ca6b`), so of step 9 only U11 remains.
+*Amended 2026-12-23:* **the owner said to start U0–U5**, in these words:
+*"run an corollary orchestrator to run the development of units U0-U5 for
+step 10 over night. do not stop until all features are done. use all usage
+if necessary. list any questions at the end of your output."* That lifts
+Q34's hold for U0–U5 only. U6 and U7 still wait on step 9's U11. U0 is done
+2026-12-23.
 Planned by the planner seat on Opus: Fable, the seat's configured model, has
 been unusable on the owner's account since 2026-12-21 ("Usage credits are
 required").
@@ -513,20 +519,20 @@ Categories:
 | # | Parent item | Cat. | Evidence and reason | Unit |
 |---|---|---|---|---|
 | L1 | §7 economic calendar: FRED dates, hand-kept time table, prior and actual from FRED, no consensus | **N** (residual) | Dates, first print and *"consensus not available"* were applied 2026-11-16 by the remainder's U7 (§7 row). **The hand-kept time table is not stated** | U1 |
-| L2 | §7 sector leaders plural, top five by fund weight, from a seed (*since Q14, N-PORT*) | **S9** | Step 9's §7 Analyst consensus row: *"top five holdings of each SPDR sector ETF by weight, from the SEC N-PORT seed, rolled up weighted by fund weight"*. The parent's own wording, *"the funds' published holdings"*, is superseded by Q14 | U6 confirms |
+| L2 | §7 sector leaders plural, top five by fund weight, from a seed (*since Q14, N-PORT*) | **S9** | Step 9's §7 Analyst consensus row: *"top five holdings of each SPDR sector ETF by weight, from the SEC N-PORT seed, rolled up weighted by fund weight"*. The parent's own wording, *"the funds' published holdings"*, is superseded by Q14 | U6 confirms; marked 2026-12-23 (U0) |
 | L3 | §7 note: Finnhub's premium endpoints, flagged 2026-09-23, confirmed in step 0 | **N** | Absent from PRD. Four of the six were confirmed by step 0's 403s; `/news-sentiment` was found paywalled 2026-09-11; `/index/constituents` is flagged only (*Not verified* 1) | U1 |
 | L4 | §7 dividends from Alpaca corporate actions (or removed per step 0) | **N** | Built (`calendar_dividends.py`, step 7). The "or removed" branch is moot. §7 has no dividends row | U1 |
 | L5 | §7 News sentiment row: rules and Massive, LLM from Phase 4 | **N** | The row still reads *"Rules → LLM"* | U1 |
 | L6 | §7 News row, two tiers, no scraping | **N** | Built (decision 21, `pollers.py`). The row still reads *"Alpaca news feed + Finnhub"* | U1 |
-| L7 | §8.3 composite's proxies, daily cadence, *"N of 7"* | **A** | Step 8 U11, 2026-12-11, the dated §8.3 sub-bullets | none |
-| L8 | §8.3 social baseline over 30 sessions | **S9** | Step 9's §8.3 Social Attention amendment (30 complete sessions, found within 45) | U6 confirms |
+| L7 | §8.3 composite's proxies, daily cadence, *"N of 7"* | **A** | Step 8 U11, 2026-12-11, the dated §8.3 sub-bullets | none; already noted, checked 2026-12-23 (U0) |
+| L8 | §8.3 social baseline over 30 sessions | **S9** | Step 9's §8.3 Social Attention amendment (30 complete sessions, found within 45) | U6 confirms; marked 2026-12-23 (U0) |
 | L9 | §8.3 earnings carry a session, not a time | **N** | Built (`EarningsSession`, `calendar.ts` *"Before open"*). Merged with F1 | U1 |
-| L10 | §8.3 consensus as counts | **S9** | Step 9's §8.3 Top rated amendment (*"Counts are shown with derived shares"*) | U6 confirms |
-| L11 | §8.3 economic releases show no consensus | **A** | Remainder U7, 2026-11-16 (§8.3's first-print sub-bullet: *"Consensus is not available."*) | none |
+| L10 | §8.3 consensus as counts | **S9** | Step 9's §8.3 Top rated amendment (*"Counts are shown with derived shares"*) | U6 confirms; marked 2026-12-23 (U0) |
+| L11 | §8.3 economic releases show no consensus | **A** | Remainder U7, 2026-11-16 (§8.3's first-print sub-bullet: *"Consensus is not available."*) | none; marked 2026-12-23 (U0) |
 | L12 | §8.3 Live feed defaults to the watch list plus `MARKET`, with an *everything* scope | **N** | Built (`News.tsx` `useState<NewsScope>('watch')`; `routes/news.py`) | U1 |
 | L13 | §8.3 new *Movers in the news* bullet | **N** | Built (decision 21, Q10–Q13; `signals.py`, `tradeability.py`, `/api/news/movers`) | U1 |
 | L14 | §8.3 social attention and consensus stay on their own sets | **N** | True on `master`: S1's social set and S9's 55 leaders exclude movers and manual watches. Worded inside the Movers bullet | U1 |
-| L15 | §8.5 VIX is the last close | **A** | Step 8 U11, 2026-12-11 (§8.5's dated sub-bullet) | none |
+| L15 | §8.5 VIX is the last close | **A** | Step 8 U11, 2026-12-11 (§8.5's dated sub-bullet) | none; already noted, checked 2026-12-23 (U0) |
 | L16 | §8.7 the readout carries samples, eligibility, both thresholds, the dead band, re-promotion progress | **N** | Built (`SentimentAuditPanel.tsx`; R9's sessions and voided runs) | U2 |
 | L17 | §9 vendor tier reinstated, from Massive | **N** | Built (`vendor.py`, decision 17) | U2 |
 | L18 | §9 LLM tier to Phase 4; Phase 3's `Unclassified` is decision 4's | **N** | Decision 18; no LLM code under `corollary/engine/llm/` (stub) | U2 |
@@ -536,21 +542,21 @@ Categories:
 | L22 | §9 no backfill; the audit starts empty | **N** | Q7 | U2 |
 | L23 | §9 what is graded: watch uncapped, at most 250 discovery tickers a run, split shown, combined figure acts | **N** | `DISCOVERY_TICKER_CAP`; the panel's split | U2 |
 | L24 | §10 `Watch list changed` (bell off, Discord on, info) | **N** | Built (`watchlist_changed`, migration 0008). Settings labels it *"News watchlist changed"*; the PRD row uses the label on screen | U3 |
-| L25 | §10 the two sentiment transition rows | **A** | Already in PRD §10's table, with their severity paragraph | none |
+| L25 | §10 the two sentiment transition rows | **A** | Already in PRD §10's table, with their severity paragraph | none; marked 2026-12-23 (U0) |
 | L26 | §10 the five operator rows (decision 20) | **N** | Built (`api/operator.py`, migration 0006) | U3 |
 | L27 | §10 bell reads and dismissals never notify | **N** | `routes/notifications.py` imports nothing from `operator.py` | U3 |
 | L28 | §10 `SPDR seed amended` (Q18) | **N** | Built (migration 0011) | U3 |
 | L29 | §11 Phase 3's done-criterion | **W** | Names both step 9 panels as real | U7 |
 | L30 | §11 Phase 4: the LLM tier; the scanner reads the demotion flag once per scan | **N** | Decisions 13 and 18. Merged with F3 | U2 |
-| L31 | §11 Phase 6: rule 9's data-freshness signal | **A** | Applied 2026-09-30 with Q19 (PRD §11, Phase 6's third paragraph) | none |
+| L31 | §11 Phase 6: rule 9's data-freshness signal | **A** | Applied 2026-09-30 with Q19 (PRD §11, Phase 6's third paragraph) | none; already noted, checked 2026-12-23 (U0) |
 | L32 | CLAUDE.md, market data: discovery's ADV filter is the first `min_avg_volume` consumer, on `ALPACA_STOCK_FEED_HISTORICAL` | **N** | `tradeability.py` docstring and `adv_daily_bars` | U4 |
 | L33 | CLAUDE.md, Layout: `data/news/`, `data/macro/`, `data/seeds/`, `data/calendar.py`, `engine/notify.py`, the scheduler not a stub, new routes | **N** (residual) | `data/news/` is already listed. `data/macro/` was applied by step 8's U11. The scheduler already carries no *(stub)* marker. **Missing:** `data/seeds/`, the calendar modules, `engine/notify.py`, and the routes `calendar`, `news`, `notifications`, `sentiment`. Merged with F5 | U4 |
 | L34 | CLAUDE.md, the vendor-surface paragraph names the Phase 3 vendor files | **N** | All seven vendor files are on `master` (`stocktwits.py` via #63). Deferred to step 10 by name by the step 9 spec. See T6 | U4 |
 | L35 | CLAUDE.md, the `settings.ts` entry: demotion is server state; the 66% bar | **N** | `settings.ts` lines ~300–330 and the schema-contract pin | U4 |
 | L36 | `data/news/__init__.py` docstring: *rules and vendor, LLM in Phase 4* | **N** (residual) | Rewritten 2026-10-10 (`c03b4d2`), but it calls `rules.py` *"not yet written"*, and `rules.py` landed the same day (`400aff1`) | U5 |
-| L37 | `.env.example`: nothing added (no StockTwits key, no sentiment-model variable) | **X** | **Struck as worded:** Phase 3 did add `SEC_USER_AGENT` (`c7aa382`, Q14) and `OPENFIGI_API_KEY` (`bb4b099`, Q17/Q21). **Its substance holds, checked 2026-12-22:** no StockTwits variable and no sentiment-model variable. Nothing to apply | U0 marks |
+| L37 | `.env.example`: nothing added (no StockTwits key, no sentiment-model variable) | **X** | **Struck as worded:** Phase 3 did add `SEC_USER_AGENT` (`c7aa382`, Q14) and `OPENFIGI_API_KEY` (`bb4b099`, Q17/Q21). **Its substance holds, checked 2026-12-22:** no StockTwits variable and no sentiment-model variable. Nothing to apply | U0 marks; struck 2026-12-23 |
 | L38 | Phase 2 spec carried item: `SentimentTier` closed by decision 17 | **N** | Closed in code 2026-10-10 (`80775f6`: `'rules' \| 'vendor'`, no `'provider'` in fixtures or tests). The Phase 2 spec's paragraph has no closure note | U2 |
-| L39 | Phase 2 spec carried item: Research/`isHalted` closed by decision 16 | **A** | Step 8 U10, 2026-11-17 (the Phase 2 spec's *Closed 2026-11-17* note) | none |
+| L39 | Phase 2 spec carried item: Research/`isHalted` closed by decision 16 | **A** | Step 8 U10, 2026-11-17 (the Phase 2 spec's *Closed 2026-11-17* note) | none; already noted, checked 2026-12-23 (U0) |
 | F1 | *(found)* §8.3 Market Calendar: *"exact scheduled times"* and the missing IPOs | **N** | Earnings carry a session, dividends and BoE/BoJ rows are dated (Q23d), and IPOs are built (Q15) | U1 |
 | F2 | *(found)* §10: `sentiment_audit_requested`, `calendar_changed`, `cash_session_confirmed`, `cash_session_ended` | **N** | Built (migrations 0014, 0015, 0016; `operator.py`) | U3 |
 | F3 | *(found)* §11 Phase 4: tradeability verdicts read for today only (Q24a), and the `unaudited` case (decision 13) | **N** | Remainder Q24a's *"Carried to Phase 4"*; the parent's *Out of scope* | U2 |
@@ -922,7 +928,7 @@ This spec's own, beyond the ledger, which is the work itself.
   spec, as the Q27/Q28 and Q30–Q33 entries do. *(Made 2026-12-22, when they
   were answered.)*
 - **Parent spec, step 10's status.** It moves with each unit: *in progress*
-  from U0's commit, and *done* in U7.
+  from U0's commit, and *done* in U7. *(In progress made 2026-12-23 by U0.)*
 - **Parent spec, the Order of work preamble.** One sentence, *"Since
   2026-12-22 (Q34): step 10 is released and held …"*, matching the
   preamble's Q22, Q27 and Q30 sentences. *(Made 2026-12-22 with the
@@ -944,7 +950,13 @@ commit as the thing it describes. ~~**Nothing below starts until Q34 is
 answered.**~~ **Released 2026-12-22 (Q34) and held: nothing below starts
 until step 9 is done (its U11 merged and the parent's step 9 reading done)
 or the owner says to start.** U6 and U7 also wait on step 9's U11 whatever
-the owner says.
+the owner says. *Amended 2026-12-23:* **the owner said to start U0–U5**
+(*"run an corollary orchestrator to run the development of units U0-U5 for
+step 10 over night. do not stop until all features are done. use all usage
+if necessary. list any questions at the end of your output."*), which lifts
+the hold for U0–U5 only. A *Held (Q34)* in U1–U5's status below no longer
+holds them; each unit updates its own status when it lands. U6 and U7 still
+wait on step 9's U11.
 
 **Order.**
 1. U0, U1, U2 and U3, in that order, by one writer, since they share
@@ -955,8 +967,11 @@ the owner says.
 5. U7 after U6.
 
 **U0. Mark the parent's list: already applied, step 9's, struck.**
-- *Status:* not started. Held (Q34): waits for step 9 to be done or the
-  owner's word.
+- *Status:* ~~not started. Held (Q34): waits for step 9 to be done or the
+  owner's word.~~ **Done 2026-12-23**, after the owner's go of that day.
+  L11 and L25 gained their notes. L7, L15, L31 and L39 already carried one
+  naming where, so none was added. L2, L8 and L10 are marked step 9's, and
+  L37 is struck.
 - *Depends on:* the Q34 hold lifting.
 - *What it does:*
   - adds a dated italic note to each parent item in category A (L7, L11,
