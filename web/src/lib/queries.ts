@@ -65,6 +65,7 @@ import {
   fetchCalendar,
   fetchComposite,
   fetchSocialAttention,
+  fetchSectorConsensus,
   fetchMarketPulse,
   addCalendarEntry,
   editCalendarEntry,
@@ -199,6 +200,8 @@ export const queryKeys = {
   /** Its own root, like the composite's: the social set is the Markets
    * universe plus position underlyings, so a watch change moves nothing. */
   social: () => ['social'] as const,
+  /** Its own root too: the leaders are the SPDR seed's, not the watch list. */
+  consensus: () => ['consensus'] as const,
   marketPulse: () => ['markets', 'pulse'] as const,
 }
 
@@ -888,6 +891,25 @@ export function useSocialAttention() {
     queryKey: queryKeys.social(),
     queryFn: ({ signal }) => fetchSocialAttention({ signal }),
     refetchInterval: SOCIAL_POLL_MS,
+  })
+}
+
+/** How often the Top rated by sector panel re-reads: fifteen minutes (step
+ * 9, *Frontend*). A local read of stored ratings that the job refreshes once
+ * a trading day (08:45 ET, or the start-up catch-up), and Finnhub publishes
+ * monthly, so a tighter poll would only re-read the same rows. Fifteen
+ * minutes still carries a refusal or the morning's fetch to an open page
+ * within the quarter hour. Paused while the tab is hidden, like the others. */
+export const CONSENSUS_POLL_MS = 15 * 60_000
+
+/** `GET /api/news/consensus`: the sector shares, `net`, each leader's counts
+ * and exclusion reason, both as-of dates and the sector order, all served
+ * (S14); the panel words them. */
+export function useSectorConsensus() {
+  return useQuery({
+    queryKey: queryKeys.consensus(),
+    queryFn: ({ signal }) => fetchSectorConsensus({ signal }),
+    refetchInterval: CONSENSUS_POLL_MS,
   })
 }
 

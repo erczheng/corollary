@@ -6,14 +6,15 @@ import {
   compositeChange,
   compositeStaleNote,
   componentExclusion,
-  consensusNet,
+  CONSENSUS_NO_COVERAGE,
+  consensusCoverageNote,
+  consensusExclusionReason,
   etDate,
   filterNews,
   newsPublishers,
   newsSectors,
   sentimentBand,
   sentimentTone,
-  sortConsensus,
   sortNews,
   orderSectors,
   evaluationStuckLine,
@@ -54,9 +55,13 @@ import {
   stalePanel,
 } from '../test/socialFixtures'
 import {
+  PARTIAL_TECH,
+  POPULATED_SECTORS,
+  UNCOVERED_REAL_ESTATE,
+} from '../test/consensusFixtures'
+import {
   NEWS_INCOMING,
   NEWS_ITEMS,
-  SECTOR_CONSENSUS,
 } from './mockData'
 import {
   MACRO_SECTOR,
@@ -381,30 +386,39 @@ describe('the news corpus', () => {
   })
 })
 
-describe('sector consensus', () => {
-  it('has each row summing to 100', () => {
-    for (const c of SECTOR_CONSENSUS) {
-      expect(c.buy + c.hold + c.sell).toBe(100)
+describe('sector consensus wording', () => {
+  it('words each exclusion reason, short and true to S10/S11', () => {
+    expect(consensusExclusionReason('no_coverage')).toBe('no analyst coverage')
+    expect(consensusExclusionReason('not_fetched')).toBe('not fetched yet')
+    expect(consensusExclusionReason('zero_analysts')).toBe('no analysts in its latest month')
+  })
+
+  it('says nothing in place of a bar the sector has', () => {
+    expect(consensusCoverageNote(POPULATED_SECTORS[0])).toBeNull()
+    expect(consensusCoverageNote(PARTIAL_TECH)).toBeNull()
+  })
+
+  /** S11: never a 0/0/0 bar. */
+  it('gives S11’s sentence when every leader was asked and none is covered', () => {
+    expect(consensusCoverageNote(UNCOVERED_REAL_ESTATE)).toBe(CONSENSUS_NO_COVERAGE)
+    expect(CONSENSUS_NO_COVERAGE).toBe('no analyst coverage among its leaders')
+  })
+
+  /** S11's sentence claims the leaders were asked: false of one never fetched. */
+  it('does not claim no coverage for leaders never fetched', () => {
+    const unfetched = {
+      ...UNCOVERED_REAL_ESTATE,
+      leaders: UNCOVERED_REAL_ESTATE.leaders.map((l) => ({ ...l, excludedReason: 'not_fetched' as const })),
     }
-  })
+    expect(consensusCoverageNote(unfetched)).toBe('leaders not fetched yet')
 
-  /** Buy minus sell, not buy alone — 55/38/7 above 52/40/8 ignores that the
-   * second has barely more sells. */
-  it('ranks on the net, not the buy share', () => {
-    const sorted = sortConsensus(SECTOR_CONSENSUS)
-    for (let i = 1; i < sorted.length; i += 1) {
-      expect(consensusNet(sorted[i - 1])).toBeGreaterThanOrEqual(consensusNet(sorted[i]))
+    const mixed = {
+      ...UNCOVERED_REAL_ESTATE,
+      leaders: UNCOVERED_REAL_ESTATE.leaders.map((l, i) =>
+        i === 0 ? { ...l, excludedReason: 'not_fetched' as const } : l,
+      ),
     }
-  })
-
-  it('covers a sector the street is net-cautious on', () => {
-    expect(SECTOR_CONSENSUS.some((c) => c.buy < 40)).toBe(true)
-  })
-
-  it('does not sort in place', () => {
-    const before = [...SECTOR_CONSENSUS]
-    sortConsensus(SECTOR_CONSENSUS)
-    expect(SECTOR_CONSENSUS).toEqual(before)
+    expect(consensusCoverageNote(mixed)).toBe('no analyst coverage among the leaders fetched so far')
   })
 })
 

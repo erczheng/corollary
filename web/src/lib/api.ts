@@ -51,6 +51,7 @@ import type {
   ChartRange,
   Composite,
   SocialAttention,
+  SectorConsensus,
   DataFeed,
   DataSourceStatus,
   EngineStateResponse,
@@ -1539,6 +1540,14 @@ export function fetchComposite(options: RequestOptions = {}): Promise<Composite>
  * book's underlyings, chosen server-side. */
 export function fetchSocialAttention(options: RequestOptions = {}): Promise<SocialAttention> {
   return request<SocialAttention>('/news/social', options)
+}
+
+/** `GET /api/news/consensus` — News' Top rated by sector panel (step 9, U9).
+ * Every share, `net`, exclusion reason, period range and the sector order
+ * are the server's (S14). Missing data is a 200 with `unavailableReason`,
+ * never a refusal. Not account-scoped. */
+export function fetchSectorConsensus(options: RequestOptions = {}): Promise<SectorConsensus> {
+  return request<SectorConsensus>('/news/consensus', options)
 }
 
 /** `GET /api/markets/pulse` — VIX, the composite's head and the top sector.

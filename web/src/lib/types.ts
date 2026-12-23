@@ -671,18 +671,6 @@ export interface WatchList {
  * the GICS sense the consensus panel uses. */
 export const MACRO_SECTOR = 'Macro'
 
-export interface SectorConsensus {
-  sector: string
-  etf: string
-  /** The largest constituent, which the roll-up is weighted toward. */
-  leader: string
-  /** Percentages of covering analysts. The three sum to 100. */
-  buy: number
-  hold: number
-  sell: number
-  asOf: string
-}
-
 export type CalendarEventType =
   | 'earnings'
   | 'economic'
@@ -2154,10 +2142,9 @@ export interface SocialAttention {
  * Analyst consensus (Phase 3 step 9, U9)
  *
  * Mirrors `corollary/api/schemas.py`'s `SectorConsensus`, `ConsensusSector`,
- * `ConsensusLeader` and `ConsensusSeed`: `GET /api/news/consensus`. The
- * response type is named `SectorConsensusResponse` here until U10 removes
- * the existing fixture `SectorConsensus` interface and renames this to
- * `SectorConsensus`.
+ * `ConsensusLeader` and `ConsensusSeed`: `GET /api/news/consensus`, read by
+ * News' Top rated by sector panel (U10). The app keeps no consensus fixture;
+ * the test builders are in `web/src/test/consensusFixtures.ts`.
  *
  * The server derives every share, `net`, exclusion reason and sector order
  * (S14); the client words them and derives nothing. `weight` arrives as a
@@ -2165,6 +2152,24 @@ export interface SocialAttention {
  * bare `YYYY-MM-DD` (format in UTC); `period` is `YYYY-MM-01` (format as a
  * month in UTC). Instants are ISO UTC.
  * ---------------------------------------------------------------------- */
+
+/** The server's `unavailableReason` before the first fetch
+ * (`corollary.api.consensus.NOT_FETCHED_REASON`), restated so News' panel can
+ * tell "not fetched yet" from a refusal or a missing key without guessing
+ * (U10). `unavailableReason` is a sentence rather than an enum: every other
+ * value is printed verbatim, and this one is replaced by
+ * `CONSENSUS_FIRST_FETCH_NOTE` (`news.ts`), which says when the fetch runs.
+ * `tests/api/test_schema_contract.py` pins it to the server's constant. */
+export const CONSENSUS_NOT_FETCHED_REASON = 'Analyst consensus has not been fetched yet.'
+
+/** How the server's `unavailableReason` begins when Finnhub refused
+ * `/stock/recommendation` (`corollary.api.consensus.refused_reason`, which
+ * appends ` (403)` or the like when it has a status). Restated so the panel
+ * can print a refusal in `error` — a vendor failure, as Social Attention's
+ * refusal on the same rail is — while the no-key and not-fetched notices
+ * stay `on-surface-variant`. Matched as a prefix, never guessed;
+ * `tests/api/test_schema_contract.py` pins it to the server's function. */
+export const CONSENSUS_REFUSED_PREFIX = 'Finnhub refused /stock/recommendation'
 
 /** Why a sector leader is excluded from its fund's weighted roll-up (S10, S11). */
 export type ConsensusExcludedReason = 'no_coverage' | 'not_fetched' | 'zero_analysts'
@@ -2214,9 +2219,8 @@ export interface ConsensusSector {
   leaders: ConsensusLeader[]
 }
 
-/** `GET /api/news/consensus`. U10 renames this to `SectorConsensus` once the
- * existing fixture interface of that name is removed. */
-export interface SectorConsensusResponse {
+/** `GET /api/news/consensus`. */
+export interface SectorConsensus {
   seed: ConsensusSeed | null
   /** Date-only `YYYY-MM-01` spanning covered leaders only (owner, 2026-12-21). */
   periodFrom: string | null
