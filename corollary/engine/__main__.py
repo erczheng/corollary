@@ -1,9 +1,10 @@
 """Entry point for `python -m corollary.engine`: a Phase 1 stub that raises.
 
-The engine does not run from here. Its runtime, scheduler and sockets start
-in the API's lifespan (`corollary.api:app`, or the unattended launchers'
-`corollary.api:headless_app`); see CLAUDE.md *Commands*. The scanner and the
-risk manager are still unbuilt: see PRD.md §11 for the build order.
+The engine does not run from here. Its runtime and scheduler start in the
+API's lifespan: `corollary.api:app` also opens the vendor sockets, while
+`dev_app` and the unattended launchers' `headless_app` open none. See
+CLAUDE.md *Commands*. The scanner and the risk manager are still unbuilt:
+see PRD.md §11 for the build order.
 """
 
 
