@@ -212,6 +212,7 @@ corollary/
 ├── engine/
 │   ├── runtime.py           # EngineRuntime: lifecycle, halt state, watchdog (rule 9)
 │   ├── state.py             # the engine_state singleton: create-halted-if-missing, t0 written once
+│   ├── cash_session.py      # the confirmed Cash session: in memory only, never persisted (rule 5)
 │   ├── sockets.py           # which vendor sockets are open, and when — rule 9's producers
 │   ├── stream.py            # the two stream budgets (equity symbols, option quotes)
 │   ├── ingest.py            # activity ingestion into the ledger tables
@@ -256,6 +257,7 @@ corollary/
 ├── wire.py                  # vendor-neutral decode: exact Decimal, aware UTC, error redaction
 ├── secret_env.py            # SECRET_ENV_VARS: the one list of credential-valued env vars
 ├── logsetup.py              # redacting JSON formatter + rotating logs/app.log; wired by logconfig.json
+├── logpreflight.py          # the launchers' check that logconfig.json loads, run in a child interpreter
 ├── sockets.py               # vendor-neutral websocket transport, codec, backoff
 ├── ratelimit.py             # the two Alpaca request buckets (data and trading)
 ├── instruments.py           # OCC symbol parsing, adjusted-root detection
