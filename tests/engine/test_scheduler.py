@@ -1312,6 +1312,8 @@ _SHIPPED_NAMES = [
     "composite_prices",
     # Step 8, U6: the composite's put/call, from one SPY chain snapshot after the close.
     "composite_put_call",
+    # Step 9, U4: the StockTwits social walk (tests/engine/test_social_job.py).
+    "social_attention",
 ]
 
 
@@ -1445,6 +1447,7 @@ def test_the_shipped_job_set_is_the_probe_fred_and_the_news_jobs() -> None:
         "econ_first_prints": FRED_HOST,
         "composite_prices": ALPACA_DATA_HOST,
         "composite_put_call": ALPACA_DATA_HOST,
+        "social_attention": "api.stocktwits.com",
     }
     for job in jobs:
         assert job.rule.strip(), job.name

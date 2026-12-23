@@ -113,6 +113,7 @@ from corollary.api.routes.markets import (
 )
 from corollary.data.news.assets import AssetDirectoryHolder
 from corollary.data.news.pollers import NewsStore, news_name_books
+from corollary.data.news.social_walk import SocialUnknownSymbols
 from corollary.data.seeds.nport import CusipResolver, DatabaseSeedLoader
 from corollary.data.providers.alpaca import (
     ALPACA_PAPER_KEY_ENV,
@@ -1087,6 +1088,12 @@ def _context_services(
         macro_prices=_macro_prices_source(alpaca),
         fred_releases=_release_dates_source(fred),
         fred_vintages=_vintage_source(fred),
+        # Step 9, U4: the keyless StockTwits stream, ``None`` from a registry
+        # built without it (every test's), and the job then skips. Closed by
+        # ``registry.aclose()``. The unknown-symbol holder is the one the
+        # social route reads (``app.state.social_unknown_symbols``).
+        stocktwits=registry.stocktwits_provider(),
+        social_unknown=app.state.social_unknown_symbols,
     )
 
 
@@ -1505,6 +1512,9 @@ def create_app(
     # seed directly.
     app.state.asset_directory = AssetDirectoryHolder()
     app.state.position_underlyings = PositionUnderlyings()
+    # Step 9: the symbols StockTwits answered 404 for. The social job adds to
+    # it and the social route reads it (S1); empty until the job runs.
+    app.state.social_unknown_symbols = SocialUnknownSymbols()
     # Rule 5: a fresh app -- a cold start -- has no Cash session. The holder
     # is in memory only and nothing restores it; see corollary.engine.cash_session.
     app.state.cash_session = CashSessionHolder()

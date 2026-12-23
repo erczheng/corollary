@@ -138,8 +138,12 @@ def create_db_engine(url: str | None = None) -> Engine:
     env, and the test fixtures all route through it — which is what makes
     attaching the guards here equivalent to attaching them globally, without
     an import-time side effect on ``sqlalchemy.Engine`` itself.
+
+    ``hide_parameters`` keeps bound values (symbols, dates, amounts) out of
+    every ``StatementError``'s text, so a failed statement logged with its
+    traceback names the SQL but never the stored values (rule 6).
     """
-    engine = create_engine(url or database_url())
+    engine = create_engine(url or database_url(), hide_parameters=True)
     _attach_sqlite_pragmas(engine)
     _attach_column_guards(engine)
     return engine
@@ -256,6 +260,16 @@ def take_write_lock(session: Session) -> None:
     and read their clock after it. Whichever takes the lock first therefore
     has the earlier instant, and the other sees its committed result before
     deciding anything.
+
+    The ``social_attention`` job (step 9, U4,
+    ``corollary.data.news.social_walk.SocialWalker``) calls this first in
+    every write transaction it opens: applying a page, opening, restarting or
+    continuing a walk, refreshing a cursor, and recording a no-progress poll.
+    Each is one poll's writes. The store's reads of the cursor and the front
+    then happen under the lock, so a second process on the same database (a
+    ``dev_app`` beside the weekday launcher) waits rather than counting the
+    same page twice (PR #66 review). ``load_symbol_counts`` is read-only and
+    takes no lock of its own.
 
     No other ``BEGIN IMMEDIATE`` exists under ``corollary/``. This is the
     only one, and it is explicit on the session's own connection rather than
