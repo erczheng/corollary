@@ -2728,7 +2728,10 @@ Nothing below is blocked on an owner question any longer. The one question
 step 0 could send back — the rules tier's volume against the demotion window
 (decision 13's second known risk) — was put to the owner as Q9 and answered:
 company news covers the whole watch universe, and a discovery tier is added
-(decision 21). Step 5's re-measurement can still reopen it.
+(decision 21). ~~Step 5's re-measurement can still reopen it.~~ *Closed
+2026-12-22:* it did not. The re-measurement's mean (2.4) and median (1.5)
+are neither below 1.5, P1 settled which governs (Q23), and step 5 reads
+done.
 *Since 2026-09-30 two things wait on the owner again:* step 4's sector leaders
 and sector column wait on Q17's guard decision, and Q20 pauses step 5 and
 everything after it until the owner says to go on. *Since 2026-10-10 (Q22):*
