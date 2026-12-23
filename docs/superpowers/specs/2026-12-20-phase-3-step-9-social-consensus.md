@@ -2667,7 +2667,24 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     no-op or deferred to make 08:45 the first fetch (S9).
 
 **U9. The consensus route.**
-- *Status:* not started.
+- *Status:* ~~not started.~~ **Built and gated 2026-12-21** on
+  `feat/step9-u9-consensus-route` (`e7a4ea2`, PR #78, stacked on #73):
+  `GET /api/news/consensus`, read by `corollary/api/consensus.py`, its
+  schemas, and Settings' Finnhub row naming analyst consensus. The live
+  Done-when below is pending until after merge. **Owner, 2026-12-21,
+  accepted all three choices the build made:**
+  - **A Finnhub refusal is remembered for the route.** U8 stores nothing
+    when `/stock/recommendation` answers 401/403, so the job records the
+    latest refusal and its status in `ConsensusRefusal`
+    (`corollary/data/consensus_store.py`, wired through `scheduler.py` and
+    `app.py` like the social job's unknown symbols). It is in memory only:
+    the next successful fetch or a restart clears it.
+  - **Stale means more than 14 days by exact elapsed time**
+    (`STALE_AFTER_DAYS`), so a fetch exactly 14 days old is not stale.
+    U8's 7-day refetch counts New York calendar days; the two rules differ
+    on purpose.
+  - **A refusal outranks a missing key** in `unavailableReason`: refusal,
+    then missing key, then nothing fetched yet.
 - *Depends on:* U8's store and U7's roll-up. It can be built on a seeded
   store.
 - *What it does:* `GET /api/news/consensus` (*API*), its schemas, and
@@ -2679,7 +2696,22 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   range.
 
 **U10. News: the real Top rated by sector panel.**
-- *Status:* not started.
+- *Status:* ~~not started.~~ **Built and gated 2026-12-21** on
+  `feat/step9-u10-sector-panel`: `useSectorConsensus()` over U9's route,
+  the panel's states and leader expansion, `formatPeriodMonth` and
+  `formatPeriodRange` in UTC, the fixture `SectorConsensus` deleted and the
+  response type renamed to it, `consensusNet`/`sortConsensus` and
+  `SECTOR_CONSENSUS` removed (S14), the builders in
+  `web/src/test/consensusFixtures.ts`, `FIXTURE_DETAIL` and the marker
+  gone, so News carries no marker. The server's not-fetched reason is
+  mirrored in `types.ts` and pinned by `tests/api/test_schema_contract.py`.
+  **Owner, 2026-12-21:** a sector none of whose leaders has been fetched
+  reads "leaders not fetched yet", and one where only some have reads "no
+  analyst coverage among the leaders fetched so far" (S11's sentence claims
+  the leaders were asked); the meta line keeps the year ("as of Jun 30,
+  2026"), because a stale seed can be from an earlier year. The same commit
+  names the Social Attention and "also …" toggles' `aria-controls` only
+  while their detail rows exist, as U10's own toggle does.
 - *Depends on:* U9.
 - *What it does:*
   - `useSectorConsensus()`;

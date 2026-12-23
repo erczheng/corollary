@@ -438,3 +438,44 @@ const BASELINE_RATE = new Intl.NumberFormat('en-US', {
 export function formatBaselineRate(perWindow: number): string {
   return BASELINE_RATE.format(perWindow)
 }
+
+const PERIOD_MONTH = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'UTC',
+  month: 'short',
+  year: 'numeric',
+})
+
+const PERIOD_MONTH_ONLY = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'UTC',
+  month: 'short',
+})
+
+function periodInstant(period: string): Date {
+  return new Date(`${period}T00:00:00Z`)
+}
+
+/** An analyst-consensus period (`YYYY-MM-01`) as its month — `Dec 2026`.
+ *
+ * **In UTC**, for formatDateOnly's reason with a sharper edge: the period is
+ * the first of the month, so the day ET rendering slips back to is the last
+ * day of the *previous month*, and `2026-12-01` would print as Nov 2026 —
+ * a whole month wrong (step 9 S12). */
+export function formatPeriodMonth(period: string): string {
+  return PERIOD_MONTH.format(periodInstant(period))
+}
+
+/** The served period range as words — `Dec 2026` when both ends are one
+ * month, `Nov–Dec 2026` within a year, `Dec 2025–Jan 2026` across one.
+ *
+ * Both ends are the server's (`periodFrom`/`periodTo`, which already span
+ * only the leaders in the bar); this only words them and computes no range
+ * of its own (S14). UTC throughout, for formatPeriodMonth's reason. */
+export function formatPeriodRange(from: string, to: string): string {
+  if (from === to) return formatPeriodMonth(from)
+  const start = periodInstant(from)
+  const end = periodInstant(to)
+  if (start.getUTCFullYear() === end.getUTCFullYear()) {
+    return `${PERIOD_MONTH_ONLY.format(start)}–${formatPeriodMonth(to)}`
+  }
+  return `${formatPeriodMonth(from)}–${formatPeriodMonth(to)}`
+}
