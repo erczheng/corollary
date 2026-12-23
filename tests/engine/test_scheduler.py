@@ -1314,6 +1314,8 @@ _SHIPPED_NAMES = [
     "composite_put_call",
     # Step 9, U4: the StockTwits social walk (tests/engine/test_social_job.py).
     "social_attention",
+    # Step 9, U8: the leaders' analyst consensus (tests/engine/test_consensus_job.py).
+    "analyst_consensus",
 ]
 
 
@@ -1415,6 +1417,8 @@ def test_the_shipped_job_set_is_the_probe_fred_and_the_news_jobs() -> None:
             "composite_prices",
             # C4: reads inside the session's read window; outside it only logs a gap.
             "composite_put_call",
+            # S9: the same body at every start; only stale or missing leaders.
+            "analyst_consensus",
         ):
             assert by_name[name].catch_up is None, name
     # The SPDR sector seed (unit 4SEC-B2): weekly, Monday 09:00 ET, plus a
@@ -1448,6 +1452,7 @@ def test_the_shipped_job_set_is_the_probe_fred_and_the_news_jobs() -> None:
         "composite_prices": ALPACA_DATA_HOST,
         "composite_put_call": ALPACA_DATA_HOST,
         "social_attention": "api.stocktwits.com",
+        "analyst_consensus": FINNHUB_HOST,
     }
     for job in jobs:
         assert job.rule.strip(), job.name

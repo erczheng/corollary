@@ -150,6 +150,7 @@ from corollary.engine.runtime import (
 )
 from corollary.data.calendar_dividends import CashDividendSource
 from corollary.data.calendar_releases import ReleaseDatesSource
+from corollary.data.consensus_store import RecommendationSource
 from corollary.data.econ_first_prints import VintageSource
 from corollary.engine.scheduler import (
     CASH_SESSION_WAKE_JOBS,
@@ -761,6 +762,8 @@ _ALPACA_CONTEXT_METHODS: Final = ("news", "active_equities", "has_standard_root"
 _FINNHUB_NEWS_METHODS: Final = ("company_news", "market_news", "ipo_date")
 #: What the step 7 calendar jobs call, checked the same way.
 _FINNHUB_CALENDAR_METHODS: Final = ("earnings_calendar", "ipo_calendar")
+#: What the step 9 ``analyst_consensus`` job calls, checked the same way.
+_FINNHUB_RECOMMENDATION_METHODS: Final = ("recommendations",)
 _DIVIDEND_METHODS: Final = ("cash_dividends",)
 #: What the composite's price jobs call (step 8, U5; ``option_snapshots`` for U6).
 _MACRO_PRICES_METHODS: Final = ("stock_bars", "option_snapshots")
@@ -859,6 +862,25 @@ def _finnhub_calendar_source(registry: ServiceRegistry) -> FinnhubCalendarSource
     if not _offers(fundamentals, _FINNHUB_CALENDAR_METHODS):
         return None
     return cast(FinnhubCalendarSource, fundamentals)
+
+
+def _finnhub_recommendation_source(registry: ServiceRegistry) -> RecommendationSource | None:
+    """The registry's one Finnhub client, as the consensus job uses it -- or ``None``.
+
+    Step 9, S13. The same instance :func:`_finnhub_news_source` and
+    :func:`_finnhub_calendar_source` hand their jobs, so ``finnhub.io``'s
+    60/min is counted once. Without ``FINNHUB_API_KEY`` the registry holds
+    ``UnavailableFundamentals``, which offers no recommendations, and the
+    ``analyst_consensus`` job skips. Never raises; that case was already
+    logged by :func:`_finnhub_news_source`.
+    """
+    try:
+        fundamentals = registry.fundamentals
+    except Exception:
+        return None
+    if not _offers(fundamentals, _FINNHUB_RECOMMENDATION_METHODS):
+        return None
+    return cast(RecommendationSource, fundamentals)
 
 
 def _dividend_source(provider: AlpacaContextSource | None) -> CashDividendSource | None:
@@ -1094,6 +1116,10 @@ def _context_services(
         # social route reads (``app.state.social_unknown_symbols``).
         stocktwits=registry.stocktwits_provider(),
         social_unknown=app.state.social_unknown_symbols,
+        # Step 9, U8: the consensus job's ``/stock/recommendation``, off the
+        # same Finnhub instance as the news and calendar jobs; ``None``
+        # without FINNHUB_API_KEY, and the job skips.
+        finnhub_recommendations=_finnhub_recommendation_source(registry),
     )
 
 
