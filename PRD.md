@@ -416,6 +416,15 @@ Replaces the user menu. No authentication while bound to `127.0.0.1`.
 - Data source status, and **feed selection**: the three `ALPACA_*_FEED` variables, with values the current plan cannot serve shown as requiring an upgrade rather than silently failing. Historical bars on IEX draws a warning, because every `min_avg_volume` threshold in a strategy is measured against whatever feed produced them.
 - Theme (light / dark). The **one** preference that persists across a restart, deliberately — every other piece of session state, the account mode above all, is required to come up fresh.
 - **Sentiment accuracy readout** (§9), with the demotion banner when a source falls below the 52% floor in either window.
+  - **Amended 2026-12-23 (Phase 3, decision 13, R3, R9).** For each source, the readout shows:
+    - its status: `unaudited`, `active` or `demoted`;
+    - graded counts and accuracy per window, with the watch/discovery split;
+    - how many more labels and sessions it needs to be eligible;
+    - both thresholds and the dead band between them;
+    - a demoted source's re-promotion progress;
+    - the last run, and any voided run.
+
+    The status is the audit's. The page derives nothing that could disagree with it, and there is no manual control over it: its only action is *Run audit now*, which starts an audit run at most once an hour.
 - **Configuration audit log** — risk limits, feeds and routing in one log, newest first, each row carrying the value it replaced. One log rather than three: on a bad day the question is simply whether anything changed first.
 
 ---
@@ -425,7 +434,14 @@ Replaces the user menu. No authentication while bound to `127.0.0.1`.
 Two tiers, in order:
 
 1. **Rules** — deterministic headline patterns for high-signal events: beat/miss vs estimates, guidance raised/cut, upgrade/downgrade, M&A, secondary offering, buyback, executive departure, FDA action.
-2. **LLM** — batched (20 headlines per call), cached by article ID.
+2. ~~**LLM** — batched (20 headlines per call), cached by article ID.~~
+
+**Amended 2026-12-23 (Phase 3, decisions 4, 12, 13, 17, 18; remainder R3).** As built, Phase 3 has two sources, and neither is an LLM.
+- **Rules**, as above.
+- **Vendor: Massive**, reinstated. This is the *bought for $0* case below. Its per-ticker `insights[]` label is published as shipped, with its reasoning. `mixed` is not a label of its own: it is stored as `neutral` and reads Neutral.
+- **The LLM tier moves to Phase 4**, with the confidence gating below. Until then, `Unclassified` means no source labelled the item for that ticker. A Massive `neutral` is a label and reads Neutral.
+
+Every source labels every headline it can reach, independently. The feed displays one label, by precedence rules then vendor, and each source is graded on its own.
 
 **A provider-supplied tier was removed 2026-09-11, on evidence.** It read *"Finnhub / Alpaca ship a score. Published as-is"*, and neither of them does. Probed against this project's own keys:
 
@@ -458,7 +474,20 @@ Either way the rule stands: **probe it before it is written in here.** This sect
 
 **Confidence gating.** Tier 2 publishes a direction only above a confidence threshold. Below it, the item displays as `Unclassified`. Silence beats a wrong label.
 
-**Self-auditing.** A weekly job scores every published label against that ticker's realized forward return at 1 hour and 1 day, producing an accuracy figure per source and per tier. That figure lives in Settings. If accuracy falls below 52% — coin-flip territory — the system fires a notification and **automatically demotes news sentiment from a scanner input to display-only**.
+**Self-auditing.** A weekly job scores every published label against that ticker's realized forward return at 1 hour and 1 day, producing an accuracy figure per source ~~and per tier~~. That figure lives in Settings. If accuracy falls below 52% — coin-flip territory — the system fires a notification and ~~**automatically demotes news sentiment from a scanner input to display-only**~~.
+
+**Amended 2026-12-23 (Phase 3, decisions 12 and 13; remainder R3, Q23b).**
+- **Scoring.** A directional label is correct when its sign matches the ticker's return in excess of SPY's over the window. The windows are one hour and one full session (390 minutes) of regular-session time, from the story's earliest publication stamp across its copies. `MARKET` and SPY labels grade raw. An exact zero is incorrect. Neutral labels are excluded from accuracy, and counted.
+- **No backfill.** The audit started empty and grades forward.
+- **What is graded.** Every label on the watch universe, uncapped, plus at most 250 tradeable discovery tickers a run. Discovery labels count toward the floors. Settings shows the watch/discovery split, and transitions act on the combined figure.
+- **Demotion is per source, with hysteresis, and re-promotion is automatic.**
+  - *Eligible:* each window holds at least 30 graded directional labels, spanning at least five sessions, over the trailing 28 calendar days.
+  - *Promoted or demoted:* an `unaudited` source becomes `active` at 52% or better in both windows. Below 52% in either window demotes it.
+  - *Re-promoted:* a demoted source is re-promoted at 66% or better in both windows, with at least 100 graded labels spanning five sessions in each since the demotion.
+  - *Dead band:* between 52% and 66% a source keeps its status.
+  - The 52% floor is a set threshold, just above a coin flip, not one derived from data.
+- **Notification and control.** A demotion or re-promotion notifies (§10). Only the audit changes a status, or a void by script (§10). There is no manual control over a status.
+- **Effect.** A demoted source is withdrawn from what the scanner may read (Phase 4) and stays on display.
 
 No article is ever manually reviewed. The system grades itself and reports when it stops working.
 
@@ -514,6 +543,11 @@ An eighth route catches everything else. Without it an unknown URL rendered the 
 
 - **Research reads a different halt from every other page.** `Research.tsx` takes `isHalted` from the Zustand fixture store; the Dashboard, the command palette and the order tickets all read `GET /api/engine/state`. So Research can show a halted engine as running. It is bounded while its Execute button is fixture-backed and unbounded the moment it submits anything, which is this phase. The fix is a hook swap to `useEngineState()`. It was deliberately deferred in Phase 2 — the page is rewritten here anyway — but the halt source must not survive the rewrite. **Two halts in one application is the exact divergence that produced four Phase 2 bugs**: a Flatten that confirmed and closed nothing, a Close that did the same on a real position, Halt/Resume writing a flag nothing read, and order tickets quoting risk ceilings Settings no longer wrote. *Resolved 2026-11-17, in Phase 3 step 8 (U10, decision C12):* Research, the chain ticket and the command palette read the engine's halt through one shared gate, in Manual as in Auto, and stay closed while the engine state is unknown. The palette no longer ORs in the fixture flag, and a source-level test keeps the fixture flag out of every production module but the store.
 - **Three surfaces say "Submits to the risk manager" and none of them submits.** Research's confirm, the command palette's hint and the Dashboard panel all promise it; Phase 2 has no endpoint behind any of them. It is *consistent*, so it is not the silent-no-op class that the four bugs above were — but it becomes a true sentence only when `RiskManager.approve()` exists in Phase 6, and it is claimed from here. Change all three together or none: a per-surface fix leaves two surfaces making a promise the third has withdrawn.
+
+**Carried forward from Phase 3: what the scanner owes the sentiment audit.**
+- The LLM sentiment tier is built here, with §9's confidence gating, as a third source graded like the other two (Phase 3 decision 18).
+- The scanner reads each source's audit status once per scan and never uses a `demoted` source's labels. This phase decides what an `unaudited` source means to it (decision 13).
+- It reads a tradeability verdict only for today's session, never a backfilled older one as current (remainder spec, Q24a).
 
 **Phase 5 — Backtesting.** Parquet bulk download, DuckDB queries, spread model, walk-forward harness, promotion gate.
 

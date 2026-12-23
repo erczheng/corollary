@@ -2059,7 +2059,10 @@ Alpaca, published as-is"*, which the PRD now denies. Eight fixtures in
 tiers appear. That is Phase 3's News surface and out of scope here by this
 spec's own exclusion list, so it is recorded rather than fixed — but it is a
 live contradiction between the PRD and shipped types, and whoever builds the
-News page owns it.
+News page owns it. *Closed 2026-10-10* by Phase 3 decision 17 (`80775f6`).
+`SentimentTier` is `'rules' | 'vendor'`, `'provider'` is gone from the
+fixtures and the tests, and an unlabelled item carries no tier. Recorded
+2026-12-23 by Phase 3 step 10.
 - **CLAUDE.md** — the vendor surface gains `BrokerAccount`; layout gains `engine/{ledger,grouping,runtime,stream}.py`, `api/routes/`, `api/schemas.py`; `CONTRACT_MULTIPLIER` is a fixture default and real multipliers are per contract; options level is read from the account, not hardcoded to 3.
 - **CLAUDE.md, layout — `corollary/wire.py` is not in the module layout above and
   needs naming.** Added during step 4 because *both* vendor HTTP files have to turn

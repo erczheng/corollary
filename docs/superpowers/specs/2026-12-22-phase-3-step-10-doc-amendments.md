@@ -533,21 +533,21 @@ Categories:
 | L13 | §8.3 new *Movers in the news* bullet | **N** | Built (decision 21, Q10–Q13; `signals.py`, `tradeability.py`, `/api/news/movers`) | U1; applied 2026-12-23 |
 | L14 | §8.3 social attention and consensus stay on their own sets | **N** | True on `master`: S1's social set and S9's 55 leaders exclude movers and manual watches. Worded inside the Movers bullet | U1; applied 2026-12-23 |
 | L15 | §8.5 VIX is the last close | **A** | Step 8 U11, 2026-12-11 (§8.5's dated sub-bullet) | none; already noted, checked 2026-12-23 (U0) |
-| L16 | §8.7 the readout carries samples, eligibility, both thresholds, the dead band, re-promotion progress | **N** | Built (`SentimentAuditPanel.tsx`; R9's sessions and voided runs) | U2 |
-| L17 | §9 vendor tier reinstated, from Massive | **N** | Built (`vendor.py`, decision 17) | U2 |
-| L18 | §9 LLM tier to Phase 4; Phase 3's `Unclassified` is decision 4's | **N** | Decision 18; no LLM code under `corollary/engine/llm/` (stub) | U2 |
-| L19 | §9 independent labelling and grading; rules-first display | **N** | Decision 4, built | U2 |
-| L20 | §9 sign against the return in excess of SPY; neutral excluded and counted | **N** | `audit.py` (`BENCHMARK_SYMBOL`, `_is_correct`). Adds the `MARKET`/SPY raw-grade and exact-zero rules | U2 |
-| L21 | §9 per-source demotion, 52/66 hysteresis, automatic re-promotion; *"the 52% floor stated as PRD-given"* | **N** | `audit.py` constants. **Must add R3's five-session floor** (Q23b), which postdates the parent's wording. The provenance clause is **Q35 (a)**, answered 2026-12-22 | U2 |
-| L22 | §9 no backfill; the audit starts empty | **N** | Q7 | U2 |
-| L23 | §9 what is graded: watch uncapped, at most 250 discovery tickers a run, split shown, combined figure acts | **N** | `DISCOVERY_TICKER_CAP`; the panel's split | U2 |
+| L16 | §8.7 the readout carries samples, eligibility, both thresholds, the dead band, re-promotion progress | **N** | Built (`SentimentAuditPanel.tsx`; R9's sessions and voided runs) | U2; applied 2026-12-23 |
+| L17 | §9 vendor tier reinstated, from Massive | **N** | Built (`vendor.py`, decision 17) | U2; applied 2026-12-23 |
+| L18 | §9 LLM tier to Phase 4; Phase 3's `Unclassified` is decision 4's | **N** | Decision 18; no LLM code under `corollary/engine/llm/` (stub) | U2; applied 2026-12-23 |
+| L19 | §9 independent labelling and grading; rules-first display | **N** | Decision 4, built | U2; applied 2026-12-23 |
+| L20 | §9 sign against the return in excess of SPY; neutral excluded and counted | **N** | `audit.py` (`BENCHMARK_SYMBOL`, `_is_correct`). Adds the `MARKET`/SPY raw-grade and exact-zero rules | U2; applied 2026-12-23 |
+| L21 | §9 per-source demotion, 52/66 hysteresis, automatic re-promotion; *"the 52% floor stated as PRD-given"* | **N** | `audit.py` constants. **Must add R3's five-session floor** (Q23b), which postdates the parent's wording. The provenance clause is **Q35 (a)**, answered 2026-12-22 | U2; applied 2026-12-23 |
+| L22 | §9 no backfill; the audit starts empty | **N** | Q7 | U2; applied 2026-12-23 |
+| L23 | §9 what is graded: watch uncapped, at most 250 discovery tickers a run, split shown, combined figure acts | **N** | `DISCOVERY_TICKER_CAP`; the panel's split | U2; applied 2026-12-23 |
 | L24 | §10 `Watch list changed` (bell off, Discord on, info) | **N** | Built (`watchlist_changed`, migration 0008). Settings labels it *"News watchlist changed"*; the PRD row uses the label on screen | U3 |
 | L25 | §10 the two sentiment transition rows | **A** | Already in PRD §10's table, with their severity paragraph | none; marked 2026-12-23 (U0) |
 | L26 | §10 the five operator rows (decision 20) | **N** | Built (`api/operator.py`, migration 0006) | U3 |
 | L27 | §10 bell reads and dismissals never notify | **N** | `routes/notifications.py` imports nothing from `operator.py` | U3 |
 | L28 | §10 `SPDR seed amended` (Q18) | **N** | Built (migration 0011) | U3 |
 | L29 | §11 Phase 3's done-criterion | **W** | Names both step 9 panels as real | U7 |
-| L30 | §11 Phase 4: the LLM tier; the scanner reads the demotion flag once per scan | **N** | Decisions 13 and 18. Merged with F3 | U2 |
+| L30 | §11 Phase 4: the LLM tier; the scanner reads the demotion flag once per scan | **N** | Decisions 13 and 18. Merged with F3 | U2; applied 2026-12-23 |
 | L31 | §11 Phase 6: rule 9's data-freshness signal | **A** | Applied 2026-09-30 with Q19 (PRD §11, Phase 6's third paragraph) | none; already noted, checked 2026-12-23 (U0) |
 | L32 | CLAUDE.md, market data: discovery's ADV filter is the first `min_avg_volume` consumer, on `ALPACA_STOCK_FEED_HISTORICAL` | **N** | `tradeability.py` docstring and `adv_daily_bars` | U4 |
 | L33 | CLAUDE.md, Layout: `data/news/`, `data/macro/`, `data/seeds/`, `data/calendar.py`, `engine/notify.py`, the scheduler not a stub, new routes | **N** (residual) | `data/news/` is already listed. `data/macro/` was applied by step 8's U11. The scheduler already carries no *(stub)* marker. **Missing:** `data/seeds/`, the calendar modules, `engine/notify.py`, and the routes `calendar`, `news`, `notifications`, `sentiment`. Merged with F5 | U4 |
@@ -555,11 +555,11 @@ Categories:
 | L35 | CLAUDE.md, the `settings.ts` entry: demotion is server state; the 66% bar | **N** | `settings.ts` lines ~300–330 and the schema-contract pin | U4 |
 | L36 | `data/news/__init__.py` docstring: *rules and vendor, LLM in Phase 4* | **N** (residual) | Rewritten 2026-10-10 (`c03b4d2`), but it calls `rules.py` *"not yet written"*, and `rules.py` landed the same day (`400aff1`) | U5 |
 | L37 | `.env.example`: nothing added (no StockTwits key, no sentiment-model variable) | **X** | **Struck as worded:** Phase 3 did add `SEC_USER_AGENT` (`c7aa382`, Q14) and `OPENFIGI_API_KEY` (`bb4b099`, Q17/Q21). **Its substance holds, checked 2026-12-22:** no StockTwits variable and no sentiment-model variable. Nothing to apply | U0 marks; struck 2026-12-23 |
-| L38 | Phase 2 spec carried item: `SentimentTier` closed by decision 17 | **N** | Closed in code 2026-10-10 (`80775f6`: `'rules' \| 'vendor'`, no `'provider'` in fixtures or tests). The Phase 2 spec's paragraph has no closure note | U2 |
+| L38 | Phase 2 spec carried item: `SentimentTier` closed by decision 17 | **N** | Closed in code 2026-10-10 (`80775f6`: `'rules' \| 'vendor'`, no `'provider'` in fixtures or tests). The Phase 2 spec's paragraph has no closure note | U2; applied 2026-12-23 |
 | L39 | Phase 2 spec carried item: Research/`isHalted` closed by decision 16 | **A** | Step 8 U10, 2026-11-17 (the Phase 2 spec's *Closed 2026-11-17* note) | none; already noted, checked 2026-12-23 (U0) |
 | F1 | *(found)* §8.3 Market Calendar: *"exact scheduled times"* and the missing IPOs | **N** | Earnings carry a session, dividends and BoE/BoJ rows are dated (Q23d), and IPOs are built (Q15) | U1; applied 2026-12-23 |
 | F2 | *(found)* §10: `sentiment_audit_requested`, `calendar_changed`, `cash_session_confirmed`, `cash_session_ended` | **N** | Built (migrations 0014, 0015, 0016; `operator.py`) | U3 |
-| F3 | *(found)* §11 Phase 4: tradeability verdicts read for today only (Q24a), and the `unaudited` case (decision 13) | **N** | Remainder Q24a's *"Carried to Phase 4"*; the parent's *Out of scope* | U2 |
+| F3 | *(found)* §11 Phase 4: tradeability verdicts read for today only (Q24a), and the `unaudited` case (decision 13) | **N** | Remainder Q24a's *"Carried to Phase 4"*; the parent's *Out of scope* | U2; applied 2026-12-23 |
 | F4 | *(found)* `api/schemas.py`: three "until step 6" comments | **N** | Step 6 is done; the audit runner emits | U5 |
 | F5 | *(found)* CLAUDE.md Layout: `api/operator.py`, `pricing/rates.py`, `data/econ_*.py`, `providers/{fred,massive,sec,openfigi}.py` | **N** | All on `master`, all Phase 3 | U4 |
 | F6 | *(found)* CLAUDE.md Layout: step 9 modules U11 does not name (`api/social.py`, `api/consensus.py`, `data/consensus_store.py`, `data/news/social_walk.py`) | **W** | `api/social.py` is merged; the rest are on #70, #73 and #78 | U6 |
@@ -1006,8 +1006,21 @@ wait on step 9's U11.
 - *Seat and gates:* main session; `pr-reviewer` at a low floor.
 
 **U2. PRD §8.7, §9 and §11's Phase 4 carry; the Phase 2 spec note.**
-- *Status:* not started. Held (Q34). The Q35 clause is answered (a),
-  2026-12-22, so nothing in U2 waits on Q35.
+- *Status:* ~~not started. Held (Q34). The Q35 clause is answered (a),
+  2026-12-22, so nothing in U2 waits on Q35.~~ **Done 2026-12-23**, after
+  the owner's go of that day. Every ledger row below is in PRD §8.7, §9 and
+  §11 or the Phase 2 spec, and marked in the parent's list. The Q35 clause
+  is written as answered (a), and every number in §9's block equals its
+  `audit.py` constant. Two facts had moved:
+  - *`mixed`:* `vendor.py` maps a Massive `mixed` insight to a `neutral`
+    label rather than writing none, so §9's vendor bullet says it *"is not
+    a label of its own: it is stored as `neutral` and reads Neutral"*
+    instead of *"`mixed` is not a label"*.
+  - *Manual control:* the readout has a *Run audit now* button
+    (`SentimentAuditPanel.tsx`; `POST /api/settings/sentiment/audit`, at
+    most one manual run an hour), so §8.7 says there is no manual control
+    *over the status*, naming that button, and §9 says *"no manual control
+    over a status"*.
 - *Depends on:* U1 (same files).
 - *Ledger:* L16–L23, L30, L38, F3.
 - *What it does:* applies *U2* above: the §9 strikes and blocks, the §8.7

@@ -2683,26 +2683,31 @@ by this spec; these are the amendments it owes.
   Pulse's other two cards.*
 - **PRD §8.7** — the accuracy readout carries sample sizes and eligibility,
   both thresholds and the dead band, and re-promotion progress for a demoted
-  source.
+  source. *(Applied 2026-12-23 by step 10, U2.)*
 - **PRD §9** —
   - The vendor tier is **reinstated, sourced from Massive** (the *bought for
     $0* case §9 already anticipated), labelling per ticker with its reasoning.
+    *(Applied 2026-12-23 by step 10, U2.)*
   - The **LLM tier moves to Phase 4**, with its confidence gating; the Phase 3
-    meaning of `Unclassified` is decision 4's.
+    meaning of `Unclassified` is decision 4's. *(Applied 2026-12-23 by step
+    10, U2.)*
   - Sources label independently and are graded independently; display is
-    rules first (decision 4).
+    rules first (decision 4). *(Applied 2026-12-23 by step 10, U2.)*
   - Scoring is sign vs return in excess of SPY; neutral excluded and counted.
+    *(Applied 2026-12-23 by step 10, U2.)*
   - Demotion becomes **per source, with 52/66 hysteresis and automatic
     re-promotion**: below 52% in either window demotes (≥30 labels, trailing 28
     days); at or above 66% in both windows re-promotes (≥100 labels since the
     demotion); the dead band holds state. §9's *"demotes news sentiment"* reads
     as all of it and is replaced. The 52% floor is stated as PRD-given with no
-    empirical derivation.
-  - No backfill; the audit starts empty.
+    empirical derivation. *(Applied 2026-12-23 by step 10, U2, with R3's
+    five-session floor (Q23b), and the floor's provenance worded as Q35 (a).)*
+  - No backfill; the audit starts empty. *(Applied 2026-12-23 by step 10,
+    U2.)*
   - What is graded: the watch universe uncapped, plus ≤250 tradeable
     discovery tickers a run. Discovery labels count toward the floors. The
     watch/discovery split is displayed, and transitions act on the combined
-    figure (decision 12).
+    figure (decision 12). *(Applied 2026-12-23 by step 10, U2.)*
 - **PRD §10** — a `Watch list changed` row (bell off, Discord ✓, info),
   decision 21. Then two rows: `Sentiment source demoted` (bell ✓ Discord ✓,
   warning) and `Sentiment source re-promoted` (bell ✓ Discord ✓, info).
@@ -2715,7 +2720,10 @@ by this spec; these are the amendments it owes.
   notify. And from Q18: `SPDR seed amended` (bell off, Discord ✓, info).
 - **PRD §11** — Phase 3's done-criterion (below). And under Phase 4: the LLM
   sentiment tier (decision 18), and the scanner reading the demotion flag once
-  per scan (decision 13). Under Phase 6, rule 9's data-freshness signal
+  per scan (decision 13). *(The Phase 4 items applied 2026-12-23 by step 10,
+  U2, as one carried-forward paragraph that also carries found item F3:
+  tradeability verdicts read for today only (Q24a), and what `unaudited`
+  means to the scanner.)* Under Phase 6, rule 9's data-freshness signal
   (Q19) — *applied 2026-09-30*, with the owner decision.
 - **CLAUDE.md, Working with market data** — one sentence beside the
   `min_avg_volume` warning: decision 21's discovery ADV filter is the first
@@ -2739,7 +2747,9 @@ by this spec; these are the amendments it owes.
   sentiment-model variable. Nothing to apply.)*
 - **Phase 2 spec, carried items** — the `SentimentTier` follow-up is closed by
   decision 17; the Research/`isHalted` item by decision 16. *(The
-  `isHalted` half applied 2026-11-17 by step 8's U10.)*
+  `isHalted` half applied 2026-11-17 by step 8's U10.)* *(The `SentimentTier`
+  half applied 2026-12-23 by step 10, U2: a closure note on the Phase 2
+  spec's paragraph, citing `80775f6`.)*
 
 ---
 
