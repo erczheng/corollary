@@ -1,8 +1,8 @@
 # Phase 3, step 9: social attention and analyst consensus
 
 **Date:** 2026-12-20
-**Status:** **Released 2026-12-20 (Q30 (a)), nothing blocking.** Every unit,
-U0–U12, is not started.
+**Status:** **Released 2026-12-20 (Q30 (a)), nothing blocking.** ~~Every unit,
+U0–U12, is not started.~~ *(Superseded: see the 2026-12-23 note below.)*
 Planning was authorised by the owner's request for this scope ("plan out the
 specs for phase three step 9"). Implementation was paused by **Q20
 (2026-09-30)** until the owner released it; Q22 had lifted it for steps 5–7
@@ -33,6 +33,11 @@ lossless cursor refresh that bounds the age of every `since` id, and U0
 probes old ids (item 6); U8's Done-when names its two expected
 exceptions; *Feeds and budgets*, the `leader_holdings` type, the Monday
 example and U12's Good Friday cases are corrected.
+*Amended 2026-12-23 (status only):* U0–U10 and U12 are merged to `master`.
+U0 is done but for item 2 (iii), which passes to U11. U4, U8, U9 and U10
+wait on their live *Done when*, first checked in the 2026-12-23 session.
+U11 is not started. Each unit's **Status** under *Order of work* holds the
+detail.
 **Parent spec:** `2026-09-23-phase-3-context-design.md`. This spec carries
 its step 9: decision 10 (social attention), decision 11 (analyst consensus),
 decision 6's consensus roll-up, decision 15's StockTwits bucket, and the PRD

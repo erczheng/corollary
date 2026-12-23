@@ -1,7 +1,12 @@
 # Open Positions: charts, order types, and position management
 
 **Date:** 2026-08-10
-**Status:** Approved, not yet implemented
+**Status:** ~~Approved, not yet implemented~~ **Implemented 2026-08-10** in
+`35596fb`, against the fixture book *(marked 2026-12-23)*. Since Phase 2 the
+Activity page shows the broker's positions, so the ticket is an estimate
+surface: its submit button is disabled with the reason stated
+(`READ_ONLY_REASON` in `web/src/pages/Activity.tsx`) until an order path
+exists. That is `BrokerExecution`, which arrives in Phase 6.
 **Scope:** The Open Positions table on the Activity page (`web/src/pages/Activity.tsx`)
 **Phase:** 1 — mock data. No order reaches a broker.
 
@@ -17,7 +22,8 @@ Open Positions currently renders seven read-only columns and a single **Close** 
 
 ## Constraints that shaped the design
 
-These were verified against Alpaca's documentation rather than assumed. Getting any of them wrong produces a control that the broker rejects at submit time in Phase 2.
+These were verified against Alpaca's documentation rather than assumed. Getting any of them wrong produces a control that the broker rejects at submit time in ~~Phase 2~~ Phase 6, when orders are first placed
+*(corrected 2026-12-23: Phase 2 built the broker's read half only)*.
 
 **Order types on options.** Single-leg option orders accept Market, Limit, Stop and Stop-Limit. Time-in-force is restricted to **DAY and GTC only** — IOC, FOK, OPG and CLS are all rejected for options.
 
@@ -260,4 +266,4 @@ Every one appends to the account's activity feed exactly as a broker fill would,
 - Rolling a position (Alpaca rejects a roll of a short spread as an uncovered MLeg leg).
 - Trailing stops — not in the options order-type matrix.
 - Greeks and IV in the ticket.
-- Any real order path. Phase 1 mutates the store. Phase 2 routes through `RiskManager.approve()` and nowhere else.
+- Any real order path. Phase 1 mutates the store. ~~Phase 2~~ Phase 6 routes through `RiskManager.approve()` and nowhere else *(corrected 2026-12-23, as above)*.
