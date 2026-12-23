@@ -205,7 +205,9 @@ ledger, the engine runtime and dead-man's switch, the API — exists. What does
 not is anything that places an order: `RiskManager` is still nine lines,
 `BrokerExecution` does not exist until Phase 6, and `scanner/`, `llm/`,
 `strategy/`, `sim.py` and `backtest/` are stubs. Entries marked *(stub)* are
-where that work goes — write them when the phase calls for them.
+where that work goes — write them when the phase calls for them. Phase 3
+made the context half real: news, the calendar, the composite, the
+self-audit and notifications. None of it places or informs an order.
 
 ```
 corollary/
@@ -220,6 +222,7 @@ corollary/
 │   ├── ledger.py            # FIFO realized-P&L matcher — pure
 │   ├── grouping.py          # multi-leg reconstruction from mleg orders — pure
 │   ├── scheduler.py         # every clock-driven job, on a market-calendar clock
+│   ├── notify.py            # notification delivery (decision 14): the bell's rows, Discord, the fan-out; runtime routes
 │   ├── scanner/             # deterministic candidate generation (stub)
 │   ├── llm/                 # enrichment, origination, classification (stub)
 │   ├── strategy/
@@ -236,15 +239,24 @@ corollary/
 │   │   ├── interface.py     # MarketDataProvider
 │   │   ├── alpaca.py        # AlpacaProvider
 │   │   ├── finnhub.py       # market cap
+│   │   ├── fred.py          # FRED: the risk-free rate, VIX and junk-bond closes, release dates and vintages
+│   │   ├── massive.py       # Massive: news and its per-ticker sentiment
+│   │   ├── sec.py           # SEC EDGAR: the SPDR funds' N-PORT filings
+│   │   ├── openfigi.py      # OpenFIGI: ISIN to ticker, the one exempted POST
 │   │   └── fundamentals.py
-│   ├── news/                # ingest, watch universe, tradeability, two-tier sentiment labelling
+│   ├── news/                # ingest, watch universe, tradeability, two-tier sentiment labelling and the weekly self-audit
+│   ├── seeds/               # central-bank dates per year, release series and times, the N-PORT seed builder
+│   ├── calendar.py, calendar_*.py  # the Market Calendar's events
+│   ├── econ_*.py            # economic first prints from FRED vintages (remainder R6–R8)
 │   └── macro/               # FRED series and the market sentiment composite (Phase 3 step 8)
 │       ├── risk_free.py     # DGS3MO, the risk-free rate
 │       ├── components.py    # the seven raw values, one per session — pure
 │       ├── composite.py     # window, z, scores, the as-of rule, the composite — pure
 │       ├── store.py         # composite_component_value: the only writer, raw values only
 │       └── fred_macro.py, prices.py, put_call.py  # the three jobs that fill it, in scheduler.py
-├── pricing/blackscholes.py  # IV and greeks where the feed leaves them empty
+├── pricing/
+│   ├── blackscholes.py      # IV and greeks where the feed leaves them empty
+│   └── rates.py             # the risk-free rate's fallback and source (decision 19)
 ├── backtest/                # separate worker, SimBroker only (stub)
 │   └── spread.py            # the explicit spread model — see market data below (stub)
 ├── api/
@@ -253,7 +265,8 @@ corollary/
 │   ├── schemas.py           # Pydantic response models — the API contract
 │   ├── composite.py         # the one stored-composite reader both News and Pulse serve
 │   ├── fanout.py            # one published frame to every connected browser
-│   └── routes/              # account, activity, engine, markets, positions, settings, ws
+│   ├── operator.py          # every operator action notifies, on the bell and Discord (decision 20)
+│   └── routes/              # account, activity, calendar, engine, markets, news, notifications, positions, sentiment, settings, ws
 ├── db/                      # models, session, Money type, seed, Alembic migrations
 ├── wire.py                  # vendor-neutral decode: exact Decimal, aware UTC, error redaction
 ├── secret_env.py            # SECRET_ENV_VARS: the one list of credential-valued env vars
@@ -289,7 +302,27 @@ When validation encounters an unknown function name, reject the whole strategy. 
 
 **Provider abstraction is mandatory.** Everything goes through `MarketDataProvider`. Swapping Alpaca for ThetaData or Polygon should be a config change, not a refactor.
 
-Do not import `alpaca` anywhere except these two files: `data/providers/alpaca.py` for market data, and `engine/execution/alpaca.py` for the broker. Those two are the entire vendor surface area.
+Do not import `alpaca` anywhere except these two files: `data/providers/alpaca.py` for market data, and `engine/execution/alpaca.py` for the broker.
+
+**Every other vendor gets one file of its own under `data/providers/`, and
+nothing else in the package speaks to it:**
+- `finnhub.py`: market cap, company and market news, the earnings and IPO
+  calendars, and recommendation trends;
+- `massive.py`: news and its per-ticker sentiment;
+- `fred.py`: the risk-free rate, VIX and junk-bond closes, release dates
+  and vintages;
+- `sec.py`: the SPDR funds' N-PORT filings;
+- `openfigi.py`: ISIN to ticker for that seed's lines with no CUSIP, the
+  one POST on the surface, exempted to exactly one URL;
+- `stocktwits.py`: keyless symbol streams.
+
+`engine/execution/`, `data/providers/` and `sockets.py` are the vendor
+surface (`VENDOR_PACKAGES` in `tests/test_hard_rules.py`). Its guard walks
+the surface, every fixture recorder and every `scripts/*.py`, and nothing it
+walks may call a write verb on a vendor, with two exemptions: `sockets.py`'s
+websocket frame `send`, whose frames are held to an action allowlist, and
+`openfigi.py`'s one mapping POST to one URL. Discord, in `engine/notify.py`,
+is a notification channel, not a data vendor, and sits outside the surface.
 
 **The broker file has a read half and a write half, and only the read half exists.** Reading the account, positions, orders and activities is neither market data nor order placement, so `BrokerInterface` is split: `BrokerAccount` (read — implemented by `AlpacaBroker` since Phase 2) and `BrokerExecution` (submit, cancel, replace — does not exist until Phase 6). API routes depend on `BrokerAccount` only, so `submit_order` is not in a type they can reach; that keeps rule 1 structural rather than disciplinary. Code that is vendor-*neutral* but shared by both files — `wire.py`'s decoding, `sockets.py`'s transport — lives outside the surface rather than being imported across it; credentials stay in `data/providers/alpaca.py`.
 
@@ -309,6 +342,12 @@ Do not import `alpaca` anywhere except these two files: `data/providers/alpaca.p
 - **Historical equity data uses SIP even on Basic — never default it to IEX.** IEX is
 ~2.5% of US equity volume; SIP is 100%. Any historical request whose `end` is more than 15 minutes old may use `feed=sip` for free. Only the latest/snapshot endpoints and the live stream are IEX-limited. This lands directly on the scanner: `min_avg_volume` in a strategy YAML compares
 against whatever feed produced the bars. Computed from IEX, a 5,000,000 threshold is filtering on a fortieth of real volume and means nothing like what the strategy author wrote.
+  **Its first consumer is already built:** Phase 3's discovery filter
+  (`data/news/tradeability.py`, decision 21) requires a 1,000,000-share
+  20-session average volume. It is computed from daily bars on the
+  historical feed (`ALPACA_STOCK_FEED_HISTORICAL`, `sip` here), never IEX
+  and never snapshot volume. A scanner threshold reads the same feed for
+  the same reason.
 - **The stream caps are a design constraint, not a footnote — and they are two budgets.** The 30-symbol cap is the *equity* stream; option contracts draw on a separate 200-quote budget. Every option contract is its own symbol, so a full book of eight grouped multi-leg positions reaches ~32 option symbols — comfortable against 200, while the 30 equity slots cover the underlyings. Scope the live stream to open positions plus recommended trades; the Markets page chains run on polled snapshots.
 - Historical options data **starts February 2024** — an Alpaca limit, not a fact about the world. OPRA history exists further back and other vendors sell it. A backtest window starting before Feb 2024 is a bug *against this provider*; revisit if a second `MarketDataProvider` is ever added.
 - **Historical options coverage is bars only, in practice.** There is no historical quotes endpoint at all — quotes are latest-only, via snapshot and chain. Trades exist but reach back **7 days**, so anything older than a week is bars and nothing else. The backtester must use the explicit spread model in `backtest/spread.py` and surface the assumption in every result. That model cannot be validated against real prints beyond the 7-day window, so treat every backtest fill price as an estimate, never a measurement.
@@ -434,6 +473,11 @@ expect.** Every item below produced working-looking code that was wrong:
   used to do this lookup themselves with *different* fallbacks, `?? 7` in
   one and `?? 0` in the other, so one invented a ceiling nobody had set and
   the other reported every trade as over-limit.
+  **The sentiment status is server state.** Whether a source is `active`,
+  `demoted` or `unaudited` is written by the audit run and read from the
+  API, never recomputed from accuracy on the client. `SENTIMENT_FLOOR` (52)
+  and `SENTIMENT_REPROMOTE` (66) are display mirrors of `audit.py`'s
+  thresholds, pinned equal by `tests/api/test_schema_contract.py`.
 - `web/src/lib/account.ts` — the Account page's arithmetic: `cashTransfers`
   (deposits and withdrawals are not orders — filter through `isOrderAction`),
   `netTransfers`, `positionsValue`, `totalEquity`. `positionsValue` sums

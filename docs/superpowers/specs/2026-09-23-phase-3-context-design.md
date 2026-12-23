@@ -2732,14 +2732,19 @@ by this spec; these are the amendments it owes.
 - **CLAUDE.md, Working with market data** — one sentence beside the
   `min_avg_volume` warning: decision 21's discovery ADV filter is the first
   consumer of that rule, and it reads `ALPACA_STOCK_FEED_HISTORICAL`.
+  *(Applied 2026-12-23 by step 10, U4.)*
 - **CLAUDE.md, Layout** — `data/news/`, `data/macro/`, `data/seeds/`,
   `data/calendar.py`, `engine/notify.py`, `engine/scheduler.py` no longer a
-  stub, and the new routes.
+  stub, and the new routes. *(Applied 2026-12-23 by step 10, U4, with found
+  item F5. `data/news/` and `data/macro/` were already listed and the
+  scheduler carried no stub marker; `stocktwits.py` is step 9's.)*
 - **CLAUDE.md, Working with market data** — the vendor-surface paragraph
   names the Phase 3 vendor files (`massive.py`, `stocktwits.py`, `fred.py`)
-  with the same one-file-per-vendor rule.
+  with the same one-file-per-vendor rule. *(Applied 2026-12-23 by step 10,
+  U4, naming all seven vendor files (T6).)*
 - **CLAUDE.md, frontend — `web/src/lib/settings.ts` entry** — demotion is
   server state, not recomputed client-side; the 66% re-promotion bar.
+  *(Applied 2026-12-23 by step 10, U4.)*
 - **`corollary/data/news/__init__.py`** — its docstring still says *"Three-tier
   news sentiment pipeline: provider-supplied, rules, LLM"*. Rewritten with
   step 5 to *rules and vendor, LLM in Phase 4*.

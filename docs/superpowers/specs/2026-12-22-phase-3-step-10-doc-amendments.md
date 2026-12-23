@@ -19,8 +19,8 @@ stack merged (U4 #70, U8 #73, U9 #78, U10 #79, the last two through #84;
 *"run an corollary orchestrator to run the development of units U0-U5 for
 step 10 over night. do not stop until all features are done. use all usage
 if necessary. list any questions at the end of your output."* That lifts
-Q34's hold for U0–U5 only. U6 and U7 still wait on step 9's U11. U0 is done
-2026-12-23.
+Q34's hold for U0–U5 only. U6 and U7 still wait on step 9's U11. U0–U4 are
+done 2026-12-23.
 Planned by the planner seat on Opus: Fable, the seat's configured model, has
 been unusable on the owner's account since 2026-12-21 ("Usage credits are
 required").
@@ -549,10 +549,10 @@ Categories:
 | L29 | §11 Phase 3's done-criterion | **W** | Names both step 9 panels as real | U7 |
 | L30 | §11 Phase 4: the LLM tier; the scanner reads the demotion flag once per scan | **N** | Decisions 13 and 18. Merged with F3 | U2; applied 2026-12-23 |
 | L31 | §11 Phase 6: rule 9's data-freshness signal | **A** | Applied 2026-09-30 with Q19 (PRD §11, Phase 6's third paragraph) | none; already noted, checked 2026-12-23 (U0) |
-| L32 | CLAUDE.md, market data: discovery's ADV filter is the first `min_avg_volume` consumer, on `ALPACA_STOCK_FEED_HISTORICAL` | **N** | `tradeability.py` docstring and `adv_daily_bars` | U4 |
-| L33 | CLAUDE.md, Layout: `data/news/`, `data/macro/`, `data/seeds/`, `data/calendar.py`, `engine/notify.py`, the scheduler not a stub, new routes | **N** (residual) | `data/news/` is already listed. `data/macro/` was applied by step 8's U11. The scheduler already carries no *(stub)* marker. **Missing:** `data/seeds/`, the calendar modules, `engine/notify.py`, and the routes `calendar`, `news`, `notifications`, `sentiment`. Merged with F5 | U4 |
-| L34 | CLAUDE.md, the vendor-surface paragraph names the Phase 3 vendor files | **N** | All seven vendor files are on `master` (`stocktwits.py` via #63). Deferred to step 10 by name by the step 9 spec. See T6 | U4 |
-| L35 | CLAUDE.md, the `settings.ts` entry: demotion is server state; the 66% bar | **N** | `settings.ts` lines ~300–330 and the schema-contract pin | U4 |
+| L32 | CLAUDE.md, market data: discovery's ADV filter is the first `min_avg_volume` consumer, on `ALPACA_STOCK_FEED_HISTORICAL` | **N** | `tradeability.py` docstring and `adv_daily_bars` | U4; applied 2026-12-23 |
+| L33 | CLAUDE.md, Layout: `data/news/`, `data/macro/`, `data/seeds/`, `data/calendar.py`, `engine/notify.py`, the scheduler not a stub, new routes | **N** (residual) | `data/news/` is already listed. `data/macro/` was applied by step 8's U11. The scheduler already carries no *(stub)* marker. **Missing:** `data/seeds/`, the calendar modules, `engine/notify.py`, and the routes `calendar`, `news`, `notifications`, `sentiment`. Merged with F5 | U4; applied 2026-12-23 |
+| L34 | CLAUDE.md, the vendor-surface paragraph names the Phase 3 vendor files | **N** | All seven vendor files are on `master` (`stocktwits.py` via #63). Deferred to step 10 by name by the step 9 spec. See T6 | U4; applied 2026-12-23 |
+| L35 | CLAUDE.md, the `settings.ts` entry: demotion is server state; the 66% bar | **N** | `settings.ts` lines ~300–330 and the schema-contract pin | U4; applied 2026-12-23 |
 | L36 | `data/news/__init__.py` docstring: *rules and vendor, LLM in Phase 4* | **N** (residual) | Rewritten 2026-10-10 (`c03b4d2`), but it calls `rules.py` *"not yet written"*, and `rules.py` landed the same day (`400aff1`) | U5 |
 | L37 | `.env.example`: nothing added (no StockTwits key, no sentiment-model variable) | **X** | **Struck as worded:** Phase 3 did add `SEC_USER_AGENT` (`c7aa382`, Q14) and `OPENFIGI_API_KEY` (`bb4b099`, Q17/Q21). **Its substance holds, checked 2026-12-22:** no StockTwits variable and no sentiment-model variable. Nothing to apply | U0 marks; struck 2026-12-23 |
 | L38 | Phase 2 spec carried item: `SentimentTier` closed by decision 17 | **N** | Closed in code 2026-10-10 (`80775f6`: `'rules' \| 'vendor'`, no `'provider'` in fixtures or tests). The Phase 2 spec's paragraph has no closure note | U2; applied 2026-12-23 |
@@ -561,7 +561,7 @@ Categories:
 | F2 | *(found)* §10: `sentiment_audit_requested`, `calendar_changed`, `cash_session_confirmed`, `cash_session_ended` | **N** | Built (migrations 0014, 0015, 0016; `operator.py`) | U3; applied 2026-12-23 |
 | F3 | *(found)* §11 Phase 4: tradeability verdicts read for today only (Q24a), and the `unaudited` case (decision 13) | **N** | Remainder Q24a's *"Carried to Phase 4"*; the parent's *Out of scope* | U2; applied 2026-12-23 |
 | F4 | *(found)* `api/schemas.py`: three "until step 6" comments | **N** | Step 6 is done; the audit runner emits | U5 |
-| F5 | *(found)* CLAUDE.md Layout: `api/operator.py`, `pricing/rates.py`, `data/econ_*.py`, `providers/{fred,massive,sec,openfigi}.py` | **N** | All on `master`, all Phase 3 | U4 |
+| F5 | *(found)* CLAUDE.md Layout: `api/operator.py`, `pricing/rates.py`, `data/econ_*.py`, `providers/{fred,massive,sec,openfigi}.py` | **N** | All on `master`, all Phase 3 | U4; applied 2026-12-23 |
 | F6 | *(found)* CLAUDE.md Layout: step 9 modules U11 does not name (`api/social.py`, `api/consensus.py`, `data/consensus_store.py`, `data/news/social_walk.py`) | **W** | `api/social.py` is merged; the rest are on #70, #73 and #78 | U6 |
 
 **Counts, over the parent's 39 items:** 6 already applied (A), 3 step 9's
@@ -1059,9 +1059,31 @@ wait on step 9's U11.
 - *Seat and gates:* main session; `pr-reviewer` at a low floor.
 
 **U4. CLAUDE.md: the vendor surface, `min_avg_volume`, Layout, `settings.ts`.**
-- *Status:* not started. Held (Q34). **Q34's release is read as the
+- *Status:* ~~not started. Held (Q34). **Q34's release is read as the
   owner's go-ahead for this CLAUDE.md text** (Phase 2 precedent;
-  *main-session reading*, which the owner can withdraw before U4 starts).
+  *main-session reading*, which the owner can withdraw before U4 starts).~~
+  **Done 2026-12-23**, after the owner's go of that day, which named U4.
+  CLAUDE.md has the vendor paragraph, the `min_avg_volume` sentences, the
+  Layout lines and the `settings.ts` sentences, and every ledger row below
+  is marked in the parent's list. The vendor paragraph's files equal the
+  vendor modules in `corollary/data/providers/` (`alpaca.py` in the kept
+  first sentence; `finnhub`, `fred`, `massive`, `openfigi`, `sec` and
+  `stocktwits` in the list), and the routes line equals
+  `corollary/api/routes/*.py` (11). Four facts had moved:
+  - *The guard's walk:* `test_hard_rules.py` walks `vendor_surface()`,
+    which is `VENDOR_PACKAGES` plus every fixture recorder and every
+    `scripts/*.py`. The paragraph says so rather than calling the three
+    entries the whole walk.
+  - *"Nothing else in the tree":* `scripts/probe_phase3.py` and
+    `tests/fixtures/record_sec.py` call vendors over `httpx` directly (GET
+    only, inside the guard's walk), so the paragraph says *"nothing else in
+    the package"*.
+  - *`notify.py`:* the `Notifier` protocol and the routing decision
+    (`_channels_for`, read at emit time) are in `engine/runtime.py`;
+    `notify.py` is the delivery half (`DbNotifier`, `DiscordNotifier`,
+    `FanoutNotifier`). Its Layout line says so.
+  - *`econ_*.py`:* the three modules cite remainder R6, R7 and R8
+    (`econ_first_prints.py` is R8's fill run), so the line cites R6–R8.
 - *Depends on:* U3 (the parent spec).
 - *Ledger:* L32, L33, L34, L35, F5.
 - *What it does:* applies *U4: CLAUDE.md* above. It does not touch the
