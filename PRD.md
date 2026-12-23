@@ -2,8 +2,8 @@
 
 **Version:** 0.1
 **Owner:** Eric
-**Status:** Draft — pre-implementation
-**Last updated:** 2026-08-06
+**Status:** Living document — Phases 1 and 2 complete, Phase 3 in progress (see §11)
+**Last updated:** 2026-12-22
 
 ---
 
@@ -487,7 +487,7 @@ Implemented behind a `Notifier` interface with pluggable channels, so adding SMS
 
 An eighth route catches everything else. Without it an unknown URL rendered the header, the account badge and the bell over an empty `<main>` — every control present and nothing beneath them, which on a terminal that otherwise always shows numbers reads as a crash rather than a wrong address. The page says nothing lives there, **says the engine is unaffected**, and lists every real destination. That middle sentence is the reason it is worth designing: a blank screen here should never be ambiguous about whether the engine is still standing. It is neutral, not `error` — mistyping a URL is not a system fault.
 
-**Phase 2 — Read-only, real data.** Alpaca paper connected. Dashboard, Activity, Markets, Account show live values. No execution. *Done when: you'd open it in the morning and learn something true.*
+**Phase 2 — Read-only, real data.** Alpaca paper connected. Dashboard, Activity, Markets, Account show live values. No execution. *Done when: you'd open it in the morning and learn something true.* **Complete.** Dashboard, Activity, Markets and Account show live values from Alpaca through the API, realized P&L comes from Corollary's own FIFO ledger because Alpaca reports none, and the vendor sockets give rule 9's dead-man's switch its producers. The broker interface gained only its read half, so no order reaches a broker; the last step landed 2026-09-23, per the Phase 2 design spec's order of work.
 
 **Phase 3 — Context.** News, calendar, sentiment composite, social attention, analyst consensus. Self-audit job running.
 
@@ -502,7 +502,7 @@ An eighth route catches everything else. Without it an unknown URL rendered the 
 
 **Phase 6 — Execution.** Risk manager, manual execution from Recommended Trades, then auto with all limits enforced. Paper only.
 
-**Carried forward from Phase 2 — the fixture store outlived its readers.** Once all six pages moved to the API, most of `store.ts` became inert: `store.flatten()` has zero production callers, `store.tick()` drives nothing, and `isHalted` is read only by Research. It was left in place deliberately rather than pruned, and the reason is worth stating because it is the opposite of the usual instinct — **`flatten()`'s test is where rule 7's halt-versus-flatten distinction is actually written down**, so deleting the function would take the explanation with it. This phase builds the real order path and is the point at which what the store is still for can be answered rather than guessed. Whatever is removed, the rule-7 distinction keeps a test that exercises something live.
+**Carried forward from Phase 2 — the fixture store outlived its readers.** Once all ~~six~~ five pages moved to the API *(corrected 2026-12-22: Phase 2's step 7 moved Account, Activity, Dashboard, Markets and Settings; News and Research still read fixtures then)*, most of `store.ts` became inert: `store.flatten()` has zero production callers, `store.tick()` drives nothing, and `isHalted` is read only by Research. It was left in place deliberately rather than pruned, and the reason is worth stating because it is the opposite of the usual instinct — **`flatten()`'s test is where rule 7's halt-versus-flatten distinction is actually written down**, so deleting the function would take the explanation with it. This phase builds the real order path and is the point at which what the store is still for can be answered rather than guessed. Whatever is removed, the rule-7 distinction keeps a test that exercises something live. *Changed 2026-11-17, in Phase 3 step 8 (U10, decision C12):* no production module reads `isHalted` now. Research and the chain ticket read the engine's halt through `useEntryGate()`, and the command palette through the same `entryGate()` (`web/src/lib/entryGate.ts`); `haltSource.test.ts` fails if any production module but `store.ts` reads the field. The store still holds it, its `halt()`, `resume()` and `flatten()` still set it, and only tests read it. The rule-7 point is unchanged: `flatten()` still has no production caller, and its test in `store.test.ts` still holds the halt-versus-flatten distinction.
 
 **Carried forward from Phase 3 — rule 9 watches the connection, not the data.** Rule 9's connection clock counts a stream of unusable frames as alive: activity is recorded before a frame is decoded (`corollary/sockets.py`), so a socket delivering nothing readable still reads as live. On 2026-09-29 about 25 minutes of rejected option quotes kept the option socket "live" that way. That cause was fixed (68e607f, 2dbe9ea); the class of gap was not. It is harmless while nothing is marked or sized off stream quotes, and this phase is where that stops being true — so this phase adds a **data-freshness signal** beside the connection clock (for example, zero readable quotes in N seconds). Owner decision Q19 of the Phase 3 design spec, 2026-09-30.
 
