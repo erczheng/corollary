@@ -12,9 +12,10 @@ Which one is usually clear from how long after its stored time the row was
 ingested. A guarded row was ingested four to five hours after its stored
 time, and so was an ordinary row first seen five to six hours old. Those rows
 are re-fetched from Finnhub through the fixed decoder, and the vendor's answer
-decides. One the vendor no longer returns, or answers with a third time, is
-left alone and listed, unless :data:`SETTLED_BY_HAND` names it. So is any other
-row whose planned time a re-fetched day contradicts.
+decides. One the vendor no longer returns is left alone and listed, unless
+:data:`SETTLED_BY_HAND` names it. One it answers with a third time is always
+left alone and listed, and so is any other row whose planned time a re-fetched
+day contradicts: Finnhub has restamped the story since.
 
     uv run --env-file C:/path/to/.env python scripts/repair_benzinga_clock.py --ingested-before TIME --dry-run
 
@@ -37,17 +38,19 @@ the old decoder stores during the pass would be missed.
 repair needed no fetch, and the vendor's times for those must match the
 planned ones (:data:`MAX_MISMATCH` allows for a restamped story). After a
 repair they no longer do, so a second run stops there. It also stops when there
-are too few such rows to check. So settle the rows a dry run lists before the
-live run: afterwards this script cannot reach them. ``--dry-run`` makes the
-same requests and the same checks, and writes nothing.
+are too few such rows to check, and when any of them is stored at the vendor's
+own time, because a row that is already right means ``--ingested-before`` is
+too late. Settle what a dry run lists before the live run: afterwards this
+script cannot reach it. ``--dry-run`` makes the same requests and the same
+checks, and writes nothing.
 
 It writes ``published_at`` and nothing else, in one transaction. Audit grades
 already recorded from the wrong times are not touched.
 
 Exit status: 0 on success; 2 when the database is not an existing SQLite file;
 3 when the live run refuses because the app is up; 4 when the vendor's times
-contradict the plan, or are too few to check it; 5 when a request to Finnhub
-fails. Nothing is written on any of them, and a failed run can be run again.
+contradict the plan, or are too few to check it; 5 when Finnhub
+cannot be asked, for want of a key or because a request failed. Nothing is written on any of them, and a failed run can be run again.
 """
 
 from __future__ import annotations
@@ -70,7 +73,7 @@ from sqlalchemy import select  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from corollary.data.news.article import NewsFeed, NewsProviderError  # noqa: E402
-from corollary.data.providers.finnhub import FinnhubProvider  # noqa: E402
+from corollary.data.providers.finnhub import FinnhubCredentialsError, FinnhubProvider  # noqa: E402
 from corollary.db.models import NewsArticle, NewsArticleTicker  # noqa: E402
 from corollary.db.session import (  # noqa: E402
     create_db_engine,
@@ -149,10 +152,12 @@ class Plan:
     checked: int
     #: Those among them the vendor contradicts, left alone.
     mismatched: tuple[StoredRow, ...]
+    #: Those the vendor says were stored right. One is enough to stop.
+    already_right: tuple[StoredRow, ...]
 
     @property
     def contradicted(self) -> bool:
-        return self.checked < MIN_CHECKED or len(self.mismatched) > MAX_MISMATCH * self.checked
+        return bool(self.already_right) or self.checked < MIN_CHECKED or len(self.mismatched) > MAX_MISMATCH * self.checked
 
 
 def stored_rows(session: Session, *, ingested_before: datetime) -> list[StoredRow]:
@@ -184,20 +189,27 @@ def stored_rows(session: Session, *, ingested_before: datetime) -> list[StoredRo
 async def build_plan(rows: Sequence[StoredRow], fetch: Fetch) -> Plan:
     """Decide every row's repair, fetching only for the ambiguous ones."""
     asked: set[tuple[str, date]] = set()
-    vendor: dict[str, datetime] = {}
+    # A set, because Finnhub reuses an id: a recurring story can come back under
+    # one id with a different time on another day.
+    vendor: dict[str, set[datetime]] = {}
 
-    async def look_up(row: StoredRow) -> datetime | None:
+    def candidates(row: StoredRow) -> set[datetime]:
+        """The repairs a row could need that the vendor's times so far support."""
+        possible = {row.published_at + CORRECTED, row.published_at + GUARDED}
+        return vendor.get(row.vendor_id, set()) & possible
+
+    async def look_up(row: StoredRow) -> None:
         # Finnhub filters on its own raw stamp's date: the stored time itself
         # for a guarded row, five hours before it for a corrected one.
         days = sorted({row.published_at.date(), (row.published_at - timedelta(hours=5)).date()})
         for ticker in row.tickers:
             for day in days:
-                if row.vendor_id in vendor:
-                    break
+                if candidates(row):
+                    return
                 if (ticker, day) not in asked:
                     asked.add((ticker, day))
-                    vendor.update(await fetch(ticker, day))
-        return vendor.get(row.vendor_id)
+                    for vendor_id, published_at in (await fetch(ticker, day)).items():
+                        vendor.setdefault(vendor_id, set()).add(published_at)
 
     repairs: dict[int, datetime] = {}
     unresolved: list[StoredRow] = []
@@ -206,17 +218,27 @@ async def build_plan(rows: Sequence[StoredRow], fetch: Fetch) -> Plan:
         if not row.ambiguous:
             repairs[row.id] = row.published_at + CORRECTED
             continue
-        true_time = await look_up(row)
-        if true_time is None and row.vendor_id in SETTLED_BY_HAND:
-            true_time = row.published_at + SETTLED_BY_HAND[row.vendor_id]
-        if true_time is None or true_time not in (row.published_at + CORRECTED, row.published_at + GUARDED):
+        await look_up(row)
+        possible = candidates(row)
+        if row.vendor_id not in vendor and row.vendor_id in SETTLED_BY_HAND:
+            possible = {row.published_at + SETTLED_BY_HAND[row.vendor_id]}
+        if len(possible) != 1:
             unresolved.append(row)
             continue
-        repairs[row.id] = true_time
-        guarded += true_time == row.published_at + GUARDED
+        (repairs[row.id],) = possible
+        guarded += repairs[row.id] == row.published_at + GUARDED
 
-    checkable = [r for r in rows if not r.ambiguous and r.vendor_id in vendor]
-    mismatched = tuple(r for r in checkable if vendor[r.vendor_id] != repairs[r.id])
+    def check() -> tuple[list[StoredRow], tuple[StoredRow, ...]]:
+        """The rows planned without the vendor that it has now timed, and those it contradicts."""
+        checked = [r for r in rows if not r.ambiguous and r.vendor_id in vendor]
+        return checked, tuple(r for r in checked if repairs[r.id] not in vendor[r.vendor_id])
+
+    checked, mismatched = check()
+    if len(mismatched) <= MAX_MISMATCH * len(checked):
+        # The answer may be another day's use of the id: ask for the row's own day.
+        for row in mismatched:
+            await look_up(row)
+        checked, mismatched = check()
     for row in mismatched:
         del repairs[row.id]
     return Plan(
@@ -224,8 +246,9 @@ async def build_plan(rows: Sequence[StoredRow], fetch: Fetch) -> Plan:
         guarded=guarded,
         unresolved=tuple(unresolved),
         requests=len(asked),
-        checked=len(checkable),
+        checked=len(checked),
         mismatched=mismatched,
+        already_right=tuple(r for r in mismatched if r.published_at in vendor[r.vendor_id]),
     )
 
 
@@ -256,7 +279,12 @@ def _report(plan: Plan) -> None:
     )
     for reason, rows in (("unresolved", plan.unresolved), ("mismatched", plan.mismatched)):
         for row in rows:
-            print(f"  {reason}, left alone: article {row.id}, stored {row.published_at.isoformat()}")
+            print(
+                f"  {reason}, left alone: article {row.id} (vendor_id {row.vendor_id}), "
+                f"stored {row.published_at.isoformat()}"
+            )
+    if plan.already_right:
+        print(f"{len(plan.already_right)} of them already right: --ingested-before is too late")
 
 
 def _instant(text: str) -> datetime:
@@ -308,11 +336,16 @@ def main(
     try:
         with session_factory(engine)() as session:
             rows = stored_rows(session, ingested_before=args.ingested_before)
+            every = stored_rows(session, ingested_before=datetime.max.replace(tzinfo=timezone.utc))
+            print(
+                f"{len(rows)} Benzinga row(s) ingested before {args.ingested_before.isoformat()}; "
+                f"{len(every) - len(rows)} later one(s) taken as already right"
+            )
             # Ends the read transaction: the requests take minutes.
             session.rollback()
             try:
                 plan = asyncio.run(make_plan(rows))
-            except NewsProviderError as exc:
+            except (NewsProviderError, FinnhubCredentialsError) as exc:
                 print(f"Finnhub failed: {exc}. Nothing was written; run it again.", file=sys.stderr)
                 return EXIT_VENDOR_FAILED
             _report(plan)

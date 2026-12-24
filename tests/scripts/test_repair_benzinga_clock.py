@@ -126,12 +126,51 @@ def test_the_vendor_check_allows_one_restamped_story_in_twenty(
     guarded = stored(script, 99, TRUE - 4 * HOUR, delay=20 * MINUTE)
     vendor = {row.vendor_id: TRUE for row in (*late, guarded)}
     for n in range(1, wrong + 1):
-        vendor[f"v{n}"] = TRUE + HOUR
+        vendor[f"v{n}"] = TRUE + 7 * MINUTE
     plan = plan_for(script, [*late, guarded], vendor)
     assert (plan.checked, plan.mismatched) == (20, tuple(late[:wrong]))
     # A time the vendor contradicts is never written, whatever the share.
     assert plan.repairs.keys() == {*range(wrong + 1, 21), 99}
     assert plan.contradicted is contradicted
+
+
+def test_a_reused_vendor_id_does_not_contradict_the_row(script: ModuleType) -> None:
+    """RECORDED pattern: three stored rows' ids first came back on another
+    day, with that day's time. Asking for the row's own day finds its own."""
+    # Stored the day after the reused time that comes back first.
+    late = script.StoredRow(
+        1, "v1", TRUE + 25 * HOUR, TRUE + 26 * HOUR, ("NVDA",)
+    )
+    others = [stored(script, n, TRUE + HOUR, delay=2 * HOUR) for n in range(10, 30)]
+    first = stored(script, 2, TRUE - 4 * HOUR, delay=20 * MINUTE)
+    second = script.StoredRow(
+        3, "v3", first.published_at + 48 * HOUR, first.ingested_at + 48 * HOUR, ("NVDA",)
+    )
+
+    async def fetch(ticker: str, day: date) -> Mapping[str, datetime]:
+        shift = timedelta(days=(day - TRUE.date()).days)
+        return {f"v{n}": TRUE + shift for n in (1, 2, 3, *range(10, 30))}
+
+    plan = asyncio.run(script.build_plan([late, *others, first, second], fetch))
+    assert plan.repairs == {
+        1: TRUE + 24 * HOUR,
+        2: TRUE,
+        3: TRUE + 48 * HOUR,
+        **{row.id: TRUE for row in others},
+    }
+    assert (plan.checked, plan.mismatched) == (21, ())
+
+
+def test_one_row_already_right_stops_the_run(script: ModuleType) -> None:
+    """A cutoff set too late lets in rows the fixed decoder stored. A day of them
+    is under the mismatch share, and most are never fetched, so one is enough."""
+    late = [stored(script, n, TRUE + HOUR, delay=2 * HOUR) for n in range(1, 101)]
+    right = stored(script, 200, TRUE, delay=2 * HOUR)
+    guarded = stored(script, 99, TRUE - 4 * HOUR, delay=20 * MINUTE)
+    rows = [*late, right, guarded]
+    plan = plan_for(script, rows, {row.vendor_id: TRUE for row in rows})
+    assert plan.already_right == (right,)
+    assert plan.contradicted
 
 
 def test_too_few_rows_to_check_is_a_contradiction(script: ModuleType) -> None:
@@ -215,7 +254,9 @@ def test_a_live_run_repairs_only_the_wrong_rows_and_only_once(
     assert {key: after[key] for key in SEEDED} == dict.fromkeys(SEEDED, TRUE)
     for untouched in ("yahoo", "market", "alpaca", "edt", "fixed"):
         assert after[untouched] == before[untouched]
-    assert "22 row(s) to repair: 21 an hour late, 1 four hours early" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "22 row(s) to repair: 21 an hour late, 1 four hours early" in out
+    assert "1 later one(s) taken as already right" in out
 
     assert run() == script.EXIT_CONTRADICTED
     assert _times(database) == after
