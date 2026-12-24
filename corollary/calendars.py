@@ -77,6 +77,7 @@ bound lies outside the published schedule: a window that silently held fewer
 sessions than asked would read as a gap in the market, not in the calendar.
 """
 
+import os
 from bisect import bisect_left, bisect_right
 from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
@@ -141,7 +142,16 @@ def _sessions() -> dict[date, _Session]:
     drags in pandas and numpy and takes about half a second to construct XNYS;
     paying that at ``import corollary.calendars`` would put it in the startup
     path of anything that merely mentions the module.
+
+    **One BLAS thread, set before that import.** numpy's OpenBLAS reserves a
+    buffer per CPU thread when it loads, about 630 MB of commit on the
+    20-thread dev machine against 17 MB with one. Nothing here does linear
+    algebra, and every process that asks for a session pays it: the app, both
+    unattended launchers and each pytest worker (2026-12-24). OpenBLAS reads
+    the variable only at load, so it has to be set here, not after.
+    ``setdefault`` leaves an operator's own value alone.
     """
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     import exchange_calendars
 
     calendar = exchange_calendars.get_calendar(_NYSE_CALENDAR)
