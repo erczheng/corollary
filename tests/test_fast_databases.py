@@ -1,0 +1,124 @@
+"""tests/fast_databases.py: the shortcut every database test now stands on.
+
+If the copy differed from a real build, or leaked from one test into another,
+thousands of tests would be checking the wrong database and still pass.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+from sqlalchemy import Engine, MetaData, text
+
+from corollary.db.models import Base
+from corollary.db.session import create_db_engine, sqlite_url
+from tests.fast_databases import new_sqlite_file
+
+Build = Callable[[Engine], None]
+
+
+def _engine(path: Path) -> Engine:
+    return create_db_engine(sqlite_url(path))
+
+
+def _built(path: Path, build: Build) -> tuple[list[tuple[str, ...]], str]:
+    """Every object's DDL in the order it was written, and the journal mode."""
+    engine = _engine(path)
+    build(engine)
+    with engine.connect() as conn:
+        objects = conn.execute(text("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY rowid"))
+        found = [tuple(str(value) for value in row) for row in objects]
+        mode = str(conn.execute(text("PRAGMA journal_mode")).scalar_one())
+    engine.dispose()
+    return found, mode
+
+
+def _really_create_all(engine: Engine) -> None:
+    """SQLAlchemy's own ``create_all``, past the session's patch."""
+    MetaData.create_all(Base.metadata, engine)
+
+
+def test_the_copy_is_what_a_real_build_writes(tmp_path: Path) -> None:
+    copied = _built(tmp_path / "copied.db", Base.metadata.create_all)
+    built = _built(tmp_path / "built.db", _really_create_all)
+    assert copied == built
+    assert len(copied[0]) > len(Base.metadata.tables) > 0
+
+
+def test_a_row_in_one_copy_is_in_no_other(tmp_path: Path) -> None:
+    first, second = _engine(tmp_path / "first.db"), _engine(tmp_path / "second.db")
+    Base.metadata.create_all(first)
+    with first.begin() as conn:
+        conn.execute(text("CREATE TABLE leaked (x INTEGER)"))
+    Base.metadata.create_all(second)
+    with second.connect() as conn:
+        names = set(conn.execute(text("SELECT name FROM sqlite_master WHERE type = 'table'")).scalars())
+    first.dispose()
+    second.dispose()
+    assert "leaked" not in names
+    assert set(Base.metadata.tables) <= names
+
+
+def test_a_database_that_already_exists_is_added_to_not_replaced(tmp_path: Path) -> None:
+    engine = _engine(tmp_path / "kept.db")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE kept (x INTEGER)"))
+        conn.execute(text("INSERT INTO kept VALUES (7)"))
+    Base.metadata.create_all(engine)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT x FROM kept")).scalar_one() == 7
+        assert conn.execute(text("SELECT count(*) FROM risk_limit")).scalar_one() == 0
+    engine.dispose()
+
+
+def test_only_a_sqlite_file_that_does_not_exist_yet_is_copied(tmp_path: Path) -> None:
+    fresh = tmp_path / "fresh.db"
+    assert new_sqlite_file(_engine(fresh)) == fresh
+    fresh.touch()
+    assert new_sqlite_file(_engine(fresh)) is None
+    assert new_sqlite_file(create_db_engine("sqlite+pysqlite:///:memory:")) is None
+    assert new_sqlite_file(create_db_engine("sqlite+pysqlite://")) is None
+    # A missing directory is SQLite's error to raise, not a copy's.
+    assert new_sqlite_file(_engine(tmp_path / "missing" / "x.db")) is None
+    with _engine(tmp_path / "bound.db").connect() as conn:
+        assert new_sqlite_file(conn) is None
+
+
+_APP_DURABILITY = """
+import sys
+from sqlalchemy import text
+from corollary.db.session import create_db_engine, sqlite_url
+
+with create_db_engine(sqlite_url(sys.argv[1])).connect() as conn:
+    print(conn.execute(text("PRAGMA synchronous")).scalar_one())
+"""
+
+
+def test_only_the_tests_skip_the_disk(tmp_path: Path) -> None:
+    """The app's own connections stay at 2, SQLite's ``FULL``.
+
+    Asked in a child process, where no conftest has run. The halt row and the
+    ledger have to survive the power cuts this machine really has.
+    """
+    with _engine(tmp_path / "here.db").connect() as conn:
+        assert conn.execute(text("PRAGMA synchronous")).scalar_one() == 0
+    done = subprocess.run(
+        [sys.executable, "-c", _APP_DURABILITY, str(tmp_path / "app.db")],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "2"
+
+
+def test_arguments_to_create_all_go_to_the_real_one(tmp_path: Path) -> None:
+    engine = _engine(tmp_path / "one.db")
+    Base.metadata.create_all(engine, tables=[Base.metadata.tables["risk_limit"]])
+    with engine.connect() as conn:
+        names = conn.execute(text("SELECT name FROM sqlite_master WHERE type = 'table'")).scalars().all()
+    engine.dispose()
+    assert [name for name in names if not name.startswith("sqlite_")] == ["risk_limit"]
