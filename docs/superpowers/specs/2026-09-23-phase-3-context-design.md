@@ -3031,7 +3031,12 @@ discovery panel.**
   governs is the owner's call.
   **Found on the way:** Finnhub stamped Benzinga stories in Eastern wall time
   as UTC, four hours early, which defeated decision 3's cross-vendor dedup
-  (07e27fa; linked duplicates in the measurement went 569 -> 1950). A second
+  (07e27fa; linked duplicates in the measurement went 569 -> 1950).
+  *Corrected 2026-12-24:* the skew is a constant four hours, not Eastern wall
+  time. It did not move to five hours in EST, so from 2026-11-01 the
+  correction stored these rows an hour late, or four hours early when its
+  future guard fired. The decoder now adds four hours all year, and
+  `scripts/repair_benzinga_clock.py` repairs the stored rows. A second
   constant offset remains: Finnhub "Yahoo" against Massive "The Motley Fool"
   twins sit exactly 20 minutes apart (575 pairs a fortnight, no third vendor
   to say which is right), outside the +/-10 minute window. It does not move
