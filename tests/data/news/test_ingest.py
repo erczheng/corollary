@@ -915,8 +915,8 @@ def test_recorded_page_repolls_idempotently(session: Session) -> None:
 def test_a_finnhub_benzinga_twin_four_hours_early_on_the_wire_now_links(
     session: Session,
 ) -> None:
-    """SYNTHETIC rows, through the Finnhub row decoder. Finnhub stamps Benzinga's
-    Eastern wall time as UTC, so its raw epoch for the story Alpaca carries sits
+    """SYNTHETIC rows, through the Finnhub row decoder. Finnhub stamps Benzinga
+    stories four hours early, so its raw epoch for the story Alpaca carries sits
     exactly 240 minutes early -- far outside the 10-minute headline window. The
     decoder's clock correction is what puts the pair back inside decision 3."""
     from corollary.data.providers.finnhub import _news_article

@@ -630,13 +630,15 @@ async def test_a_skipped_row_is_logged_scrubbed_and_bounded(
 
 
 # --------------------------------------------------------------------------
-# Benzinga's clock: Finnhub stamps its Eastern wall time as UTC
+# Benzinga's clock: Finnhub stamps it four hours early, winter and summer
 # --------------------------------------------------------------------------
 #
 # Measured 2026-09-25 -> 2026-10-09 across all three vendors: 1390 of 1398
 # true twins of an Alpaca (Benzinga's own feed) story sat exactly 240 minutes
 # early on Finnhub when Finnhub's ``source`` was "Benzinga"; "Yahoo" rows
-# matched at 0. Every instant below is SYNTHETIC.
+# matched at 0. Re-measured in EST, 2026-11-09 -> 2026-12-24: still 240 minutes
+# early, so the skew is a constant and not New York's offset. Every instant
+# below is SYNTHETIC.
 
 
 def _utc(*fields: int) -> datetime:
@@ -644,18 +646,18 @@ def _utc(*fields: int) -> datetime:
 
 
 def test_a_benzinga_stamp_in_edt_is_moved_four_hours_later() -> None:
-    """MEASURED: -240 min in EDT. 09:30 'UTC' as decoded is 09:30 ET = 13:30 UTC."""
+    """MEASURED: -240 min in EDT."""
     assert correct_publisher_clock(_utc(2026, 9, 24, 9, 30), "Benzinga") == _utc(
         2026, 9, 24, 13, 30
     )
 
 
-def test_a_benzinga_stamp_in_est_is_moved_five_hours_later() -> None:
-    """PREDICTED, not measured: the fortnight measured lies wholly in EDT, so
-    the -300 min EST offset is what the wall-clock reading implies and is
-    unverified until November's data exists. Pinned so a change is deliberate."""
+def test_a_benzinga_stamp_in_est_is_also_moved_four_hours_later() -> None:
+    """MEASURED in EST, where New York is five hours behind UTC and Finnhub's
+    Benzinga stamps are still four. Read as Eastern wall time this came out an
+    hour late: 404 of 405 stored twins of an Alpaca story sat exactly +60 min."""
     assert correct_publisher_clock(_utc(2026, 12, 1, 9, 30), "Benzinga") == _utc(
-        2026, 12, 1, 14, 30
+        2026, 12, 1, 13, 30
     )
 
 
@@ -667,20 +669,18 @@ def test_any_other_publisher_is_returned_unchanged(publisher: str | None) -> Non
     assert correct_publisher_clock(stamp, publisher) == stamp
 
 
-def test_the_ambiguous_fall_back_hour_resolves_to_edt() -> None:
-    """01:30 on 2026-11-01 happens twice in New York. fold=0 takes the first,
-    EDT (-4h): 05:30 UTC, not EST's 06:30."""
-    corrected = correct_publisher_clock(_utc(2026, 11, 1, 1, 30), "Benzinga")
-    assert corrected == _utc(2026, 11, 1, 5, 30)
-
-
-def test_the_spring_forward_gap_hour_resolves_deterministically() -> None:
-    """02:30 on 2027-03-14 never happens in New York. zoneinfo with fold=0
-    applies the offset in force *before* the transition (EST, -5h), so it lands
-    on 07:30 UTC -- which is 03:30 EDT. Pinned as zoneinfo's answer, not as a
-    claim about what Benzinga meant: no real story is stamped in that hour."""
-    corrected = correct_publisher_clock(_utc(2027, 3, 14, 2, 30), "Benzinga")
-    assert corrected == _utc(2027, 3, 14, 7, 30)
+@pytest.mark.parametrize(
+    "stamp",
+    [
+        _utc(2026, 11, 1, 1, 30),  # the hour New York repeats
+        _utc(2026, 11, 1, 1, 59),
+        _utc(2026, 11, 1, 2, 0),
+        _utc(2027, 3, 14, 2, 30),  # the hour New York skips
+        _utc(2027, 3, 14, 3, 0),
+    ],
+)
+def test_the_correction_does_not_change_at_a_dst_edge(stamp: datetime) -> None:
+    assert correct_publisher_clock(stamp, "Benzinga") == stamp + timedelta(hours=4)
 
 
 def test_the_correction_is_pure_and_keeps_the_result_aware_utc() -> None:
@@ -710,25 +710,8 @@ async def test_the_decoder_corrects_benzinga_rows_and_leaves_yahoo_alone(
     assert by_publisher["Yahoo"] == _utc(2026, 9, 24, 9, 30)
 
 
-def test_the_last_edt_minute_of_fall_back_reads_as_edt() -> None:
-    """2026-11-01 01:59 wall time, fold=0: the first (EDT) occurrence, 05:59Z."""
-    assert correct_publisher_clock(_utc(2026, 11, 1, 1, 59), "Benzinga") == _utc(
-        2026, 11, 1, 5, 59
-    )
-
-
-def test_the_first_minute_after_fall_back_reads_as_est() -> None:
-    """2026-11-01 02:00 wall time is unambiguous EST: 07:00Z, an hour after 01:59's
-    05:59Z plus the minute -- the repeated hour has no stamp of its own."""
-    assert correct_publisher_clock(_utc(2026, 11, 1, 2, 0), "Benzinga") == _utc(
-        2026, 11, 1, 7, 0
-    )
-
-
 def test_a_non_utc_aware_input_is_read_as_its_utc_instant() -> None:
-    """The wall-clock fields read back are the UTC ones, whatever zone the
-    caller handed in: 05:30-04:00 is 09:30Z, which corrects to 13:30Z. Without
-    normalising first the fix would read 05:30 as Eastern and land on 09:30Z."""
+    """05:30-04:00 is 09:30Z, which corrects to 13:30Z, whatever zone the caller used."""
     eastern_offset = timezone(timedelta(hours=-4))
     stamp = datetime(2026, 9, 24, 5, 30, tzinfo=eastern_offset)
     assert stamp == _utc(2026, 9, 24, 9, 30)
@@ -839,6 +822,26 @@ async def test_one_second_past_the_tolerance_keeps_the_raw_stamp(
     (only,) = result.articles
     assert only.published_at == raw
     assert len(events(caplog, "finnhub_publisher_clock_future")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_story_in_est_is_corrected_and_raises_no_alarm(
+    make_provider: ProviderFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    """SYNTHETIC, from a real pattern: a story polled 26 minutes after it was
+    published, in December. A five-hour correction put it 34 minutes past now,
+    so the guard stored it four hours early and blamed an upstream fix."""
+    published = _utc(2026, 12, 24, 13, 40)
+    provider, _ = make_provider(
+        lambda request: (200, _benzinga_company_body(published - timedelta(hours=4))),
+        clock=lambda: _utc(2026, 12, 24, 14, 6),
+    )
+    with caplog.at_level(logging.WARNING, logger="corollary.data.providers.finnhub"):
+        result = await provider.company_news("NVDA", TODAY, TODAY)
+
+    (only,) = result.articles
+    assert only.published_at == published
+    assert events(caplog, "finnhub_publisher_clock_future") == []
 
 
 def test_the_future_tolerance_is_five_minutes() -> None:

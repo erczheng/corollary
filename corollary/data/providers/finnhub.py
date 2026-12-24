@@ -110,10 +110,10 @@ Measured against this project's key on 2026-09-24 and recorded under
 * **``from``/``to`` are UTC dates.** Every single-day NVDA response spanned
   00:0x -> 23:5x UTC. A caller computing "today" in New York asks for the
   previous UTC day for the four evening hours after 20:00 ET. A ``"Benzinga"``
-  row is the exception: Finnhub stores its Eastern wall time as UTC (see
-  :func:`correct_publisher_clock`), so the filter applies to that row's
-  **ET** date. A yesterday+today UTC window still covers it, because the ET
-  date of an instant is never later than its UTC date.
+  row is the exception: Finnhub stamps it four hours early (see
+  :func:`correct_publisher_clock`), so the filter applies to the date of that
+  early stamp. A yesterday+today UTC window still covers it, because the early
+  stamp's date is never later than the true UTC date.
 * **The cap truncates the oldest rows.** Rows come back newest first; NVDA
   over 2026-09-23 -> 24 returned 248 rows (123 + 125), where 2026-09-23 alone
   holds 200. So a capped two-day window still carries all of today up to the
@@ -177,7 +177,6 @@ from typing import Any, Final
 
 import httpx
 
-from corollary.calendars import NYSE_TZ
 from corollary.data.consensus import ConsensusOutcome, RecommendationPeriod
 from corollary.data.news.article import (
     NewsAccessDenied,
@@ -222,6 +221,7 @@ __all__ = [
     "MILLION",
     "MarketNews",
     "PUBLISHER_CLOCK_FUTURE_TOLERANCE",
+    "PUBLISHER_CLOCK_LAG",
     "RECOMMENDATION_ECHO_ALIASES",
     "RECOMMENDATION_PATH",
     "Recommendations",
@@ -1031,9 +1031,9 @@ class FinnhubProvider(FundamentalsProvider):
     ) -> NewsArticle:
         """``article`` with its raw stamp back if the clock correction ran past now.
 
-        :func:`correct_publisher_clock` assumes Finnhub still writes Benzinga's
-        Eastern wall time as UTC. The day Finnhub fixes that upstream, every
-        corrected stamp moves 4-5h into the future. A published story cannot
+        :func:`correct_publisher_clock` assumes Finnhub still stamps Benzinga
+        four hours early. The day Finnhub fixes that upstream, every corrected
+        stamp moves 4h into the future. A published story cannot
         postdate ``now`` by more than :data:`PUBLISHER_CLOCK_FUTURE_TOLERANCE`,
         so such a row keeps the raw stamp and is logged as
         ``finnhub_publisher_clock_future``.
@@ -1041,7 +1041,9 @@ class FinnhubProvider(FundamentalsProvider):
         This only catches rows published within the last ~4h; older rows of a
         fixed feed still correct to a past instant and are shifted silently.
         The poll window always carries recent rows, so the warning is the
-        signal to retire the correction, not a complete repair.
+        signal to re-measure the correction, not a complete repair. A warning
+        can also mean the correction itself is too large: it was, by an hour,
+        in EST until 2026-12-24.
 
         ``row`` has already decoded, so its ``datetime`` is a positive int.
         """
@@ -1073,8 +1075,8 @@ class FinnhubProvider(FundamentalsProvider):
                 "now": now.isoformat(),
                 "tolerance_seconds": int(PUBLISHER_CLOCK_FUTURE_TOLERANCE.total_seconds()),
                 "remedy": (
-                    "Finnhub may have fixed its Benzinga clock upstream; re-measure "
-                    "against Alpaca and retire correct_publisher_clock if so"
+                    "Finnhub's Benzinga clock may have changed; re-measure it against "
+                    "Finnhub's own Yahoo twins and fix or retire correct_publisher_clock"
                 ),
             },
         )
@@ -1163,32 +1165,42 @@ def _newest_first(articles: Iterable[NewsArticle]) -> tuple[NewsArticle, ...]:
 
 #: The one ``source`` value whose ``datetime`` Finnhub gets wrong. Exact
 #: match: case variants were never observed, so they are not guessed at.
-_EASTERN_CLOCK_PUBLISHER: Final = "Benzinga"
+_EARLY_CLOCK_PUBLISHER: Final = "Benzinga"
+
+#: How early Finnhub stamps it, all year. Measured in EDT and in EST; it does
+#: not follow New York's clock.
+PUBLISHER_CLOCK_LAG: Final = timedelta(hours=4)
 
 #: How far past ``now`` a corrected stamp may land before it is disbelieved.
 #: A published story cannot be from the future; a few minutes covers clock
 #: drift between Finnhub, Benzinga and this machine. Past it, the correction
-#: is what is wrong -- the signature of Finnhub having fixed the bug upstream.
+#: is what is wrong: Finnhub's skew is no longer the one measured.
 PUBLISHER_CLOCK_FUTURE_TOLERANCE: Final = timedelta(minutes=5)
 
 
 def correct_publisher_clock(published_at: datetime, publisher: str | None) -> datetime:
-    """Undo Finnhub's clock error for a publisher it stamps in Eastern wall time.
+    """Undo Finnhub's clock error for a publisher it stamps four hours early.
 
     ``published_at`` is the instant Finnhub's epoch decodes to. It must be
     aware -- a naive value raises ``ValueError``, since there is no instant to
-    correct -- and any zone is accepted: it is normalised to UTC before its
-    wall-clock fields are read, and the result is always aware UTC.
-    Measured 2026-09-25 -> 2026-10-09: of 1398 true twins of an Alpaca story
+    correct -- and any zone is accepted; the result is always aware UTC. Every
+    publisher but ``"Benzinga"``, ``None`` included, is returned as the same
+    instant.
+
+    **Measured in EDT**, 2026-09-25 -> 2026-10-09: of 1398 true twins of an Alpaca story
     (Alpaca's feed is Benzinga's own), 1390 Finnhub rows with ``source``
     exactly ``"Benzinga"`` sat exactly 240 minutes early, the other 8 were
     templated repeats also -240 modulo whole days, and ``"Yahoo"`` rows
     matched Alpaca and Massive at 0, except Motley Fool stories (see below).
-    An ET hour-of-day histogram put the skew
-    on Finnhub's side. So Finnhub writes Benzinga's ``America/New_York`` wall
-    time as if it were UTC, and the fix reads those wall-clock fields back as
-    Eastern local time. Every other publisher, ``None`` included, is returned
-    as the same instant, in UTC.
+    An ET hour-of-day histogram put the skew on Finnhub's side.
+
+    **Measured in EST**, 2026-11-09 -> 2026-12-24, over stored rows: still 240
+    minutes early. This function used to read the stamp as New York wall time,
+    which adds five hours in EST. Of 405 twins of an Alpaca story, 404 sat
+    exactly 60 minutes late. Alpaca's Benzinga feed ended 2026-11-16, and after
+    it Finnhub's own ``"Yahoo"`` copies of the same headline are the check: they
+    agree, up to 2026-12-24. So the skew is a constant, not a time zone, and no
+    DST edge changes it.
 
     **Measured on ``/company-news`` only.** :func:`_news_article` applies this
     to the ``finnhub_company`` feed and deliberately not to ``finnhub_market``
@@ -1196,19 +1208,10 @@ def correct_publisher_clock(published_at: datetime, publisher: str | None) -> da
     stamped Benzinga row there would be pushed hours into the future. Extend
     it to the general feed only once that feed has been measured too.
 
-    The EDT offset (-240) is measured. The EST offset (-300) is *predicted* by
-    the same reading and unverified until November's data exists. At the DST
-    edges the reading uses ``fold=0``: the repeated fall-back hour resolves to
-    its first, EDT occurrence (2026-11-01 01:59 -> 05:59Z, then 02:00 ->
-    07:00Z), so a story really published in the *second* 01:xx hour comes out
-    one hour early -- unavoidable, because the stamp Finnhub writes for the
-    two hours is identical. A spring-forward gap time (which never happens in
-    New York) takes the pre-transition EST offset, landing an hour later on
-    the wall clock -- deterministic, and no measured story sat there.
-
-    There is no data migration: rows already stored keep the old stamp and
-    age out under retention. A correction that lands in the future is caught
-    one level up, in :meth:`FinnhubProvider.company_news`, which has a clock.
+    Rows stored in EST before 2026-12-24 hold the wrong stamp until
+    ``scripts/repair_benzinga_clock.py`` runs. A correction that lands in the
+    future is caught one level up, in :meth:`FinnhubProvider.company_news`,
+    which has a clock.
 
     **Not corrected here: Motley Fool via Yahoo.** Those rows arrive 20
     minutes after the time fool.com states (575 measured twins, exactly
@@ -1220,10 +1223,7 @@ def correct_publisher_clock(published_at: datetime, publisher: str | None) -> da
     """
     require_aware(published_at, "published_at")
     as_utc = published_at.astimezone(timezone.utc)
-    if publisher != _EASTERN_CLOCK_PUBLISHER:
-        return as_utc
-    wall = as_utc.replace(tzinfo=None, fold=0)
-    return wall.replace(tzinfo=NYSE_TZ).astimezone(timezone.utc)
+    return as_utc + PUBLISHER_CLOCK_LAG if publisher == _EARLY_CLOCK_PUBLISHER else as_utc
 
 
 def _news_article(

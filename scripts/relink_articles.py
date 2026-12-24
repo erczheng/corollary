@@ -138,7 +138,7 @@ def api_accepts_connections() -> bool:
         return False
 
 
-def _sqlite_file(url: str) -> Path | None:
+def sqlite_file(url: str) -> Path | None:
     """The absolute path of the SQLite file ``url`` names, or ``None`` when it names none.
 
     ``None`` for another backend or an in-memory database: the dry run copies
@@ -250,7 +250,7 @@ def main(
     dry_run: bool = args.dry_run
 
     url = database_url()
-    path = _sqlite_file(url)
+    path = sqlite_file(url)
     if path is None:
         print(
             f"{make_url(url).render_as_string(hide_password=True)} is not a SQLite "
