@@ -137,7 +137,8 @@ def test_a_worker_count_that_is_not_one_is_refused(
 def test_the_lanes_go_through_the_interpreter_not_a_console_shim(rt: ModuleType) -> None:
     parallel, serial = rt.commands(["tests/api"], marker="risk", workers="4")
     assert parallel == [
-        sys.executable, "-m", "pytest", "-n", "4", "-m", "(risk) and not serial", "tests/api",
+        sys.executable, "-m", "pytest", "-n", "4", "--dist", "worksteal",
+        "-m", "(risk) and not serial", "tests/api",
     ]
     assert serial == [
         sys.executable, "-m", "pytest", "-p", "no:xdist", "-m", "(risk) and serial", "tests/api",

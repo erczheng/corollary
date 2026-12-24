@@ -129,7 +129,9 @@ def commands(rest: Sequence[str], *, marker: str | None, workers: str) -> tuple[
     parallel_marker, serial_marker = lane_markers(marker)
     pytest = [sys.executable, "-m", "pytest"]
     return (
-        [*pytest, "-n", workers, "-m", parallel_marker, *rest],
+        # worksteal, not the default load: load hands out big chunks early, so one
+        # worker can finish the slowest tests alone while the others sit idle.
+        [*pytest, "-n", workers, "--dist", "worksteal", "-m", parallel_marker, *rest],
         [*pytest, "-p", "no:xdist", "-m", serial_marker, *rest],
     )
 
