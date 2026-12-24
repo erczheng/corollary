@@ -161,11 +161,13 @@ def test_a_reused_vendor_id_does_not_contradict_the_row(script: ModuleType) -> N
     assert (plan.checked, plan.mismatched) == (21, ())
 
 
-def test_one_row_already_right_stops_the_run(script: ModuleType) -> None:
+@pytest.mark.parametrize("delay", [2 * HOUR, 4 * HOUR + 20 * MINUTE])
+def test_one_row_already_right_stops_the_run(script: ModuleType, delay: timedelta) -> None:
     """A cutoff set too late lets in rows the fixed decoder stored. A day of them
-    is under the mismatch share, and most are never fetched, so one is enough."""
+    is under the mismatch share, and most are never fetched, so one is enough,
+    whether its delay reads as an hour late or as ambiguous."""
     late = [stored(script, n, TRUE + HOUR, delay=2 * HOUR) for n in range(1, 101)]
-    right = stored(script, 200, TRUE, delay=2 * HOUR)
+    right = stored(script, 200, TRUE, delay=delay)
     guarded = stored(script, 99, TRUE - 4 * HOUR, delay=20 * MINUTE)
     rows = [*late, right, guarded]
     plan = plan_for(script, rows, {row.vendor_id: TRUE for row in rows})

@@ -152,7 +152,7 @@ class Plan:
     checked: int
     #: Those among them the vendor contradicts, left alone.
     mismatched: tuple[StoredRow, ...]
-    #: Those the vendor says were stored right. One is enough to stop.
+    #: Those in either list the vendor says were stored right. One is enough to stop.
     already_right: tuple[StoredRow, ...]
 
     @property
@@ -248,7 +248,11 @@ async def build_plan(rows: Sequence[StoredRow], fetch: Fetch) -> Plan:
         requests=len(asked),
         checked=len(checked),
         mismatched=mismatched,
-        already_right=tuple(r for r in mismatched if r.published_at in vendor[r.vendor_id]),
+        already_right=tuple(
+            r
+            for r in (*unresolved, *mismatched)
+            if r.published_at in vendor.get(r.vendor_id, set())
+        ),
     )
 
 
