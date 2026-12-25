@@ -2,9 +2,10 @@
  * Shared wire contract, label maps, and enum-ish constants.
  *
  * `tests/api/test_schema_contract.py` checks the types in its `MIRRORED` and
- * `MIRRORED_UNIONS` against `corollary/api/schemas.py`; `test_news_routes.py`
- * and `test_social_route.py` check a few more. The rest, `EngineStateResponse`
- * and `AccountResponse` among them, are unchecked: match those by hand.
+ * `MIRRORED_UNIONS` against `corollary/api/schemas.py`, and a few more are
+ * checked beside their own route or table. Most of the rest,
+ * `EngineStateResponse` and `AccountResponse` among them, are unchecked:
+ * match those by hand.
  * Kept apart from `mockData.ts` so production does not bundle seeded fixtures.
  */
 

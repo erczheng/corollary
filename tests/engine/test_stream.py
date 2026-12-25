@@ -9,8 +9,8 @@ list, a cap of one in a test -- and these tests pin *which* something loses,
 that it is the same something every poll for the same book, and that nothing
 is ever dropped quietly.
 
-The same allocation runs at both caps, so the budget tests below are written
-against :data:`EQUITY_STREAM_SYMBOL_CAP` alone.
+The same allocation runs at both caps, so most budget tests below use
+:data:`EQUITY_STREAM_SYMBOL_CAP`; the full-book test plans against both.
 """
 
 import logging
