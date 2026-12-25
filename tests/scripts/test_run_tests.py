@@ -149,6 +149,31 @@ def test_the_lanes_go_through_the_interpreter_not_a_console_shim(rt: ModuleType)
     ]
 
 
+@pytest.mark.parametrize(
+    ("rest", "stealing"),
+    [
+        ([], True),
+        (["-q", "tests/api"], True),
+        (["--lf"], True),
+        (["-rx"], True),  # x is -r's value here
+        (["-k", "x"], True),
+        (["-x"], False),
+        (["-qx", "tests/api"], False),
+        (["-xk", "halt"], False),
+        (["--exitfirst"], False),
+        (["--maxfail=2"], False),
+        (["--maxfail", "2"], False),
+        (["--sw"], False),
+        (["--stepwise-skip"], False),
+    ],
+)
+def test_a_run_that_stops_early_keeps_the_scheduler_that_can(
+    rt: ModuleType, rest: list[str], stealing: bool
+) -> None:
+    parallel, _ = rt.commands(rest, marker=None, workers="4")
+    assert ("--dist" in parallel) is stealing
+
+
 # ------------------------------------------------- one full run at a time
 
 
