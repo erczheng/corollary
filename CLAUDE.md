@@ -777,8 +777,11 @@ and the tests marked `whole_tree`, such as the leaked-credential sweep. It
 says which tree the full run was on. **A test that reads such a file must be
 marked `whole_tree`**, or the gate would skip it for the very edit that breaks
 it. `tests/scope_guard.py` fails a test that opens or lists one without the
-marker. It can't see a bare `exists()` check or a file a child process reads,
-so mark those by hand.
+marker, directly or through a shared fixture. It can't see a bare `exists()`
+check, a listing of the repo root, a file a child process or DuckDB reads, or
+a value an earlier test cached (`functools.cache`, a module global), so mark
+those by hand. Keeping a pass takes about 20 seconds and, on its own, doesn't
+wait for the suite lock.
 
 ---
 

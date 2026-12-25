@@ -97,7 +97,9 @@ then looks for a receipt again, because the run it waited for may have
 covered this tree. If the wait runs out it exits 7 having run nothing. That
 is no verdict: run the same command again. A receipt still answers at once
 while another run holds the lock. Keeping a backend pass takes one process
-about 20 seconds, so on its own it doesn't take the lock either.
+about 20 seconds, so on its own it doesn't take the lock either. If a full
+run over the same backend files finishes in those seconds, the gate starts
+over from that run's answer.
 
 **Paths.** ``FILE`` arguments are taken relative to the current directory,
 so absolute paths work. A path outside the repo, or one neither on disk nor
@@ -922,6 +924,10 @@ def main(argv: Sequence[str]) -> int:
                 # edited since, or covered by the run this one waited for.
                 return main(argv)
             results = {part: runners[part](root) for part in to_run}
+            if earlier is not None and standing_backend_run(root, scope) != earlier:
+                # A recheck may run beside a full run. That one has finished
+                # since, and its answer replaces the pass this one kept.
+                return main(argv)
             if BACKEND in results:
                 results[BACKEND]["scope"] = scope
             return _report(root, tree, parts, results)

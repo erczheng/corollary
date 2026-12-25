@@ -28,6 +28,7 @@ def pytest_configure(config):
 
 TESTS = """
 import os
+import shutil
 from pathlib import Path
 import pytest
 
@@ -63,7 +64,49 @@ def test_reads_a_relative_path(monkeypatch):
 def doc():
     return (ROOT / "CLAUDE.md").read_text()
 
-def test_reads_through_a_module_fixture(doc):
+@pytest.mark.whole_tree
+def test_reads_through_a_module_fixture_and_says_so(doc):
+    pass
+
+def test_reuses_what_the_module_fixture_read(doc):
+    pass
+
+@pytest.fixture(scope="module")
+def from_doc(doc):
+    return len(doc)
+
+def test_reuses_it_through_another_fixture(from_doc):
+    pass
+
+def test_uses_no_such_fixture():
+    pass
+
+def test_copies_a_doc(tmp_path):
+    shutil.copy2(ROOT / "docs" / "spec.md", tmp_path / "copy.md")
+
+def test_lists_the_current_directory(monkeypatch):
+    monkeypatch.chdir(ROOT / "docs")
+    os.listdir()
+
+@pytest.mark.skipif(os.name != "nt", reason="these name the same file on Windows only")
+def test_spells_the_path_another_way():
+    (ROOT / "DOCS" / "spec.md").read_text()
+
+@pytest.mark.skipif(os.name != "nt", reason="a Windows prefix")
+def test_uses_an_extended_path():
+    open("\\\\\\\\?\\\\" + str(ROOT / "docs" / "spec.md")).close()
+
+@pytest.fixture()
+def breaks():
+    yield
+    (ROOT / "docs" / "spec.md").read_text()
+    raise RuntimeError("teardown failed")
+
+@pytest.mark.whole_tree
+def test_whose_teardown_fails(breaks):
+    pass
+
+def test_after_it_is_not_blamed():
     pass
 
 def test_reads_a_directory_outside_the_repo(tmp_path):
@@ -98,13 +141,18 @@ def _pytest(project: Path) -> str:
 def test_an_unmarked_read_outside_the_backends_files_fails_the_test(project: Path) -> None:
     out = _pytest(project)
     failed = set(re.findall(r"^ERROR tests/test_reads\.py::(\w+)", out, re.MULTILINE))
+    windows = {"test_spells_the_path_another_way", "test_uses_an_extended_path"}
     assert failed == {
         "test_reads_a_doc",
         "test_lists_a_directory",
         "test_swallows_the_error",
         "test_reads_a_relative_path",
-        "test_reads_through_a_module_fixture",
-    }, out
+        "test_reuses_what_the_module_fixture_read",
+        "test_reuses_it_through_another_fixture",
+        "test_copies_a_doc",
+        "test_lists_the_current_directory",
+        "test_whose_teardown_fails",  # for its own error, not the guard's
+    } | (windows if sys.platform == "win32" else set()), out
     assert "docs/spec.md" in out and "whole_tree" in out
 
 

@@ -465,6 +465,26 @@ def test_a_red_recheck_is_a_red_gate(
     assert gate.main(["corollary/engine.py"]) == gate.FAILED
 
 
+def test_a_red_full_run_that_lands_during_the_recheck_is_not_overwritten(
+    gate: ModuleType, repo: Path, runs: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The recheck takes no lock, so a --force run in another shell can finish
+    # while it is going.
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    _edit(repo, "docs/spec.md")
+    tree = gate.fingerprint(repo)
+
+    def recheck_beside_a_forced_run(root: Path, earlier: str) -> dict[str, Any]:
+        red = {**_red(), "finished_at": "2027-01-01T00:00:00Z", "scope": gate.backend_scope(repo, tree)}
+        gate.write_receipt(repo, tree, {"backend": red})
+        return {**_green("recheck"), "carried_from": earlier}
+
+    monkeypatch.setattr(gate, "recheck_backend", recheck_beside_a_forced_run)
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    assert runs == ["backend", "backend"], "the red run stands, so only a new full run can answer"
+    assert "carried_from" not in gate.load_receipt(repo, tree)["parts"]["backend"]
+
+
 def test_a_carried_pass_waits_for_nobody_but_the_web_part_still_does(
     gate: ModuleType, repo: Path, runs: list[str], another_run: None
 ) -> None:

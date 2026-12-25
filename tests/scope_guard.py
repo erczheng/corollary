@@ -5,11 +5,20 @@ never reads have changed: docs, agent files, most of ``web/``. It then runs
 just the tests marked ``whole_tree``. So a test that reads one of those files
 without the marker would be skipped for the very edit that breaks it.
 
-The guard is a Python audit hook, which sees every file this process opens and
-every directory it lists, however deep in a library the call is. It sees
-neither a bare existence check (``Path.is_file``) nor what a child process
-reads. A test that depends on those files that way needs the marker too, and
-only a reader will notice it is missing.
+The guard is a Python audit hook, which sees every file Python code opens in
+this process and every directory it lists, however deep in a library the call
+is. What a shared fixture read counts for every test that uses the fixture,
+not only for the first one, which set it up.
+
+It can't see:
+
+- a bare existence check (``Path.is_file``);
+- a listing of the repo root itself, which Python's import system also does;
+- what a child process reads, or a native library such as DuckDB;
+- a value an earlier test left in a module global or a ``functools.cache``.
+
+A test that depends on those files in one of these ways needs the marker too,
+and only a reader will notice it is missing.
 """
 
 from __future__ import annotations
@@ -17,7 +26,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import sys
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +35,9 @@ import pytest
 GATE = Path(__file__).resolve().parents[1] / "scripts" / "gate.py"
 
 _LISTINGS = ("os.listdir", "os.scandir")
+# ``shutil.copy2`` on Windows copies without opening the file in Python.
+_READS = ("open", "_winapi.CopyFile2")
+_EXTENDED = "\\\\?\\"  # Windows' long-path prefix, on the same file
 
 
 def _reaches_the_backend() -> Callable[[str], bool]:
@@ -47,21 +59,25 @@ class ScopeGuard:
         self._prefix = os.path.normcase(root) + os.sep
         self._in_scope = _reaches_the_backend()
         self._read: set[str] = set()
+        self._read_by_shared: dict[pytest.FixtureDef[Any], set[str]] = {}
         sys.addaudithook(self._watch)
 
     def _watch(self, event: str, args: tuple[Any, ...]) -> None:
-        if event != "open" and event not in _LISTINGS:
+        if event not in _READS and event not in _LISTINGS:
             return
         target = args[0]
+        if target is None:
+            target = "."  # os.listdir() with no argument
         if not isinstance(target, (str, bytes, os.PathLike)):
             return  # an open file descriptor
-        full = os.path.abspath(os.fsdecode(target))
+        full = os.path.abspath(os.fsdecode(target)).removeprefix(_EXTENDED)
         if not os.path.normcase(full).startswith(self._prefix):
             return
         path = full[len(self._prefix) :].replace("\\", "/")
         if event in _LISTINGS:
             path += "/"
-        if not self._in_scope(path):
+        # Windows opens docs/ under the name DOCS/ too.
+        if not self._in_scope(os.path.normcase(path).replace("\\", "/")):
             self._read.add(path)
 
     def _take(self) -> list[str]:
@@ -78,9 +94,25 @@ class ScopeGuard:
             )
 
     @pytest.hookimpl(wrapper=True)
+    def pytest_fixture_setup(self, fixturedef: pytest.FixtureDef[Any]) -> Generator[None, object, object]:
+        before, self._read = self._read, set()
+        try:
+            return (yield)
+        finally:
+            if fixturedef.scope != "function":
+                self._read_by_shared.setdefault(fixturedef, set()).update(self._read)
+            self._read |= before
+
+    @pytest.hookimpl(wrapper=True)
     def pytest_runtest_teardown(self, item: pytest.Item) -> Iterator[None]:
-        yield
-        read = self._take()
+        try:
+            yield
+        finally:  # a teardown that fails must not leave its reads to the next test
+            if isinstance(item, pytest.Function):
+                # Private, but the only exact list of the fixtures it used.
+                for fixture in item._request._fixture_defs.values():
+                    self._read |= self._read_by_shared.get(fixture, set())
+            read = self._take()
         if read and item.get_closest_marker("whole_tree") is None:
             pytest.fail(
                 f"this test reads {_some(read)}. The gate keeps a backend pass when only such files change, "
