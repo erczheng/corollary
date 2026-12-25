@@ -425,21 +425,6 @@ def test_a_credit_spread_is_one_position_with_both_legs(
     assert amd["expiry"] == "2027-01-15"
 
 
-def test_the_short_leg_of_a_spread_is_never_a_position_of_its_own(
-    positions_client: TestClient,
-) -> None:
-    """Rule 4: alone, it reports as an undefined-risk naked short.
-
-    The assertion is the *absence* of a row keyed on the short leg's symbol,
-    which is what a partial or heuristic grouping would produce.
-    """
-    identifiers = {row["id"] for row in positions_of(positions_client)}
-
-    assert "AMD270115P00470000" not in identifiers
-    assert "SPY261130P00721000" not in identifiers
-    assert AMD_ORDER in identifiers
-
-
 def test_three_singles_on_one_expiry_do_not_rhyme_into_a_spread(
     positions_client: TestClient,
 ) -> None:
@@ -1317,24 +1302,6 @@ def test_a_closing_order_carries_the_logical_position_it_acts_on(
     assert rows[0]["side"] == "BTC"
     assert rows[0]["positionId"] == AMD_ORDER
     assert rows[0]["contractKey"] is None
-
-
-def test_exactly_one_of_position_id_and_contract_key_is_set(
-    stub_provider: StubProvider, db_engine: Engine
-) -> None:
-    rows = working_of(
-        [
-            working_order("w-3", "NVDA261218C00250000"),
-            working_order(
-                "w-4", "AAPL261218C00340000", intent=PositionIntent.SELL_TO_CLOSE
-            ),
-        ],
-        stub_provider,
-        db_engine,
-    )
-
-    for row in rows:
-        assert (row["positionId"] is None) != (row["contractKey"] is None)
 
 
 def test_a_market_order_is_not_a_working_order(

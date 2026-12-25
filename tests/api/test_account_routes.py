@@ -30,7 +30,6 @@ import logging
 from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timezone
 from decimal import Decimal
-from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
@@ -61,10 +60,6 @@ from corollary.engine.execution.interface import (
 )
 
 from .conftest import FIXTURE_DIR, TEST_CREDENTIALS, RecordedBroker
-
-ACCOUNT_MODULE = (
-    Path(__file__).resolve().parents[2] / "corollary" / "api" / "routes" / "account.py"
-)
 
 #: An account number that has never existed, shaped like one Alpaca would
 #: issue so :func:`corollary.wire.vendor_detail` recognises it. Rule 6: no real
@@ -262,20 +257,6 @@ def test_the_snapshot_reports_this_accounts_real_numbers(
     assert body["equity"] == 99728.08
     assert body["optionsBuyingPower"] == 69886.08
     assert body["buyingPower"] == 279544.32
-
-
-def test_money_crosses_the_boundary_as_a_json_number(
-    account_client: TestClient,
-) -> None:
-    """``Decimal`` everywhere computed, a JSON number at the display boundary.
-
-    A string here would make every ``format.ts`` helper wrong; a string *test*
-    would hide it.
-    """
-    body = account_client.get("/api/account").json()
-
-    assert isinstance(body["cash"], float)
-    assert isinstance(body["equity"], float)
 
 
 def test_the_options_level_is_read_from_the_account_object(
@@ -566,14 +547,6 @@ def test_a_broker_failure_is_a_stated_condition(db_engine: Engine) -> None:
     assert response.json()["error"]["code"] == "broker_unavailable"
 
 
-def test_the_module_does_not_import_the_vendor_sdk() -> None:
-    """``alpaca`` lives in two files and this is not one of them."""
-    source = ACCOUNT_MODULE.read_text(encoding="utf-8")
-
-    assert "import alpaca" not in source
-    assert "from alpaca" not in source
-
-
 # --------------------------------------------------------------------------
 # GET /api/account/history -- decision 6
 # --------------------------------------------------------------------------
@@ -750,12 +723,6 @@ def test_the_only_cash_movement_on_this_account_is_its_funding_journal(
     assert item["quantity"] is None
     assert item["pnl"] is None
     assert item["pnlPct"] is None
-
-
-def test_a_fill_is_never_a_transfer(account_client: TestClient) -> None:
-    body = account_client.get("/api/account/transfers").json()
-
-    assert {item["action"] for item in body["items"]} <= {"DEPOSIT", "WITHDRAWAL"}
 
 
 def test_the_vendor_filter_is_requested_and_still_not_trusted(

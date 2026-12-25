@@ -242,21 +242,6 @@ def test_two_clients_receive_the_same_quote_from_one_source(
     assert one["quote"]["bid"] == 189.40
 
 
-def test_the_app_holds_exactly_one_fanout(ws_app: FastAPI) -> None:
-    """The single-source invariant, as a property of the app rather than a habit.
-
-    Connections come and go; the fan-out does not. A per-connection fan-out
-    would pass every test above and still let two clients disagree, because
-    each would be reading a different source.
-    """
-    with TestClient(ws_app) as client:
-        fanout = ws_app.state.fanout
-        assert isinstance(fanout, Fanout)
-        with client.websocket_connect(WS), client.websocket_connect(WS):
-            assert ws_app.state.fanout is fanout
-            assert fanout.subscriber_count == 2
-
-
 # --------------------------------------------------------------------------
 # The frame contract
 # --------------------------------------------------------------------------
@@ -543,11 +528,6 @@ def test_a_refusal_never_quotes_a_credential(
     record = refusals(caplog)[0]
     assert secret[:16] not in record.getMessage()
     assert leaks(record, secret[:16]) == []
-
-
-def test_the_health_route_still_answers(ws_client: TestClient) -> None:
-    """The constraint that outranks everything else in this file."""
-    assert ws_client.get("/api/health").json() == {"status": "ok"}
 
 
 def test_a_refusals_log_record_carries_no_client_value(

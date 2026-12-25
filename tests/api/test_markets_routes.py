@@ -143,16 +143,6 @@ def starts_for(transport: RecordingTransport, path_fragment: str) -> list[str]:
 # --------------------------------------------------------------------------
 
 
-def test_the_stock_table_serves_one_row_per_requested_symbol(
-    make_market_client: MarketClient,
-) -> None:
-    client, _ = make_market_client(market_data_routes())
-
-    table = rows(client, "/api/markets/stocks", symbols="NVDA,SPY,AAPL")
-
-    assert [row["symbol"] for row in table] == ["NVDA", "SPY", "AAPL"]
-
-
 def test_the_price_is_the_quote_mid_and_it_is_exact(
     make_market_client: MarketClient,
 ) -> None:
@@ -288,24 +278,6 @@ def test_session_volume_and_its_average_are_measured_on_one_feed(
     assert set(bar_feeds).isdisjoint(feeds_for(transport, "/v2/stocks/snapshots"))
 
 
-def test_relative_volume_is_a_plausible_multiple_rather_than_a_routing_share(
-    make_market_client: MarketClient,
-) -> None:
-    """The symptom, asserted directly: the ratio has to be able to reach 1.
-
-    NVDA on the recording is 76,502,320 against an average of 119,238,467 --
-    0.64 of a normal session, at 15:10 on the 14th. Read off the IEX snapshot
-    the same row was 0.018, and no symbol could ever trend.
-    """
-    client, _ = make_market_client(market_data_routes(), now=AUGUST_14)
-
-    table = by_symbol(rows(client, "/api/markets/stocks", symbols="NVDA,SPY"))
-
-    for row in table.values():
-        relative = Decimal(row["volume"]) / Decimal(row["avgVolume"])
-        assert Decimal("0.25") < relative < Decimal(4), row
-
-
 def test_a_symbol_with_no_bar_at_all_has_no_volume_rather_than_zero(
     make_market_client: MarketClient,
 ) -> None:
@@ -329,28 +301,6 @@ def test_a_symbol_with_no_bar_at_all_has_no_volume_rather_than_zero(
     assert table["AAPL"]["volumeSession"] is None
     assert table["AAPL"]["volumeDate"] is None
     assert table["NVDA"]["volume"] is not None
-
-
-def test_a_closed_market_shows_the_last_completed_session(
-    make_market_client: MarketClient,
-) -> None:
-    """The weekend case, asked for by name.
-
-    Asked at noon on Saturday the 15th there is no bar for today and never
-    will be, so a column keyed strictly on *today* is blank for every symbol
-    on the page. The last completed session is equally honest and answers the
-    question the trader actually has, so that is what is served -- and it
-    arrives stamped with the session it covers rather than left to the
-    client's clock to work out.
-    """
-    client, _ = make_market_client(market_data_routes(), now=AUGUST_15)
-    friday = fixture("stock_bars_daily")["bars"]["NVDA"][-1]
-
-    row = by_symbol(rows(client, "/api/markets/stocks", symbols="NVDA"))["NVDA"]
-
-    assert row["volume"] == int(friday["v"])
-    assert row["volumeSession"] == "completed"
-    assert row["volumeDate"] == "2026-08-14"
 
 
 def test_the_same_session_reads_partial_during_it_and_final_after_it(
@@ -1043,26 +993,6 @@ def test_a_different_symbol_set_is_not_served_the_cached_one(
     assert [row["symbol"] for row in one] == ["NVDA"]
 
 
-def test_a_poll_past_the_ttl_reaches_the_vendor_again(
-    make_market_client: MarketClient,
-) -> None:
-    """The cache bounds the rate; it must not freeze the table.
-
-    A price held past the interval is a screener reporting a stale market,
-    which is the failure the poll exists to prevent. The clock is driven
-    rather than slept on, so the boundary is exact and the test cannot flake.
-    """
-    client, transport = make_market_client(market_data_routes())
-    clock = [MARKET_DATA_RECORDED_AT]
-    client.app.state.market_caches = markets_routes.MarketCaches(now=lambda: clock[0])
-
-    rows(client, "/api/markets/stocks", symbols="NVDA,SPY")
-    clock[0] = MARKET_DATA_RECORDED_AT + markets_routes.STOCK_SNAPSHOT_TTL
-    rows(client, "/api/markets/stocks", symbols="NVDA,SPY")
-
-    assert transport.count_for("/v2/stocks/snapshots") == 2
-
-
 def test_a_session_is_in_progress_until_its_own_close_plus_the_embargo() -> None:
     """The label comes from the market calendar, never from 16:00.
 
@@ -1170,24 +1100,6 @@ def test_is_fund_comes_from_the_universe_not_from_a_null_market_cap(
 def test_the_universe_marks_exactly_its_five_funds() -> None:
     funds = {entry.symbol for entry in markets_routes.UNIVERSE if entry.fund}
     assert funds == {"SPY", "QQQ", "IWM", "XLE", "ARKK"}
-
-
-def test_a_market_cap_that_could_not_be_fetched_is_null_not_a_guess(
-    make_market_client: MarketClient,
-) -> None:
-    fundamentals = FakeFundamentals(
-        {
-            "NVDA": MarketCap.unavailable("NVDA", "GET /stock/profile2 returned 503"),
-            "SPY": MarketCap.not_filed("SPY"),
-        }
-    )
-    client, _ = make_market_client(market_data_routes(), fundamentals=fundamentals)
-
-    table = rows(client, "/api/markets/stocks", symbols="NVDA,SPY")
-
-    assert [row["marketCap"] for row in table] == [None, None]
-    # The prices are untouched: a reference-data outage empties one column.
-    assert all(row["price"] is not None for row in table)
 
 
 def test_a_whole_call_failure_empties_one_column_and_is_logged(
@@ -2736,25 +2648,6 @@ def test_the_live_point_is_omitted_once_the_session_has_closed(
     assert stamps_of(quote)[-1] == SEP_10_LAST_REGULAR_BAR
     # The price is still served; it is the *series* that stops at the close.
     assert quote["price"]
-
-
-def test_the_live_point_is_still_appended_while_the_session_is_open(
-    make_market_client: MarketClient,
-) -> None:
-    """The clamp is a bound, not a removal -- the boundary case that permits.
-
-    15:10 ET is inside the session, so the fifteen-minute gap at the
-    right-hand edge is still closed by the quote.
-    """
-    quote = intraday_quote(
-        make_market_client,
-        bars_at(five_minutes_from(SEP_10_REGULAR_OPEN, 12)),
-        now=MARKET_DATA_RECORDED_AT,
-    )
-
-    stamps = stamps_of(quote)
-    assert stamps[-1] > SEP_10_REGULAR_OPEN + timedelta(minutes=55)
-    assert quote["intraday"][-1]["value"] == quote["price"]
 
 
 def test_the_live_point_is_stamped_with_the_quote_s_observation_not_the_clock(

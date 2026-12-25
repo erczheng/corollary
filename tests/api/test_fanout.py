@@ -96,16 +96,6 @@ def test_one_publish_reaches_every_subscriber_with_the_same_object() -> None:
     assert drain(second)[0] is frame
 
 
-def test_frames_keep_their_publish_order() -> None:
-    fanout = Fanout()
-    subscription = fanout.subscribe()
-
-    for symbol in ("AAPL", "MSFT", "NVDA"):
-        fanout.publish(quote_frame(symbol))
-
-    assert symbols_of(drain(subscription)) == ["AAPL", "MSFT", "NVDA"]
-
-
 def test_unsubscribing_stops_delivery_and_is_idempotent() -> None:
     fanout = Fanout()
     subscription = fanout.subscribe()

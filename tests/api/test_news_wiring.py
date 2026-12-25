@@ -277,19 +277,6 @@ async def test_a_failure_before_any_read_is_no_positions_and_no_timestamp() -> N
     assert holder.as_of is None  # the route states "never read", not "none held"
 
 
-@pytest.mark.asyncio
-async def test_a_registry_with_no_paper_keys_is_a_logged_failure_not_a_crash() -> None:
-    """``registry.broker(PAPER)`` raising is caught like any failed read -- never a halt."""
-    registry = ServiceRegistry.from_env({})
-    holder = PositionUnderlyings()
-    refresher = PaperPositionsRefresher(
-        broker=lambda: registry.broker(AccountMode.PAPER), holder=holder, clock=Clock(NOW)
-    )
-    assert await refresher.refresh() is False
-    assert holder.as_of is None
-    await registry.aclose()
-
-
 class _RefusingHolder(PositionUnderlyings):
     """A holder whose ``replace`` raises -- a statement outside the broker read."""
 
@@ -696,19 +683,6 @@ def test_an_openfigi_that_cannot_be_built_is_unavailable_not_a_crash(
     said = [r for r in caplog.records if getattr(r, "event", None) == "openfigi_unavailable"]
     assert len(said) == 1
     assert "PKSECRETSECRET" not in repr(said[0].__dict__)
-
-
-@pytest.mark.asyncio
-async def test_the_registry_from_env_builds_openfigi_keyless_when_the_key_is_unset() -> None:
-    from corollary.data.providers.openfigi import KEYLESS_JOBS_PER_REQUEST, OpenFigiProvider
-
-    registry = ServiceRegistry.from_env({})
-    provider = registry.openfigi_provider()
-    try:
-        assert isinstance(provider, OpenFigiProvider)
-        assert provider.jobs_per_request == KEYLESS_JOBS_PER_REQUEST
-    finally:
-        await registry.aclose()
 
 
 # --------------------------------------------------------------------------

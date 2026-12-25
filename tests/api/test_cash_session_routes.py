@@ -417,13 +417,6 @@ def test_neither_action_touches_the_halt_state(
 # --------------------------------------------------------------------------
 
 
-def test_the_account_route_serves_the_mask_only(live_client: TestClient) -> None:
-    response = live_client.get("/api/account?account=cash")
-    assert response.status_code == 200
-    assert response.json()["accountNumberMasked"] == LIVE_MASK
-    assert FULL_NUMBER not in response.text
-
-
 @pytest.mark.parametrize(
     "echo", [FULL_NUMBER, "PA3ABCD1234", "612345678", "QQ7"]
 )

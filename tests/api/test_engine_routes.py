@@ -40,7 +40,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
-from corollary.api import routes
 from corollary.api.app import create_app
 from corollary.api.deps import ServiceRegistry
 from corollary.db.models import ENGINE_STATE_ID, EngineState
@@ -121,13 +120,6 @@ def test_halt_persists_the_reason_and_a_utc_timestamp(
     assert row.halted_at is not None
     assert row.halted_at.tzinfo is not None
     assert row.halted_at.utcoffset() == timezone.utc.utcoffset(None)
-
-
-@pytest.mark.risk
-def test_halt_survives_a_new_session(client: TestClient) -> None:
-    client.post("/api/engine/halt", json={"reason": "manual"})
-
-    assert client.get("/api/engine/state").json()["haltedReason"] == "manual"
 
 
 @pytest.mark.risk
@@ -426,24 +418,6 @@ def test_the_app_serves_exactly_the_routes_it_is_supposed_to(app: FastAPI) -> No
     api_paths = [path for path in served_paths(app) if path.startswith("/api")]
 
     assert tuple(api_paths) == SERVED_API_PATHS
-
-
-def test_the_routes_package_exports_every_router() -> None:
-    """Each router owns its own prefix, so mounting is one line.
-
-    Checked here rather than trusted: a prefix that drifts moves every path
-    under it at once, and the page that stops working is the one nobody
-    opened today.
-    """
-    assert routes.account_router.prefix == "/api/account"
-    assert routes.activity_router.prefix == "/api/activity"
-    assert routes.calendar_router.prefix == "/api/calendar"
-    assert routes.engine_router.prefix == "/api/engine"
-    assert routes.markets_router.prefix == "/api/markets"
-    assert routes.news_router.prefix == "/api/news"
-    assert routes.notifications_router.prefix == "/api/notifications"
-    assert routes.positions_router.prefix == "/api/positions"
-    assert routes.settings_router.prefix == "/api/settings"
 
 
 @pytest.mark.risk

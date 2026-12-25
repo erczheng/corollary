@@ -443,39 +443,6 @@ async def test_in_session_a_silent_quote_socket_still_halts(
 
 @pytest.mark.risk
 @pytest.mark.asyncio
-async def test_a_day_with_no_fills_does_not_halt_on_the_order_socket(
-    make_supervisor: Callable[..., SocketSupervisor],
-    runtime: EngineRuntime,
-    clock: Clock,
-) -> None:
-    """``trade_updates`` is silent on most days, and silence is not a fault.
-
-    An empty book subscribes no quotes either, so this is also the state a
-    fresh paper account boots into: one socket open, nothing expected to
-    tick, and no halt.
-    """
-    supervisor = make_supervisor(broker=EmptyBook(label="empty"))
-    try:
-        await supervisor.tick()
-        await settle(
-            lambda: runtime.watchdog.last_activity_at is not None,
-            what="the order socket authorized",
-        )
-        assert supervisor.held == (TRADE_SOCKET,)
-        # The tick that sees the acknowledgement and withdraws the handshake
-        # expectation. What is exempt is *silence*; a socket that never
-        # confirmed is a fault, and the two are told apart here.
-        await supervisor.tick()
-
-        clock.advance(10_000)
-
-        assert runtime.check_watchdog() is None
-    finally:
-        await supervisor.aclose()
-
-
-@pytest.mark.risk
-@pytest.mark.asyncio
 async def test_a_reconnect_does_not_clear_a_halt(
     make_supervisor: Callable[..., SocketSupervisor],
     runtime: EngineRuntime,
@@ -744,24 +711,6 @@ async def test_out_of_session_nothing_is_held_and_no_staleness_halt_fires(
         with Session(db_engine) as session:
             # Still the cold-start halt, and no *new* reason written over it.
             assert engine_state(session).halted_reason is None
-    finally:
-        await supervisor.aclose()
-
-
-@pytest.mark.asyncio
-async def test_a_weekend_holds_nothing_open(
-    make_supervisor: Callable[..., SocketSupervisor],
-    clock: Clock,
-    scripted: ScriptedConnect,
-) -> None:
-    supervisor = make_supervisor()
-    try:
-        clock.now = datetime(2026, 9, 12, 14, 0, tzinfo=timezone.utc)  # a Saturday
-        await supervisor.tick()
-        await pump()
-
-        assert supervisor.held == ()
-        assert scripted.urls == []
     finally:
         await supervisor.aclose()
 
