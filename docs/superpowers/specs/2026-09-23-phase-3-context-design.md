@@ -3036,7 +3036,10 @@ discovery panel.**
   time. It did not move to five hours in EST, so from 2026-11-01 the
   correction stored these rows an hour late, or four hours early when its
   future guard fired. The decoder now adds four hours all year, and
-  `scripts/repair_benzinga_clock.py` repairs the stored rows. A second
+  `scripts/repair_benzinga_clock.py` repaired the stored rows that day. *(It,
+  `measure_phase3_news.py`, `measure_phase3_rules.py` and
+  `probe_phase3_step7.py` were removed on 2026-12-25, their work done; they are
+  in git history.)* A second
   constant offset remains: Finnhub "Yahoo" against Massive "The Motley Fool"
   twins sit exactly 20 minutes apart (575 pairs a fortnight, no third vendor
   to say which is right), outside the +/-10 minute window. It does not move

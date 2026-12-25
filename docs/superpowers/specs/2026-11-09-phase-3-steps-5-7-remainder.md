@@ -449,9 +449,10 @@ the daily refresh write a verdict for every off-watch label's ticker.
     day**.
 - **b once, not c, and not a permanent raise.** Built as
   `scripts/backfill_verdicts.py --max-pairs N [--dry-run]`, run once
-  off-hours. It writes no `audit_run` row and no grade; the next audit run
-  grades. Its refusals each log the rule, the inputs and a timestamp, as
-  JSON lines on stderr alongside the backfill's own (audit L5):
+  off-hours, and removed on 2026-12-25 (in git history). It writes no
+  `audit_run` row and no grade; the next audit run grades. Its refusals each
+  log the rule, the inputs and a timestamp, as JSON lines on stderr alongside
+  the backfill's own (audit L5):
   - **A regular session open** (exit 3), per the calendar: at launch, and
     again before each session's refresh (audit M1), so a drain launched at
     09:22 stops at the first session boundary after 09:30 and keeps what it

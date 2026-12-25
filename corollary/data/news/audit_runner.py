@@ -923,9 +923,9 @@ def _first_plan(
 ) -> _FirstPlan:
     """The labels, their verdicts and the plan on them -- the one place the need is read.
 
-    The run (:func:`_run_locked`), the daily refresh's backfill and the
-    one-off drain script (owner decision Q25) all read decision 27's need
-    through here, so "off-watch" and "reference session" are derived once.
+    The run (:func:`_run_locked`) and the daily refresh's backfill (owner
+    decision Q25) both read decision 27's need through here, so "off-watch" and
+    "reference session" are derived once.
     """
     labels, written, claimed = _load_labels(session_factory)
     universe = frozenset(members) | {MARKET_TICKER}
@@ -1481,15 +1481,15 @@ async def backfill_verdicts(
     (:class:`_RootAnswers`).
 
     ``stop``, when given, is asked before each session's refresh; a reason
-    ends the call there (the one-off drain's re-check of the market
-    calendar, audit finding M1). The sessions not reached are neither
-    attempted nor faulted: their pairs are held, pending, and
-    :attr:`VerdictBackfillOutcome.stopped` carries the reason.
+    ends the call there (the daily job's re-check of the market calendar). The
+    sessions not reached are neither attempted nor faulted: their pairs are
+    held, pending, and :attr:`VerdictBackfillOutcome.stopped` carries the
+    reason.
 
-    ``caller`` names who asked, in every log line: ``sentiment_audit``, the
-    daily ``tradeability_cache`` job, or the one-off drain script (owner
-    decision Q25). ``run_id`` is the audit run's, and ``None`` for the
-    others. Nothing here writes an ``audit_run`` row or a grade.
+    ``caller`` names who asked, in every log line: ``sentiment_audit`` or the
+    daily ``tradeability_cache`` job (owner decision Q25). ``run_id`` is the
+    audit run's, and ``None`` for the job. Nothing here writes an ``audit_run``
+    row or a grade.
 
     Nothing reached is a verdict. A provider error, a skipped refresh (no
     usable asset directory), a deferral, or any exception from one session's
