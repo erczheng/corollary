@@ -864,8 +864,8 @@ async def test_an_option_event_with_no_terms_books_nothing_and_is_reported(
     assert refusal.rule is IngestRule.CONTRACT_TERMS_UNAVAILABLE
     assert refusal.symbol == NVDA_OTM_CALL
     assert refusal.underlying == "NVDA"
-    assert refusal.carries_option_event
     assert "OPEXP" in refusal.activity_types
+    assert refusal.inputs["carries_option_event"] == "true"
     assert refusal.at is not None
     assert refusal.activity_ids
 
@@ -1186,7 +1186,7 @@ async def test_a_missing_settlement_bar_refuses_rather_than_booking(
         correlation_id=lambda: "run-under-test",
     )
 
-    with caplog.at_level(logging.WARNING, logger="corollary.engine.ingest"):
+    with caplog.at_level(logging.INFO, logger="corollary.engine.ingest"):
         result = await service.run()
 
     assert trade_rows(engine) == []
@@ -1195,7 +1195,7 @@ async def test_a_missing_settlement_bar_refuses_rather_than_booking(
     assert refusal.rule is IngestRule.SETTLEMENT_PRICE_UNAVAILABLE
     assert refusal.symbol == NVDA_ITM_CALL
     assert refusal.underlying == "NVDA"
-    assert refusal.carries_option_event
+    assert "OPEXC" in refusal.activity_types
     assert refusal.at is not None
     assert refusal.inputs["settlement_date"] == EXPIRATION.isoformat()
 
@@ -1207,6 +1207,8 @@ async def test_a_missing_settlement_bar_refuses_rather_than_booking(
     ]
     assert len(logged) == 1
     assert getattr(logged[0], "correlation_id", None) == "run-under-test"
+    (run,) = [r for r in caplog.records if getattr(r, "event", None) == "ingest_complete"]
+    assert getattr(run, "unpriced_settlements", None) == 1
 
     # And the matcher's own refusal is passed through alongside it, so the two
     # halves of the same gap are both on the result.

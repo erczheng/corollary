@@ -236,6 +236,14 @@ def _need_datetime(raw: Mapping[str, Any], key: str, what: str) -> datetime:
     return _as_datetime(value)
 
 
+def _need_flag(raw: Mapping[str, Any], key: str, what: str) -> bool:
+    """A yes-or-no the vendor always states. Its absence is never read as "no"."""
+    value = raw.get(key)
+    if not isinstance(value, bool):
+        raise _reject(f"{what} does not state {key!r} as true or false", value=value)
+    return value
+
+
 def _object(payload: Any, what: str) -> Mapping[str, Any]:
     if not isinstance(payload, Mapping):
         raise _reject(
@@ -316,9 +324,9 @@ def _account(payload: Any) -> Account:
         options_approved_level=_as_int(raw.get("options_approved_level")),
         options_trading_level=_as_int(raw.get("options_trading_level")),
         balance_asof=_as_date(raw.get("balance_asof")),
-        trading_blocked=bool(raw.get("trading_blocked", False)),
-        account_blocked=bool(raw.get("account_blocked", False)),
-        transfers_blocked=bool(raw.get("transfers_blocked", False)),
+        trading_blocked=_need_flag(raw, "trading_blocked", "the account"),
+        account_blocked=_need_flag(raw, "account_blocked", "the account"),
+        transfers_blocked=_need_flag(raw, "transfers_blocked", "the account"),
         trade_suspended_by_user=bool(raw.get("trade_suspended_by_user", False)),
         shorting_enabled=bool(raw.get("shorting_enabled", False)),
         # Masked here and only here: the full number is not kept on any

@@ -719,8 +719,7 @@ def test_mleg_group_net_price_may_be_unknown(session: Session) -> None:
     """Direction comes from the net price, so an absent one means "unknown".
 
     NULL rather than a substituted number: a group whose direction cannot be
-    established must not be labelled debit or credit, exactly as
-    ``risk_limit_value`` returns ``None`` rather than inventing a ceiling.
+    established must not be labelled debit or credit.
     """
     session.add(a_group(net_price=None))
     session.commit()
