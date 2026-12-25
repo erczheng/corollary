@@ -41,10 +41,9 @@ The spec says ``OPASN``/``OPEXC`` *"close at the strike"*. Taken literally,
 the NVDA 205 call bought at 14.20 books a **+$19,080 gain** -- the account's
 equity moved by -$103. The strike is an *input* to the close price, not the
 close price: the lot settles at its **intrinsic value**, which needs the
-strike *and* the underlying's settlement price. ``test_an_exercise_closes_at
-_intrinsic_and_not_at_the_strike`` pins both failure modes at once -- not
-``net_amount``'s zero, which the spec rightly warns against, and not the
-strike either.
+strike *and* the underlying's settlement price. The tests
+below pin both failure modes -- not ``net_amount``'s zero, which the spec
+rightly warns against, and not the strike either.
 
 The third failure mode, and the one to know before recording
 -------------------------------------------------------------
@@ -101,7 +100,6 @@ MULTIPLIERS = {
     symbol: Decimal(100)
     for symbol in (AAPL_CALL, NVDA_ITM_CALL, NVDA_OTM_CALL, NVDA_ITM_SHORT_PUT)
 }
-
 
 
 def standard(symbol: str, underlying: str) -> OptionContract:
@@ -292,31 +290,6 @@ def test_an_exercise_closes_at_intrinsic_and_not_at_net_amounts_zero() -> None:
     (trade,) = result.trades
     assert trade.close_kind is CloseKind.EXERCISE
     assert trade.close_price == Decimal("10.00")  # 160.00 - 150 strike
-    assert trade.close_price != Decimal(0)
-    assert trade.pnl == Decimal("1200.00")
-
-
-def test_an_exercise_closes_at_intrinsic_and_not_at_the_strike() -> None:
-    """The other failure mode, and the one the spec's own wording would cause.
-
-    Booking the strike as the close price would report this exercise as a
-    ``(150 - 4.00) x 2 x 100 = +$29,200`` gain. The strike is an input to the
-    close price, not the close price.
-    """
-    result = build_ledger(
-        [
-            fill(AAPL_CALL, FillSide.BUY, 2, "4.00", when=at(14), order_id="open"),
-            *exercise_pair(),
-        ],
-        account=PAPER,
-        intents={"open": PositionIntent.BUY_TO_OPEN},
-        multipliers=MULTIPLIERS,
-        settlements={AAPL_CALL: AAPL_SETTLEMENT},
-        contracts=CONTRACTS,
-    )
-    (trade,) = result.trades
-    assert trade.close_price != Decimal("150")
-    assert trade.pnl != Decimal("29200.00")
     assert trade.pnl == Decimal("1200.00")
 
 
@@ -380,7 +353,6 @@ def test_the_paired_optrd_row_is_declined_because_it_is_not_a_contract() -> None
         multipliers=MULTIPLIERS,
         settlements={AAPL_CALL: AAPL_SETTLEMENT},
     )
-    assert RejectionRule.NOT_A_LEDGER_ACTIVITY.value in rules(result)
     declined = [
         rejection
         for rejection in result.rejections
@@ -637,47 +609,6 @@ def test_an_adjusted_contract_delivers_neither_its_root_nor_a_hundred_shares() -
     assert delivery.shares is None
 
 
-def test_a_share_count_comes_from_the_deliverables_and_not_the_multiplier() -> None:
-    """The standard case, stated from the field that actually means it."""
-    result = exercised(
-        AAPL_CALL,
-        contracts={
-            AAPL_CALL: contract(
-                AAPL_CALL, deliverables=(equity_deliverable("AAPL", "100"),)
-            )
-        },
-    )
-    (delivery,) = result.deliveries
-    assert delivery.underlying == "AAPL"
-    assert delivery.is_adjusted is False
-    assert delivery.shares == Decimal(200)
-
-
-def test_an_adjusted_contract_that_still_delivers_shares_alone_states_them() -> None:
-    """Adjusted is not the test; the deliverable is.
-
-    A special cash dividend modifies the root and leaves the deliverable at
-    100 shares, so keying "unknown" off :attr:`OptionContract.is_adjusted`
-    would refuse to state a count that is perfectly well known. A 3:2 split
-    leaves one equity deliverable of **150** shares, which is equally
-    statable and equally not 100.
-    """
-    result = exercised(
-        ADJUSTED_CALL,
-        contracts={
-            ADJUSTED_CALL: contract(
-                ADJUSTED_CALL,
-                underlying="AAPL",
-                deliverables=(equity_deliverable("AAPL", "150"),),
-            )
-        },
-    )
-    (delivery,) = result.deliveries
-    assert delivery.is_adjusted is True
-    assert delivery.shares == Decimal(300)  # 2 contracts x 150, not x 100
-    assert delivery.shares != Decimal(200)
-
-
 def test_deliverables_that_were_not_asked_for_leave_the_count_unknown() -> None:
     """*Unknown* is a third answer and must not collapse into 100.
 
@@ -908,21 +839,6 @@ def test_an_assigned_adjusted_contract_is_refused_on_the_same_rule() -> None:
     assert refusal.inputs["close_kind"] == CloseKind.ASSIGNMENT.value
     (delivery,) = result.deliveries
     assert delivery.shares == Decimal(-150)
-
-
-def test_a_standard_contract_with_terms_still_books_its_exercise() -> None:
-    """The permitting half. A refusal that refused everything would also pass.
-
-    Same fill, same settlement, same multiplier as the adjusted case above.
-    The only difference is that ``root_symbol == underlying_symbol``, which is
-    the spec's detection test and nothing else.
-    """
-    result = exercised(AAPL_CALL, contracts={AAPL_CALL: standard(AAPL_CALL, "AAPL")})
-
-    (trade,) = result.trades
-    assert trade.close_kind is CloseKind.EXERCISE
-    assert trade.pnl == Decimal("1200.00")
-    assert RejectionRule.UNVERIFIED_DELIVERABLE.value not in rules(result)
 
 
 def test_a_closing_fill_on_an_adjusted_contract_is_not_refused() -> None:

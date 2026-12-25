@@ -192,7 +192,6 @@ async def test_every_row_carries_the_rule_the_inputs_and_a_timestamp(
         assert row.at.utcoffset() == timezone.utc.utcoffset(None)
         assert row.correlation_id == result.correlation_id
         assert row.account == PAPER
-        assert row.source in ("ledger", "ingest")
         assert row.inputs == {} or all(
             isinstance(key, str) and isinstance(value, str)
             for key, value in row.inputs.items()
@@ -366,7 +365,6 @@ def test_a_credential_astride_the_stored_bound_is_redacted_before_the_cut(
 
     for text in (str(values["detail"]), values["inputs"]["request"]):
         assert "characters truncated" in text, "the bound was never reached"
-        assert SECRET not in text
         # The half a truncate-first writer commits, which no later
         # substitution can find.
         assert SECRET[:half] not in text

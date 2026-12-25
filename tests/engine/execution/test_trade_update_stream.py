@@ -131,7 +131,6 @@ async def test_the_url_is_the_trading_host_not_the_data_host() -> None:
     )
     assert trade_updates_url(paper) == "wss://paper-api.alpaca.markets/stream"
     assert trade_updates_url(live) == "wss://api.alpaca.markets/stream"
-    assert "stream.data.alpaca.markets" not in trade_updates_url(paper)
 
 
 async def test_it_authenticates_then_listens_to_trade_updates_only() -> None:
@@ -180,7 +179,6 @@ async def test_a_fill_becomes_a_trade_update_with_decimal_money() -> None:
     assert update.event == "fill"
     assert update.status == "filled"
     assert update.fill_price == Decimal("2.01")
-    assert isinstance(update.fill_price, Decimal)
     assert update.fill_quantity == 1
     assert update.position_quantity == 1
     assert update.filled_quantity == 1

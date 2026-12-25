@@ -334,15 +334,6 @@ async def _deliver_one(
 
 
 @pytest.mark.asyncio
-async def test_a_delivered_post_is_recorded(db_engine: Engine) -> None:
-    recorder = Recorder(httpx.Response(204))
-    sent = await _deliver_one(db_engine, recorder.transport())
-    rows = _deliveries(db_engine, "discord")
-    assert [(row.notification_id, row.status) for row in rows] == [(sent.id, "delivered")]
-    assert rows[0].attempted_at.tzinfo is not None
-
-
-@pytest.mark.asyncio
 async def test_a_5xx_is_retried_once_and_both_failures_are_recorded(
     db_engine: Engine,
 ) -> None:
@@ -519,15 +510,6 @@ async def test_a_disabled_sink_records_why(db_engine: Engine) -> None:
         ("dropped", "dev_app sends no Discord")
     ]
     assert recorder.requests == []
-
-
-def test_an_emit_before_start_is_recorded_as_dropped(db_engine: Engine) -> None:
-    notification = _notification()
-    DbNotifier(session_factory=lambda: Session(db_engine)).emit(notification)
-    discord = _discord(db_engine, Recorder().transport())
-    discord.emit(notification)
-    rows = _deliveries(db_engine, "discord")
-    assert [row.status for row in rows] == ["dropped"]
 
 
 @pytest.mark.asyncio

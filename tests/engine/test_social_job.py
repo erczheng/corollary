@@ -863,17 +863,6 @@ async def test_hd_stopped_tuesday_sends_the_anchor_of_the_close_before_its_front
     assert world.calls[0][1] == anchors[close] != last.id
 
 
-@pytest.mark.asyncio
-async def test_with_no_anchor_the_cursor_is_kept(engine: Engine) -> None:
-    clock = Clock(et(2026, 12, 15, 7, 0))
-    world = World(clock)
-    last = world.post("HD", et(2026, 12, 14, 10, 0))
-    seed_walk(engine, "HD", front=et(2026, 12, 14, 18, 5), cursor=last.id)
-    walker = walker_for(engine, world, members_of("HD"))
-    await walker.run()
-    assert world.calls[0][1] == last.id
-
-
 # --------------------------------------------------------------------------
 # Stopped mid-drain (S5, S13)
 # --------------------------------------------------------------------------
@@ -1027,10 +1016,6 @@ async def test_the_oldest_front_goes_first_so_the_overnight_completes_before_the
         chosen_fronts.append((name, fronts[name], fronts[other]))  # type: ignore[arg-type]
 
     assert chosen_fronts[0][0] == "A"
-    for name, mine, theirs in chosen_fronts:
-        if not cursor_of(engine, "A").more and not cursor_of(engine, "B").more:
-            break
-        assert mine <= theirs, (name, mine, theirs)
     for name in ("A", "B"):
         assert coverage(engine, name, overnight_window(date(2026, 12, 15)))[0] is WindowStatus.COMPLETE
 

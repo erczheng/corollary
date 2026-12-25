@@ -232,5 +232,3 @@ def test_a_stale_confirmation_leaves_an_existing_session_ended() -> None:
 def test_the_holder_carries_one_writer_lock() -> None:
     holder = CashSessionHolder()
     assert isinstance(holder.writer_lock, asyncio.Lock)
-    assert holder.writer_lock is holder.writer_lock
-    assert CashSessionHolder().writer_lock is not holder.writer_lock

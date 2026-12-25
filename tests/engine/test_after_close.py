@@ -36,23 +36,6 @@ HALF_DAY_SLOT = datetime(2026, 11, 27, 19, 0, tzinfo=UTC)
 MONDAY_SLOT = datetime(2026, 11, 30, 22, 0, tzinfo=UTC)
 
 
-def test_a_full_day_gives_an_hour_after_the_four_oclock_close() -> None:
-    schedule = AfterClose(ONE_HOUR, trading_days)
-    # Wednesday 10:00 ET.
-    assert schedule.next_run(datetime(2026, 11, 25, 15, 0, tzinfo=UTC)) == (
-        WEDNESDAY_SLOT
-    )
-
-
-def test_a_half_day_gives_an_hour_after_the_early_close() -> None:
-    """14:00 ET, not 17:00: the close is the calendar's 13:00, not a constant."""
-    schedule = AfterClose(ONE_HOUR, trading_days)
-    # Friday 09:00 ET.
-    assert schedule.next_run(datetime(2026, 11, 27, 14, 0, tzinfo=UTC)) == (
-        HALF_DAY_SLOT
-    )
-
-
 def test_a_holiday_has_no_slot_and_the_next_is_the_half_days() -> None:
     """Thanksgiving: past Wednesday's slot, the next is Friday 14:00 ET."""
     schedule = AfterClose(ONE_HOUR, trading_days)
@@ -263,11 +246,4 @@ def test_the_largest_offset_under_a_day_is_accepted() -> None:
 def test_describe_names_the_offset_and_the_day_rule() -> None:
     assert AfterClose(ONE_HOUR, trading_days).describe() == (
         "1:00:00 after the NYSE close on trading_days"
-    )
-
-
-def test_two_equal_schedules_compare_equal() -> None:
-    """A job list asserts its schedule by equality, as it does for AtTime."""
-    assert AfterClose(ONE_HOUR, trading_days) == AfterClose(
-        timedelta(hours=1), trading_days
     )

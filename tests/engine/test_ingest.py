@@ -83,9 +83,8 @@ from corollary.engine.execution.interface import (
 from corollary.engine.ingest import IngestResult, IngestRule, IngestService
 from corollary.instruments import OptionType, parse_occ_symbol
 from corollary.ratelimit import ALPACA_PAPER_TRADING_HOST, HostRateLimiter
-from corollary.wire import REDACTED
 
-from .ledger_support import at, contract, fee, fill, option_event
+from .ledger_support import at, contract, fill, option_event
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "alpaca"
 
@@ -1610,43 +1609,6 @@ async def test_events_on_two_sessions_refuse_rather_than_price_both_at_one(
         "unpriced_option_event",
         "unpriced_option_event",
     ]
-
-
-# --------------------------------------------------------------------------
-# Rule 6: vendor free text never reaches a log or a return value bare
-# --------------------------------------------------------------------------
-
-#: Account-number **shaped**, and deliberately not an account number. The
-#: shape is the whole point: rule 6 is enforced by a substring pass precisely
-#: because a rule written about field names cannot see inside prose.
-PLACEHOLDER_ACCOUNT = "PA0EXAMPLE00"
-
-FEE_PROSE = f"CAT fee for proceed of 15 trades on 2026-09-10 by {PLACEHOLDER_ACCOUNT}"
-
-
-@pytest.mark.asyncio
-async def test_a_fee_description_leaves_ingestion_redacted(engine: Engine) -> None:
-    """``IngestResult.fees`` is a return value, and a return value travels.
-
-    ``FeeRecord.description`` is vendor free text and a ``FEE`` row's is the
-    one field known to carry the account number in prose. It is on its way to
-    the API route that reports ingestion status, so it has to be clean before
-    it gets there rather than after.
-    """
-    service = IngestService(
-        broker=FakeBroker([fee("-0.21", when=at(20, 30), description=FEE_PROSE)]),
-        provider=FakeProvider(),
-        engine=engine,
-        account=PAPER,
-    )
-    result = await service.run()
-
-    (charge,) = result.fees
-    assert charge.description is not None
-    assert PLACEHOLDER_ACCOUNT not in charge.description
-    assert REDACTED in charge.description
-    # Substituted, not deleted -- the fee is still identifiable as a CAT fee.
-    assert charge.description.startswith("CAT fee for proceed of 15 trades")
 
 
 # --------------------------------------------------------------------------

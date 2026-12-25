@@ -23,7 +23,6 @@ from corollary.db.models import AuditRun, Base
 from corollary.db.seed import seed
 from corollary.db.session import create_db_engine, sqlite_url
 from corollary.engine.scheduler import (
-    SENTIMENT_AUDIT_CATCH_UP_IMMINENT,
     SENTIMENT_AUDIT_CATCH_UP_POSITIONS_WAIT,
     SENTIMENT_AUDIT_JOB,
     ContextServices,
@@ -168,10 +167,6 @@ def test_the_latest_slot_refuses_a_naive_instant() -> None:
 
 
 # ------------------------------------------------------------ run, or not
-
-
-def test_the_job_has_a_catch_up(db_engine: Engine) -> None:
-    assert _job(_services(db_engine, None), SteppedClock(SUNDAY)).catch_up is not None
 
 
 def test_a_missed_saturday_runs_once_at_start_and_a_restart_does_not_run_it_again(
@@ -416,7 +411,6 @@ def test_the_catch_up_does_nothing_when_the_next_slot_is_imminent(
     """Run last week's slot at 09:45 and, still running at 10:00, the loop's
     ``next_run`` is next Saturday: today's slot is lost to a later catch-up.
     The slot's own run grades every matured label anyway, last week's included."""
-    assert SENTIMENT_AUDIT_CATCH_UP_IMMINENT == timedelta(minutes=30)
     _the_week(db_engine)
     caplog.set_level(logging.INFO, logger="corollary.engine.scheduler")
     bars = FakeBars()

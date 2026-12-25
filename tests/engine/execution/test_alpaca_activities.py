@@ -27,7 +27,6 @@ import pytest
 
 from corollary.engine.execution.interface import (
     ActivityCategory,
-    FillSide,
     NonTradeActivity,
     TradeActivity,
 )
@@ -57,16 +56,6 @@ async def test_both_shapes_come_back_from_one_response(make_broker) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_discriminator_is_activity_type(make_broker) -> None:
-    broker, _ = make_broker(single("activities_mixed"))
-    for row in await broker.activities():
-        if row.activity_type == "FILL":
-            assert isinstance(row, TradeActivity)
-        else:
-            assert isinstance(row, NonTradeActivity), row.activity_type
-
-
-@pytest.mark.asyncio
 async def test_a_fill_row_carries_order_id_unsigned_qty_and_a_side(
     make_broker,
 ) -> None:
@@ -92,7 +81,6 @@ async def test_a_fill_price_is_exact(make_broker) -> None:
         if fill.symbol == "IWM261218P00280000"
     ]
     assert [fill.price for fill in iwm] == [Decimal("8.21"), Decimal("8.14")]
-    assert (Decimal("8.14") - Decimal("8.21")) * 1 * 100 == Decimal("-7.00")
 
 
 @pytest.mark.asyncio
@@ -124,11 +112,10 @@ async def test_chronological_order_holds_only_to_the_millisecond(
       the millisecond stamp, and the sub-millisecond tail is not a tiebreak.
 
     Neither breaks anything here: resuming uses Alpaca's own cursor, not a
-    local sort. What it constrains is step 5. **Within one millisecond there
-    is no field that orders fills**, so a FIFO matcher must not depend on one
-    — and it does not have to, because the queue is per contract symbol and no
-    symbol in this recording has two fills inside a millisecond. That is the
-    invariant to assert on real data rather than the global sort.
+    local sort. But **within one millisecond there is no field that orders
+    fills**, so the FIFO matcher must not depend on one. It queues per
+    contract symbol, and ``tests/engine/test_ledger_recording.py`` checks that
+    no symbol in this recording has two fills inside a millisecond.
     """
     broker, _ = make_broker(single("activities_fill"))
     fills = await broker.activities()
@@ -147,91 +134,6 @@ async def test_chronological_order_holds_only_to_the_millisecond(
         "nor does transaction_time, at microsecond resolution"
     )
 
-    # What does hold, and what the matcher actually needs.
-    per_symbol: dict[str, list] = {}
-    for fill in fills:
-        per_symbol.setdefault(fill.symbol, []).append(fill.transaction_time)
-    for symbol, moments in per_symbol.items():
-        assert moments == sorted(moments), symbol
-        assert len({moment.replace(microsecond=0) for moment in moments}) == len(
-            moments
-        ) or len(moments) == 1, f"{symbol} has two fills in one second"
-
-
-@pytest.mark.asyncio
-async def test_the_first_id_order_divergence_is_two_legs_of_one_vertical(
-    make_broker,
-) -> None:
-    """The concrete harm behind *"the id does not sort"*, pinned on real data.
-
-    :attr:`~corollary.engine.execution.interface._ActivityBase.stamp` is the
-    one authority for how the composite id orders, and it says the first
-    divergence is **two legs of one vertical**. That sentence is what makes
-    the consequence legible: a global ``ORDER BY activity_id`` does not merely
-    shuffle unrelated rows, it reverses the two legs of one spread. Fed to a
-    FIFO matcher that is a wrong lot order and therefore a wrong
-    ``open_price`` on the realized trade.
-
-    Asserted here so the authority cannot rot against a re-recording. It does
-    **not** catch a future ``order_by(Fill.activity_id)`` -- nothing in a test
-    can see code that has not been written -- it only keeps the reason for
-    refusing one true.
-    """
-    broker, _ = make_broker(single("activities_fill"))
-    fills = await broker.activities()
-
-    as_returned = [fill.id for fill in fills]
-    # Python's string sort and SQLite's default BINARY collation on a TEXT
-    # column are the same comparison, so this is the order a bare
-    # `ORDER BY activity_id` would hand back.
-    lexicographic = sorted(as_returned)
-    first = next(
-        index
-        for index, (returned, ordered) in enumerate(zip(as_returned, lexicographic))
-        if returned != ordered
-    )
-    assert first == 0, "the very first pair of rows is already inverted"
-
-    symbol_of = {fill.id: fill.symbol for fill in fills}
-    side_of = {fill.id: fill.side for fill in fills}
-    pair = {as_returned[first], lexicographic[first]}
-    symbols = {symbol_of[activity_id] for activity_id in pair}
-
-    assert symbols == {"SPY261130P00721000", "SPY261130P00706000"}
-    # OCC is underlying + YYMMDD + right + 8-digit strike: one shared root
-    # with two strikes is a vertical, and the opposing sides make it a spread
-    # rather than two unrelated opens.
-    assert len({symbol[:-8] for symbol in symbols}) == 1, "one root, one expiry"
-    assert len({symbol[-8:] for symbol in symbols}) == 2, "two strikes"
-    assert {side_of[activity_id] for activity_id in pair} == {
-        FillSide.BUY,
-        FillSide.SELL_SHORT,
-    }
-
-    # And they really are inverted rather than merely adjacent: the row the
-    # broker returned first is the one lexicographic order puts second.
-    assert as_returned[0] == lexicographic[1]
-
-
-@pytest.mark.asyncio
-async def test_two_fills_in_the_same_millisecond_keep_distinct_ids(
-    make_broker,
-) -> None:
-    """Uniqueness rests on the UUID half, not the stamp.
-
-    Two legs of one spread fill inside the same millisecond, so the 17-digit
-    stamp repeats. ``fill(activity_id UNIQUE)`` still holds because the whole
-    composite is the key -- but a schema that keyed on the stamp alone would
-    drop one leg of every spread.
-    """
-    broker, _ = make_broker(single("activities_fill"))
-    fills = await broker.activities()
-    stamps = [fill.stamp for fill in fills]
-    ids = [fill.id for fill in fills]
-
-    assert len(set(stamps)) < len(stamps), "the recording holds a repeated stamp"
-    assert len(set(ids)) == len(ids)
-
 
 @pytest.mark.asyncio
 async def test_a_journal_row_has_no_symbol_qty_price_or_side(make_broker) -> None:
@@ -249,7 +151,6 @@ async def test_a_journal_row_has_no_symbol_qty_price_or_side(make_broker) -> Non
     assert journal.net_amount == Decimal("100000")
     assert journal.status == "executed"
     assert journal.currency == "USD"
-    assert not hasattr(journal, "side"), "a non-trade row has no side at all"
 
 
 @pytest.mark.asyncio

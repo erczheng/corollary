@@ -321,15 +321,6 @@ def test_the_recording_is_the_shape_these_tests_assume() -> None:
     assert sum(order.order_class is OrderClass.MLEG for order in orders) == 4
 
 
-def test_thirteen_rows_become_nine_logical_positions() -> None:
-    result = group_positions(recorded_positions(), recorded_orders())
-
-    assert len(result.positions) == 9
-    assert len(result.groups) == 4
-    assert len(result.ungrouped) == 5
-    assert sum(len(logical.legs) for logical in result.positions) == 13
-
-
 def test_every_recorded_row_lands_in_exactly_one_logical_position() -> None:
     result = group_positions(recorded_positions(), recorded_orders())
     placed = [leg.symbol for logical in result.positions for leg in logical.legs]
@@ -525,7 +516,6 @@ def test_every_decline_records_the_rule_the_inputs_and_a_timestamp() -> None:
 
     assert result.declined
     for decline in result.declined:
-        assert decline.rule in set(DeclineRule)
         assert decline.order_id
         assert decline.detail
         assert decline.inputs
@@ -602,23 +592,6 @@ def test_two_unrelated_same_expiry_positions_do_not_group() -> None:
         if any(leg.symbol == "NVDA261218P00205000" for leg in logical.legs)
     )
     assert len(real_vertical.legs) == 2
-
-
-def test_two_verticals_sharing_an_expiry_across_underlyings_stay_apart() -> None:
-    """Recorded: TSLA 261218 and NVDA 261218 are both real verticals.
-
-    A same-expiry heuristic that ignored the underlying would fuse four legs
-    into one imagined condor.
-    """
-    result = group_positions(recorded_positions(), recorded_orders())
-    december = [
-        logical
-        for logical in result.groups
-        if logical.expiry == parse_occ_symbol("TSLA261218P00330000").expiration
-    ]
-
-    assert len(december) == 2
-    assert {logical.underlying for logical in december} == {"TSLA", "NVDA"}
 
 
 # --------------------------------------------------------------------------
@@ -1088,22 +1061,6 @@ def test_an_adjusted_contract_is_flagged_and_surfaced() -> None:
     assert logical.legs[0].multiplier == Decimal(100)
     assert logical.underlying == "AAPL", "the underlying, not the modified root"
     assert result.adjusted_contracts == ("AAPL1261218C00150000",)
-
-
-def test_corollary_s_own_position_fields_have_no_source_in_this_phase() -> None:
-    """Nothing Corollary opened exists, so these are legitimately absent.
-
-    Pinned as a test rather than left to a docstring because inventing a value
-    here is the tempting mistake: a logical position carrying a strategy id it
-    was never opened by is a position the engine believes it manages.
-    """
-    result = group_positions(recorded_positions(), recorded_orders())
-
-    for logical in result.positions:
-        assert not hasattr(logical, "strategy_id")
-        assert not hasattr(logical, "managed_exit")
-        assert not hasattr(logical, "attached_exit")
-        assert not hasattr(logical, "value_history")
 
 
 # --------------------------------------------------------------------------

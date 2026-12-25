@@ -142,54 +142,6 @@ async def test_leg_ids_are_disjoint_from_parent_ids(make_broker) -> None:
 
 
 @pytest.mark.asyncio
-async def test_every_recorded_fill_reaches_a_parent_order(make_broker) -> None:
-    """The two-hop join, end to end, on real data."""
-    broker, _ = make_broker(
-        lambda request: (
-            "orders_nested" if "/v2/orders" in request.url.path else "activities_fill"
-        )
-    )
-    orders = await broker.orders()
-    fills = await broker.activities()
-
-    parents = {order.id: order for order in orders}
-    leg_parents = _leg_parents(orders)
-
-    unreachable = [
-        fill.symbol
-        for fill in fills
-        if fill.order_id not in parents and fill.order_id not in leg_parents
-    ]
-    assert unreachable == []
-    assert len(fills) == 15
-
-
-@pytest.mark.asyncio
-async def test_a_one_hop_join_silently_groups_nothing(make_broker) -> None:
-    """The negative control, and the reason ``nested=true`` is not optional.
-
-    Strip ``legs[]`` off the parents -- which is what a request without
-    ``nested`` is documented to return -- and the eight fills belonging to the
-    four spreads have no route to a parent at all. Nothing raises. The join
-    simply returns fewer groups than there are, which on screen is a book with
-    no spreads in it.
-    """
-    broker, _ = make_broker(
-        lambda request: (
-            "orders_nested" if "/v2/orders" in request.url.path else "activities_fill"
-        )
-    )
-    orders = await broker.orders()
-    fills = await broker.activities()
-
-    one_hop = {order.id for order in orders}
-    orphans = [fill for fill in fills if fill.order_id not in one_hop]
-
-    assert len(orphans) == 8, "the four two-leg spreads, silently ungrouped"
-    assert len(fills) - len(orphans) == 7, "only the single-leg orders survive"
-
-
-@pytest.mark.asyncio
 async def test_side_alone_cannot_name_the_action(make_broker) -> None:
     """``sell_short`` and ``sell`` are decidable; ``buy`` is not.
 

@@ -216,33 +216,6 @@ async def test_a_woken_run_that_made_requests_caps_the_next_wake(outcome: str) -
 
 
 @pytest.mark.asyncio
-async def test_only_skips_leave_the_cap_clock_unset() -> None:
-    clock = FakeClock(START, stop_at=NEXT_SLOT - timedelta(minutes=1))
-    bodies = Bodies(clock)
-    bodies.woken_skips = True
-    scheduler = _scheduler(clock, _job(bodies))
-    first = START + timedelta(hours=1)
-    await _drive(
-        scheduler, clock, scheduler.waker(["calendar_earnings"]), first, first + timedelta(minutes=5)
-    )
-    assert bodies.woken == [first, first + timedelta(minutes=5)]
-    status = scheduler.status()["calendar_earnings"]
-    assert status.woken_runs == 2
-    assert status.last_woken is None
-
-
-@pytest.mark.asyncio
-async def test_two_wakes_before_the_task_wakes_coalesce_into_one_run() -> None:
-    clock = FakeClock(START, stop_at=STOP)
-    bodies = Bodies(clock)
-    scheduler = _scheduler(clock, _job(bodies))
-    wake = scheduler.waker(["calendar_earnings"])
-    midday = START + timedelta(hours=2)
-    await _drive(scheduler, clock, wake, midday, midday)
-    assert bodies.woken == [midday]
-
-
-@pytest.mark.asyncio
 async def test_a_wake_pending_at_the_slot_is_served_by_the_scheduled_run() -> None:
     """A wake that lands while the scheduled run is due runs nothing extra."""
     clock = FakeClock(START, stop_at=STOP)

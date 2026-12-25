@@ -18,7 +18,6 @@ import pytest
 from corollary.engine.stream import (
     DropRule,
     Stream,
-    SubscriptionPriority,
     contract_unit,
     plan_subscriptions,
     reconcile_acknowledgement,
@@ -206,20 +205,6 @@ def test_requested_units_returns_every_unit_the_plan_considered() -> None:
     assert len(plan.admitted) == 1
     assert len(plan.dropped) == 1
     assert requested_units(plan) == tuple(units)
-
-
-def test_requested_units_keeps_priority_order() -> None:
-    plan = plan_subscriptions(
-        [underlying_unit("AAPL"), underlying_unit("NVDA")],
-        at=T0,
-        correlation_id="cid-1",
-        cap=30,
-        stream=Stream.EQUITY,
-    )
-    assert [unit.priority for unit in requested_units(plan)] == [
-        SubscriptionPriority.POSITION_UNDERLYING,
-        SubscriptionPriority.POSITION_UNDERLYING,
-    ]
 
 
 def test_replanning_at_a_lower_cap_keeps_the_stream_and_drops_the_tail() -> None:

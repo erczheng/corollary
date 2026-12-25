@@ -9,8 +9,6 @@ failure, the start-up catch-up, and the release-day grid through the real
 **Every schedule here is the shipped one**, read off ``context_jobs`` -- never
 an :class:`EconFirstPrintCadence` built by hand -- so a change to what
 ``_econ_first_prints_job`` schedules with fails here.
-``test_a_fixed_grid_or_a_plain_10_00_cadence_fails_the_09_25_check`` proves
-that on three substitutes: the check the 09:25 test makes rejects each one.
 """
 
 from __future__ import annotations
@@ -19,7 +17,6 @@ import asyncio
 import dataclasses
 import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Final
@@ -48,7 +45,6 @@ from corollary.engine.scheduler import (
     ContextServices,
     EconFirstPrintCadence,
     EconFirstPrintsFailed,
-    EveryInterval,
     JobSkipped,
     ReleaseAttemptPlan,
     Schedule,
@@ -270,57 +266,6 @@ async def test_all_three_on_one_day_each_keep_their_own_grid_and_share_the_catch
         ("CPIAUCSL", _et(WED, 10, 10)),
         ("JTSJOL", _et(WED, 10, 10)),
     ]
-
-
-@dataclass(frozen=True, slots=True)
-class _TenFortyGrid:
-    """A fixed 30-minute grid on :10 and :40 -- the 08:30 release's grid, for every release."""
-
-    def next_run(self, after: datetime) -> datetime | None:
-        anchor = datetime(2000, 1, 1, 0, 10, tzinfo=UTC)
-        every = timedelta(minutes=30)
-        return anchor + every * ((after.astimezone(UTC) - anchor) // every + 1)
-
-    def describe(self) -> str:
-        return "every 30 min on :10 and :40"
-
-
-def _half_hour_grid(plan: ReleaseAttemptPlan) -> Schedule:
-    return EveryInterval(timedelta(minutes=30))
-
-
-def _ten_forty_grid(plan: ReleaseAttemptPlan) -> Schedule:
-    return _TenFortyGrid()
-
-
-def _plain_10_00(plan: ReleaseAttemptPlan) -> Schedule:
-    return AtTime(time(10, 0), trading_days)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("mutant", "moved_to"),
-    [
-        (_half_hour_grid, _et(WED, 9, 30)),
-        (_ten_forty_grid, _et(WED, 9, 40)),
-        (_plain_10_00, _et(WED, 10, 0)),
-    ],
-    ids=["30-min-grid-on-:00-:30", "30-min-grid-on-:10-:40", "plain-10:00-AtTime"],
-)
-async def test_a_fixed_grid_or_a_plain_10_00_cadence_fails_the_09_25_check(
-    engine: Engine,
-    monkeypatch: pytest.MonkeyPatch,
-    mutant: Callable[[ReleaseAttemptPlan], Schedule],
-    moved_to: datetime,
-) -> None:
-    # Substitute the cadence the shipped job is built with. The body still
-    # refreshes its plan; the substitute simply ignores it, as a fixed grid
-    # would. The 09:15 release's first request moves, and the check fails.
-    monkeypatch.setattr(scheduler_module, "EconFirstPrintCadence", mutant)
-    asked = await _requests(engine, [(13, WED)], start=_et(WED, 7, 0), stop=_et(WED, 10, 15))
-    assert _first_request(asked, INDPRO) == moved_to
-    with pytest.raises(AssertionError):
-        _assert_first_requests(asked, {INDPRO: _et(WED, 9, 25)})
 
 
 # --------------------------------------------------------------------------

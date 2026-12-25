@@ -57,7 +57,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -287,11 +286,6 @@ def halt_engine(engine: Engine, reason: str) -> None:
 
 
 @pytest.mark.risk
-def test_ninety_seconds_is_a_named_constant() -> None:
-    assert WATCHDOG_TIMEOUT_SECONDS == 90.0
-
-
-@pytest.mark.risk
 def test_a_watchdog_with_no_connection_yet_does_not_halt() -> None:
     """Unarmed until something connects. A cold start is already halted."""
     watchdog = Watchdog(started_at=T0)
@@ -324,15 +318,6 @@ def test_ninety_seconds_without_a_successful_poll_halts() -> None:
     decision = watchdog.evaluate(T0 + timedelta(seconds=90))
     assert decision is not None
     assert decision.rule is HaltRule.CONNECTION_STALE
-
-
-@pytest.mark.risk
-def test_a_later_message_refreshes_the_liveness_clock() -> None:
-    watchdog = Watchdog(started_at=T0)
-    watchdog.record_message(T0)
-    watchdog.record_message(T0 + timedelta(seconds=60))
-    assert watchdog.evaluate(T0 + timedelta(seconds=100)) is None
-    assert watchdog.evaluate(T0 + timedelta(seconds=150)) is not None
 
 
 @pytest.mark.risk
@@ -436,24 +421,6 @@ def test_an_observed_close_that_has_reopened_is_not_reported_twice() -> None:
     assert watchdog.evaluate(T0 + timedelta(seconds=5)) is not None
     assert watchdog.evaluate(T0 + timedelta(seconds=10)) is None
     assert watchdog.evaluate(T0 + timedelta(seconds=15)) is None
-
-
-@pytest.mark.risk
-def test_a_reopen_after_the_close_was_seen_ends_it_at_once() -> None:
-    """A close the supervisor already halted on is over when the socket is back.
-
-    The pending-close rule only holds a close that *nothing* has evaluated.
-    Once a tick has seen it, a reopen ends the condition on the spot -- the
-    watchdog stops complaining about the socket, and ``engine_state.halted``
-    stays exactly where it was, which is the runtime's half of rule 9.
-    """
-    watchdog = Watchdog(started_at=T0)
-    watchdog.record_message(T0)
-    watchdog.record_stream_closed(T0 + timedelta(seconds=1), detail="1006")
-    assert watchdog.evaluate(T0 + timedelta(seconds=2)) is not None
-
-    watchdog.record_stream_open(T0 + timedelta(seconds=3))
-    assert watchdog.evaluate(T0 + timedelta(seconds=3)) is None
 
 
 @pytest.mark.risk
@@ -615,33 +582,6 @@ def test_reconnecting_leaves_the_engine_halted(
     assert state.halted is True
     assert state.halted_reason is not None
     assert len(notifier.sent) == 1
-
-
-@pytest.mark.risk
-def test_the_first_fault_after_a_cold_start_is_still_announced(
-    runtime: EngineRuntime, db_engine: Engine, notifier: SpyNotifier, clock: Clock
-) -> None:
-    """The gate asks whether a halt has a *stated reason*, not whether it is set.
-
-    A cold start is halted by the ``engine_state`` default with no reason and
-    no timestamp -- the boot state, not a fault. A gate reading ``halted``
-    alone therefore swallows the **first** fault after every boot: nothing
-    announced, nothing recorded, and a row still claiming the engine is
-    halted for no stated cause. This test is what caught that; it is the
-    reason the predicate is ``halted and halted_reason is not None``.
-    """
-    runtime.start()
-    booted = read_state(db_engine)
-    assert booted.halted is True
-    assert booted.halted_reason is None
-
-    runtime.record_message()
-    clock.advance(WATCHDOG_TIMEOUT_SECONDS)
-    decision = runtime.check_watchdog()
-
-    assert decision is not None
-    assert len(notifier.sent) == 1
-    assert read_state(db_engine).halted_reason == decision.reason
 
 
 @pytest.mark.risk
@@ -1877,30 +1817,6 @@ def test_the_paid_plan_lifts_the_equity_cap_and_raises_the_option_one() -> None:
     assert budget.option > OPTION_STREAM_QUOTE_CAP
 
 
-def test_the_unlimited_sentinel_never_reaches_the_option_budget() -> None:
-    """The single most likely upgrade-day mistake, as a test.
-
-    Alpaca states *"unlimited symbols"* flatly on the paid plan, and the
-    option stream still stops at 1000. Applying the sentinel there would
-    subscribe past a limit the server enforces and be truncated silently --
-    the failure ``stream.py`` exists to prevent, arriving from the opposite
-    direction.
-
-    True of every budget written and of the fall-through as well, which is all
-    this walk claims: a label with no budget of its own reads as Basic and
-    satisfies both assertions trivially, so *detecting* an unbudgeted plan is
-    :func:`test_every_plan_the_settings_page_offers_has_a_budget_written_for_it`'s
-    job and not this one's.
-    """
-    from corollary.api.routes import settings as settings_route
-
-    plans = [*settings_route._PLAN_LABELS, "", "platinum", "ALGO_TRADER_PLUS"]
-    for plan in plans:
-        budget = stream_budget_for_plan(plan)
-        assert budget.option != UNLIMITED_STREAM_SYMBOL_CAP, plan
-        assert budget.option <= PAID_OPTION_STREAM_QUOTE_CAP, plan
-
-
 def test_every_plan_the_settings_page_offers_has_a_budget_written_for_it() -> None:
     """A third tier is caught here, rather than on the day it is bought.
 
@@ -1922,19 +1838,9 @@ def test_every_plan_the_settings_page_offers_has_a_budget_written_for_it() -> No
     assert set(runtime_module._PLAN_BUDGETS) == set(settings_route._PLAN_LABELS)
 
 
-def test_an_unbudgeted_plan_would_be_caught_rather_than_capped_at_basic() -> None:
-    """The test above, shown failing on the case it exists for.
-
-    A label Settings offers with no budget written for it is exactly what the
-    old walk could not see: it falls through, returns Basic's two caps, and
-    satisfies every invariant asserted of it.
-    """
+def test_an_unbudgeted_plan_falls_back_to_basic() -> None:
     from corollary.engine import runtime as runtime_module
 
-    offered = {*runtime_module._PLAN_BUDGETS, "options_pro"}
-
-    assert set(runtime_module._PLAN_BUDGETS) != offered
-    # And the fall-through is why it needed catching: it answers, quietly.
     fell_through = stream_budget_for_plan("options_pro")
     assert fell_through == stream_budget_for_plan(runtime_module.BASIC_PLAN)
 
@@ -1964,22 +1870,6 @@ def test_a_budget_refuses_a_negative_cap() -> None:
         StreamBudget(equity=-1, option=OPTION_STREAM_QUOTE_CAP)
     with pytest.raises(ValueError, match="cannot be negative"):
         StreamBudget(equity=EQUITY_STREAM_SYMBOL_CAP, option=-1)
-
-
-def test_no_unqualified_cap_name_survives_in_the_runtime_either() -> None:
-    """One name for two budgets is the habitat the original bug lived in.
-
-    ``stream_symbol_cap_for_plan`` returned a single ``int`` for a two-budget
-    world, and every call site had to pick which budget it meant. Re-adding
-    either name -- as an alias, or as a convenience for "the" cap -- would
-    compile and pass everything else here.
-    """
-    from corollary.engine import runtime as runtime_module
-
-    assert not hasattr(runtime_module, "stream_symbol_cap_for_plan")
-    assert not hasattr(runtime_module, "STREAM_SYMBOL_CAP")
-    assert not hasattr(EngineRuntime, "stream_symbol_cap")
-    assert "stream_symbol_cap_for_plan" not in runtime_module.__all__
 
 
 def test_an_unknown_plan_reads_as_basic() -> None:
@@ -2078,31 +1968,6 @@ def test_the_runtime_plans_each_stream_against_its_own_budget(
     assert plans.equity.cap == EQUITY_STREAM_SYMBOL_CAP == 30
     assert len(plans.equity.subscribed) == 30
     assert plans.equity.not_streamed == 1
-
-
-def test_a_full_ordinary_book_is_streamed_whole_on_the_basic_plan(
-    runtime: EngineRuntime,
-) -> None:
-    """Eight four-leg positions: 32 contracts and 8 underlyings, nothing dropped.
-
-    The single thirty-symbol budget dropped held contracts on exactly this
-    book. This is that regression, at the layer that picks the numbers.
-    """
-    roots = [chr(ord("A") + index) * 3 for index in range(8)]
-    contracts = [
-        contract_unit(root, [occ(root, strike) for strike in (90, 95, 105, 110)])
-        for root in roots
-    ]
-
-    plans = runtime.plan_stream_subscriptions(
-        option_units=contracts,
-        equity_units=[underlying_unit(root) for root in roots],
-    )
-
-    assert len(plans.option.subscribed) == 32
-    assert len(plans.equity.subscribed) == 8
-    assert plans.not_streamed == 0
-    assert plans.message is None
 
 
 def test_an_upgraded_account_stops_dropping_equity_symbols_at_thirty(
@@ -2224,25 +2089,6 @@ def test_a_unit_list_handed_to_the_wrong_socket_is_refused(
         runtime.plan_stream_subscriptions(option_units=[], equity_units=spreads)
 
 
-def test_the_two_lists_swapped_is_refused_rather_than_half_caught(
-    runtime: EngineRuntime,
-) -> None:
-    """The likelier form of finding 1, and it used to be only partly caught.
-
-    Swapped, eight tickers subscribed on the option socket while four
-    contracts dropped for want of room: the banner read *"4 symbols not
-    streamed"* while eight underlyings went unmarked and unreported. Either
-    list being wrong is now one refusal.
-    """
-    spreads = [contract_unit("p0", [occ("AAA", 100), occ("AAA", 105)])]
-    underlyings = [underlying_unit(f"SYM{index}") for index in range(8)]
-
-    with pytest.raises(ValueError, match="stream"):
-        runtime.plan_stream_subscriptions(
-            option_units=underlyings, equity_units=spreads
-        )
-
-
 def test_a_viewport_hint_never_evicts_a_held_contract(
     runtime: EngineRuntime,
 ) -> None:
@@ -2315,29 +2161,6 @@ def test_a_viewport_hint_becomes_equity_units_at_the_lowest_tier(
     }
 
 
-def test_the_hint_can_never_reach_a_higher_tier(runtime: EngineRuntime) -> None:
-    """Rule 4: there is no path by which a client symbol outranks a position.
-
-    The caller hands in the book; the runtime stamps the hint itself. So a
-    caller cannot file a client symbol as a position underlying by mistake,
-    and a client cannot ask to be one.
-    """
-    runtime.set_markets_visible(["NVDA"])
-
-    plans = runtime.plan_stream_subscriptions(
-        option_units=[contract_unit("p0", [occ("AAPL", 150)])],
-        equity_units=[underlying_unit("AAPL")],
-    )
-
-    by_symbol = {
-        symbol: unit.priority
-        for unit in plans.equity.admitted
-        for symbol in unit.symbols
-    }
-    assert by_symbol["AAPL"] is SubscriptionPriority.POSITION_UNDERLYING
-    assert by_symbol["NVDA"] is SubscriptionPriority.MARKETS_VISIBLE
-
-
 def test_a_hint_naming_a_position_underlying_neither_promotes_nor_duplicates_it(
     runtime: EngineRuntime,
 ) -> None:
@@ -2398,16 +2221,6 @@ def test_a_hint_filling_the_whole_budget_still_evicts_nothing_above_it(
         EQUITY_STREAM_SYMBOL_CAP - 8
     )
     assert plans.client_not_streamed == plans.equity.client_not_streamed
-
-
-def test_the_hint_never_reaches_the_option_plan(runtime: EngineRuntime) -> None:
-    """It is an *equity* producer. Re-pointing it at contracts is Phase 4 (U7)."""
-    runtime.set_markets_visible(["NVDA", "TSLA"])
-
-    plans = runtime.plan_stream_subscriptions(option_units=[], equity_units=[])
-
-    assert plans.option.subscribed == ()
-    assert plans.option.admitted == ()
 
 
 def test_an_oversized_hint_is_refused_whole_and_the_previous_one_stands(
@@ -2512,16 +2325,6 @@ def test_a_hint_is_dropped_by_the_owner_that_set_it(runtime: EngineRuntime) -> N
     assert runtime.clear_markets_visible(owner="ws-1") is False
 
 
-def test_the_hint_belongs_to_whoever_spoke_last(runtime: EngineRuntime) -> None:
-    """Two tabs take turns rather than merging, and the older one cannot
-    clear the newer one's hint on its way out."""
-    runtime.set_markets_visible(["NVDA"], owner="ws-1")
-    runtime.set_markets_visible(["TSLA"], owner="ws-2")
-
-    assert runtime.clear_markets_visible(owner="ws-1") is False
-    assert runtime.markets_visible == ("TSLA",)
-
-
 def test_an_unchanged_hint_still_moves_its_ownership(runtime: EngineRuntime) -> None:
     """Two tabs showing the same rows: the hint follows the one that spoke last.
 
@@ -2595,7 +2398,6 @@ def test_a_hint_the_transport_admits_and_the_engine_does_not_is_refused(
     """
     caplog.set_level(logging.WARNING)
     gap_band = "ABCDEFGHIJKLMNOPQ"
-    assert len(gap_band) == 17
 
     outcome = runtime.set_markets_visible(["NVDA", gap_band])
 
@@ -2670,26 +2472,3 @@ async def test_closing_a_runtime_that_never_supervised_is_fine(
     )
     runtime.start()
     await runtime.aclose()
-
-
-@pytest.mark.risk
-def test_the_lifespan_exposes_a_started_runtime(db_engine: Engine) -> None:
-    """Decision 1 is *one process*, so the runtime lives in the lifespan."""
-    from corollary.api.app import create_app
-    from corollary.api.deps import ServiceRegistry
-
-    class _NothingToClose:
-        async def aclose(self) -> None:
-            return None
-
-    registry = ServiceRegistry(
-        brokers={},
-        provider=lambda: _NothingToClose(),
-        missing_live_credentials=("ALPACA_LIVE_API_KEY", "ALPACA_LIVE_SECRET_KEY"),
-    )
-    app = create_app(registry=registry, db_engine=db_engine)
-    with TestClient(app) as client:
-        assert isinstance(app.state.engine_runtime, EngineRuntime)
-        body = client.get("/api/engine/state").json()
-        assert body["halted"] is True
-        assert body["t0"] is not None

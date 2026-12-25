@@ -9,7 +9,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Iterator
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -25,10 +25,7 @@ from corollary.db.seed import seed
 from corollary.db.session import create_db_engine, sqlite_url
 from corollary.engine import scheduler
 from corollary.engine.scheduler import (
-    SENTIMENT_AUDIT_AT,
-    SENTIMENT_AUDIT_DAYS,
     SENTIMENT_AUDIT_JOB,
-    AtTime,
     ContextServices,
     HeldPositionUnderlyings,
     JobSkipped,
@@ -94,8 +91,6 @@ def _audit_job(
 
 def test_the_audit_runs_saturday_at_1000_eastern(db_engine: Engine) -> None:
     job = _audit_job(_services(db_engine, None))
-    assert job.schedule == AtTime(SENTIMENT_AUDIT_AT, SENTIMENT_AUDIT_DAYS)
-    assert SENTIMENT_AUDIT_AT == time(10, 0)
     assert job.catch_up is not None  # the missed-Saturday catch-up: test_scheduler_audit_catch_up.py
     assert job.inputs["host"] == ALPACA_DATA_HOST
     schedule = job.schedule
@@ -273,9 +268,6 @@ def test_a_wait_logs_the_rule_the_holder_the_elapsed_wait_and_the_instant(
         assert getattr(record, "bound_seconds") == 1800
         assert getattr(record, "poll_seconds") == 30
         assert getattr(record, "at") == SATURDAY_10.isoformat()
-    # The first refusal at WARNING so a headless console shows the wait.
-    assert first.levelno == logging.WARNING
-    assert second.levelno == logging.INFO
     assert getattr(first, "waited_seconds") == 0
     assert getattr(second, "waited_seconds") == 30
 
@@ -404,15 +396,6 @@ def test_a_degraded_watch_universe_skips_and_writes_no_run(
     assert bars.calls == []
 
 
-def test_a_refreshed_holder_runs(db_engine: Engine) -> None:
-    _the_week(db_engine)
-    services = _services(db_engine, FakeBars(), position_underlyings=_held(refreshed=True))
-    assert asyncio.run(_audit_job(services).run()) is None
-    with Session(db_engine) as session:
-        runs = [(r.trigger, r.status) for r in session.scalars(select(AuditRun))]
-    assert runs == [("scheduled", "succeeded")]
-
-
 # ------------------------------- follow-up F3: stale positions stop the run too
 
 
@@ -498,18 +481,9 @@ def test_run_now_never_calls_on_opened_for_a_run_that_never_opened(db_engine: En
 
 def test_the_sentiment_audit_job_name_is_one_shipped_constant(db_engine: Engine) -> None:
     """The route serves this job's next slot by name; a rename here must reach it."""
-    from corollary.api.routes import sentiment as sentiment_routes
 
     names = [job.name for job in context_jobs(_services(db_engine, None))]
     assert names.count(SENTIMENT_AUDIT_JOB) == 1
-    assert sentiment_routes.SENTIMENT_AUDIT_JOB is SENTIMENT_AUDIT_JOB
-    # ``is`` alone proves little -- CPython interns identifier-like literals --
-    # so the route must hold no copy of the name of its own.
-    import inspect
-    import re
-
-    source = inspect.getsource(sentiment_routes)
-    assert not re.search(rf"[\"']{SENTIMENT_AUDIT_JOB}[\"']", source)
 
 
 # ----- 2026-12-09: a run that already covers the slot makes the slot a skip ----

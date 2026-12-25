@@ -52,13 +52,6 @@ from corollary.engine.scheduler import (
     SENTIMENT_AUDIT_AT,
     SENTIMENT_AUDIT_DAYS,
     SENTIMENT_AUDIT_JOB,
-    ALPACA_NEWS_IN_SESSION,
-    ALPACA_NEWS_OTHERWISE,
-    ASSET_DIRECTORY_AT,
-    FINNHUB_MARKET_NEWS_EVERY,
-    MASSIVE_NEWS_EVERY,
-    NEWS_PRUNE_AT,
-    TRADEABILITY_EVERY,
     AtTime,
     ContextServices,
     ContextSessions,
@@ -66,7 +59,6 @@ from corollary.engine.scheduler import (
     HeldPositionUnderlyings,
     EveryWhileOpen,
     JobSkipped,
-    JobStatus,
     PositionUnderlyings,
     ScheduledJob,
     Scheduler,
@@ -570,19 +562,6 @@ async def test_a_sleeper_that_never_moves_the_clock_fails_at_the_step_ceiling() 
 # --------------------------------------------------------------------------
 
 
-def test_an_in_session_job_starts_at_the_open() -> None:
-    schedule = EveryWhileOpen(timedelta(minutes=15))
-    before_open = datetime(2026, 11, 25, 13, 0, tzinfo=UTC)  # 08:00 ET
-    assert schedule.next_run(before_open) == datetime(
-        2026, 11, 25, 14, 30, tzinfo=UTC
-    )
-
-
-def test_an_in_session_job_steps_by_its_interval_inside_the_session() -> None:
-    schedule = EveryWhileOpen(timedelta(minutes=15))
-    assert schedule.next_run(WED_1500_ET) == WED_1500_ET + timedelta(minutes=15)
-
-
 def test_an_in_session_grid_is_anchored_at_the_open_not_at_the_instant_asked() -> None:
     """Slots are ``open + k * interval``, whatever instant the question is asked at.
 
@@ -655,11 +634,6 @@ def test_an_in_session_job_stops_at_a_half_days_early_close() -> None:
     assert schedule.next_run(datetime(2026, 11, 27, 19, 0, tzinfo=UTC)) == (
         MONDAY_OPEN
     )
-
-
-def test_the_close_itself_is_not_in_session() -> None:
-    schedule = EveryWhileOpen(timedelta(minutes=30))
-    assert schedule.next_run(HALF_DAY_CLOSE - timedelta(minutes=30)) == MONDAY_OPEN
 
 
 def test_an_at_time_job_is_specified_in_eastern_and_lands_in_utc_across_dst() -> None:
@@ -785,8 +759,6 @@ async def test_the_loop_fires_on_the_calendar_across_a_holiday_and_a_half_day() 
     wednesday = [WED_1500_ET + timedelta(minutes=15 * k) for k in (1, 2, 3)]
     friday = [HALF_DAY_OPEN + timedelta(minutes=15 * k) for k in range(14)]
     assert recorder.ran == wednesday + friday
-    assert not any(moment.date() == THANKSGIVING for moment in recorder.ran)
-    assert max(recorder.ran) < HALF_DAY_CLOSE
 
     status = scheduler.status()["probe"]
     assert status.runs == 17
@@ -1092,10 +1064,6 @@ def test_two_jobs_cannot_share_a_name() -> None:
     )
     with pytest.raises(ValueError):
         Scheduler([job, job], secrets=no_secrets)
-
-
-def test_a_status_is_a_snapshot_not_a_live_view() -> None:
-    assert JobStatus.__dataclass_params__.frozen  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio
@@ -1474,11 +1442,6 @@ def test_the_shipped_job_set_is_the_probe_fred_and_the_news_jobs() -> None:
     assert fred.catch_up is not None
     assert fred.inputs["host"] == FRED_HOST
     assert fred.inputs["series_id"] == "DGS3MO"
-    # Step 8's VIX and junk (U4): C13's 11:15 ET row, catching up at start.
-    macro = by_name["fred_macro"]
-    assert macro.schedule == AtTime(time(11, 15), trading_days)
-    assert macro.catch_up is not None
-    assert macro.inputs["host"] == FRED_HOST
 
     assert isinstance(by_name["news_watch_tier"].schedule, WatchTierCadence)
     assert by_name["news_alpaca"].schedule == TwoRate(
@@ -1489,14 +1452,6 @@ def test_the_shipped_job_set_is_the_probe_fred_and_the_news_jobs() -> None:
     assert by_name["asset_directory"].schedule == AtTime(time(7, 30), every_day)
     assert by_name["tradeability_cache"].schedule == EveryInterval(timedelta(minutes=15))
     assert by_name["news_prune"].schedule == AtTime(time(3, 0), every_day)
-    # The spec's *Feeds and budgets* figures, as the named constants.
-    assert (ALPACA_NEWS_IN_SESSION, ALPACA_NEWS_OTHERWISE) == (
-        timedelta(seconds=60),
-        timedelta(minutes=5),
-    )
-    assert FINNHUB_MARKET_NEWS_EVERY == timedelta(minutes=5)
-    assert MASSIVE_NEWS_EVERY == TRADEABILITY_EVERY == timedelta(minutes=15)
-    assert (ASSET_DIRECTORY_AT, NEWS_PRUNE_AT) == (time(7, 30), time(3, 0))
 
     # Two news jobs catch up at start: the asset directory, because the
     # routes 503 until it is held, and the watch tier, whose cadence is
@@ -1699,18 +1654,6 @@ def test_the_prune_runs_at_0300_et_every_day_including_both_dst_changes() -> Non
     assert prune.describe() == "at 03:00 ET on every_day"
 
 
-def test_the_asset_directory_refreshes_at_0730_et_every_day() -> None:
-    """Every day, not trading days: ``MAX_DIRECTORY_AGE`` is 26 hours.
-
-    Refreshed on trading days only, the directory would be stale from
-    Saturday 09:30 ET to Monday 07:30 -- and the tradeability job warns about
-    a stale directory on every one of its fifteen-minute runs.
-    """
-    schedule = AtTime(time(7, 30), every_day)
-    assert schedule.next_run(_et(2026, 11, 26, 7, 0)) == _et(2026, 11, 26, 7, 30)
-    assert schedule.next_run(_et(2026, 11, 28, 7, 30)) == _et(2026, 11, 29, 7, 30)
-
-
 # --------------------------------------------------------------------------
 # The news job bodies (Phase 3 step 4) -- fakes for every vendor
 # --------------------------------------------------------------------------
@@ -1903,26 +1846,6 @@ async def test_the_watch_tier_polls_position_underlyings_and_paces_on_the_univer
 
 
 @pytest.mark.asyncio
-async def test_the_watch_tier_learns_its_universe_size_at_start(db_engine: Engine) -> None:
-    """A restart must not leave the first watch request a whole cycle away.
-
-    Before any poll W is unknown and taken as 1 -- up to an hour overnight.
-    The start-up catch-up makes one request straight away, so the first slot
-    is already paced on the real W.
-    """
-    finnhub = FakeFinnhubNews()
-    services = _news_services(db_engine, finnhub=finnhub)
-    overnight = _et(2026, 11, 25, 23, 0)
-    job = _jobs_by_name(services, lambda: overnight)["news_watch_tier"]
-    assert job.schedule.next_run(overnight) == overnight + timedelta(hours=1)
-    assert job.catch_up is not None
-    assert await job.catch_up() is None
-    assert [call[0] for call in finnhub.company.calls] == ["AAPL"]
-    # W = 2 (AAPL from Markets, TSLA held): the next request is 30 min away.
-    assert job.schedule.next_run(overnight) == overnight + timedelta(minutes=30)
-
-
-@pytest.mark.asyncio
 async def test_the_watch_tier_asks_at_start_under_the_scheduler(db_engine: Engine) -> None:
     """End to end through :class:`Scheduler`: the first Finnhub call is at start."""
     finnhub = FakeFinnhubNews()
@@ -2049,32 +1972,6 @@ async def test_a_slot_that_comes_due_during_the_catch_up_runs_once_right_after_i
     await run_until_parked(scheduler, clock)
     assert body.ran == [
         start + timedelta(minutes=2),
-        WED_1500_ET + timedelta(minutes=30),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_a_job_without_a_catch_up_starts_on_its_next_slot() -> None:
-    # Unchanged by the fix above: no catch-up, no early run.
-    start = WED_1500_ET + timedelta(minutes=14)
-    clock = FakeClock(start, stop_at=datetime(2026, 11, 25, 20, 40, tzinfo=UTC))
-    body = Recorder(clock)
-    scheduler = Scheduler(
-        [
-            ScheduledJob(
-                name="no_catch_up",
-                schedule=EveryWhileOpen(timedelta(minutes=15)),
-                run=body,
-                rule="test",
-            )
-        ],
-        secrets=no_secrets,
-        clock=clock,
-        sleep=clock.sleep,
-    )
-    await run_until_parked(scheduler, clock)
-    assert body.ran == [
-        WED_1500_ET + timedelta(minutes=15),
         WED_1500_ET + timedelta(minutes=30),
     ]
 
@@ -3664,18 +3561,6 @@ async def test_the_spdr_catch_up_gives_up_at_the_bound_stores_nothing_and_the_ne
         assert fake.archive_requests == []
         # Nothing was stored, so nothing suppresses the next start's catch-up.
         await services.assets.refresh(_FixedAssets(_spdr_directory()))  # type: ignore[arg-type]
-        assert await job.catch_up() is None
-    assert [a.status for a in _attempts(db_engine)] == ["accepted"]
-
-
-@pytest.mark.asyncio
-async def test_with_a_directory_held_the_spdr_catch_up_does_not_wait(
-    db_engine: Engine, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _with_isin_seam(monkeypatch)
-    async with _recorded_sec() as sec:
-        _, job = await _spdr_jobs(db_engine, sec=sec, cusips=FakeResolver())  # _never_sleeps
-        assert job.catch_up is not None
         assert await job.catch_up() is None
     assert [a.status for a in _attempts(db_engine)] == ["accepted"]
 

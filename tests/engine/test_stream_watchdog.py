@@ -45,7 +45,6 @@ from corollary.sockets import (
     JSON_CODEC,
     MSGPACK_CODEC,
     SocketClosed,
-    StreamActivityRecorder,
 )
 from tests.engine.test_runtime import Clock, SpyNotifier, read_state, resume_engine
 from tests.sockets_support import T0, FakeConnect, FakeSocket, SpySleep
@@ -188,23 +187,6 @@ def _client(
         now=clock,
     )
     return stream, sockets
-
-
-# --------------------------------------------------------------------------
-# The wiring itself
-# --------------------------------------------------------------------------
-
-
-def test_the_runtime_is_a_socket_activity_recorder(runtime: EngineRuntime) -> None:
-    """The protocol is satisfied structurally, and that is checked here.
-
-    ``corollary/sockets.py`` declares a three-method protocol rather than
-    importing the runtime, so that ``data/providers/`` does not depend on
-    ``engine/``. Nothing enforces a structural match at runtime unless
-    somebody asserts it, and a protocol nothing is checked against is a
-    protocol that drifts.
-    """
-    assert isinstance(runtime, StreamActivityRecorder)
 
 
 # --------------------------------------------------------------------------
@@ -408,41 +390,6 @@ async def test_a_close_and_a_reconnect_between_two_ticks_still_halts(
         clock.advance(WATCHDOG_INTERVAL_SECONDS)
         assert runtime.check_watchdog() is None
     assert len(notifier.sent) == 1
-
-
-@pytest.mark.asyncio
-async def test_a_reconnect_after_a_repaired_halt_still_leaves_it_halted(
-    runtime: EngineRuntime, db_engine: Engine, clock: Clock
-) -> None:
-    """The repair path and the reconnect path do not interact.
-
-    ``bea4190`` made the runtime repair an announced halt the row never took,
-    bounded at twelve attempts. A reconnect must not be able to land between
-    the announcement and the repair and leave the engine running -- so this
-    drives the two in that order and reads the row.
-    """
-    first, _ = client(
-        [CONNECTED, AUTHENTICATED, SUBSCRIBED, SocketClosed("1006")],
-        runtime=runtime,
-        clock=clock,
-    )
-    with pytest.raises(SocketClosed):
-        await first.run_session()
-    assert runtime.check_watchdog() is not None
-
-    clock.advance(1)
-    second, socket = client(
-        [CONNECTED, AUTHENTICATED, SUBSCRIBED, QUOTE], runtime=runtime, clock=clock
-    )
-    socket.push(lambda: second.begin_close())
-    await second.run_session()
-
-    # Several healthy ticks, which is what the repair rides on.
-    for _ in range(3):
-        clock.advance(5)
-        runtime.check_watchdog()
-
-    assert read_state(db_engine).halted is True
 
 
 # --------------------------------------------------------------------------

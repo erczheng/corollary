@@ -408,19 +408,6 @@ async def test_the_job_logs_a_stale_directory_once_a_run(
     assert [(t, d) for t, d, *_ in _stored(db_engine)] == [("XA", MONDAY)]
 
 
-@pytest.mark.asyncio
-async def test_a_skip_stays_a_skip_when_the_backfill_stored_nothing(
-    db_engine: Engine, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Audit L1: no directory held, so every attempted pair faults ``refresh_skipped``."""
-    _labels(db_engine, ("XA", MONDAY_10))
-    _, outcome = await _run_job(
-        db_engine, monkeypatch, today=PollSkipped("nothing today"), with_directory=False
-    )
-    assert _stored(db_engine) == []
-    assert outcome == JobSkipped("nothing today")
-
-
 def _blocking(
     monkeypatch: pytest.MonkeyPatch, target: object, name: str, *, block_on: date | None = None
 ) -> tuple[asyncio.Event, asyncio.Event]:

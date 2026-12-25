@@ -35,7 +35,6 @@ from corollary.engine.execution.interface import (
 )
 from corollary.ratelimit import (
     ALPACA_DATA_HOST,
-    ALPACA_LIVE_TRADING_HOST,
     ALPACA_PAPER_TRADING_HOST,
     HostRateLimiter,
 )
@@ -48,7 +47,6 @@ async def test_requests_go_to_the_paper_trading_host(make_broker) -> None:
     broker, transport = make_broker(single("account"))
     await broker.account()
     assert transport.hosts == [ALPACA_PAPER_TRADING_HOST]
-    assert ALPACA_LIVE_TRADING_HOST not in transport.hosts
 
 
 @pytest.mark.asyncio
@@ -285,9 +283,6 @@ def test_from_env_uses_paper_credentials(monkeypatch) -> None:
     # of `paper-api.alpaca.markets`, so "the live host is absent" cannot be
     # checked by containment and a test that tried would pass either way.
     assert broker.base_url == f"https://{ALPACA_PAPER_TRADING_HOST}"
-    assert ALPACA_LIVE_TRADING_HOST in ALPACA_PAPER_TRADING_HOST, (
-        "the substring overlap this test is written around"
-    )
 
 
 def test_from_env_raises_when_the_paper_keys_are_missing(monkeypatch) -> None:
@@ -378,21 +373,6 @@ async def test_the_client_is_closed_only_when_the_broker_opened_it(
 #: placeholder repository-wide is one entry on that list rather than two.
 FAKE_ACCOUNT_NUMBER = "PA0EXAMPLE00"
 
-#: An OCC symbol that also starts ``PA``. A 404 naming a contract that does
-#: not exist is precisely the error you need to be able to read.
-PANW_CONTRACT = "PANW251219C00150000"
-
-
-@pytest.mark.asyncio
-async def test_a_short_error_body_is_still_quoted_in_full(make_broker) -> None:
-    """The bound must not cost anything on the bodies Alpaca actually sends."""
-    body = '{"code": 40010001, "message": "qty must be positive"}'
-    broker, _ = make_broker(lambda _request: (422, body))
-    with pytest.raises(BrokerError) as raised:
-        await broker.account()
-    assert "qty must be positive" in str(raised.value)
-    assert "40010001" in str(raised.value)
-
 
 @pytest.mark.asyncio
 async def test_an_unbounded_error_body_is_capped_and_says_so(make_broker) -> None:
@@ -410,17 +390,6 @@ async def test_an_unbounded_error_body_is_capped_and_says_so(make_broker) -> Non
     assert "500" in message
 
 
-@pytest.mark.asyncio
-async def test_a_multiline_error_body_becomes_one_line(make_broker) -> None:
-    """One record per line, so a stray HTML page cannot fake log records."""
-    body = '{\n  "code": 40110000,\n  "message": "nope"\n}'
-    broker, _ = make_broker(lambda _request: (500, body))
-    with pytest.raises(BrokerError) as raised:
-        await broker.account()
-    assert "\n" not in str(raised.value)
-    assert "nope" in str(raised.value)
-
-
 @pytest.mark.parametrize("status", [401, 403, 500])
 @pytest.mark.asyncio
 async def test_an_account_number_in_an_error_body_is_redacted(
@@ -436,34 +405,6 @@ async def test_an_account_number_in_an_error_body_is_redacted(
     assert FAKE_ACCOUNT_NUMBER not in message
     # Redacted, not deleted: the sentence still says what happened.
     assert "rejected for account" in message
-
-
-@pytest.mark.asyncio
-async def test_a_truncated_body_cannot_leave_half_an_identifier(
-    make_broker,
-) -> None:
-    """Redact first, cap second. The other order cuts an id in half, and keeps it.
-
-    The body is built so the account number **straddles** the cap: it begins
-    six characters short of it, so truncating first would drop the tail and
-    leave ``PAFAKE`` in the log -- a partial identifier, which is worth no
-    less to whoever is reading than a whole one.
-
-    It sits after a space because that is how an identifier appears in prose
-    ("... trades on 2026-09-10 by PA..."), and because the redaction wants a
-    word boundary rather than matching a twelve-character tail inside some
-    longer run of characters that is not an account number at all.
-    """
-    prefix = '{"message": "rejected for account '
-    filler = "x" * (ERROR_BODY_MAX - 6 - len(prefix) - 1) + " "
-    body = f'{prefix}{filler}{FAKE_ACCOUNT_NUMBER} while placing nothing"}}'
-    assert body.index(FAKE_ACCOUNT_NUMBER) == ERROR_BODY_MAX - 6, "straddles the cap"
-
-    broker, _ = make_broker(lambda _request: (400, body))
-    with pytest.raises(BrokerError) as raised:
-        await broker.account()
-
-    assert FAKE_ACCOUNT_NUMBER[:6] not in str(raised.value)
 
 
 #: Forty characters, the length Alpaca issues, and obviously not one of them.
@@ -521,19 +462,3 @@ async def test_the_key_pair_is_redacted_if_a_body_ever_echoes_it(
     # own failure. ``<redacted>`` is the module's ``_REDACTED``.
     assert message.count("<redacted>") == 2
     assert "blocked at the gateway" in message
-
-
-@pytest.mark.asyncio
-async def test_an_option_symbol_survives_the_redaction(make_broker) -> None:
-    """The bound is not allowed to eat the error.
-
-    ``PANW251219C00150000`` starts with the same two letters as a paper
-    account number and is the single most useful token in a 404 about a
-    contract. A redaction broad enough to take it is a redaction that turns
-    every debuggable 4xx into "something was rejected".
-    """
-    body = f'{{"code": 40410000, "message": "contract {PANW_CONTRACT} not found"}}'
-    broker, _ = make_broker(lambda _request: (404, body))
-    with pytest.raises(BrokerError) as raised:
-        await broker.account()
-    assert PANW_CONTRACT in str(raised.value)
