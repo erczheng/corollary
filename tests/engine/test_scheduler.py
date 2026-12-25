@@ -2504,7 +2504,6 @@ async def test_a_failing_context_job_never_halts_and_never_feeds_the_watchdog(
 
 
 @pytest.mark.risk
-@pytest.mark.run_first
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["as_shipped", "each_raises", "alpaca_news_fails"])
 @pytest.mark.parametrize("halted_before", [False, True])
