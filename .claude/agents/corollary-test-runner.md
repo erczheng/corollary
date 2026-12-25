@@ -76,6 +76,10 @@ Exit codes:
 - **6**: the tree changed while the checks ran, green or red. The results
   describe no single tree and no receipt was written. Report it as **not
   evidence**: neither a pass nor a failure.
+- **8**: `HUNG`. pytest printed nothing for five minutes, so the gate
+  stopped it. It is neither a pass nor a failure. Run the same command once
+  more. If it hangs again, report it as not run, and quote the `HUNG` line
+  and any `Timeout` stack above it, which names the stuck test.
 - **Anything else** (2 is an interrupt): the gate did not finish. Report the
   output, not a verdict.
 

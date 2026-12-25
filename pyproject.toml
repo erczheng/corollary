@@ -70,6 +70,9 @@ markers = [
 # --strict-markers above.
 asyncio_mode = "strict"
 asyncio_default_fixture_loop_scope = "function"
+# Prints every thread's stack once a test has run this many seconds, and lets
+# it carry on. When a test is what hung a run, this names it.
+faulthandler_timeout = 60
 
 [tool.mypy]
 python_version = "3.12"

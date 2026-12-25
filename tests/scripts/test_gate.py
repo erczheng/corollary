@@ -10,20 +10,23 @@ what is under test is the bookkeeping, not pytest.
 from __future__ import annotations
 
 import ast
+import contextlib
 import functools
 import importlib.util
 import json
 import os
+import queue
 import re
 import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import warnings
 from collections.abc import Iterator
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1399,3 +1402,98 @@ def test_pr_fails_when_the_commit_list_cannot_be_read(
 )
 def test_pr_is_a_call_of_its_own(gate: ModuleType, repo: Path, argv: list[str]) -> None:
     assert gate.main(argv) == gate.USAGE_ERROR
+
+
+# ------------------------------------------------------------- a run that has hung
+
+#: Hangs like a pytest run: quiet, with a worker that holds the output open.
+_HANGS_WITH_A_WORKER = """
+import subprocess, sys, time
+worker = "import socket, sys; socket.create_connection(('127.0.0.1', int(sys.argv[1]))).recv(1)"
+print("98%", flush=True)
+subprocess.Popen([sys.executable, "-c", worker, sys.argv[1]])
+time.sleep(60)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="elsewhere only pytest itself is stopped")
+def test_a_pytest_that_goes_quiet_is_stopped_with_its_workers(
+    gate: ModuleType, repo: Path, monkeypatch: pytest.MonkeyPatch, capsysbinary: pytest.CaptureFixture[bytes]
+) -> None:
+    monkeypatch.setattr(gate, "_LOOK_SECONDS", 0.05)
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server.settimeout(30)
+        lines: list[socket.socket] = []
+
+        def cut_the_limit_once_the_worker_is_up() -> None:
+            lines.append(server.accept()[0])
+            monkeypatch.setattr(gate, "QUIET_LIMIT_SECONDS", 0.2)
+
+        threading.Thread(target=cut_the_limit_once_the_worker_is_up, daemon=True).start()
+        with pytest.raises(gate.Hung, match="pytest printed nothing for"):
+            gate._stream([*_python(_HANGS_WITH_A_WORKER), str(server.getsockname()[1])], repo)
+        with lines[0] as line:
+            line.settimeout(30)
+            # The worker never hangs up, so the line drops only when it dies.
+            with contextlib.suppress(ConnectionResetError):
+                assert line.recv(1) == b""
+    assert b"98%" in capsysbinary.readouterr().out
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_only_unbroken_silence_counts_and_no_clock_is_read(
+    gate: ModuleType, repo: Path, monkeypatch: pytest.MonkeyPatch, extra: int
+) -> None:
+    """One look short of the limit, twice over, is a slow run. One look more is a hang.
+
+    No time passes between these looks, so a limit read from a clock fails this.
+    """
+    almost = [None] * (int(gate.QUIET_LIMIT_SECONDS / gate._LOOK_SECONDS) - 1)
+    heard = iter([*almost, b".", *almost, *[None] * extra, b""])
+
+    class Scripted:
+        def put_nowait(self, chunk: bytes) -> None: ...
+
+        def get(self, timeout: float) -> bytes:
+            if (chunk := next(heard)) is None:
+                raise queue.Empty
+            return chunk
+
+    monkeypatch.setattr(gate, "queue", SimpleNamespace(SimpleQueue=Scripted, Empty=queue.Empty))
+    if extra:
+        with pytest.raises(gate.Hung, match="pytest printed nothing for 5 minutes"):
+            gate._stream(_python("pass"), repo)
+    else:
+        assert gate._stream(_python("pass"), repo) == (0, ".")
+
+
+def test_a_leftover_that_holds_the_output_open_is_not_called_pytest(
+    gate: ModuleType, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gate, "_LOOK_SECONDS", 0.05)
+    popen = subprocess.Popen
+
+    def ended(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        proc = popen(*args, **kwargs)
+        proc.wait()
+        monkeypatch.setattr(gate, "QUIET_LIMIT_SECONDS", 0.2)
+        return proc
+
+    monkeypatch.setattr(gate.subprocess, "Popen", ended)
+    leaves = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(5)'])"
+    with pytest.raises(gate.Hung, match="pytest ended, but something it started held its output open"):
+        gate._stream(_python(leaves), repo)
+
+
+def test_a_hung_gate_leaves_no_receipt_and_is_no_verdict(
+    gate: ModuleType, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def hangs(*_: Any) -> dict[str, Any]:
+        raise gate.Hung("pytest printed nothing for 5 minutes")
+
+    monkeypatch.setattr(gate, "run_parts", hangs)
+    assert gate.main(["--all"]) == gate.HUNG == 8
+    assert gate.load_receipt(repo, gate.fingerprint(repo)) is None
+    assert "HUNG: pytest printed nothing for 5 minutes" in capsys.readouterr().out
+    # Not one of the codes the commit queue acts on, so it leaves the entry where it is.
+    assert gate.HUNG not in (gate.OK, gate.FAILED, gate.TREE_CHANGED, gate.BUSY)
