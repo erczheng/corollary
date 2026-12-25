@@ -7,6 +7,7 @@ rule 9's sockets.
 """
 
 import asyncio
+import dataclasses
 import threading
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta
@@ -99,6 +100,34 @@ async def test_an_expiry_posted_after_the_days_last_fill_is_still_booked(
     (trade,) = trade_rows(engine)
     assert trade.close_kind == "expiry"
     assert trade.pnl == Decimal("-2.00")
+
+
+@pytest.mark.risk
+@pytest.mark.asyncio
+async def test_a_friday_expiry_posted_on_monday_is_still_booked(
+    engine: Engine,  # noqa: F811
+) -> None:
+    """Why the cursor waits days and not hours: the weekend comes in between."""
+    opened = fill(NVDA_OTM_CALL, "buy", 1, "0.02", when=at(17, 37), order_id="o-otm")
+    friday = fill(IWM_PUT, "sell_short", 1, "4.00", when=at(17, 0, day=11))
+    broker = FakeBroker(
+        [opened, friday],
+        [an_order("o-otm", NVDA_OTM_CALL, PositionIntent.BUY_TO_OPEN, "0.02")],
+    )
+    clock = HandWoundClock(at(12, 0, day=14))
+    service = _service(
+        engine, broker, FakeProvider(standard_terms([NVDA_OTM_CALL, IWM_PUT])), clock
+    )
+    await service.run()
+
+    broker._activities.insert(
+        1, option_event("OPEXP", NVDA_OTM_CALL, -1, when=at(23, 50, day=11))
+    )
+    clock.now = at(13, 0, day=14)
+    await service.run()
+
+    (trade,) = trade_rows(engine)
+    assert trade.close_kind == "expiry"
 
 
 @pytest.mark.asyncio
@@ -279,6 +308,30 @@ async def test_pull_says_whether_there_is_anything_new_to_book(
 
     broker._activities.append(fill(IWM_PUT, "sell_short", 1, "4.10", when=at(18, 0)))
     assert await service.pull() is True
+
+
+@pytest.mark.asyncio
+async def test_a_row_the_broker_corrected_is_booked_again(
+    engine: Engine,  # noqa: F811
+) -> None:
+    """The same id with another price is news, or the table keeps the old one."""
+    broker = FakeBroker([fill(IWM_PUT, "sell_short", 1, "4.00", when=at(17, 0))])
+    service = _service(
+        engine,
+        broker,
+        FakeProvider(standard_terms([IWM_PUT])),
+        HandWoundClock(at(20, 0)),
+    )
+    await service.run()
+
+    broker._activities = [
+        dataclasses.replace(broker._activities[0], price=Decimal("5.00"))  # type: ignore[arg-type]
+    ]
+    assert await service.pull() is True
+    await service.book()
+
+    (row,) = fill_rows(engine)
+    assert row.price == Decimal("5.00")
 
 
 @pytest.mark.asyncio

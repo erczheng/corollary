@@ -14,14 +14,16 @@ handed no runtime, so it can neither halt nor resume the engine (rule 9).
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Final
 
 from sqlalchemy import Engine
 
 from corollary.api.deps import AccountMode, ServiceRegistry, confirmed_cash_broker
-from corollary.engine.cash_session import CashSessionReader
-from corollary.engine.ingest import IngestService
+from corollary.engine.cash_session import CashSession, CashSessionReader
+from corollary.engine.execution.interface import BrokerAccount
+from corollary.engine.ingest import IngestService, IngestStopped
 
 __all__ = ["LEDGER_INGEST_INTERVAL", "LEDGER_RETRY_INTERVAL", "LedgerIngester"]
 
@@ -35,7 +37,8 @@ LEDGER_INGEST_INTERVAL: Final = timedelta(minutes=1)
 #: How long a refusal waits to be tried again while the broker has nothing new.
 #: Some heal, such as a settlement whose session has not closed yet, and some
 #: never do. Each try logs every refusal again, and once a minute that would
-#: push the halts out of ``logs/app.log``.
+#: push the halts out of ``logs/app.log``. Also the longest wait between tries
+#: while a book is failing.
 LEDGER_RETRY_INTERVAL: Final = timedelta(minutes=30)
 
 
@@ -43,11 +46,22 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+@dataclass(frozen=True, slots=True)
+class _Failure:
+    error_type: str
+    wait: timedelta
+    retry_at: datetime
+
+
 class LedgerIngester:
     """Keeps the ledger tables level with the broker's own history.
 
     Paper on every pass. Cash only while a confirmed Cash session is active,
-    asked again for each pass (rule 5).
+    asked again before each read and before the commit (rule 5).
+
+    A book that keeps failing is tried after one minute, then two, then four,
+    up to :data:`LEDGER_RETRY_INTERVAL`. A failed pass can cost far more than
+    two reads, and it can log every refusal again.
     """
 
     def __init__(
@@ -70,46 +84,60 @@ class LedgerIngester:
         #: service holds what it has already pulled.
         self._services: dict[AccountMode, IngestService] = {}
         self._retry_at: dict[AccountMode, datetime] = {}
-        #: The error each book is failing with, so an outage logs once.
-        self._failing: dict[AccountMode, str] = {}
+        self._failing: dict[AccountMode, _Failure] = {}
+        #: The session the Cash entries above were built under.
+        self._cash_session: CashSession | None = None
         self._task: asyncio.Task[None] | None = None
 
     async def ingest(self) -> None:
         """One pass over each book that may be read. Never raises an ``Exception``."""
         for mode in (AccountMode.PAPER, AccountMode.CASH):
             try:
-                await self._ingest_book(mode)
+                passed = await self._ingest_book(mode)
+            except IngestStopped:
+                self._report_stopped(mode)
             except Exception as exc:
                 self._report_failure(mode, type(exc).__name__)
             else:
-                self._report_recovery(mode)
+                if passed:
+                    self._report_recovery(mode)
 
-    async def _ingest_book(self, mode: AccountMode) -> None:
+    async def _ingest_book(self, mode: AccountMode) -> bool:
+        """``False`` when the book was left alone: not to be read, or backing off."""
         service = self._service(mode)
         if service is None:
-            return
+            return False
         now = self._clock()
+        failure = self._failing.get(mode)
+        if failure is not None and now < failure.retry_at:
+            return False
         changed = await service.pull()
         retry_at = self._retry_at.get(mode)
         if not changed and (retry_at is None or now < retry_at):
-            return
+            return True
         result = await service.book()
         if result.refusals:
             self._retry_at[mode] = now + LEDGER_RETRY_INTERVAL
         else:
             self._retry_at.pop(mode, None)
+        return True
 
     def _service(self, mode: AccountMode) -> IngestService | None:
         """This book's service, or ``None`` while the book may not be read."""
-        broker = (
-            confirmed_cash_broker(self._registry, self._cash)
-            if mode is AccountMode.CASH
-            else self._registry.broker(mode)
-        )
+        session = self._cash.current()
+        broker: BrokerAccount | None
+        if mode is AccountMode.CASH:
+            if session is not self._cash_session:
+                # Ended, or confirmed anew: nothing carries over, and a failure
+                # that ended with its session is not a recovery.
+                self._cash_session = session
+                self._services.pop(mode, None)
+                self._retry_at.pop(mode, None)
+                self._failing.pop(mode, None)
+            broker = confirmed_cash_broker(self._registry, self._cash)
+        else:
+            broker = self._registry.broker(mode)
         if broker is None:
-            # The failure goes too: a session that ended is not a recovery.
-            self._services.pop(mode, None)
-            self._failing.pop(mode, None)
             return None
         service = self._services.get(mode)
         if service is None:
@@ -119,14 +147,37 @@ class LedgerIngester:
                 engine=self._engine,
                 account=mode.value,
                 secrets=self._secrets(),
+                may_read=lambda: (
+                    mode is not AccountMode.CASH or self._cash.current() is session
+                ),
             )
         return service
 
+    def _report_stopped(self, mode: AccountMode) -> None:
+        logger.info(
+            "the %s session ended during a ledger pass; nothing that pass read "
+            "was stored",
+            mode.value,
+            extra={
+                "event": "ledger_ingest_stopped",
+                "account": mode.value,
+                "at": self._clock().isoformat(),
+                "rule": "rule 5: Cash is read only while its session is confirmed",
+            },
+        )
+
     def _report_failure(self, mode: AccountMode, error_type: str) -> None:
         """Class name only: a vendor's message could carry a credential (rule 6)."""
-        if self._failing.get(mode) == error_type:
+        before = self._failing.get(mode)
+        wait = (
+            LEDGER_INGEST_INTERVAL
+            if before is None
+            else min(before.wait * 2, LEDGER_RETRY_INTERVAL)
+        )
+        now = self._clock()
+        self._failing[mode] = _Failure(error_type, wait, now + wait)
+        if before is not None and before.error_type == error_type:
             return
-        self._failing[mode] = error_type
         logger.error(
             "the %s ledger could not be updated; executions and realized P&L "
             "stay as they were until a pass succeeds",
@@ -135,8 +186,8 @@ class LedgerIngester:
                 "event": "ledger_ingest_failed",
                 "account": mode.value,
                 "error_type": error_type,
-                "at": self._clock().isoformat(),
-                "retry_after_seconds": int(LEDGER_INGEST_INTERVAL.total_seconds()),
+                "at": now.isoformat(),
+                "retry_after_seconds": int(wait.total_seconds()),
                 "rule": (
                     "a failed ledger pass keeps the rows already booked, is "
                     "tried again, and is never a rule 9 input"
@@ -145,15 +196,15 @@ class LedgerIngester:
         )
 
     def _report_recovery(self, mode: AccountMode) -> None:
-        error_type = self._failing.pop(mode, None)
-        if error_type is not None:
+        failure = self._failing.pop(mode, None)
+        if failure is not None:
             logger.info(
                 "the %s ledger is being updated again",
                 mode.value,
                 extra={
                     "event": "ledger_ingest_recovered",
                     "account": mode.value,
-                    "error_type": error_type,
+                    "error_type": failure.error_type,
                 },
             )
 

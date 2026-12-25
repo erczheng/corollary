@@ -205,6 +205,7 @@ __all__ = [
     "IngestResult",
     "IngestRule",
     "IngestService",
+    "IngestStopped",
 ]
 
 logger = logging.getLogger(__name__)
@@ -449,6 +450,10 @@ class _Settlement:
     event_dates: tuple[date, ...]
 
 
+class IngestStopped(Exception):
+    """This book may no longer be read, so the pass ended and kept nothing."""
+
+
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -546,6 +551,7 @@ class IngestService:
         secrets: Sequence[str] = (),
         correlation_id: Callable[[], str] | None = None,
         clock: Callable[[], datetime] = _utc_now,
+        may_read: Callable[[], bool] = lambda: True,
     ) -> None:
         if account not in ACCOUNT_MODES:
             raise ValueError(
@@ -578,6 +584,9 @@ class IngestService:
         self._secrets: tuple[str, ...] = tuple(secrets)
         self._new_correlation_id = correlation_id or (lambda: str(uuid4()))
         self._clock = clock
+        #: Asked before each broker read and before the commit, from the event
+        #: loop and from the writing thread. Rule 5: Cash can end mid-pass.
+        self._may_read = may_read
 
         #: The vendor's page token, not a sort key. See the module docstring.
         self._cursor: str | None = None
@@ -621,13 +630,18 @@ class IngestService:
         matcher is pure, so booking the same history again would write nothing
         and log every refusal a second time.
         """
+        self._require_permission()
         pulled = await self._broker.activities(since_id=self._cursor)
+        self._require_permission()
         # ALL, and nested — the two-hop join has no other source for the
         # leg-id -> parent-id map, and a one-hop join groups nothing at all
         # while looking exactly like a history of single-leg orders.
         orders = await self._broker.orders(status=OrderQueryStatus.ALL)
 
-        if orders != self._orders or any(row.id not in self._history for row in pulled):
+        # The whole row, not only its id: a correction can keep the id.
+        if orders != self._orders or any(
+            self._history.get(row.id) != row for row in pulled
+        ):
             self._unbooked = True
         self._pulled = len(pulled)
         self._orders = orders
@@ -635,6 +649,10 @@ class IngestService:
             self._history[activity.id] = activity
         self._advance_cursor(pulled)
         return self._unbooked
+
+    def _require_permission(self) -> None:
+        if not self._may_read():
+            raise IngestStopped(self._account)
 
     def _advance_cursor(self, pulled: Sequence[Activity]) -> None:
         """Move past the rows too old to have anything posted before them.
@@ -668,6 +686,7 @@ class IngestService:
         thread cannot be cancelled, so a cancelled pass waits for it. None may
         commit after its caller has been told it stopped.
         """
+        self._require_permission()
         correlation = self._new_correlation_id()
         started = self._clock()
 
@@ -687,6 +706,7 @@ class IngestService:
             result = await asyncio.shield(writing)
         except asyncio.CancelledError:
             await asyncio.wait({writing})
+            writing.exception()  # read, or asyncio logs it as never retrieved
             raise
         self._unbooked = False
         return result
@@ -772,6 +792,7 @@ class IngestService:
                 examined_orders={order.id for order in orders},
                 examined_symbols=self._examined_symbols(),
             )
+            self._require_permission()  # raising here rolls all of it back
 
         result = IngestResult(
             account=self._account,

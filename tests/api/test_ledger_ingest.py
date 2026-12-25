@@ -11,6 +11,7 @@ import asyncio
 import logging
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
+from typing import Any
 
 import httpx
 import pytest
@@ -241,6 +242,58 @@ async def test_cash_is_read_only_while_its_session_is_confirmed(db_engine: Engin
     assert len(cash.activity_calls) == reads
 
 
+@pytest.mark.risk
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during", ["activities", "orders", "terms"])
+async def test_a_cash_session_that_ends_mid_pass_stops_it_there(
+    db_engine: Engine, caplog: pytest.LogCaptureFixture, during: str
+) -> None:
+    """Rule 5: no further read of the live account, and nothing it read is kept."""
+    sessions = CashSessionHolder()
+
+    class Broker(FakeBroker):
+        async def activities(self, **kwargs: object) -> list[Activity]:  # type: ignore[override]
+            if during == "activities":
+                sessions.end()
+            return await super().activities()
+
+        async def orders(self, **kwargs: object) -> list[Order]:  # type: ignore[override]
+            if during == "orders":
+                sessions.end()
+            return await super().orders()
+
+    class Provider(FakeProvider):
+        async def option_contracts(self, *args: Any, **kwargs: Any) -> Any:
+            if during == "terms":
+                sessions.end()
+            return await super().option_contracts(*args, **kwargs)
+
+    cash = Broker([_short_put("9.00")])
+    registry = ServiceRegistry(
+        brokers={AccountMode.PAPER: lambda: FakeBroker([]), AccountMode.CASH: lambda: cash},
+        provider=lambda: Provider(standard_terms([IWM_PUT])),
+        missing_live_credentials=(),
+    )
+    _confirm(sessions)
+    ingester = _ingester(registry, db_engine, sessions=sessions)
+
+    with caplog.at_level(logging.INFO, logger="corollary.api.ledger_ingest"):
+        await ingester.ingest()
+        await ingester.ingest()
+
+    assert not sessions.active()  # the hook above was reached
+    assert len(cash.activity_calls) == 1
+    assert len(cash.order_calls) == (0 if during == "activities" else 1)
+    assert _fills(db_engine) == []
+    assert [getattr(r, "event", None) for r in caplog.records] == ["ledger_ingest_stopped"]
+
+    # A new confirmation starts over, and books it.
+    during = ""
+    _confirm(sessions)
+    await ingester.ingest()
+    assert _fills(db_engine) == [("cash", "9.00")]
+
+
 # --------------------------------------------------------------------------
 # An outage
 # --------------------------------------------------------------------------
@@ -252,12 +305,15 @@ async def test_an_outage_logs_once_by_class_name_and_heals(
 ) -> None:
     broker = DownBroker([_short_put()])
     broker.down = True
-    ingester = _ingester(_registry(broker), db_engine)
+    clock = Clock()
+    ingester = _ingester(_registry(broker), db_engine, clock=clock)
 
     with caplog.at_level(logging.INFO, logger="corollary.api.ledger_ingest"):
         await ingester.ingest()
+        clock.now += LEDGER_INGEST_INTERVAL
         await ingester.ingest()
         broker.down = False
+        clock.now += LEDGER_RETRY_INTERVAL
         await ingester.ingest()
 
     events = [getattr(r, "event", None) for r in caplog.records]
@@ -266,6 +322,33 @@ async def test_an_outage_logs_once_by_class_name_and_heals(
     assert "BrokerError" in str(vars(caplog.records[0]))
     assert "PKSECRETSECRET" not in str([vars(r) for r in caplog.records])
     assert _fills(db_engine) == [("paper", "4.00")]
+
+
+@pytest.mark.asyncio
+async def test_a_failing_book_is_tried_less_and_less_often(db_engine: Engine) -> None:
+    """A cold start past the broker's page limit costs fifty requests a try, and a
+    pass whose write fails logs every refusal again. Neither may run each minute."""
+    broker = DownBroker([_short_put()])
+    broker.down = True
+    clock = Clock()
+    ingester = _ingester(_registry(broker), db_engine, clock=clock)
+
+    tried: list[int] = []
+    for minute in range(100):
+        before = len(broker.activity_calls)
+        await ingester.ingest()
+        if len(broker.activity_calls) > before:
+            tried.append(minute)
+        clock.now += LEDGER_INGEST_INTERVAL
+    assert tried == [0, 1, 3, 7, 15, 31, 61, 91]
+
+    broker.down = False
+    clock.now += LEDGER_RETRY_INTERVAL
+    await ingester.ingest()
+    before = len(broker.activity_calls)
+    clock.now += LEDGER_INGEST_INTERVAL
+    await ingester.ingest()
+    assert len(broker.activity_calls) == before + 1  # back to every minute
 
 
 @pytest.mark.asyncio
