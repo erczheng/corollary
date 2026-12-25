@@ -491,6 +491,7 @@ PLANTED = {
 }
 
 
+@pytest.mark.whole_tree
 @pytest.mark.parametrize("pattern, what", IDENTIFIER_SHAPES)
 def test_no_file_in_the_repository_carries_an_account_identifier(
     pattern: str, what: str
@@ -528,6 +529,7 @@ def test_no_file_in_the_repository_carries_an_account_identifier(
     )
 
 
+@pytest.mark.whole_tree
 def test_the_sweep_reads_every_vendors_recorded_bodies() -> None:
     """A second vendor's fixtures are in scope, not just the first one's.
 

@@ -748,9 +748,10 @@ Its checks depend on the paths:
   - the two-lane suite;
   - `mypy corollary`, run beside the parallel lane;
   - a collect-only check that `-m risk` still selects tests.
-- **`web/` paths:** `npm run typecheck` and `npm run test`. `web/src/lib/types.ts`
-  and `settings.ts` also bring in the backend part, because backend tests check
-  the API against them.
+- **`web/` paths:** `npm run typecheck` and `npm run test`. `web/src/lib/types.ts`,
+  `settings.ts`, `web/scripts/` and `web/package-lock.json` also bring in the
+  backend part, because backend tests check the API against the first two and
+  run the scripts.
 
 Paths may be absolute or relative to the current directory. A path that is
 not in the repo is a usage error (exit 4) rather than "nothing in scope",
@@ -768,6 +769,19 @@ has the machine (see above). `--force` re-runs
 regardless; use it only with a concrete doubt about a specific receipt.
 `-m risk` through `run_tests.py` is still the quick check *before* an
 engine change. The gate is for signing off *after* one.
+
+**A backend pass survives an edit no backend check reads.** When only docs,
+`.claude/`, top-level Markdown or most of `web/` changed since the newest full
+backend run, and that run was green, the gate keeps it and runs again only the
+rules lint and the tests marked `whole_tree`, such as the leaked-credential
+sweep. It says which tree the full run was on. **A test that reads such a file must be
+marked `whole_tree`**, or the gate would skip it for the very edit that breaks
+it. `tests/scope_guard.py` fails a test that opens or lists one without the
+marker, directly or through a shared fixture. It can't see a bare `exists()`
+check, a listing of the repo root, a file a child process or DuckDB reads, or
+a value an earlier test cached (`functools.cache`, a module global), so mark
+those by hand; its docstring has the full list. Keeping a pass takes about
+20 seconds and, on its own, doesn't wait for the suite lock.
 
 ---
 

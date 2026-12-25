@@ -148,6 +148,7 @@ def test_the_committer_running_the_drain_is_told_to_hand_the_review_up() -> None
     assert f"PR OPENED: {URL} -- needs pr-reviewer" in context
 
 
+@pytest.mark.whole_tree
 def test_settings_wire_the_hook_for_the_drain_as_well_as_gh() -> None:
     settings = json.loads((SCRIPT.parents[1] / ".claude" / "settings.json").read_text(encoding="utf-8"))
     bash = next(group for group in settings["hooks"]["PostToolUse"] if group["matcher"] == "Bash")

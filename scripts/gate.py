@@ -41,8 +41,9 @@ read as "no ungated commits".
   proves that in seconds.
 - *web* (``web/``): ``scripts/rules_lint.py --part web`` over the whole tree,
   then ``npm run typecheck`` and ``npm run test``, from ``web/``.
-  ``web/src/lib/types.ts`` and ``web/src/lib/settings.ts`` also put the
-  backend part in scope, because backend tests read them.
+  ``web/src/lib/types.ts``, ``web/src/lib/settings.ts``, ``web/scripts/``
+  and ``web/package-lock.json`` also put the backend part in scope, because
+  backend tests read or run them.
 
 The rules lint is the mechanical half of ``corollary-rules-auditor``'s
 checklist (see that script's docstring). It lints the whole tree rather than
@@ -69,6 +70,21 @@ and is ignored when the Python version differs from the one that wrote it.
 Ignored files are not hashed: ``.venv`` and ``node_modules`` count only
 through ``uv.lock`` and ``web/package-lock.json``.
 
+**Keeping a backend pass.** An edit to docs, agent files, top-level Markdown
+or most of ``web/`` changes the tree, but no backend check that isn't about
+those files reads them. So the receipt also records a fingerprint of the
+files that can reach the backend part (:func:`reaches_the_backend`). When the
+newest full backend run over exactly those files was green, that run still
+stands, and only the checks that read the whole tree run again: the rules
+lint, and the tests marked ``whole_tree``, the leaked-credential sweep among
+them. The receipt then says ``carried_from`` and names the tree the full run
+was on. ``--force`` runs everything, and ``--check`` accepts only a receipt
+for the tree as it is.
+
+What makes this safe is ``tests/scope_guard.py``, which fails any test that
+opens or lists a file this rule leaves out without carrying the marker. Its
+docstring lists what it can't see.
+
 **When the tree moves mid-run.** The fingerprint is taken before and after.
 If they differ, someone edited the tree while the checks ran, and the
 results describe no single tree. No receipt is written, and the run exits 6
@@ -81,13 +97,15 @@ gates never load the machine for each other. One that finds it taken waits,
 then looks for a receipt again, because the run it waited for may have
 covered this tree. If the wait runs out it exits 7 having run nothing. That
 is no verdict: run the same command again. A receipt still answers at once
-while another run holds the lock.
+while another run holds the lock. Keeping a backend pass takes one process
+about 20 seconds, so on its own it doesn't take the lock either. If a full
+run over the same backend files finishes in those seconds, the gate starts
+over from that run's answer.
 
 **Paths.** ``FILE`` arguments are taken relative to the current directory,
 so absolute paths work. A path outside the repo, or one neither on disk nor
 known to git, is a usage error rather than "nothing in scope". A
-``web/`` file the backend suite also reads (``types.ts``, ``settings.ts``)
-puts both parts in scope.
+``web/`` file the backend suite also reads puts both parts in scope.
 
 Exit codes: 0 green, or nothing in scope; 1 a check failed (``--check``:
 not covered); 2 interrupted (Ctrl+C), no receipt; 4 usage error; 6 the tree
@@ -98,7 +116,10 @@ itself, and is not a verdict on the tree.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import functools
+import hashlib
 import io
 import json
 import os
@@ -141,11 +162,21 @@ _WEB_PREFIX = "web/"
 #: needs both parts. ``tests/api/test_schema_contract.py`` checks the API's
 #: response models field by field against ``types.ts`` and its settings
 #: ranges against ``settings.ts``; ``tests/db/test_calendar_event.py`` pins
-#: ``types.ts``'s ``CalendarEventType`` spellings.
+#: ``types.ts``'s ``CalendarEventType`` spellings. The lockfile pins the
+#: TypeScript that the scripts below parse with.
 _WEB_FILES_THE_BACKEND_READS = {
     "web/src/lib/types.ts",
     "web/src/lib/settings.ts",
+    "web/package-lock.json",
 }
+
+#: Node helpers behind ``rules_lint.py`` and ``simplify_guard.py``, whose
+#: tests run them.
+_WEB_SCRIPTS = "web/scripts/"
+
+#: The pytest marker of the backend tests that read files outside the
+#: backend's own: docs, agent files, the rest of ``web/``.
+WHOLE_TREE = "whole_tree"
 
 #: Receipts older than this are deleted when a new one is written.
 _KEEP_DAYS = 14
@@ -170,13 +201,29 @@ def parts_for(paths: Iterable[str]) -> list[str]:
     found: set[str] = set()
     for raw in paths:
         path = normalize(raw)
-        if path in _WEB_FILES_THE_BACKEND_READS:
+        if path in _WEB_FILES_THE_BACKEND_READS or path.startswith(_WEB_SCRIPTS):
             found.update((WEB, BACKEND))
         elif path.startswith(_WEB_PREFIX):
             found.add(WEB)
         elif path.startswith(_BACKEND_PREFIXES) or path in _BACKEND_FILES:
             found.add(BACKEND)
     return [part for part in PARTS if part in found]
+
+
+def reaches_the_backend(path: str) -> bool:
+    """Whether an edit to ``path`` could change the backend part's result.
+
+    ``tests/scope_guard.py`` holds the suite to it: a test that reads a file
+    this says no to must be marked :data:`WHOLE_TREE`. It names what is out,
+    so a file nobody thought about counts as in.
+    """
+    path = normalize(path)
+    if path.endswith(".py"):
+        return True  # pytest collects a test module wherever it is
+    if path.startswith(_WEB_PREFIX):
+        return path in _WEB_FILES_THE_BACKEND_READS or path.startswith(_WEB_SCRIPTS)
+    top_level_markdown = "/" not in path and path.endswith(".md")
+    return not (path.startswith(("docs/", ".claude/")) or top_level_markdown)
 
 
 def parse_porcelain(raw: str) -> list[str]:
@@ -310,6 +357,14 @@ def fingerprint(root: Path) -> str:
         return _git(root, "write-tree", env=env).strip()
 
 
+def backend_scope(root: Path, tree: str) -> str:
+    """A fingerprint of ``tree``'s files that :func:`reaches_the_backend` lets in."""
+    entries = _git(root, "ls-tree", "-r", "-z", tree).split("\0")
+    # Each is "<mode> <type> <id>\t<path>".
+    kept = [entry for entry in entries if entry and reaches_the_backend(entry.split("\t", 1)[1])]
+    return hashlib.sha256("\0".join(kept).encode()).hexdigest()
+
+
 # ----------------------------------------------------------------- receipts
 
 
@@ -441,6 +496,26 @@ def uncovered(receipt: dict[str, Any] | None, parts: Sequence[str]) -> dict[str,
         elif entry.get("ok") is not True:
             missing[part] = "last run against this tree was red"
     return missing
+
+
+def standing_backend_run(root: Path, scope: str) -> str | None:
+    """The tree whose full backend run still answers for ``scope``, or None.
+
+    Only the newest full run over this content counts. A red one after a
+    green one means the green one no longer stands.
+    """
+    runs: list[tuple[str, bool, str]] = []
+    for path in receipt_dir(root).glob("*.json"):
+        receipt = load_receipt(root, path.stem)
+        if receipt is None or receipt.get("python") != platform.python_version():
+            continue
+        entry = receipt.get("parts", {}).get(BACKEND, {})
+        if entry.get("scope") == scope and "carried_from" not in entry:
+            runs.append((entry["finished_at"], entry["ok"] is True, path.stem))
+    if not runs:
+        return None
+    _, green, tree = max(runs)
+    return tree if green else None
 
 
 def write_receipt(root: Path, tree: str, results: dict[str, dict[str, Any]]) -> Path:
@@ -604,6 +679,23 @@ def run_backend(root: Path) -> dict[str, Any]:
     return {"ok": ok, "finished_at": _now(), "checks": checks}
 
 
+def recheck_backend(root: Path, earlier: str) -> dict[str, Any]:
+    """The backend checks that read the whole tree, over ``earlier``'s full run."""
+    lint = run_rules_lint(root, BACKEND)
+    argv = [sys.executable, "-m", "pytest", "-p", "no:xdist", "-m", WHOLE_TREE]
+    _banner(f"pytest -m {WHOLE_TREE}: one process")
+    # Exit 5, "no tests collected", is red here too: the marker was dropped,
+    # so nothing looked at the files that did change.
+    code, text = _stream(argv, root)
+    checks = [lint, _check(f"pytest -m {WHOLE_TREE}", argv, code, pytest_summary(text))]
+    return {
+        "ok": all(check["exit"] == OK for check in checks),
+        "finished_at": _now(),
+        "carried_from": earlier,
+        "checks": checks,
+    }
+
+
 def run_web(root: Path) -> dict[str, Any]:
     """The rules lint, then ``npm run typecheck`` and ``npm run test`` from ``web/``."""
     npm = shutil.which("npm") or "npm"
@@ -636,6 +728,12 @@ RUNNERS = {BACKEND: run_backend, WEB: run_web}
 
 
 def _describe(part: str, entry: dict[str, Any]) -> None:
+    if "carried_from" in entry:
+        print(
+            f"   {part}: the full run on tree {entry['carried_from'][:12]} still stands: only files "
+            "the backend doesn't read have changed since. Run again on this tree:",
+            flush=True,
+        )
     for check in entry.get("checks", []):
         print(f"   {part}: {check['name']}: exit {check['exit']}: {check['summary']}", flush=True)
 
@@ -811,13 +909,30 @@ def main(argv: Sequence[str]) -> int:
         _banner(f"{', '.join(parts)} covered by receipt {tree[:12]}; nothing run -> exit 0")
         return OK
 
+    scope = backend_scope(root, tree)
+    earlier = None if args.force or BACKEND not in to_run else standing_backend_run(root, scope)
+    runners = dict(RUNNERS)
+    if earlier is not None:
+        runners[BACKEND] = functools.partial(recheck_backend, earlier=earlier)
+    # A recheck is one process for about 20 s, so alone it waits for nobody.
+    light = earlier is not None and to_run == [BACKEND]
     try:
-        with suite_lock.held(root, "gate.py", say=_banner) as waited:
+        with (
+            contextlib.nullcontext(False) if light else suite_lock.held(root, "gate.py", say=_banner)
+        ) as waited:
             if waited:
                 # Start over, now holding the lock: the tree may have been
                 # edited since, or covered by the run this one waited for.
                 return main(argv)
-            return _run_parts(root, tree, parts, to_run)
+            results = {part: runners[part](root) for part in to_run}
+            after = fingerprint(root)  # before the look below, because hashing takes a while
+            if earlier is not None and standing_backend_run(root, scope) != earlier:
+                # A recheck may run beside a full run. That one has finished
+                # since, and its answer replaces the pass this one kept.
+                return main(argv)
+            if BACKEND in results:
+                results[BACKEND]["scope"] = scope
+            return _report(root, tree, after, parts, results)
     except suite_lock.SuiteBusy as exc:
         _banner(f"BUSY: {exc}. Nothing ran; run the same command again -> exit {BUSY}")
         return BUSY
@@ -826,10 +941,10 @@ def main(argv: Sequence[str]) -> int:
         return run_tests.INTERRUPTED
 
 
-def _run_parts(root: Path, tree: str, parts: Sequence[str], to_run: Sequence[str]) -> int:
-    """Run these parts against ``tree``, write the receipt, and return the exit code."""
-    results = {part: RUNNERS[part](root) for part in to_run}
-    after = fingerprint(root)
+def _report(
+    root: Path, tree: str, after: str, parts: Sequence[str], results: dict[str, dict[str, Any]]
+) -> int:
+    """Print these results, write ``tree``'s receipt if it is the tree ``after`` them too, return the exit code."""
     green = all(entry["ok"] for entry in results.values())
     for part, entry in results.items():
         _banner(f"{part}: {'green' if entry['ok'] else 'RED'}")

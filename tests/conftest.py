@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
 from tests.fast_databases import fast_databases
+from tests.scope_guard import ScopeGuard
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.pluginmanager.register(ScopeGuard(Path(__file__).resolve().parents[1]))
 
 
 @pytest.fixture(scope="session", autouse=True)

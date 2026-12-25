@@ -44,6 +44,12 @@ the checks really ran. Report those lines and say they came from the
 receipt. Pass `--force` only when you were told to, or when you have a
 concrete reason to doubt the receipt. If you do, state the reason.
 
+**An earlier full run can still stand.** When only files the backend never
+reads have changed since, the gate prints `the full run on tree <id> still
+stands` and runs just the rules lint and `pytest -m whole_tree`. Report it as
+that: quote the line, and don't present the few `whole_tree` tests as the full
+suite.
+
 Report what the script printed:
 
 - each check's summary line;
