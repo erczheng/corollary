@@ -2,22 +2,9 @@ import { Chip } from './Chip'
 
 /** The one sentence that says a surface is still fixture-backed.
  *
- * Phase 2 decision 8. PRD §8.5's argument that *"a table of invented numbers
- * reads as invented"* held while every page was a fixture. It stops holding
- * the moment the page next door is the engine's own data: News' sentiment
- * composite in particular reads as *computed* when Account, Activity,
- * Markets and Settings' ceilings all are. So the three surfaces that are
- * still mock say so, in the same words as the scripted chat's chip.
- *
- * One component rather than three copies of the sentence, because three
- * copies drift and the wording is the whole point of the thing. The label is
- * fixed here; `detail` is the hover text, which has to differ — what is
- * invented on News is not what is invented on Research.
- *
- * Small enough to sit on a **panel** as well as a page title. Settings needed
- * that until Phase 3 step 6 made its sentiment table the server's: a marker
- * over a page title would label the real panels beside a fixture as invented,
- * which is worse than no marker. Settings now carries none.
+ * Research is the remaining fixture-backed page; it carries this marker so
+ * invented numbers beside real engine pages say what they are (decision 8).
+ * The label is fixed here; `detail` is the hover text.
  *
  * **`neutral`, not `caution`.** Being fixture-backed is a stated condition of
  * the build, not something to act on — and `caution` has to keep meaning

@@ -1,11 +1,6 @@
 import { useState, type ReactNode } from 'react'
 
-/* ------------------------------------------------------------------------ *
- * /design — renders every token and component from DESIGN.md so the token
- * system can be verified before any real page depends on it. Nothing here
- * is product UI; it exists to be deleted or graduated into real components
- * once the palette, type scale, and primitives are confirmed correct.
- * ------------------------------------------------------------------------ */
+// /design renders every token and primitive from DESIGN.md; new tokens get exercised here.
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (

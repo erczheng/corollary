@@ -1,12 +1,5 @@
-/**
- * Filtering, ranking and derivation for the News page (PRD.md §8.3). Pure
- * functions with no React in them, so the rules can be tested without
- * rendering a feed — the same split `markets.ts` and `orders.ts` use.
- *
- * None of these mutate their input. The feed is one array that every filter
- * reads, so an in-place `.sort()` would leave the last view's ordering
- * behind in the data itself.
- */
+/** Wording for the News page (PRD.md §8.3), as pure functions with no React in
+ * them. */
 
 import {
   MACRO_SECTOR,
@@ -44,13 +37,8 @@ import {
 // Market sentiment composite
 // ---------------------------------------------------------------------- //
 
-/* The composite itself is the server's (`GET /api/news/composite`, spec
- * C10). It used to be derived here from fixture scores; it is not derived
- * on the client at all now, because one server function feeds both News
- * and Research's Pulse, and a second derivation is how they would come to
- * disagree. What stays here is wording: a served integer mapped to a band,
- * and a served row or verdict put into a sentence. Nothing below does
- * arithmetic on a served figure. */
+/* The composite itself is the server's (`GET /api/news/composite`, spec C10);
+ * this file only words it and does no arithmetic on a served figure. */
 
 /** What a component row prints in place of its bar when it is not in the
  * average, or `null` when it is.
@@ -214,8 +202,7 @@ export interface NewsFilter {
   sector: string | null
   publisher: string | null
   /** A sentiment label, or `null` for every label. Includes
-   * `unclassified`, which is a real answer to "show me what the LLM would
-   * not commit to" and not an absence to be filtered away silently. */
+   * `unclassified`, which is a real answer — no source labelled the item. */
   sentiment: NewsItem['sentiment'] | null
   lookback: Lookback
 }
@@ -340,11 +327,8 @@ export function sortNews(items: NewsItem[], sort: NewsSort): NewsItem[] {
 // Social attention (step 9, U6)
 // ---------------------------------------------------------------------- //
 
-/* Wording only (S14). `GET /api/news/social` serves both velocities, the
- * baseline states, the bull shares, each window's status and the row order;
- * nothing here computes any of them. What stays is putting a served field
- * into the panel's words. The old `attentionVelocity`, `labeledShare` and
- * `sortAttention` derived all three on the client and are gone. */
+/* Wording only (S14): `GET /api/news/social` serves all figures and row order;
+ * nothing here computes any of them. */
 
 /** The overnight's label — *"since Fri close, 65.5 h"* (S7).
  *
@@ -664,12 +648,8 @@ export function moversEmptyState(movers: NewsMovers): 'stale' | 'none-passed' | 
   return movers.feedsStale ? 'stale' : 'none-passed'
 }
 
-/** What a source's audit status says, as a sentence (Q22).
- *
- * **Keyed by every status, with `active` spelled out**, rather than an
- * if/else whose last branch is "passed". That fall-through used to tell the
- * reader any value it did not recognise — a status the engine added later, a
- * malformed payload — was an audit pass. */
+/** What a source's audit status says, as a sentence (Q22), keyed by every
+ * status so an unknown value never reads as a pass. */
 export const SOURCE_STATUS_SENTENCE: Record<NewsSourceStatus, string> = {
   unaudited: 'No accuracy audit has run on this source yet.',
   active: 'This source passed its accuracy audit.',

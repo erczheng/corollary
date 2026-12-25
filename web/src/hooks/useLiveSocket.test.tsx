@@ -7,10 +7,8 @@ import { queryClient } from '../lib/queryClient'
 import { useUIStore } from '../lib/store'
 import { recordedSockets } from '../test/recordingWebSocket'
 
-/** Step 15 (c): the mount. (a) built the client and (b) built the viewport
- * hint; this is the hook that finally calls `startLiveSocket`, so what is
- * under test is the *lifetime* — one socket, one mount, and an engine that
- * is untouched by either.
+/** What is under test is the lifetime: one socket, one mount, and an engine
+ * untouched by either.
  *
  * The socket itself is `src/test/recordingWebSocket.ts`, installed for the
  * whole run in `src/test/setup.ts`: it records constructions and does
@@ -67,10 +65,6 @@ describe('useLiveSocket', () => {
     expect(liveSocket()).toBe(first)
   })
 
-  /** StrictMode runs the effect, its cleanup, and the effect again. With no
-   * cleanup registered that is start → nothing → start, and the second
-   * start is idempotent — so development opens exactly one connection
-   * rather than cycling one on every boot. */
   it('opens one connection under StrictMode double-invoke', () => {
     render(
       <StrictMode>
@@ -82,10 +76,6 @@ describe('useLiveSocket', () => {
     expect(liveSocket()).not.toBeNull()
   })
 
-  /** The cleanup decision, asserted rather than implied. Unmounting
-   * `AppShell` in the running terminal means the document is going away,
-   * where the browser closes the socket itself; the hook therefore returns
-   * no cleanup, and the socket outlives the React tree. */
   it('does not close the socket when the app unmounts', () => {
     const view = render(<App />)
     const socket = recordedSockets()[0]
@@ -96,10 +86,6 @@ describe('useLiveSocket', () => {
     expect(liveSocket()).not.toBeNull()
   })
 
-  /** The other half of that decision: because the hook does not stop the
-   * socket, something has to, and in a test that is the suite-wide
-   * `afterEach` in `src/test/setup.ts` calling this same function. It
-   * closes the live connection and forgets the singleton. */
   it('is ended by stopLiveSocket, which closes the connection', () => {
     render(<App />)
     const socket = recordedSockets()[0]

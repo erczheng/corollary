@@ -135,10 +135,7 @@ export function sortChain(contracts: OptionContract[], sort: ChainSort): OptionC
 /** The named screens PRD.md §8.4 asks for, expressed as sorts. The
  * dropdown and the column headers drive one piece of state between them —
  * two independent sorts would let the header say one thing while the
- * dropdown claimed another.
- *
- * *"Highest open interest"* was one of these and is **removed** — see
- * `ChainSortKey`. */
+ * dropdown claimed another. */
 export type ChainRank = 'strike' | 'volume' | 'gainers' | 'losers' | 'iv'
 
 export const CHAIN_RANKS: ChainRank[] = ['strike', 'volume', 'gainers', 'losers', 'iv']
@@ -174,10 +171,8 @@ export function chainRankFor(sort: ChainSort): ChainRank | null {
 /** The underlyings the chain combobox offers, from the quoted universe the
  * server serves rather than a second list beside it.
  *
- * Phase 1 derived this from the fixture chain, which could answer "does
- * this name have a chain" without asking. Live, that question costs a
- * request per symbol, so it is not asked: every quoted name is offered and
- * the chain's own empty state answers for the ones with nothing listed. */
+ * Asking per symbol whether a name has a chain costs a request each, so
+ * every quoted name is offered and the chain's empty state answers. */
 export function underlyingSymbols(stocks: StockQuote[]): string[] {
   return [...new Set(stocks.map((s) => s.symbol))].sort((a, b) => a.localeCompare(b))
 }
@@ -189,13 +184,8 @@ export function underlyingSymbols(stocks: StockQuote[]): string[] {
  * they were tradeable. */
 export const MIN_VOLUME_STEPS = [0, 5_000, 20_000, 50_000]
 
-/** Volume, and nothing else.
- *
- * The underlying used to be filtered here, because Phase 1 held every
- * chain in one fixture array and `OptionContract.symbol` was the
- * underlying. Live, the chain is **fetched** one underlying at a time and
- * `symbol` is the OCC contract symbol, so filtering on it again would
- * compare `NVDA260914C00210000` against `NVDA` and empty the table. */
+/** Volume, and nothing else: the chain is fetched one underlying at a time
+ * and `symbol` is the OCC contract symbol. */
 export interface ChainFilter {
   minVolume: number
 }
@@ -366,15 +356,8 @@ export function latestVolumeDate(stocks: readonly StockQuote[]): string | null {
 }
 
 export function volumeBasis(s: StockQuote, latestDate: string | null): VolumeBasis {
-  // Every guard here is `== null`, never `=== null`. These fields are nullable
-  // by contract, but they are also *absent* whenever the server predates the
-  // commit that added them -- and `request<StockQuote[]>` casts unvalidated
-  // JSON, so the types promise a shape the wire does not enforce. Under a
-  // strict check `undefined` slipped past all three and fell through to
-  // `'session'`, so a 10:30 partial rendered as "full session": NVDA at 30M of
-  // a 126M day, relative volume 0.24x, a mega cap reading dead quiet. That is
-  // the exact failure the volume-session feature was built to prevent, and it
-  // was silent -- unlike the crash it replaced.
+  // `== null`, never `=== null`: an older server omits these keys, so
+  // `undefined` would slip past a strict check and read as a full session.
   if (s.volume == null || s.volumeSession == null) return 'absent'
   if (s.volumeSession === 'in_progress') return 'partial'
   if (s.volumeDate != null && latestDate != null && s.volumeDate < latestDate) return 'stale'
@@ -490,29 +473,8 @@ export function marketsVisibleHint(symbols: Iterable<string>): string[] {
  * chain's underlying first**, then the stock table's visible rows in DOM
  * order, normalised by {@link marketsVisibleHint}.
  *
- * **Why an open chain puts anything on this message at all.** Step 15 (b)
- * says "the visible rows", and a chain's rows are OCC contracts, so the
- * letter-faithful reading streams nothing for an open chain. That reading
- * was mechanically natural and under-served the page: the number an open
- * chain is *about* is the spot price rendered above the ladder, and **the
- * whole ladder is re-priced from it**. When slots allow, that is the
- * equity symbol on this page most worth streaming.
- *
- * **Why it leads the list.** Input order is DOM order, and order is what
- * decides who survives both {@link MAX_MARKETS_VISIBLE_SYMBOLS} and the
- * server's prefix cut against the equity budget. The chain section renders
- * above the stock table, so DOM order puts it first — and first is exactly
- * where the number the ladder is priced from belongs, because it is the
- * one entry that must survive the cut. A chain underlying that is also a
- * visible stock row appears **once, in the earlier position**:
- * `marketsVisibleHint` dedups first-occurrence-wins.
- *
- * Null means no chain is open, which is simply the rows — and closing a
- * chain is how the symbol leaves the hint again. None of this raises the
- * tier: a client hint still ranks below every position contract and
- * position underlying in `SubscriptionPlan.engine_subscribed`, and nothing
- * on screen depends on a hinted symbol being streamed. The chain itself is
- * a snapshot read either way. */
+ * The ladder is re-priced from the underlying's spot, so it goes first and
+ * survives both cuts. `null` means no chain is open. */
 export function marketsVisiblePayload(
   chainUnderlying: string | null,
   visibleRows: Iterable<string>,

@@ -16,15 +16,11 @@ import type {
   SentimentAuditStatus,
 } from '../lib/types'
 
-/** Settings reads seven endpoints and writes three of them. Every payload
- * below is what `http://127.0.0.1:5173/api/settings/*` actually answered on
- * 2026-09-12, trimmed of nothing, so a shape that drifts on the server shows
- * up here rather than in a browser.
+/** Settings reads eight endpoints and writes four. Shapes follow the API as
+ * of 2026-09-12; lists are shortened.
  *
- * The account payload is the real paper book — **equity 99,901.08**, not the
- * $100,000 of fixture money this page used to size its ceilings against. The
- * dollar figure in a raise confirm is the whole reason this page reads the
- * account at all, so the tests pin the arithmetic against that number.
+ * Equity is **99,901.08**, deliberately not $100,000, so a raise confirm sized
+ * on fixture money fails.
  */
 const LIMITS: RiskLimit[] = [
   {
@@ -517,9 +513,6 @@ describe('risk limits', () => {
     })
   })
 
-  /** The bug this migration exists to fix: the confirm used to quote a
-   * consequence computed from $100,000 of fixture money. Rule 4's point is
-   * that the number a human approves is the real one. */
   it('quotes the raise consequence against the broker’s equity, not a fixture', async () => {
     stubFetch()
     render(<App />)
@@ -794,10 +787,7 @@ describe('data sources', () => {
     expect(within(sources).getByText(/Engine halted/)).toBeInTheDocument()
   })
 
-  /** Three figures, each named for what it governs. The websocket cap is two
-   * budgets and not one — an equity symbol cap and an option quote cap — and
-   * saying "30 symbols" without which stream is the error 56e7041 fixed on
-   * three screens. */
+  /** Two websocket budgets, not one: equity symbols and option quotes. */
   it('names the plan and the three caps it determines, per stream', async () => {
     stubFetch()
     render(<App />)
@@ -809,9 +799,8 @@ describe('data sources', () => {
     expect(within(sources).getByText(/200 requests per minute/)).toBeInTheDocument()
   })
 
-  /** Unlimited is an equities-only sentinel. This branch used to read
-   * "unlimited streamed symbols", which was false for options: the paid plan
-   * raises the option budget from 200 to 1,000 rather than removing it. */
+  /** The paid plan raises the option cap from 200 to 1,000 and removes only
+   * the equity cap. */
   it('keeps a real option ceiling on Algo Trader Plus, where equities go unlimited', async () => {
     stubFetch()
     useUIStore.setState({ dataPlan: 'algo_trader_plus' })
@@ -1469,8 +1458,7 @@ describe('sentiment accuracy', () => {
   })
 
   /** Voiding the only run (R4) serves both runs null beside a non-empty
-   * list. Every sentence that assumed "null means nothing ever ran" was
-   * false directly above "Run 1 voided on …". */
+   * list. */
   it('says no run stands when every run was voided, never that none ran', async () => {
     stubFetch({ sentiment: jsonResponse(200, SENTIMENT_AUDIT_STATES.everyRunVoided) })
     render(<App />)
@@ -1553,7 +1541,6 @@ describe('sentiment accuracy', () => {
     )
   })
 
-  /** An engine reason that already ends in "." used to render "..". */
   it('never doubles the full stop on an audit reason', async () => {
     const populated = SENTIMENT_AUDIT_STATES.populated
     const [rules, massive] = populated.sources

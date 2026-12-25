@@ -96,11 +96,7 @@ const STOCKS: StockQuote[] = [
     name: 'Quiet Holdings',
     price: 5,
     at: '2026-08-07T19:45:00Z',
-    // 5 − 4 = +1.00, +25.00%. The pair this replaced was `change: 1,
-    // changePct: 2` on a price of 5, which no previous close can produce:
-    // +$1.00 on a $5 stock is +25%, not +2%. Nothing caught it because the
-    // two fields were stored independently — exactly the drift rule 4
-    // removes by deriving both from one basis.
+    // 5 − 4 = +1.00, +25.00%.
     previousClose: 4,
     // No daily bar anywhere in the window. Not a zero.
     volume: null,
@@ -337,16 +333,7 @@ describe('the stock table reads the served universe', () => {
   })
 
   it('survives a server too old to send the volume session at all', async () => {
-    // Not a hypothetical: this blanked the page. `volumeSession` and
-    // `volumeDate` arrived in a later commit than the running API server, so
-    // the rows came back *without the keys*. The guard read `=== null`, which
-    // `undefined` walks straight past, and `formatExpiry(undefined)` threw
-    // `RangeError: Invalid time value` and unmounted the whole table -- an
-    // empty page with nothing on it saying why.
-    //
-    // The fixtures could not catch it because every one of them is complete.
-    // Only a *missing* key reproduces it, so this test builds one by deleting
-    // the fields rather than by setting them null, which is already covered.
+    // An older server omits the keys, so delete them rather than null them.
     const stale = STOCKS.map((quote) => {
       const row: Record<string, unknown> = { ...quote }
       delete row.volumeSession
@@ -604,13 +591,8 @@ describe('a request that fails', () => {
   })
 
   it('renders the snapshot a background poll failed after, not a panel', async () => {
-    // The state a user reaches by sitting on Settings while the 5s
-    // background leg fails once, then navigating to Markets: the cache
-    // holds a good snapshot *and* an error, and before this was split the
-    // arrival rendered a failure panel caused by a fetch that happened on a
-    // page they were not looking at — inverting the reason the background
-    // leg exists at all. Primed directly rather than by driving the router,
-    // because what is under test is what Markets does on mount.
+    // The cache holds a good snapshot and an error; primed directly because
+    // mount is under test.
     let failing = false
     serve({ stocks: () => (failing ? rateLimited() : jsonResponse(200, STOCKS)) })
     await refetchStocks(queryClient)
@@ -1028,16 +1010,6 @@ describe('the viewport hint', () => {
     expect(sendMarketsVisible).toHaveBeenLastCalledWith(['NVDA', 'SPY'])
   })
 
-  /** **The open chain's underlying, step 15 (b).** The spot price sits
-   * above the ladder and **the whole ladder is re-priced from it**, so
-   * while a chain is open that symbol is the one this page is most about.
-   * It leads the list: the chain section renders above the stock table, so
-   * DOM order puts it first, and first is what survives the 64 cap and the
-   * server's prefix cut.
-   *
-   * The chain's *rows* stay out of this message — they are OCC contracts
-   * and the engine refuses one by name. Pinned above, and in
-   * `markets.test.ts` without a viewport. */
   describe('an open chain', () => {
     it('leads the hint with the underlying its ladder is priced from', async () => {
       serve()
@@ -1158,12 +1130,8 @@ describe('the viewport hint', () => {
     })
   })
 
-  /** **Finding WEB-7.** "Never `[]` between two pages of the same table"
-   * used to hold only because the rebuilt observer's first delivery beat
-   * the debounce timer. The three tests below drive the *other*
-   * interleaving — the debounce fires first, which is what a throttled
-   * tab or a long main-thread block produces — and the third one pins the
-   * case the gate must **not** swallow. */
+  /** The debounce fires before the new observer answers; the third test pins
+   * the case the gate must **not** swallow. */
   describe('rebuilding the observer', () => {
     it('never empties the hint between two pages of the same table', async () => {
       serve({ stocks: jsonResponse(200, PAGED_STOCKS) })

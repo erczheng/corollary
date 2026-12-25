@@ -16,11 +16,11 @@
  * so a cache that restored the selected account would restore Cash without a
  * confirmation.
  *
- * **Live quotes are not here.** A WebSocket push is not a query, and writing
- * `setQueryData` per tick fights the cache's staleness model; `store.tick()`
- * and `store.pollMarkets()` keep the `underlyings` map in Zustand. These
- * hooks cover the things that are *fetched*: balances, the ledger,
- * positions, chains, settings.
+ * **Live quotes are not cached here.** A WebSocket push is not a query, and
+ * writing `setQueryData` per tick fights the cache's staleness model; pushed
+ * quotes go straight to `store.quotes`, and polled ones come through
+ * `refetchStocks`. These hooks cover the things that are *fetched*: balances,
+ * the ledger, positions, chains, settings.
  */
 import {
   keepPreviousData,
@@ -363,26 +363,13 @@ export function useStocks(symbols?: readonly string[]) {
  *   it. An unhandled rejection every 400ms would be noise in the one
  *   console that matters.
  *
- *   **Read that cached error carefully.** TanStack sets `status: 'error'`
- *   on *any* failed fetch and leaves the existing `data` in place, so
- *   `useStocks()` can report an error and a good snapshot at the same
- *   time. Those are two different conditions and a reader must split them:
- *   error *with* data is **staleness** — the last poll failed, the numbers
- *   on screen are the last ones that arrived — while error *without* data
- *   is a failure with nothing to show. `Markets.tsx` does exactly that.
- *   Rendering the error unconditionally strobes the whole 180-row table
- *   between prices and a red panel on one bad poll in ten, which tells an
- *   operator the feed is down while it is not.
+ *   See `pollFailed` in `Markets.tsx` for how error-with-data is split.
  *
  * A fetch already in flight for this key is joined rather than duplicated,
  * so a server slower than the interval degrades to one outstanding request
  * instead of a pile-up.
  *
- * **Resolves with the rows on success and `null` on failure**, which is how
- * the caller tells the two apart without rejecting. `useMarketPoll` needs
- * exactly that distinction twice over: the rows feed the live quote map, and
- * only a success may stamp `store.lastPollAt` — a failed poll that stamped
- * would report a dead feed as healthy. */
+ * Resolves with the rows on success and `null` on failure. */
 export function refetchStocks(
   client: QueryClient,
   symbols?: readonly string[],
@@ -448,15 +435,10 @@ export const ENGINE_STATE_POLL_MS = 15_000
 /** Halt state and the t₀ marker. Not account-scoped: one engine, one halt,
  * and a halt found while Cash is selected is the same halt.
  *
- * **Polled, and polled while the window is unfocused.** Until 2026-11-17 it
- * was not polled at all, though the contract above said it was. So a halt the
- * dead-man's switch took left the Dashboard pill reading "Trading On" and
- * Execute enabled until the window was refocused. `refetchIntervalInBackground`
- * is on because a visible, unfocused window is how a trading terminal is
- * watched (`useMarketPoll` makes the same point), and the halt is the one
- * state that must not go stale there. This reads the local engine only, with
- * no vendor budget behind it, which is why polling a hidden tab is acceptable
- * here and not for market data (decision 18). */
+ * **Polled while the window is unfocused** (`refetchIntervalInBackground`):
+ * a visible, unfocused window is how a trading terminal is watched, and the
+ * halt must not go stale there. This reads the local engine only, with no
+ * vendor budget behind it. */
 export function useEngineState() {
   return useQuery({
     queryKey: queryKeys.engineState(),
@@ -525,11 +507,10 @@ export const NOTIFICATION_POLL_MS = 15_000
  * `staleTime` sits under the interval so a refocus after a background spell
  * re-reads immediately rather than waiting out the remainder of a tick.
  *
- * **Polled while the window is unfocused**, like engine state (owner
- * decision, 2026-11-20, delegated: "whatever makes the most sense"). The
- * bell is how a rule 9 halt reaches this screen, and a visible, unfocused
- * window is how the terminal is watched. The read is local, with no vendor
- * budget behind it. */
+ * **Polled while the window is unfocused**, like engine state: the bell is
+ * how a rule 9 halt reaches this screen, and a visible, unfocused window is
+ * how the terminal is watched. The read is local, with no vendor budget
+ * behind it. */
 export function useNotifications(account?: AccountMode) {
   const mode = useAccountScope(account)
   return useQuery({
@@ -594,9 +575,8 @@ export function useDismissNotification(account?: AccountMode) {
 /* -------------------------------------------------------------------------
  * Settings
  *
- * Config is the one thing this phase writes, so these are the only
- * mutations. Each edit writes an audit row server-side, which is why every
- * one of them invalidates the log as well as its own list.
+ * Each edit writes an audit row server-side, which is why every one of them
+ * invalidates the log as well as its own list.
  * ---------------------------------------------------------------------- */
 
 export function useRiskLimits() {
@@ -715,11 +695,9 @@ export function useStartSentimentAudit() {
  * News (Phase 3 step 4)
  * ---------------------------------------------------------------------- */
 
-/** How often the feed re-reads. Fifteen seconds, the cadence the fixture
- * poll had, and deliberately slower than either price feed: a headline
- * published at 10:04 is the same headline at 10:05. TanStack pauses the
- * interval while the tab is hidden, which is what `useNewsPoll` did by
- * hand. */
+/** How often the feed re-reads. Fifteen seconds — deliberately slower than
+ * either price feed, because a headline published at 10:04 is the same
+ * headline at 10:05. TanStack pauses the interval while the tab is hidden. */
 export const NEWS_POLL_MS = 15_000
 
 /** One page of the feed. The server filters and sorts; the caller renders

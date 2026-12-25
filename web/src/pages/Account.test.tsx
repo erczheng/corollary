@@ -235,8 +235,6 @@ describe('Account balances', () => {
     ).toBeInTheDocument()
   })
 
-  /** Sign is textual as well as coloured, and a losing day is `bearish` —
-   * never `error`. A falling balance is not a system failure. */
   it('signs the day change and paints it bearish, not error', async () => {
     stubFetch()
     await renderAccount()
@@ -257,10 +255,7 @@ describe('Account balances', () => {
     expect(screen.getByText('Options are not marginable')).toBeInTheDocument()
   })
 
-  /** The regression this migration exists for. The page hard-coded "Margin
-   * account — 2× cash"; the live paper account reports `multiplier: 4`. At 4×
-   * that sentence is wrong in the direction that overstates capacity, so the
-   * margin sentence is now built server-side from the real multiplier and
+  /** The margin sentence is built server-side from the real multiplier and
    * rendered verbatim. */
   it('quotes the broker’s margin class rather than asserting a multiplier', async () => {
     stubFetch()
@@ -271,9 +266,6 @@ describe('Account balances', () => {
     expect(screen.queryByText(/2× cash/)).not.toBeInTheDocument()
   })
 
-  /** Absent is not zero. `optionsBuyingPower` is nullable on the broker's own
-   * object, and a substituted $0.00 would report an options trader as having
-   * no capacity at all. */
   it('says options buying power is not reported rather than showing $0.00', async () => {
     stubFetch({ cash: jsonResponse(200, CASH), cashTransfers: transfersOk() })
     await renderAccount()
@@ -387,9 +379,7 @@ describe('total equity', () => {
     expect(note.className).not.toContain('text-error')
   })
 
-  /** `isPending` replaced `lastTickAt === null`. Before the first response
-   * there is no honest figure to print — showing a zero would read as a
-   * flat, empty book. */
+  /** Before the first response a zero would read as an empty book. */
   it('skeletons every figure until the first response arrives', async () => {
     stubFetch({ paper: pending(), positions: pending(), transfers: pending() })
     render(<App />)
@@ -417,9 +407,6 @@ describe('total equity', () => {
   })
 })
 
-/** The 409 exists so that an unreadable book never renders as an empty one.
- * A `$0.00` equity where the truth is "we cannot see this account"
- * misreports real money. */
 describe('a cash account with no credentials', () => {
   it('names what is missing instead of showing an empty balance', async () => {
     stubFetch()
@@ -485,8 +472,6 @@ describe('cash transfers', () => {
     expect(within(table).queryByText(/AAPL/)).not.toBeInTheDocument()
   })
 
-  /** Sign is textual as well as coloured — colour alone fails in grayscale
-   * and for colourblind readers. */
   it('signs every amount explicitly', async () => {
     stubFetch()
     await renderAccount()
@@ -505,8 +490,6 @@ describe('cash transfers', () => {
     expect(within(table).getByText(formatUsd(97500, { signed: true }))).toBeInTheDocument()
   })
 
-  /** A page of a longer ledger nets that page. Calling that "Net
-   * transferred" would state a figure about the book that is simply wrong. */
   it('renames the footer and says so when the ledger is longer than the page', async () => {
     stubFetch({ transfers: jsonResponse(200, transferPage([DEPOSIT, WITHDRAWAL], 240)) })
     await renderAccount()
@@ -532,8 +515,6 @@ describe('cash transfers', () => {
     expect(await screen.findByText(/Paper transfers are simulated/)).toBeInTheDocument()
   })
 
-  /** A designed empty state, not a blank table. No transfers in a book that
-   * has traded means something specific — the balance got here through P&L. */
   it('explains an empty ledger instead of rendering an empty table', async () => {
     stubFetch({ transfers: jsonResponse(200, transferPage([])) })
     await renderAccount()

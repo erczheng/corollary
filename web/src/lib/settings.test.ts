@@ -85,10 +85,6 @@ describe('validateRiskLimit', () => {
   })
 })
 
-/** Raising a ceiling is the direction that puts more money at risk, so it is
- * the direction that gets a confirm. Lowering one is always safe and must
- * not nag — a control that asks twice for the cautious action trains you to
- * click through the dangerous one. */
 describe('isRaise', () => {
   it('is true only when the new value exceeds the current one', () => {
     const l = limit('max_risk_per_trade_pct') // 7
@@ -97,10 +93,7 @@ describe('isRaise', () => {
     expect(isRaise(l, 7)).toBe(false)
   })
 
-  /** `value: null` means no ceiling is configured. There is nothing to raise
-   * *from*, and a confirm would have to quote a previous figure nobody set —
-   * the `?? 7` mistake wearing a dialog. A bare `next > null` would coerce to
-   * zero and call every first ceiling a raise. */
+  /** A bare `next > null` would coerce to zero and call every first ceiling a raise. */
   it('is false against an unconfigured ceiling, whatever the new value', () => {
     const l: RiskLimit = { ...limit('max_risk_per_trade_pct'), value: null }
     expect(isRaise(l, 25)).toBe(false)
@@ -115,11 +108,6 @@ describe('riskDollars', () => {
   })
 })
 
-/** Both order tickets used to read this out of the fixture array with
- * *different* fallbacks — `?? 7` in one and `?? 0` in the other. One invents
- * a ceiling that was never configured and the other reports every trade as
- * over-limit. Returning null instead forces the caller to say "no ceiling
- * known" rather than pick a number to stand in for one. */
 describe('riskLimitFor', () => {
   it('reads the value from the limits it is given, not from the fixture', () => {
     const edited = RISK_LIMITS.map((l) =>
@@ -168,11 +156,6 @@ describe('auditFieldLabel', () => {
     )
   })
 
-  /** The engine keys a feed audit row by its **env var**, not by the
-   * camelCase key the feed list uses (`settings.py` writes
-   * `field=meta.env_var`). Matching on the key alone printed
-   * `ALPACA_STOCK_FEED_HISTORICAL` in a column that promises readable
-   * settings. Both are true names for the same row. */
   it('resolves a feed row the engine keyed by its env var', () => {
     expect(
       auditFieldLabel({
@@ -210,9 +193,6 @@ describe('auditFieldLabel', () => {
     )
   })
 
-  /** Decision 21: a manual watch is keyed by its ticker. Without its own
-   * branch it fell through to the notification split and printed the bare
-   * ticker, with nothing to say the row was a watch at all. */
   it('names a watchlist row as a watch on its ticker', () => {
     expect(auditFieldLabel({ ...AUDIT_LOG[0], category: 'watchlist', field: 'PLTR' })).toBe(
       'News watchlist — PLTR',
@@ -243,10 +223,6 @@ describe('auditFieldLabel', () => {
   })
 })
 
-/** The Basic plan does not merely return empty data for a feed it cannot
- * serve — CLAUDE.md notes it returns an auth error. So the selector has to
- * mark those values as unavailable rather than let you pick one and debug
- * the failure later. */
 describe('feedOptionsFor', () => {
   it('gates OPRA options behind the paid plan', () => {
     const basic = feedOptionsFor('options', 'basic')
@@ -286,9 +262,6 @@ describe('feedWarning', () => {
   })
 })
 
-/** Silencing both channels on one of these routes a rule-9 alert to nowhere.
- * The events are still editable — they just pass through a confirm that says
- * what stops arriving. */
 describe('isCriticalEvent', () => {
   it('covers rejections, the daily loss halt, and the dead-man’s switch', () => {
     expect(isCriticalEvent('order_rejected')).toBe(true)
@@ -337,9 +310,6 @@ describe('accuracyTenths', () => {
     expect(accuracyTenths({ graded: 0, correct: 0, neutral: 12, sessions: 0 })).toBeNull()
   })
 
-  /** The engine compares `correct * 100 < 52 * graded` in integers. A figure
-   * that rounded would print 52.0% beside a source just demoted for being
-   * under 52. */
   it('truncates, so a figure never rounds across a threshold', () => {
     const tenths = accuracyTenths({ graded: 25_000, correct: 12_999, neutral: 0, sessions: 20 })
     expect(tenths).toBe(519)
@@ -431,8 +401,6 @@ describe('repromotionProgress', () => {
     expect(repromotionProgress(SENTIMENT_AUDIT_STATES.populated.sources[0])).toEqual([])
   })
 
-  /** "100 of 100 labels" alone would promise a re-promotion the session floor
-   * is still holding back, so the sessions clause rides on every line. */
   it('states the session floor beside the label floor, from the server', () => {
     const massive = SENTIMENT_AUDIT_STATES.populated.sources[1]
     const atLabels: SentimentSourceAudit = {
@@ -561,8 +529,6 @@ describe('sessionsFact', () => {
   })
 })
 
-/** "insufficient" is a count found short; a pre-floor row was never
- * counted, so its lead says that instead. */
 describe('shortCellLead', () => {
   it('is "not measured" for a row written before the session floor', () => {
     const rules = SENTIMENT_AUDIT_STATES.preSessionFloor.sources[0]
@@ -836,8 +802,6 @@ describe('the run sentences against the voids', () => {
       expect(startedRunPending(state(run(10, 'failed'), run(9)), 10)).toBe(false)
     })
 
-    /** A voided run is never `lastRun` again, so without this the stale line
-     * came back on the next refetch beside "Run 10 voided on …". */
     it('ends once that run is listed as voided', () => {
       expect(startedRunPending(state(run(9), run(9), voids(10)), 10)).toBe(false)
       expect(startedRunPending(state(null, null, voids(10)), 10)).toBe(false)

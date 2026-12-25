@@ -38,28 +38,11 @@ export type { NotificationSeverity }
  * doing what you asked: an order refused by a rule, a session halted on loss,
  * a dead connection.
  *
- * `operator_halt` is a **warning** for the same reason: a human choosing to
- * stop new entries is not a fault. It is worth noticing — nothing will open
- * until someone resumes — which is what separates it from `info`. Resuming
- * and the three configuration changes are records of a deliberate act, so
- * `info` — as is `watchlist_changed` (Phase 3 decision 21), a manual watch
- * added or removed, which belongs to no book (`account: null`, so it shows
- * in both bells). `spdr_seed_amended` (owner decision 2026-09-30) is `info`
- * too: an NPORT-P/A adopted into the sector seed after passing the same
- * validation as an original — a record, also `account: null`. So is
- * `calendar_changed` (Phase 3 decisions 9 and 20): a manual geopolitical
- * calendar entry added, edited or removed.
- *
- * `sentiment_demoted` (Phase 3 decision 14) is a **warning, not critical**:
- * the audit withdrawing a source is the audit working as designed — a
- * degradation report, the same reasoning that makes `stop_loss_hit` one.
- * `sentiment_repromoted` is `info`: nothing is wrong. Both `account: null`.
- * `sentiment_audit_voided` (remainder spec R4) is `info`, `account: null`: a
- * run set aside by hand and the statuses it restored, on the same channels.
- * `sentiment_audit_requested` — an audit run started by hand — is `info`, on
- * the config events' terms (decision 20). `cash_session_confirmed` and
- * `cash_session_ended` — rule 5's server-checked Cash session, confirmed or
- * ended by the owner — are `info` too: deliberate acts, not faults. */
+ * `operator_halt` is a **warning** because a human choosing to stop new
+ * entries is not a fault, and nothing opens until someone resumes.
+ * `sentiment_demoted` is a **warning** because the audit withdrawing a source
+ * is working as designed. Every other listed event is a record of something
+ * that happened, not a fault, so it is `info`. */
 const SEVERITY: Record<NotificationEvent, NotificationSeverity> = {
   order_rejected: 'critical',
   daily_loss_halt: 'critical',

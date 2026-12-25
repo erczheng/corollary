@@ -18,18 +18,6 @@ import {
 const EARLY = '2026-09-16T14:30:00Z'
 const LATE = '2026-09-16T14:30:01Z'
 
-/** **No file-scoped clock, and that is a property worth noticing.** The
- * age-out measures how long the *map* has held an entry, not how old the
- * vendor says the observation is, so a dated fixture stamp no longer ages
- * out against the real clock and every stamp-ordering test below is
- * clock-independent. Timer control survives in exactly one block — the
- * age-out's, which has to advance past `MAX_HELD_AGE_MS` on purpose rather
- * than avoid tripping it by accident.
- *
- * Fake timers there, not a `now` parameter threaded through `replacesPrice`
- * → `mergeQuote` → `mergeQuotes`: those signatures are the store's, and a
- * test-only argument on the one public entry point into the live map is a
- * worse trade than a fake clock in the one block that needs it. */
 function polled(over: Partial<LiveQuote> = {}): LiveQuote {
   return {
     symbol: 'AAPL',
@@ -84,12 +72,7 @@ describe('mergeQuote — rule 2, last observation wins on `at`', () => {
   })
 })
 
-/** The tie table, one test per cell. An equal `at` is reachable rather than
- * theoretical: a daily bar's `at` is the interval's *opening* time and does
- * not advance as the close moves, so two consecutive polls of a bar-only
- * snapshot carry different prices under an identical stamp. A strict
- * `incoming.at > existing.at` would freeze the first price for the session
- * while the `Read …` header claims the row is current. */
+/** The equal-`at` tie table, one test per cell. */
 describe('mergeQuote — the equal-`at` tie table', () => {
   it('stream over poll: the stream wins the tie', () => {
     const merged = mergeQuote(polled({ price: 100, at: EARLY }), streamed({ price: 105, at: EARLY }))
@@ -115,34 +98,14 @@ describe('mergeQuote — the equal-`at` tie table', () => {
   })
 })
 
-/** Two constants, one number, and nothing in production holding them
- * together.
- *
- * `MAX_HELD_AGE_MS` and `LiveStatus.STALE_AFTER_MS` are deliberately
- * separate — one asks *"has a frame arrived recently"*, the other *"has this
- * entry been held too long to keep winning on its stamp"*, and they may
- * legitimately diverge. But `MAX_HELD_AGE_MS`'s docstring claims the app has
- * one idea of how long a price stays believable, so changing one number
- * alone would leave the other behind and the docstring wrong. The pin lives
- * here rather than in a shared constant, the same way `markets.test.ts`
- * mirror-pins `MARKETS_VIEWPORT_DEBOUNCE_MS`. */
+/** Mirror pin keeping `MAX_HELD_AGE_MS` equal to `STALE_AFTER_MS`. */
 describe('MAX_HELD_AGE_MS', () => {
   it('is the same fifteen seconds the status pill calls stale', () => {
     expect(MAX_HELD_AGE_MS).toBe(STALE_AFTER_MS)
   })
 })
 
-/** The reported defect, reproduced as reported rather than abstracted.
- *
- * `markets._spot` falls back to `Spot(price=daily.close, at=daily.at)` for a
- * symbol with no two-sided quote, and `Bar.at` is the interval's *opening*
- * timestamp (Alpaca's convention; the no-look-ahead rule depends on it). So
- * on a thin name the poll's stamp is fixed for the session while its price
- * advances. Once the stream has pushed one quote for that symbol, every
- * later poll is stamped earlier than the held entry and — before the age-out
- * — lost the price race on every poll for the rest of the day, with the
- * frozen price driving the day change and its colour, the gainers/losers
- * ranking and `ChainOrderTicket`'s moneyness sentence. */
+/** Daily-bar fallback: advancing close with a fixed opening `at`. */
 describe('replacesPrice — the daily-bar fallback must not freeze a row for the session', () => {
   /** 09:30 ET: the opening stamp of today's daily bar, which is what a
    * bar-fallback snapshot reports all session. */
@@ -257,16 +220,7 @@ describe('replacesPrice — the daily-bar fallback must not freeze a row for the
     expect(entry.heldSinceLocalMs).toBe(Date.now())
   })
 
-  /** WEB-10. `mergeQuotes` filters unorderable observations out before the
-   * merge ever sees one, so the map's own path cannot reach this — these
-   * call the **exported** {@link mergeQuote} directly, the way the finding
-   * is written and the way a future caller would.
-   *
-   * The age-out is the one branch that decides the race before either stamp
-   * is read, so it was the one branch that could adopt an observation the
-   * map can never order again, writing `at: undefined` into an entry. What
-   * it must do instead is nothing: hold what it has until an observation
-   * arrives that can be held. */
+  /** Direct `mergeQuote` calls against an aged-out entry (WEB-10). */
   describe('the age-out hands the entry only to an observation the map can hold', () => {
     /** A held entry, adopted through the merge so it carries a real
      * `heldSinceLocalMs`, then left to age past the window. */
@@ -310,20 +264,8 @@ describe('replacesPrice — the daily-bar fallback must not freeze a row for the
     })
   })
 
-  /** The pin the first version of this fix did not have, and the reason it
-   * needed one.
-   *
-   * That version measured `Date.now() - Date.parse(existing.at)`: a local
-   * clock minus a *remote* stamp, so skew did not cancel — it entered the
-   * threshold directly, and in both directions. A clock slow by Δ held every
-   * entry for `15s + Δ`, so at Δ of minutes the fix barely worked and at Δ
-   * of hours (a VM restored from a snapshot, a clock set back) it never
-   * fired all session and was a silent no-op. A clock fast by Δ fired it on
-   * every call, which does not merely cost the stream its tie-breaks: it
-   * switches rule 2 off and lets an *older* observation overwrite a newer
-   * one. A held-age is two reads of one clock, so all four cases below hold
-   * whatever that clock is doing — and all four fail against the version
-   * that measured the stamp. */
+  /** A held-age is two reads of one clock, so skew cancels in both
+   * directions. */
   describe('the hold is measured on one clock, so the vendor’s stamp cannot lengthen or shorten it', () => {
     it('holds an entry whose stamp is already hours old, rather than ageing it out on contact', () => {
       // A bar-fallback stamp is hours old the moment it is adopted. Ageing
@@ -460,13 +402,8 @@ describe('mergeQuotes', () => {
 })
 
 describe('mergeQuotes — an observation with no observation time', () => {
-  // `request<StockQuote[]>` casts rather than validating, so a server that
-  // predates `86a239f` — the commit that put `at` on the REST rows, two
-  // commits after `dc09147` shipped `/api/ws` with `WsQuote.at` already
-  // required — delivers `undefined` here as a value the types say cannot
-  // exist. A browser at HEAD against a server anywhere in that window gets
-  // stamped pushes and unstamped polls *together*, which is the sequence
-  // the third test below pins.
+  // `request<StockQuote[]>` casts rather than validating, so an older server
+  // omitting `at` delivers `undefined` beside stamped pushes.
   function unstamped(over: Partial<LiveQuote> = {}): LiveQuote {
     return polled({ ...over, at: undefined as unknown as string })
   }
@@ -545,13 +482,8 @@ describe('mergeQuotes — an observation with no observation time', () => {
     expect(map.AAPL.source).toBe('poll')
   })
 
-  /** WEB-2. The `delete` above was written for the poll, where the row the
-   * table falls back to arrived in the very same response. A malformed
-   * *stream* frame has no such row behind it: the entry it would evict was
-   * written by a different, healthy writer, so a bad frame took a good
-   * price off the screen — and `markStreamed` stamped `lastTickAt` anyway,
-   * so the pill went on reading `Live` with nothing saying the row had
-   * just lost its live entry. */
+  /** A malformed stream frame has no fallback row behind it, so it must not
+   * evict a healthy polled entry. */
   describe('from the stream, where the entry belongs to the other writer', () => {
     function unstampedPush(price: number): LiveQuote {
       return { ...streamedQuote('AAPL', price, EARLY), at: undefined as unknown as string }
@@ -616,12 +548,7 @@ describe('the two producers', () => {
   })
 
   it('treats an absent previous close as null, not as undefined', () => {
-    // `!= null`, not `!== null` — `markets.ts#latestVolumeDate` states the
-    // rule. An older server omits the key entirely and `request<T>` casts
-    // rather than validating, so `undefined` reaches here as a value the
-    // types say cannot exist. Under a strict check it sails past
-    // `changeOf`'s guard and the column renders `$NaN` instead of the em
-    // dash that says there is no basis.
+    // `!= null`: an older server omits `previousClose`, which would render `$NaN`.
     const { previousClose: _omitted, ...withoutBasis } = row
     const live = liveFromStockQuote(withoutBasis as StockQuote)
 
@@ -687,14 +614,8 @@ describe('rule 4 — change is derived, never stored', () => {
   })
 })
 
-/** The previous-close guard, relocated from the server.
- *
- * It was `tests/api/test_markets_routes.py::
- * test_the_change_is_measured_from_the_previous_close`, which asserted the
- * `change` the row used to carry. Decision 18 took that field off the wire,
- * so the subtraction happens *here* now and the guard has to live where the
- * subtraction does. The server still owns getting the basis right and still
- * tests that; this owns measuring from it and from nothing else.
+/** Guards that change is measured from the server's previous close and
+ * nothing else.
  *
  * **Why it is worth a test of its own: every wrong basis yields a
  * plausible-looking number.** NVDA is down 5.95 on the recording these
@@ -803,13 +724,7 @@ describe('liveStockRows', () => {
   })
 
   it('measures a stream-before-poll row against the query row’s own basis', () => {
-    // The ordering the browser WS client will produce on a cold start: the
-    // socket reports a symbol before the 400ms poll has landed, so the map
-    // entry is a `streamedQuote` and carries `previousClose: null`. Reading
-    // only the entry blanked the Change cell and gave the reason "no
-    // previous daily bar to measure the move from", which is false — the
-    // row on screen carries the basis. A blank cell for under one poll
-    // interval is survivable; a stated reason that is untrue is not.
+    // Stream-first row carries no basis; fall back to the query row's.
     const live = liveStockRows(rows, {
       AAPL: streamedQuote('AAPL', 103, LATE),
     })

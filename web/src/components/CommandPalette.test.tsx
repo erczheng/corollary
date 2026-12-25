@@ -151,8 +151,8 @@ describe('filterCommands', () => {
   })
 
   /** Not fuzzy, deliberately. On a list this small fuzzy matching mostly means
-   * a typo silently highlights a *different* command — and one of them closes
-   * every position. */
+   * a typo silently highlights a *different* command — and some of these
+   * commands halt the engine. */
   it('does not match a subsequence the way a fuzzy matcher would', () => {
     expect(filterCommands(commands, 'hlt')).toEqual([])
   })
@@ -361,14 +361,7 @@ describe('engine commands', () => {
   })
 })
 
-/** The one that matters.
- *
- * Flatten used to call `store.flatten()` — which empties a fixture book that
- * no page renders any more. The confirm said "this cannot be undone", you
- * accepted it, and not one real position moved. A destructive command that
- * reports success and does nothing is worse than one that errors, because the
- * dialog tells you it worked.
- */
+/** Flatten stays listed and says why it cannot run in this phase. */
 describe('flatten, which this phase cannot do', () => {
   it('stays in the list, so the control is still findable', async () => {
     const palette = await openPalette()
@@ -418,8 +411,7 @@ describe('flatten, which this phase cannot do', () => {
   })
 })
 
-/** Two actions, not three. `Queue` was removed, so accepting a candidate
- * means submitting it and nothing else. */
+/** Two actions: Execute or Dismiss. */
 describe('recommendation actions', () => {
   const first = RECOMMENDATIONS[0]
   const title = recommendationTitle(first)
@@ -427,9 +419,7 @@ describe('recommendation actions', () => {
   /** Halting stops new entries (CLAUDE.md rule 7). A surface that still
    * offers to open one is the surface it happens on by accident. */
   describe('while trading is halted', () => {
-    /** Spec decision C12: one halt in the application. The palette used to OR
-     * in the store's fixture halt so it agreed with Research; Research reads
-     * the engine now, and so does this. */
+    /** The palette reads only the engine's halt, not the store's fixture halt. */
     it('ignores the fixture halt in the store', async () => {
       act(() => useUIStore.getState().halt())
       const dialog = await openPalette()
@@ -457,9 +447,7 @@ describe('recommendation actions', () => {
     })
   })
 
-  /** Spec decision C12: "not halted" is an answer only the engine can give.
-   * The palette read it as `?? false` before, so Execute was offered in the
-   * window before the engine answered, and after a failed read. */
+  /** Execute stays closed until the engine confirms it is not halted. */
   describe('while the engine state is unknown', () => {
     function stubEngineRead(answer: 'never' | 'fail') {
       fetchMock = vi.fn((input: unknown, _init?: RequestInit) => {

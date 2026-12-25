@@ -3,10 +3,7 @@ import type { ReactNode } from 'react'
 /** A section label in the News page's main column — small, uppercase, no
  * card around it. The feed and the calendar are the page's subject rather
  * than panels on it, so boxing them would add a border for nothing; the
- * rail's cards are what they sit beside.
- *
- * Its own file because the market calendar moved out of `News.tsx` into a
- * component of its own, and two copies of a heading drift. */
+ * rail's cards are what they sit beside. */
 export function SectionLabel({
   id,
   children,

@@ -22,15 +22,10 @@
  * `unknown` and dropped. A server one version ahead is the ordinary cause,
  * and the worst available answer would be to fall back to field-sniffing it.
  *
- * **It is not counted, and that is a gap rather than a design.** This line
- * claimed it was; nothing in this module holds a counter, and
- * {@link storeHandlers} wires no `onUnusable`, so in the app as assembled an
- * unknown or unreadable frame leaves no trace at all. The claim is corrected
- * rather than the code because a counter wants somewhere to be read, and
- * nothing renders one yet. This is **not** rule 8: a rejected order's record
- * is the engine's structured log plus the 15s activity poll, both
- * server-side, and no rejection reaches the unreadable branch by virtue of
- * being a rejection — `event` and `status` are free strings and route fine.
+ * Unknown and unreadable frames are dropped and leave no trace: no counter
+ * is rendered yet. This is **not** rule 8 — a rejected order's record is the
+ * engine's structured log plus the 15s activity poll, and no rejection
+ * reaches the unreadable branch.
  *
  * ## What is deliberately *not* on this socket
  *
@@ -43,18 +38,9 @@
  *
  * ## Rule 9, at the one place it is tempting to break
  *
- * **Reconnecting never resumes anything.** Nothing in this module calls
- * `resume()`, clears a halt, or writes any engine state at all; the only
- * store fields it touches are the live quote map, its own liveness stamp,
- * the last trade update and the last stated refusal. Reconnecting into an
- * unverified position state is how a bot doubles a position it already
- * holds, and a socket coming back up is exactly the moment that temptation
- * appears in the code. Recovery from a halt is an explicit human action,
- * and `liveSocket.test.ts` pins that a reconnect leaves `isHalted` alone.
- *
- * Related, and recorded in `routes/ws.py`'s own docstring: the browser half
- * arms nothing on the watchdog. A tab opening or closing says nothing about
- * whether Alpaca is connected.
+ * **Reconnecting never resumes anything.** Nothing here clears a halt or
+ * writes engine state; recovery is an explicit human action. See
+ * `scheduleReconnect` below.
  */
 
 import { API_BASE, errorBodyOf } from './api'
@@ -449,10 +435,7 @@ export class LiveSocket {
    * resume — the hint is the lowest subscription tier, and per the server's
    * `SubscriptionPlan.engine_subscribed` gate it can neither open a socket
    * nor arm a watchdog condition by itself, so a reconnecting browser cannot
-   * cause or clear a rule-9 halt. The sentence above used to read "does not
-   * re-request anything the server would treat as an instruction", which is
-   * true of this function and false of the path a rule-9 reader traces from
-   * it. */
+   * cause or clear a rule-9 halt. */
   private scheduleReconnect(): void {
     if (this.stopped) {
       this.setStatus('closed')
@@ -529,21 +512,11 @@ export function storeHandlers(): LiveSocketHandlers {
   return {
     onQuote: (quote) => {
       const price = midOf(quote.bid, quote.ask)
-      // No mid is no price. A one-sided or crossed quote prices nothing and
-      // therefore stamps nothing — the same sentence the server's `_spot`
-      // is written to. The liveness stamp is withheld too: the pill answers
-      // "is there a fresh price on screen", and there is not.
       if (price === null) return
       const store = useUIStore.getState()
       // `quote.at` is the **vendor's** observation time and is what the
       // merge orders two writers on.
       store.applyStreamedQuote(quote.symbol, price, quote.at)
-      // WEB-12: a frame the merge will not hold stamps nothing. `mergeQuotes`
-      // drops an observation whose `at` is absent or unparseable — it cannot
-      // be ordered against anything, so it never becomes an entry — and
-      // stamping liveness for it would put `Live` over a map that took
-      // nothing from the frame. The same predicate the merge uses, imported
-      // rather than respelled, so the two answers cannot drift.
       if (!orderable(quote.at)) return
       // The liveness stamp is the *arrival* time, which is a different
       // question and deliberately a different clock — see `markStreamed`.
@@ -598,13 +571,8 @@ export function liveSocket(): LiveSocket | null {
 
 /** Start the app's socket, or return the one already running.
  *
- * **Called from exactly one place:** `useLiveSocket` in
- * `web/src/hooks/useLiveSocket.ts`, mounted once in `AppShell` — step 15
- * (c). Until that hook existed this said *nothing calls this yet*, because
- * starting the feed decides what every page's liveness stamp means and had
- * to be sequenced against the Phase 1 fixture tick that wrote the same
- * field. That tick has no caller left in the app, so there is no second
- * writer to sequence against any more.
+ * **Called once**, from `useLiveSocket` in `web/src/hooks/useLiveSocket.ts`
+ * (mounted in `AppShell`).
  *
  * **Idempotent, and the mount depends on it being so.** `start()` returns
  * early while the instance is running, so React StrictMode's

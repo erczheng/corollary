@@ -49,9 +49,7 @@ import type {
 /** The feed and the watch list are the engine's since Phase 3 step 4, so
  * every test here answers `GET /api/news` and `/api/news/watch` from a
  * stub. The shapes are `corollary/api/schemas.py`'s `NewsFeed` and
- * `WatchList`, camelCased as the API serves them. In step 4 every item is
- * `unclassified` with no tier and no source — the stub says so too, since a
- * labelled fixture would test a state the server cannot produce yet. */
+ * `WatchList`, camelCased as the API serves them. */
 
 function jsonResponse(status: number, body: unknown): Response {
   return {
@@ -1330,7 +1328,6 @@ describe('top rated by sector', () => {
 })
 
 describe('the market calendar', () => {
-  /** Step 7: the panel reads `GET /api/calendar`, not the fixture. */
   it('renders the engine’s rows', async () => {
     render(<App />)
     const panel = section('Market calendar')
@@ -1406,8 +1403,7 @@ describe('the feed’s labels', () => {
     expect(within(tagged).queryByText('named in headline')).not.toBeInTheDocument()
   })
 
-  /** Q22: `unaudited` is not "not demoted", and the suffix keys on
-   * `demoted` alone — so it cannot appear before step 6 audits anything. */
+  /** Q22: the suffix keys on `demoted` alone; `unaudited` is not a demotion. */
   it('shows no demoted suffix while the source is unaudited, and shows it once demoted', async () => {
     serve([RULES, { ...VENDOR, sourceStatus: 'demoted' }])
     render(<App />)
@@ -1554,7 +1550,6 @@ describe('the feed’s labels', () => {
     ).toBeInTheDocument()
   })
 
-  /** An unrecognised status used to fall through to "passed its audit". */
   it('claims an audit pass only for active, and nothing for an unknown status', async () => {
     serve([
       { ...RULES, sourceStatus: 'active' },

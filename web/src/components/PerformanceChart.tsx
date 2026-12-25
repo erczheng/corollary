@@ -36,8 +36,7 @@ interface PerformanceChartProps {
   series: ChartSeries
   /** The selected range. **Controlled**: the button drives the *request*,
    * and the request is made by the page that owns the query, so the state
-   * cannot live in here. Slicing one fixed series instead was the defect —
-   * `1D` drew a single point. */
+   * cannot live in here. */
   range: ChartRange
   onRangeChange: (range: ChartRange) => void
   /** First load, with nothing yet to draw. */
@@ -171,25 +170,15 @@ export function PerformanceChart({
             Reading {range}…
           </p>
         )}
-        {/* "Compare to SPY" used to sit here, drawing `BENCHMARK_HISTORY` —
-            a seeded random walk based at $25,000 — against what is now the
-            account's real equity. Against a real curve that is an invented
-            line at the wrong scale, which is the thing PRD §8.5 rules out.
-            The honest version reads SPY from `useUnderlyings(['SPY'])` and
-            indexes it to the equity at the start of the window; it is a
-            feature, not a checkbox, and it is not in this phase. */}
+        {/* The SPY overlay is not built because the only SPY series is a
+            fixture; a real overlay would index SPY to the window's starting
+            equity. */}
       </div>
 
-      {/* The session the curve ends on, named — and named only when it is
-          not today's. The day is mono and tabular like every other figure;
-          the phrase around it is not a status and not a warning, so it is
-          plain informational text at `on-surface-variant`, which clears the
-          contrast floor that `outline` and `outline-warm` do not.
-
-          Deliberately *just* the day. The header's Total Balance can differ
-          from this curve's last point — options settle after the close —
-          and both figures are correct; explaining that here would be noise
-          on every day it does not happen. */}
+      {/* The header's Total Balance can differ from this curve's last point
+          — options settle after the close — and both figures are correct;
+          explaining that here would be noise on every day it does not
+          happen. */}
       {sessionLead !== null && session !== null && (
         <p className="mt-3 text-caption text-on-surface-variant">
           {sessionLead} — <span className="text-data-sm">{formatSessionDay(session.date)}</span>
@@ -234,17 +223,9 @@ export function PerformanceChart({
       )}
 
       {points.length > 0 && !isPending && !isError && (
-        /* Whose history this is, in words.
-         *
-         * This line used to read "Since <first point> — Corollary's first
-         * run", which was true of a fixture generated at Corollary's start
-         * and is **false** of Alpaca's curve: the first point is the
-         * *broker's*, and on a funded account most of it predates the engine
-         * entirely. Spec decision 6 marks t₀ for exactly this reason — the
-         * chart must not claim credit for manual trading.
-         *
-         * The comparison is date against date: an intraday key is an
-         * instant, so its UTC date is taken before it meets t₀'s. */
+        /* The first point is the broker's, often before the engine existed
+         * (PRD §8.6). Date comparison uses the intraday key's UTC date
+         * against t₀'s. */
         <p className="mt-6 max-w-prose text-caption text-on-surface-variant">
           The broker's own equity curve, from {pointLabel(points[0].key)}.{' '}
           {t0 === null

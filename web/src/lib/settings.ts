@@ -28,9 +28,7 @@ import {
  * The reason it matters here is that one of these values is a **risk
  * ceiling**, read by both order tickets. A ceiling that can be edited is a
  * number two components have to agree about, and the way they agree is by
- * calling the same function rather than each reaching into the fixture with
- * its own fallback. That is exactly what went wrong before: `?? 7` in one
- * ticket and `?? 0` in the other.
+ * calling the same function rather than each reaching into the limits.
  *
  * Nothing here *enforces* anything. CLAUDE.md rule 4 is unambiguous — the UI
  * displays limits and the engine enforces them, and a value that arrived
@@ -47,16 +45,8 @@ export type NotificationChannel = 'bell' | 'discord'
 
 /** The configured ceiling for a key, or **null** when the key is absent.
  *
- * Null rather than a fallback number, deliberately. The two call sites this
- * replaces disagreed about what to substitute — one invented a 7% ceiling
- * that had never been configured, the other reported 0% and made every trade
- * look over-limit. Both were guesses dressed as facts. A caller that gets
- * null has to render "no ceiling configured", which is the only honest thing
- * to say when there isn't one.
- *
- * Takes the limits as an argument rather than reading the fixture, so the
- * value follows whatever the store holds. Reading `RISK_LIMITS` directly is
- * what made `ChainOrderTicket` immune to edits for the life of the tab. */
+ * Null rather than a fallback number: no ceiling is configured, and the
+ * caller must say so rather than substitute a number. */
 export function riskLimitFor(limits: RiskLimit[], key: RiskLimitKey): number | null {
   const found = limits.find((l) => l.key === key)
   return found ? found.value : null
@@ -182,9 +172,7 @@ export function auditFieldLabel(entry: AuditLogEntry, catalog: AuditCatalog = {}
   // A watchlist row is keyed by the ticker watched or unwatched (decision 21:
   // the unit of change is one ticker). It needs its own branch — falling
   // through to the notification split below returned the bare ticker with
-  // nothing to say it was a watch. *Assumption*: the backend route that
-  // writes these rows was not yet on disk when this was written; if it keys
-  // them otherwise, the label still carries the raw field, never a blank.
+  // nothing to say it was a watch.
   if (entry.category === 'watchlist') {
     return `News watchlist — ${entry.field}`
   }
@@ -250,18 +238,8 @@ export function feedOptionsFor(key: FeedKey, plan: DataPlan): FeedOption[] {
   ]
 }
 
-/** A consequence worth stating next to the control that causes it.
- *
- * Historical bars on IEX is the dangerous one, and it is dangerous *quietly*:
- * `min_avg_volume` in a strategy YAML is compared against whatever feed
- * produced the bars, so a 5,000,000 threshold computed from IEX is filtering
- * on a fortieth of real volume and means nothing like what the strategy
- * author wrote. Nothing in the strategy document records which feed it was
- * measured against.
- *
- * Real-time IEX gets no warning: it is the only thing the free plan serves
- * live, so warning about it would be warning about the plan on every page
- * load. */
+/** Note for the `stockHistorical = 'iex'` warning. Nothing in the strategy
+ * document records which feed its thresholds were measured against. */
 export function feedWarning(key: FeedKey, value: string): string | null {
   if (key === 'stockHistorical' && value === 'iex') {
     return 'IEX is ~2.5% of US volume. Every min_avg_volume threshold in a strategy is measured against whatever feed produced these bars — on IEX a 5,000,000 filter is reading a fortieth of real volume. SIP is free for anything older than 15 minutes.'
@@ -469,9 +447,8 @@ export function repromotionProgress(source: SentimentSourceAudit): string[] {
  * own they cannot say whether a newer run happened and was voided — and the
  * voided-run list printed right beneath them says exactly that. Every
  * sentence here is decided against `voidedRuns` too, so none of them can
- * contradict that list. The owner's state the week this was written is run 2
- * voided with run 1 standing; voiding the only run, which R4 allows, serves
- * both runs `null` beside a non-empty list.
+ * contradict that list. Voiding the only run (R4) serves both runs `null`
+ * beside a non-empty list.
  *
  * "Newer" compares run **ids**. A voided run carries no `startedAt`, and ids
  * are the run table's autoincrement key, so they rise with start order. Any

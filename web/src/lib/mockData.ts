@@ -1,8 +1,6 @@
 /**
- * Mock data for Phase 1 — Shell. Every shape here is written to match what
- * the real API will eventually return (see PRD.md §8 for the page specs
- * these back), so swapping a page from this file to a TanStack Query hook
- * in Phase 2 is a data-source change, not a component rewrite.
+ * Fixture data matching the API shapes (see PRD.md §8), used by tests and
+ * any page still backed by fixtures.
  *
  * Deterministic on purpose — a seeded PRNG, not Math.random() — so
  * screenshots and any future component tests don't flake between runs.
@@ -77,8 +75,8 @@ const rand = mulberry32(20260807)
  * Days-to-expiry is measured from here rather than from the real clock, so
  * a fixture doesn't rot: tied to `new Date()`, a position written five
  * days from expiry silently becomes an expired one next week and the
- * near-expiry state stops being reachable. Phase 2 replaces this with the
- * market calendar's today. */
+ * near-expiry state stops being reachable. Live code uses `marketToday()`;
+ * fixtures keep this constant. */
 export const MARKET_TODAY = '2026-08-07'
 
 /** The vendor observation stamp every fixture quote carries.
@@ -183,11 +181,7 @@ const REJECTION_REASONS = [
  * these rows hit all four statuses, a deposit, a withdrawal, a rejection
  * carrying its reason, an opening fill with no P&L yet, and a close that
  * lost money. The generated tail below adds pages, not states — so don't
- * thin these out, and don't rely on the tail to reach a state.
- *
- * `pending` in particular was unreachable before the Activity page existed:
- * ACTIVITY_STATUS_CLASS has always had a `caution` branch for it that no
- * fixture ever rendered. */
+ * thin these out, and don't rely on the tail to reach a state. */
 const PAPER_ACTIVITY_HEAD: ActivityItem[] = [
   // Pending, and the counterpart of WORKING_ORDERS' wo-1 below: a limit
   // sell that hasn't filled. The two are linked by id so cancelling the
@@ -396,11 +390,7 @@ export function activityStats(items: ActivityItem[]): ActivityStats {
  * shares — except on an adjusted contract (`AAPL1`, issued after a split
  * or special dividend), where it is not, and every calculation here is
  * wrong. Phase 1 carries no adjusted contracts; Phase 2 must read the
- * multiplier off the contract rather than from this constant.
- *
- * Fixture default only — confirmed against the live Alpaca API, which
- * reports a contract's multiplier as a field on the contract itself. Real
- * code must read it from there, never reach for this constant. */
+ * multiplier off the contract rather than from this constant. */
 export const CONTRACT_MULTIPLIER = 100
 
 /** Position value from entry to now. The endpoints are pinned rather than
@@ -511,8 +501,7 @@ const PAPER_POSITIONS: Position[] = [
   },
   /* The last two exist so the DTE column's other render paths are
    * reachable. Without them `Expired` and `Today` are branches nobody can
-   * ever see, which is the same trap `pending` fell into before the
-   * Activity page existed.
+   * ever see.
    *
    * An expired contract sitting in the book is not a contrivance: it stays
    * there until settlement clears it, and those are exactly the hours when
@@ -621,23 +610,17 @@ function buildUnderlying(symbol: string, price: number, seed: number, sessions: 
   }
 }
 
-/** Prices here must match every `Position.underlying` that names the same
- * symbol; `orders.test.ts` asserts it. */
-/** A year of daily closes.
+/** Thirteen months of daily closes (400 calendar days, ~286 sessions after
+ * skipping weekends), so every Markets chart range differs — including 1Y
+ * and All.
  *
- * Calendar days, not sessions — the walk skips weekends, so 400 of these
- * is about 286 closes reaching back to mid-2025.
- *
- * Long enough that every range on the Markets chart differs. At a quarter,
- * 3M / YTD / 1Y / All all returned the same points, which is four buttons
- * redrawing one chart; at a year, 1Y and All still did. Thirteen months
- * separates the last pair.
- *
- * Changing this does not move any quoted number: buildUnderlying walks
- * backwards from today's price, so previousClose comes from the first draw
+ * Changing this does not move any quoted number: `buildUnderlying` walks
+ * backwards from today's price, so `previousClose` comes from the first draw
  * and the derived change follows it, whatever the count. */
 const QUOTE_SESSIONS = 400
 
+/** Prices here must match every `Position.underlying` that names the same
+ * symbol; `orders.test.ts` asserts it. */
 export const UNDERLYINGS: Record<string, UnderlyingQuote> = {
   AAPL: buildUnderlying('AAPL', 232.4, 20261001, QUOTE_SESSIONS),
   TSLA: buildUnderlying('TSLA', 238.1, 20261002, QUOTE_SESSIONS),
@@ -1716,10 +1699,7 @@ export const NOTIFICATION_ROUTES: NotificationRoute[] = [
   { event: 'cash_session_ended', bell: true, discord: true },
 ]
 
-/** Seeded bell feed — one of every event type in PRD.md §10, so every
- * severity and both read states are reachable on screen. `store.tick()`
- * appends to this live as fills and stops actually occur, so the panel is
- * not merely a fixture being displayed.
+/** Seeded bell feed covering every severity and both read states.
  *
  * Newest first, matching the news feed and the activity ledger. */
 export const NOTIFICATIONS: Notification[] = [

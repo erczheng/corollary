@@ -20,11 +20,7 @@ import type {
  * These payloads are the shapes the live paper account returned on
  * 2026-09-12 — including the 223 leading zero-equity points a one-year
  * history window pads itself back with, and `haltedReason: null`, which is
- * what a cold-start halt actually carries.
- *
- * Nothing here comes from `mockData.ts`. The page is a data-source swap, so
- * a fixture imported from the Phase 1 file would prove the old rendering
- * against the old data and nothing about the new path. */
+ * what a cold-start halt actually carries. */
 
 const PAPER = {
   account: 'paper',
@@ -833,9 +829,7 @@ describe('Performance is the broker’s curve, with t₀ marked', () => {
 
 describe('Cash without credentials', () => {
   /** The confirm reads the live account first, so with no live keys there is
-   * no account to name and nothing to confirm: it says why and stays shut.
-   * (It used to switch regardless, which is what the next test now reaches
-   * by setting the store directly.) */
+   * no account to name and nothing to confirm: it says why and stays shut. */
   it('cannot be confirmed — the dialog states the reason and stays in Paper', async () => {
     stubFetch()
     await renderDashboard()

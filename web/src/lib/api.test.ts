@@ -699,17 +699,8 @@ describe('quoteSeries', () => {
 
       expect(series.resolution).toBe('daily')
       expect(series.points).toEqual([{ key: '2026-09-11', value: 231.0 }])
-      // **And still reports the missing field.** This used to assert the
-      // opposite — `not.toBe(true)`, on the reasoning that a series which
-      // resolved is readable by construction — and that pinned the hole:
-      // this is the payload the live skew actually produces, and the flag
-      // was the only thing that could see it on a daily range. The
-      // resolution check cannot: `3M` asks for `1D` bars and this *is*
-      // daily, so it matches while measuring the server's default window.
-      //
-      // Readable and complete are two questions. The series is readable,
-      // which is why `points` is drawn; the response is incomplete, which
-      // is why nothing that describes the window may be printed over it.
+      // Readable and complete are two questions: `points` is drawn, while
+      // `missingField` keeps window readouts from printing over it.
       expect(series.missingField).toBe(true)
     })
 
@@ -724,16 +715,8 @@ describe('quoteSeries', () => {
       expect(series).toEqual({ resolution: null, points: [], missingField: true })
     })
 
-    /** The other two half-present shapes, and the ones that actually
-     * happen. Both series fields are non-optional lists in the schema, so
-     * a *missing* field is always skew — never a server stating an empty
-     * window. This was `&&`, which read "history: [] and no intraday key"
-     * as a quiet Sunday: a stale server plus a symbol it has no daily bars
-     * for in its default window — a recent listing, a halted name, a
-     * ticker its universe predates — printed "3M covers no trading day
-     * right now, try a longer range" at a server that ignores `period`,
-     * so every longer range answers exactly the same thing. Advice that
-     * cannot work, under a confident heading. */
+    /** Both series fields are non-optional in the schema, so a missing field
+     * is always skew rather than an empty window. */
     it('calls a missing intraday field skew rather than an empty window', () => {
       const skewed = { history: [], intraday: undefined }
 
@@ -803,24 +786,11 @@ describe('formatSeriesKey', () => {
     expect(formatSeriesKey('intraday', '2026-09-11T13:30:00Z', { compact: true })).toBe('9:30 AM')
   })
 
-  /** Tested here rather than through a render **because a render cannot
-   * see it**: `ResponsiveContainer` measures zero in jsdom, so Recharts
-   * draws no axis and no `tickFormatter` ever runs. A guard the suite
-   * cannot execute is a guard nobody knows is broken — and this one was
-   * absent while its neighbour in `latestSession` was present, so the
-   * unparseable key that no longer took the caption down still took the
-   * axis down, one line later and for the same reason.
-   *
-   * The threat model is the same one the rest of this module is written
-   * against: only the server can be wrong about the shape. A conforming
-   * one serialises `date`/`datetime` through pydantic and cannot emit
-   * these at all. */
+  /** Tested here rather than through a render because `ResponsiveContainer`
+   * measures zero in jsdom, so Recharts draws no axis and no `tickFormatter`
+   * ever runs. */
   describe('a key Intl cannot parse', () => {
     it('returns the key rather than raising RangeError inside the axis', () => {
-      // `Intl.DateTimeFormat#format` throws `RangeError: Invalid time
-      // value` on an invalid Date, and this runs in Recharts'
-      // `tickFormatter` — during render, which unmounts the chart and the
-      // Markets tree around it for an axis label.
       expect(formatSeriesKey('daily', '2026-13-45')).toBe('2026-13-45')
       expect(formatSeriesKey('daily', 'not a date')).toBe('not a date')
     })
@@ -854,10 +824,6 @@ describe('seriesSpansDays', () => {
    * not inside a formatter, so it throws even in jsdom — it just never
    * runs there, because every fixture parses. */
   it('fails closed as true on a key it cannot compare, rather than throwing', () => {
-    // `formatDateET` raises RangeError on an invalid Date. Unknown span
-    // resolves to `true`, which is the direction that keeps the date on
-    // every tick: a labelled day is never ambiguous, and a bare
-    // `3:45 PM` appearing four times is.
     expect(seriesSpansDays([day('nonsense'), day('2026-09-11T20:00:00Z')])).toBe(true)
     expect(seriesSpansDays([day('2026-09-11T13:30:00Z'), day('nonsense')])).toBe(true)
   })
@@ -931,11 +897,8 @@ describe('latestSession', () => {
   })
 
   it('costs the label rather than the chart when a daily key is not a date', () => {
-    // The daily branch takes the same rule as the intraday one, and did
-    // not: `formatSessionDay` runs the date through Intl, so a key that is
-    // not a date threw RangeError during render and blanked the page under
-    // it. A fixture generating `2026-09-60` is what surfaced it; a server
-    // is the only thing that could send one for real.
+    // The daily branch takes the same rule as the intraday one: an invalid
+    // date throws RangeError inside `formatSessionDay` during render.
     expect(latestSession(daily('2026-09-60'), '2026-09-12')).toBeNull()
     expect(latestSession(daily('not-a-day'), '2026-09-12')).toBeNull()
   })
@@ -992,29 +955,6 @@ describe('isInvalidSeriesWindow', () => {
     ).toBe(false)
   })
 })
-
-/* -------------------------------------------------------------------------
- * The ordinal intraday axis
- *
- * The server serves regular trading hours only, so an intraday window of
- * several sessions puts Friday 16:00 directly beside Monday 09:30. **That
- * was already true of the axis these helpers replaced** — a bare
- * `dataKey="key"` is a Recharts category on a point scale, evenly spaced by
- * position, sessions already concatenated. There was no overnight dead
- * space and no defect of that kind to fix.
- *
- * What a numeric axis over the index buys is the **seams and the ticks**: a
- * category axis can put a `ReferenceLine` only on top of a bar rather than
- * in the half-step between two, and takes no explicit `ticks` array. So
- * these four helpers are the addressable positions plus the two things that
- * pay for an axis that does not encode time — a tooltip that still says
- * when a point was, and a rule at every seam.
- *
- * The daily path keeps the category axis, and that is a statement about the
- * **axis** and not about the data: even spacing is what a category axis
- * does to whatever it is handed, irregular or not. Daily simply wants no
- * seams (there would be one at every point) and no tick control.
- * ---------------------------------------------------------------------- */
 
 /** `count` five-minute bars from 09:30 ET on 2026-09-`day`, which is what a
  * regular-hours session now arrives as. A full one is 78 bars, not 192.
@@ -1076,10 +1016,6 @@ describe('sessionBoundaries', () => {
   })
 
   it('finds no seam on a key it cannot parse, rather than inventing one', () => {
-    // The opposite fail-closed direction from `seriesSpansDays`, because
-    // the consequence is opposite: there, not knowing costs a tick its
-    // date, which is only ever more information. Here it would draw a rule
-    // claiming a session break nobody can confirm.
     const broken: SeriesPoint[] = [
       { key: '2026-09-11T13:30:00Z', value: 180 },
       { key: 'not-a-time', value: 181 },
@@ -1089,12 +1025,7 @@ describe('sessionBoundaries', () => {
   })
 
   it('answers a daily series with no seams at all, rather than one per bar', () => {
-    // The constraint is in the signature because the wrong answer is
-    // spectacular: a daily key is one calendar date per session, so every
-    // point after the first is a boundary and the honest reading of a
-    // daily series as instants is a hairline on every bar. The component
-    // guards its call site too; this is what makes the guard belong to the
-    // function.
+    // A daily series would have a seam at every point.
     const closes: SeriesPoint[] = [
       { key: '2026-09-09', value: 180 },
       { key: '2026-09-10', value: 181 },
@@ -1125,14 +1056,8 @@ describe('ordinalTicks', () => {
   })
 
   it('labels the newest session at every session count, not just the tidy ones', () => {
-    // This is the property the comment above used to assert while the code
-    // did not hold it. Striding from the front by `ceil(n / max)` labelled
-    // the last open only when `max` divided the opens: at **eight** the
-    // stride was 2, ticks landed on opens 0, 2, 4 and 6, and open 7 — the
-    // newest day on screen — went unlabelled while the oldest kept a
-    // label. No live window reaches eight seams (1D has none, 1W has at
-    // most four), so this is held for the next range button rather than
-    // for anything drawn today.
+    // The last open must always be labelled (at eight opens, striding by
+    // `ceil(n / max)` would skip open 7, the newest day).
     for (let sessions = 2; sessions <= 12; sessions += 1) {
       const seams = Array.from({ length: sessions - 1 }, (_, i) => (i + 1) * 78)
       const ticks = ordinalTicks(sessions * 78, seams)
@@ -1165,8 +1090,7 @@ describe('seriesPointLabel', () => {
 
   it('keeps the daily rule, which is the opposite one', () => {
     // A daily key is a calendar date and formats in UTC, or it renders the
-    // previous day. Untouched by the ordinal change — the daily path still
-    // draws on the category axis it always did.
+    // previous day.
     expect(seriesPointLabel('daily', '2026-09-11')).toBe('Sep 11, 2026')
   })
 

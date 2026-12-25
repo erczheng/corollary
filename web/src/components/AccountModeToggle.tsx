@@ -26,16 +26,7 @@ import { ConfirmDialog } from './ConfirmDialog'
  * order is actually bound by. Cash the broker does not count in buying power
  * is stated as an amount with no reason attached, because Alpaca reports
  * buying power without reporting what it holds back. An absent options
- * figure is said in words, never shown as $0.
- *
- * **While a Cash-session check is in flight** (`cashSessionReconciling`),
- * the Cash pill and the confirm are disabled, so the operator's `POST`
- * cannot be overtaken by a check's `DELETE`. The Paper pill stays live —
- * leaving Cash never waits. A check that moved this tab out of Cash says so
- * here, in `error`.
- *
- * Refusals render in `error`, not `bearish`: a refused operator action is a
- * rule outcome, not a loss. */
+ * figure is said in words, never shown as $0. */
 export function AccountModeToggle() {
   const accountMode = useUIStore((s) => s.accountMode)
   const pending = useUIStore((s) => s.cashSessionPending)

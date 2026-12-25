@@ -25,17 +25,6 @@ const MODES: { key: ChartMode; label: string }[] = [
 
 const AXIS_TICK = { fill: 'var(--on-surface-variant)', fontSize: 12 }
 
-/** Two readings of the same position over one chart area.
- *
- * **Value since entry** plots what the position is worth, not what the
- * contract trades at — contract price inverts for a short, so a credit
- * spread's chart would run backwards. Cost basis is drawn as a reference
- * line, which makes unrealized P&L the gap between the series and the
- * line rather than a number you have to go and find.
- *
- * **Payoff at expiry** is computed from strikes, premium and the
- * multiplier, so it needs no market data at all and is exactly as true in
- * Phase 1 as it will be in Phase 2. */
 /** The underlying's day, in dollars and percent.
  *
  * Both figures are **derived** from the quote's `price` and `previousClose`
@@ -190,6 +179,19 @@ function UnderlyingView({ position }: { position: Position }) {
   )
 }
 
+/** Three readings of the same position over one chart area.
+ *
+ * **Value since entry** plots what the position is worth, not what the
+ * contract trades at — contract price inverts for a short, so a credit
+ * spread's chart would run backwards. Cost basis is drawn as a reference
+ * line, which makes unrealized P&L the gap between the series and the
+ * line rather than a number you have to go and find.
+ *
+ * **Payoff at expiry** is computed from strikes, premium and the
+ * multiplier, so it needs no market data at all.
+ *
+ * **Underlying** plots the stock behind the position against its strikes and
+ * yesterday's close. */
 export function PositionChart({ position }: { position: Position }) {
   const [mode, setMode] = useState<ChartMode>('value')
 

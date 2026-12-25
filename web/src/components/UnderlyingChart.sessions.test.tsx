@@ -16,14 +16,6 @@ import type { IntradayPoint, PricePoint, UnderlyingQuote } from '../lib/types'
  * session**, and a **crosshair that resolves an index back to its own
  * bar** — so this file gives the container a size and exercises them.
  *
- * What the numeric axis actually changed is worth stating here, because the
- * name "concatenated" oversells it: the category axis it replaced was a
- * point scale and the sessions were *already* butted together, with no
- * overnight gap drawn at any range. The new axis buys the **seams and the
- * tick positions** — a `ReferenceLine` on a category axis can only sit on
- * top of a bar, never in the half-step between two, and a category axis
- * takes no explicit `ticks` array. Which is why those two are what this
- * file counts.
  *
  * Kept in its own file because the mock is module-scoped: every other
  * assertion in this suite is better off with the real, unmeasured container
@@ -205,13 +197,7 @@ describe('UnderlyingChart session separators', () => {
   })
 
   it('leaves the daily path on its dated axis, with no seams', async () => {
-    // Sixty closes, one per session: there is a session boundary at every
-    // point, so a rule at each of them would be sixty rules and says
-    // nothing — which is why the daily path keeps the category axis rather
-    // than because its data is "evenly spaced". Even spacing is what a
-    // category axis does to whatever it is handed; hand this path weekly
-    // bars and it will space those evenly too. The axis reading dates is
-    // what says the path was not touched.
+    // A daily series has a boundary at every point, so it draws none.
     stubUnderlyings(() => jsonResponse(200, [quote({ history: closes(60) })]))
     renderChart()
     await settled()

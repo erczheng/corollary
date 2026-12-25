@@ -203,9 +203,7 @@ describe('submitPositionOrder — closing', () => {
 /** `closeQuantity` leaves `pnlPct` untouched while `addQuantity`
  * recomputes it, which looks like an inconsistency and is not: a partial
  * close divides `pnl` and `costBasis` by the same fraction, so the ratio
- * is unchanged. This pins that, because the next person to read those two
- * functions will have the same doubt and should get an answer from the
- * suite rather than from arithmetic on a napkin. */
+ * is unchanged. */
 describe('pnlPct stays consistent with pnl over costBasis', () => {
   const sequences: ('close' | 'add')[][] = [['close'], ['add'], ['close', 'add'], ['add', 'close']]
 
@@ -333,10 +331,6 @@ describe('the price tick', () => {
     }
   })
 
-  /** Volatility is stated per second and scaled by the tick, so update
-   * frequency and price movement are independent knobs. Stated per tick
-   * they are welded together, and raising the rate to make the page feel
-   * more responsive would also make it that much more volatile. */
   it('scales movement to the time a tick covers, not to how often it fires', () => {
     const before = useUIStore.getState().openPositions.paper.map((p) => p.last)
     useUIStore.getState().tick(50)
@@ -1066,9 +1060,6 @@ describe('notifications emitted by the tick', () => {
     expect(useUIStore.getState().notifications).toHaveLength(before)
   })
 
-  /** You were on screen when you clicked these. Activity records them; a
-   * notification about your own click is what teaches you to ignore the
-   * bell. */
   it('emits nothing for a manual halt or flatten', () => {
     const before = useUIStore.getState().notifications.length
     useUIStore.getState().halt()

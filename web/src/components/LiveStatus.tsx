@@ -4,8 +4,7 @@ import { formatTimeET } from '../lib/format'
 
 /** How long without a price before the pill stops claiming to be live.
  *
- * Generous against a 2s tick — this is meant to catch a stream that has
- * actually stopped, not one that skipped a beat. */
+ * Matches the 15s news poll cadence (`NEWS_POLL_MS` in `lib/queries.ts`). */
 export const STALE_AFTER_MS = 15_000
 
 type StreamState = 'connecting' | 'live' | 'stale'
@@ -17,21 +16,9 @@ export function streamState(lastTickAt: string | null, now: number): StreamState
 
 /** Says whether the page is actually receiving prices.
  *
- * This replaced a Refresh button. A manual refresh on a positions screen
- * is the wrong affordance — the question you have is "are these numbers
- * current", and a button that you press to find out answers it only for
- * the instant after you press it.
- *
  * The `stale` state exists because the alternative is worse than no pill
  * at all: a badge reading "Live" beside a timestamp that stopped moving
  * is a status indicator actively lying about the one thing it is for.
- *
- * **Phase 2 note.** When this is a real socket, reconnecting must not
- * silently resume — CLAUDE.md rule 9 requires an explicit human resume,
- * because reconnecting into an unverified position state is how a bot
- * doubles a position it already holds. Going stale here is a display
- * concern; going *disconnected* there is an engine one, and the two must
- * not be conflated into "it'll come back on its own".
  *
  * A pill, not a control: it reports and does nothing, the same reason the
  * account badge in the header is a pill. */

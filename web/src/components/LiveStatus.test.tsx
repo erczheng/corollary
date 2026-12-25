@@ -9,16 +9,7 @@ function titleFor(props: Parameters<typeof LiveStatus>[0]): string {
 
 const NOW = () => new Date().toISOString()
 
-/** The poll tooltip is the only place in the UI that explains *why* the
- * Markets page does not stream, and it spent a long while explaining it with
- * the wrong number: it claimed "the websocket is capped at 30 symbols and
- * those are spent on open positions". Alpaca meters the two streams
- * separately — 30 symbols on the **equity** stream, 200 **quotes** on the
- * option stream, per CLAUDE.md — so the 30 never governed chains at all. A
- * full book of eight grouped multi-leg positions is ~32 option symbols
- * against 200; what cannot fit is a page of chains, which is what the
- * sentence needs to say. Pinned because it is prose, no other test reads it,
- * and a wrong cap here reads as authoritative. */
+/** Alpaca meters 200 option quotes and 30 equity symbols separately. */
 describe('the poll tooltip', () => {
   it('blames the option quote budget, not a 30-symbol websocket', () => {
     const title = titleFor({ kind: 'poll', at: NOW() })
@@ -56,8 +47,6 @@ describe('the stream tooltip', () => {
   })
 
   it('reports the absence of a price rather than a limit, when stale', () => {
-    // Well past the staleness threshold, and pinned to a fixed instant so
-    // the test does not depend on how long the suite takes to get here.
     const title = titleFor({ kind: 'poll', at: new Date(Date.now() - 60_000).toISOString() })
 
     expect(title).toMatch(/not current/)

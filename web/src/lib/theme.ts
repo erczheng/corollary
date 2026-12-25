@@ -62,10 +62,7 @@ export function saveTheme(theme: Theme): void {
  * this one class toggle is the whole theme switch — see `index.css`.
  *
  * Called twice by design: once from `main.tsx` *before* React mounts, and
- * thereafter from `useThemeSync` whenever the store changes. The first call is
- * what stops a dark-theme user seeing a white page on every reload — the
- * store's initial value is correct immediately, but an effect does not run
- * until after the first paint, and that paint would be light. */
+ * thereafter from `useThemeSync` whenever the store changes. */
 export function applyTheme(theme: Theme): void {
   document.documentElement.classList.toggle('dark', theme === 'dark')
 }

@@ -25,16 +25,11 @@ describe('loadTheme', () => {
     expect(loadTheme()).toBe('light')
   })
 
-  /** Can only come from a hand-edited or stale key, and passing it through
-   * would put an unknown string into the `dark` class toggle. */
   it('discards a value that is not a theme', () => {
     window.localStorage.setItem(KEY, 'midnight')
     expect(loadTheme()).toBe('light')
   })
 
-  /** Reading storage does not merely return null in some environments, it
-   * *throws* — Safari private browsing, storage disabled by policy. An
-   * unreadable preference must never stop the terminal from starting. */
   it('survives storage that throws on read', () => {
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
       throw new Error('SecurityError')
@@ -51,8 +46,6 @@ describe('saveTheme', () => {
     expect(loadTheme()).toBe('dark')
   })
 
-  /** The session keeps the theme; the next one won't. Better than a toggle
-   * that throws when clicked. */
   it('survives storage that throws on write', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('QuotaExceededError')
@@ -78,9 +71,6 @@ describe('applyTheme', () => {
   })
 })
 
-/** The boundary this module exists to hold. PRD.md §2 and CLAUDE.md rule 5
- * require every cold start to come up in Paper, so the thing that must never
- * happen is this file growing into a general store-persistence helper. */
 describe('what is persisted', () => {
   it('writes exactly one key, and it is the theme', () => {
     saveTheme('dark')

@@ -126,10 +126,9 @@ interface UIState {
    * halt is enforced by the engine, never trusted from the client
    * (CLAUDE.md rule 4). */
   isHalted: boolean
-  /** Positions and activity live here for Phase 1 only, so that Flatten and
-   * Close have something real to act on. Both are server state and move to
-   * TanStack Query in Phase 2 — do not grow this into a client-side
-   * position ledger.
+  /** Inert Phase 1 fixtures kept until Phase 6 so Flatten and Close have
+   * something to act on. Both are server state (TanStack Query in
+   * `queries.ts`) — do not grow this into a client-side position ledger.
    *
    * Keyed by account: Paper and Cash are different accounts holding
    * different money, and only one account's keys are in use at a time. Read
@@ -181,11 +180,7 @@ interface UIState {
    * calls this for every quote frame that carries a **price** — a quote
    * with no midpoint (one-sided, or crossed) prices nothing and is not
    * written at all. `at` is the vendor's observation timestamp, which is
-   * what the merge orders the two writers on.
-   *
-   * The merge landed before its writer on purpose: landing these rules
-   * afterwards means shipping the flickers-backwards-in-time bug first and
-   * fixing it second. */
+   * what the merge orders the two writers on. */
   applyStreamedQuote: (symbol: string, price: number, at: string) => void
   /** Stamp {@link lastTickAt} and nothing else — the stream's half of the
    * pair `markPolled` completes.
@@ -246,14 +241,9 @@ interface UIState {
    * read which merged no rows still says the poll is alive, and separate
    * from `lastTickAt` forever — see {@link lastPollAt}. */
   markPolled: (at: string) => void
-  /** The live option chain behind the Markets page.
-   *
-   * Held here rather than read straight from the fixture for the same
-   * reason `underlyings` is: the poll moves it. A chain frozen under a
-   * moving stock is a screen that looks live and is not.
-   *
-   * Re-priced from the underlying rather than walked contract by contract —
-   * see `pollMarkets`. */
+  /** Inert Phase 1 option chain fixture kept until Phase 6; re-priced from
+   * the underlying by `pollMarkets`. No component reads this — Markets reads
+   * the server chain query. */
   chain: OptionContract[]
   /** When the last market snapshot arrived, or null before the first one.
    * Separate from `lastTickAt` on purpose: the position stream and the
@@ -284,23 +274,18 @@ interface UIState {
    * nothing downstream changes, because the store already treats a poll as
    * "we asked" rather than "a timer fired". */
   pollNews: () => void
-  /** One market snapshot — the whole quoted universe, not just the symbols
-   * behind open positions.
+  /** Inert Phase 1 market snapshot walk kept until Phase 6; has no
+   * production caller (`useMarketPoll` and the `quotes` map replaced it).
    *
-   * This is the *poll*, not the stream, and the distinction is a real one
-   * from CLAUDE.md: the websocket carries two budgets on the Basic plan —
-   * 30 symbols on the equity stream, 200 quotes on the option stream — and
-   * both are spent on open positions, which a full book fits with room to
-   * spare. A page of chains does not fit, because every contract is its own
-   * quote; snapshot requests are bounded by a 200/min budget instead and
-   * can cover that whole page. Phase 2 swaps this for those requests and
-   * nothing downstream changes. */
+   * Stands in for the poll, not the stream: on Basic, the websocket carries
+   * 30 equity symbols and 200 option quotes (spent on open positions), while
+   * snapshot requests have a separate 200/min budget for a page of chains. */
   pollMarkets: (elapsedMs?: number) => void
   /** Opens a position from a chain row — the Markets ticket.
    *
    * Distinct from `submitPositionOrder`, which acts on something you
    * already hold. Nothing here decides whether the order is *allowed*: in
-   * Phase 2 that is `RiskManager.approve()` and nowhere else (CLAUDE.md
+   * Phase 6 that is `RiskManager.approve()` and nowhere else (CLAUDE.md
    * rule 1), and this becomes the call that happens after it returns. */
   submitOpenOrder: (contract: OptionContract, draft: OpenDraft) => void
   toggleTheme: () => void
@@ -366,19 +351,13 @@ interface UIState {
    * healthy poll hiding a dead socket is exactly what splitting them
    * prevents. */
   lastTickAt: string | null
-  /** One price update.
+  /** Inert Phase 1 price tick fixture kept until Phase 6; nothing drives it
+   * in production (`liveSocket.ts` replaced it).
    *
-   * Stands in for the Alpaca WebSocket, which Phase 2 puts in its place.
-   * Only the active account ticks: `accountMode` is which keys are in use,
-   * so the other book has no stream behind it. CLAUDE.md also caps the
-   * Basic plan's equity stream at 30 symbols and scopes it to open
-   * positions — which is what this does, one underlying per position. The
-   * contracts themselves draw on a separate 200-quote option budget.
-   *
-   * This is the mock **broker**, not the risk manager. Fills and exit
-   * triggers are simulated here because there is no market to get them
-   * from; nothing in this function decides whether an order is *allowed*.
-   * That stays with `RiskManager.approve()` in Phase 2.
+   * Only the active account ticks. It is the mock **broker**, not the risk
+   * manager: fills and exit triggers are simulated here, and nothing in
+   * this function decides whether an order is *allowed*. That stays with
+   * `RiskManager.approve()` in Phase 6 (CLAUDE.md rule 1).
    *
    * `elapsedMs` is how much time the tick covers, which scales how far
    * prices move. Frequency and volatility stay independent that way. */
@@ -500,8 +479,7 @@ interface UIState {
   openChat: (id: string) => void
   /** What has been done with each recommendation, keyed by id.
    *
-   * Here rather than in Dashboard's local state, which is where dismissal
-   * used to live. Both the Dashboard panel and Research's full table act on
+   * Both the Dashboard panel and Research's full table act on
    * the same candidate set, and two components each holding their own idea of
    * what was dismissed would disagree the moment you dismissed on one and
    * looked at the other. */
@@ -586,11 +564,7 @@ function profit(costBasis: number, value: number): Pick<Position, 'pnl' | 'pnlPc
 /** One bell entry, or null when the routing matrix says this event does not
  * go to the bell.
  *
- * **The gate is applied here, at emission, and nowhere else.** Unchecking
- * "Order filled" in Settings stops future fills from arriving; it does not
- * retroactively erase the fills already in the panel. Those happened, and the
- * record of what happened is not a preference — filtering at read time would
- * let a settings change rewrite history. */
+ * Gated at emission, see `routedTo`. */
 function bellEntry(
   routes: NotificationRoute[],
   event: NotificationEvent,
@@ -615,8 +589,7 @@ function exitDetail(position: Position, price: number, reason: string): string {
   return `${position.symbol} ${position.contract} ×${position.quantity} closed at ${formatUsd(price)} — ${reason}. ${formatUsd(position.pnl, { signed: true })}.`
 }
 
-/** The exits from PRD.md §5.1's example strategy. Phase 2 reads these off
- * the strategy document itself; Phase 1 has one shape for all of them. */
+/** Inert Phase 1 fixture exits from PRD.md §5.1, kept until Phase 6. */
 const DEFAULT_MANAGED_EXIT: ManagedExit = { profitTargetPct: 50, stopLossPct: 200, timeStopDte: 2 }
 
 /** Keeps the value chart honest after the position changes size. Without
@@ -875,8 +848,6 @@ export const useUIStore = create<UIState>((set) => ({
     cash: ACCOUNT_SNAPSHOTS.cash.workingOrders,
   },
   underlyings: MARKET_QUOTES,
-  // Empty, and it stays empty for any symbol nothing has reported. See the
-  // field's note above for why this is not `underlyings`.
   quotes: {},
   applyPolledQuotes: (rows) => set((s) => ({ quotes: mergeQuotes(s.quotes, rows) })),
   applyStreamedQuote: (symbol, price, at) =>
@@ -1044,8 +1015,6 @@ export const useUIStore = create<UIState>((set) => ({
           : addQuantity(position, quantity, pricePerContract, at)
       const closedOut = next === null
 
-      // Note what this does *not* do: it never sets isHalted. Acting on one
-      // position is not a book-wide event (CLAUDE.md rule 7).
       return {
         openPositions: {
           ...s.openPositions,
@@ -1265,9 +1234,6 @@ export const useUIStore = create<UIState>((set) => ({
         underlyings[symbol] = {
           ...quote,
           price,
-          // Derived at read time, never stored — as in `tick` above.
-          // Today's point *is* today's price so far, so it moves rather
-          // than a new daily close being appended every two seconds.
           history: [
             ...quote.history.slice(0, -1),
             { date: quote.history[quote.history.length - 1].date, value: price },
@@ -1312,9 +1278,6 @@ export const useUIStore = create<UIState>((set) => ({
         }
       })
 
-      // A resting open order fills against the contract it names, from the
-      // feed that is actually printing it. Position-keyed orders fill in
-      // `tick` instead, against their own position's mark.
       const mode = s.accountMode
       const byKey = new Map(chain.map((c) => [contractKey(c), c]))
       const filledIds = new Set<string>()
@@ -1352,7 +1315,6 @@ export const useUIStore = create<UIState>((set) => ({
       const activity = s.activity[mode].map((a) => {
         const order = s.workingOrders[mode].find((o) => o.activityId === a.id && filledIds.has(o.id))
         if (!order) return a
-        // An opening fill has realized nothing, so P&L stays null.
         return { ...a, status: 'filled' as const, price: order.limitPrice ?? order.stopPrice }
       })
 
@@ -1448,8 +1410,6 @@ export const useUIStore = create<UIState>((set) => ({
               action: draft.side,
               price: pricePerContract,
               quantity: draft.quantity,
-              // An opening fill has realized nothing; only a close reports
-              // P&L.
               pnl: null,
               pnlPct: null,
               amount: null,
@@ -1490,11 +1450,8 @@ export const useUIStore = create<UIState>((set) => ({
   reattachToStrategy: (id) =>
     set((s) => updatePosition(s, id, (p) => ({
       ...p,
-      // Back to the strategy that opened it, not to whichever one is
-      // active now — those are different sets of exit rules.
       strategyId: p.openedByStrategyId,
       managedExit: DEFAULT_MANAGED_EXIT,
-      // The strategy's rules and a manual exit cannot both run.
       attachedExit: null,
     }))),
 
@@ -1608,9 +1565,6 @@ export const useUIStore = create<UIState>((set) => ({
     set((s) => ({ dispositions: { ...s.dispositions, [id]: 'dismissed' } })),
   refreshRecommendations: () =>
     set((s) => {
-      // Drops dismissals and keeps everything else. Rebuilding the whole map
-      // would also erase what you executed, which is a decision rather than
-      // something you waved off.
       const kept: Dispositions = {}
       for (const [id, disposition] of Object.entries(s.dispositions)) {
         if (disposition !== 'dismissed') kept[id] = disposition
@@ -1657,9 +1611,6 @@ export const useUIStore = create<UIState>((set) => ({
       return {
         strategies: s.strategies.map((st) => {
           if (st.id === id) return { ...st, status }
-          // §5.2 permits one active strategy. The incumbent steps back to
-          // paper rather than being retired — it keeps its record and can be
-          // promoted again.
           if (status === 'active' && st.status === 'active') return { ...st, status: 'paper' }
           return st
         }),

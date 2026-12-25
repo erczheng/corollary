@@ -1,12 +1,7 @@
 import { useEffect } from 'react'
 import { startLiveSocket } from '../lib/liveSocket'
 
-/** Mount the app's one connection to `/api/ws` — step 15 (c).
- *
- * (a) built the client and (b) built the viewport hint that rides on it;
- * until this hook existed nothing called {@link startLiveSocket}, so the
- * socket was written, tested and never opened in the running app. This is
- * the whole of the mount: no arguments, no state, no return value.
+/** Mount the app's one connection to `/api/ws`.
  *
  * ## Mounted once, at the shell
  *
@@ -42,32 +37,11 @@ import { startLiveSocket } from '../lib/liveSocket'
  * replay. A connection cycled once per boot is also exactly the kind of
  * noise that makes a reconnect log unreadable on the morning it matters.
  *
- * The cost of having no cleanup is confined to the test environment, where
- * unmounting is frequent and *does* mean "throw the app away": a stopped
- * mount would otherwise leave the singleton, and any reconnect timer it had
- * armed, alive for the next test. That is paid in `src/test/setup.ts`,
- * which calls `stopLiveSocket()` in the suite-wide `afterEach` — harness
- * hygiene belongs in the harness, not in the shape of the app's lifetime.
- * `useLiveSocket.test.tsx` pins both halves.
- *
- * ## What this does not do
- *
- * - **It does not touch the engine (rule 9).** Nothing on this path
- *   resumes, clears a halt, restarts anything a halt stopped, or writes
- *   engine state; `storeHandlers()` writes quotes, `lastTickAt`, trade
- *   updates and stated refusals — four fields, and nothing else. Engine state and notifications stay on their
- *   poll — a socket open must never invalidate them, because a refetch
- *   triggered by a reconnect is a reconnect reading as a resume.
- * - **It runs regardless of halt state.** A halt stops new entries; it does
- *   not stop marking what is held (rule 7), and neither does a flatten.
- *   There is no halt check here and there should not be one.
- * - **It changes what nothing renders (rule 4).** Every Markets row is
- *   polled anyway and a symbol with no streamed entry renders its polled
- *   row, so a refused hint or a dead socket costs freshness, never a frozen
- *   row.
- * - **It carries no credential (rule 6).** `liveSocketUrl()` derives host
- *   and scheme from the page, names no host, and carries no token and no
- *   query string. Nothing here logs. */
+ * Engine state and notifications stay on their poll — a socket open must
+ * never invalidate them, because a refetch triggered by a reconnect is a
+ * reconnect reading as a resume. A halt does not stop the socket, because
+ * it prices what is held (rule 7). For rule 9 and for what is not on this
+ * socket, see `liveSocket.ts`. */
 export function useLiveSocket(): void {
   useEffect(() => {
     startLiveSocket()

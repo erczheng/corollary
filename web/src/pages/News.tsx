@@ -112,23 +112,6 @@ import {
  * interruption than navigation. */
 const PAGE_SIZE = 25
 
-/** News is all real data since Phase 3 step 9 (U10), so it carries no
- * fixture marker anywhere. The feed and the watch list are the engine's
- * since step 4, the market calendar since step 7
- * (`components/MarketCalendar.tsx`), the sentiment composite since step 8
- * (`components/SentimentGauge.tsx`), and Social Attention (U6) and Top rated
- * by sector (U10) since step 9. A panel that goes back to sample data takes
- * a `FixtureMarker` beside its own heading, never one on the title: the
- * Settings precedent, where a marker over a mixed page would label real data
- * as invented. */
-
-/** Dense table chrome, one step tighter than Activity's ledger.
- *
- * `py-1.5` and small type rather than `py-2` and `text-body-md`: this page
- * is a scanning surface — the question is "what happened", answered by
- * reading down a column of headlines — where Activity's is a reconciliation
- * surface you read one row of at a time. ExecutionsTable already set the
- * precedent for small text in a packed table. */
 const TH = 'whitespace-nowrap px-3 py-1 text-label-sm uppercase text-on-surface-variant'
 const TD = 'px-3 py-1 align-middle'
 
@@ -1259,8 +1242,6 @@ function SocialRowView({
             type="button"
             onClick={() => onToggle(row.ticker)}
             aria-expanded={open}
-            // The detail row exists only while open, so it is named only
-            // then: an `aria-controls` pointing at no element is broken.
             aria-controls={open ? detailId : undefined}
             className="rounded text-label-md text-on-surface underline decoration-dotted underline-offset-2 hover:text-primary"
           >
@@ -1524,7 +1505,6 @@ function TopRatedBySector() {
         </div>
       ) : (
         <>
-          {/* A failed re-read keeps the last answer on screen, and says so. */}
           {query.isError ? (
             <div className="mt-2">
               <RequestFailed error={query.error} what="the sector consensus" />
@@ -1640,14 +1620,10 @@ function ConsensusRow({
     <>
       <tr className="border-t border-outline/10">
         <td className="py-1 pr-2" title={`${s.sector} · ${s.etf}`}>
-          {/* A button, so the expansion has a keyboard state; the global
-              modality-gated ring supplies the focus style. */}
           <button
             type="button"
             onClick={() => onToggle(s.etf)}
             aria-expanded={open}
-            // The detail row exists only while open, so it is named only
-            // then: an `aria-controls` pointing at no element is broken.
             aria-controls={open ? detailId : undefined}
             className="rounded text-left text-caption text-on-surface underline decoration-dotted underline-offset-2 hover:text-primary"
           >
@@ -1762,8 +1738,6 @@ export function News() {
     <div className="mx-auto max-w-[1425px] px-4 py-12 lg:px-12">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          {/* No marker on the title or any panel: every panel on News is
-              real data since step 9 (U10). */}
           <h1 className="text-display-lg text-on-surface">News</h1>
           <p className="mt-1 text-body-md text-on-surface-variant">
             Market intelligence, sentiment and what is scheduled ahead.
