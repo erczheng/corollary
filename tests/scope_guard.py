@@ -14,10 +14,12 @@ It can't see:
 
 - a bare existence check (``Path.is_file``);
 - a listing of the repo root itself, which Python's import system also does;
+- a listing made while a test module is imported, when pytest lists every
+  directory too;
 - what a child process reads, or a native library such as DuckDB;
 - a value an earlier test left in a module global or a ``functools.cache``;
-- a shared fixture that another shared one gets with ``getfixturevalue``, when
-  an earlier test had already set it up.
+- a fixture that was already set up when another one, itself shared or
+  overriding it, gets it with ``getfixturevalue``.
 
 A test that depends on those files in one of these ways needs the marker too,
 and only a reader will notice it is missing.

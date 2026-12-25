@@ -771,10 +771,10 @@ regardless; use it only with a concrete doubt about a specific receipt.
 engine change. The gate is for signing off *after* one.
 
 **A backend pass survives an edit no backend check reads.** When only docs,
-`.claude/`, top-level Markdown or most of `web/` changed since the last full
-green backend run, the gate keeps that run and runs again only the rules lint
-and the tests marked `whole_tree`, such as the leaked-credential sweep. It
-says which tree the full run was on. **A test that reads such a file must be
+`.claude/`, top-level Markdown or most of `web/` changed since the newest full
+backend run, and that run was green, the gate keeps it and runs again only the
+rules lint and the tests marked `whole_tree`, such as the leaked-credential
+sweep. It says which tree the full run was on. **A test that reads such a file must be
 marked `whole_tree`**, or the gate would skip it for the very edit that breaks
 it. `tests/scope_guard.py` fails a test that opens or lists one without the
 marker, directly or through a shared fixture. It can't see a bare `exists()`

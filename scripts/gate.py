@@ -82,7 +82,8 @@ was on. ``--force`` runs everything, and ``--check`` accepts only a receipt
 for the tree as it is.
 
 What makes this safe is ``tests/scope_guard.py``, which fails any test that
-opens or lists a file this rule leaves out without carrying the marker.
+opens or lists a file this rule leaves out without carrying the marker. Its
+docstring lists what it can't see.
 
 **When the tree moves mid-run.** The fingerprint is taken before and after.
 If they differ, someone edited the tree while the checks ran, and the
