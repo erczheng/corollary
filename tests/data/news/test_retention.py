@@ -24,8 +24,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from alembic import command
-from alembic.config import Config
 from sqlalchemy import Engine, create_engine, func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -37,9 +35,8 @@ from corollary.data.news.retention import (
 )
 from corollary.db.models import Base, NewsArticle, NewsArticleTicker
 from corollary.db.session import create_db_engine, sqlite_url
+from tests.fast_databases import create_migrated
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-ALEMBIC_INI = REPO_ROOT / "alembic.ini"
 
 NOW = datetime(2026, 9, 24, 7, 0, tzinfo=timezone.utc)  # 03:00 ET
 CUTOFF = NOW - timedelta(days=90)
@@ -51,10 +48,7 @@ RECENT = CUTOFF + timedelta(days=1)
 def engine(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Engine]:
     url = sqlite_url(tmp_path / "corollary.db")
     if request.param == "migration":
-        cfg = Config(str(ALEMBIC_INI))
-        cfg.set_main_option("sqlalchemy.url", url)
-        command.upgrade(cfg, "head")
-        eng = create_db_engine(url)
+        eng = create_migrated(tmp_path / "corollary.db")
     else:
         eng = create_db_engine(url)
         Base.metadata.create_all(eng)

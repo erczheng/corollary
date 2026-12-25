@@ -17,13 +17,32 @@ from sqlalchemy import Engine, MetaData, create_engine, text
 
 from corollary.db.models import Base
 from corollary.db.session import create_db_engine, sqlite_url
-from tests.fast_databases import build_template, new_sqlite_file
+from tests.fast_databases import build_template, create_migrated, migrate, new_sqlite_file
 
 Build = Callable[[Engine], None]
 
 
 def _engine(path: Path) -> Engine:
     return create_db_engine(sqlite_url(path))
+
+
+def _rows(path: Path) -> dict[str, list[tuple[object, ...]]]:
+    """Every row of every table, less the columns that record when it was written."""
+    plain = sqlite3.connect(path)
+    found = {}
+    for (table,) in plain.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
+        rows = plain.execute(f'SELECT * FROM "{table}"')
+        kept = [i for i, column in enumerate(rows.description) if not column[0].endswith("_at")]
+        found[table] = [tuple(row[i] for i in kept) for row in rows]
+    plain.close()
+    return found
+
+
+def _unordered(objects: list[tuple[str, ...]]) -> list[tuple[object, ...]]:
+    """The same objects with their DDL's lines sorted. Alembic's batch mode
+    writes a rebuilt table's constraints and indexes in no fixed order, so two
+    real upgrades differ in it too."""
+    return sorted((*names, sorted(line.strip(", ") for line in sql.split("\n"))) for *names, sql in objects)
 
 
 def _built(path: Path, build: Build) -> tuple[list[tuple[str, ...]], str]:
@@ -54,6 +73,23 @@ def test_the_copy_is_what_a_real_build_writes(tmp_path: Path) -> None:
     built = _built(tmp_path / "built.db", _really_create_all)
     assert copied == built
     assert len(copied[0]) > len(Base.metadata.tables) > 0
+
+
+def test_a_migrated_copy_is_what_a_real_upgrade_writes(tmp_path: Path) -> None:
+    create_migrated(tmp_path / "copied.db").dispose()
+    copied, copied_mode = _built(tmp_path / "copied.db", lambda engine: None)
+    upgraded, upgraded_mode = _built(tmp_path / "upgraded.db", migrate)
+    assert _unordered(copied) == _unordered(upgraded)
+    assert copied_mode == upgraded_mode == "wal"
+    rows = _rows(tmp_path / "copied.db")
+    assert rows == _rows(tmp_path / "upgraded.db")
+    assert rows["alembic_version"] and rows["risk_limit"]  # the revision, and what the migrations seed
+
+
+def test_a_migrated_copy_never_replaces_a_database(tmp_path: Path) -> None:
+    (tmp_path / "kept.db").touch()
+    with pytest.raises(AssertionError, match="already exists"):
+        create_migrated(tmp_path / "kept.db")
 
 
 def test_an_engine_the_app_did_not_build_gets_a_real_build(tmp_path: Path) -> None:
