@@ -421,7 +421,7 @@ WORKTREES = REPO_ROOT / ".claude" / "worktrees"
 SWEEP_SUFFIXES = (".py", ".md")
 
 #: Swept too, because a permission rule in it can record a whole command, key
-#: and all. Its ``.local`` sibling is personal and never committed.
+#: and all. Its ``.local`` sibling is personal, and gitignored.
 AGENT_SETTINGS = Path(".claude") / "settings.json"
 
 

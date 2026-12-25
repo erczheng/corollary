@@ -22,7 +22,8 @@ Pass the step's file list when you were given one. Otherwise run it with no
 arguments, and it scopes from `git status`. It picks the parts from the
 paths:
 
-- **backend**, for `corollary/`, `tests/`, `scripts/` or the Python config:
+- **backend**, for `corollary/`, `tests/`, `scripts/`, the Python config, any
+  `.py` file, or a file no other part names:
   - the full suite in `scripts/run_tests.py`'s two lanes (parallel, then the
     `serial` tests alone);
   - `mypy corollary`, run beside the parallel lane;

@@ -601,21 +601,45 @@ def test_a_docs_pass_or_a_red_backend_run_answers_for_nothing_else(
     assert runs == ["docs", "backend"]
 
 
-def test_a_red_docs_run_outranks_an_older_green_backend_run(
-    gate: ModuleType, repo: Path, runs: list[str], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("ran", "docs_covered", "backend_covered"),
+    [
+        # Each run on this tree, oldest first. The backend suite holds the docs
+        # part's tests, so the newer run has the last word on those for both.
+        (["docs green"], True, False),
+        (["docs red"], False, False),
+        (["backend green"], True, True),
+        (["backend red"], False, False),
+        (["backend green", "docs green"], True, True),
+        (["backend green", "docs red"], False, False),
+        (["backend red", "docs green"], True, False),
+        (["backend red", "docs red"], False, False),
+        (["docs green", "backend green"], True, True),
+        (["docs green", "backend red"], True, False),
+        (["docs red", "backend green"], True, True),
+        (["docs red", "backend red"], False, False),
+    ],
+)
+def test_the_newer_of_a_docs_run_and_a_backend_run_has_the_last_word(
+    gate: ModuleType, repo: Path, ran: list[str], docs_covered: bool, backend_covered: bool
 ) -> None:
     _edit(repo, "docs/spec.md")
+    for day, run in enumerate(ran, start=1):
+        part, colour = run.split()
+        entry = {**(_green() if colour == "green" else _red()), "finished_at": f"2026-12-0{day}T00:00:00Z"}
+        gate.write_receipt(repo, gate.fingerprint(repo), {part: entry})
+    covered = {True: gate.OK, False: gate.FAILED}
+    assert gate.main(["--check", "docs/spec.md"]) == covered[docs_covered]
+    assert gate.main(["--check", "corollary/engine.py"]) == covered[backend_covered]
+    assert gate.main(["--check", "docs/spec.md", "corollary/engine.py"]) == covered[backend_covered]
+
+
+def test_a_red_docs_run_in_the_same_second_as_a_green_backend_run_counts(gate: ModuleType, repo: Path) -> None:
     tree = gate.fingerprint(repo)
-
-    def record(part: str, ok: bool, when: str) -> None:
-        gate.write_receipt(repo, tree, {part: {**(_green() if ok else _red()), "finished_at": when}})
-
-    record("backend", ok=True, when="2026-12-07T00:00:00Z")
-    record("docs", ok=False, when="2026-12-08T00:00:00Z")
-    assert gate.main(["--check", "docs/spec.md"]) == gate.FAILED
-    record("backend", ok=True, when="2026-12-09T00:00:00Z")  # which ran those tests again
-    assert gate.main(["--check", "docs/spec.md"]) == gate.OK
-    assert runs == []
+    when = "2026-12-07T00:00:00Z"
+    results = {"backend": {**_green(), "finished_at": when}, "docs": {**_red(), "finished_at": when}}
+    gate.write_receipt(repo, tree, results)
+    assert set(gate.uncovered(gate.load_receipt(repo, tree), ["backend", "docs"])) == {"backend", "docs"}
 
 
 def test_two_runs_that_finish_together_both_reach_the_receipt(

@@ -482,15 +482,17 @@ def load_receipt(root: Path, tree: str) -> dict[str, Any] | None:
 def answer_for(receipt: dict[str, Any], part: str) -> dict[str, Any] | None:
     """The receipt's entry that speaks for ``part``.
 
-    For docs that is a green backend run, which held the same tests, unless
-    the docs part has run on its own since.
+    The backend suite holds every test the docs part runs, so on those the
+    newer of the two has the last word: a green backend run answers for docs,
+    and a red docs run since then means the backend's green no longer stands.
     """
     recorded: dict[str, dict[str, Any]] = receipt.get("parts", {})
-    own, backend = recorded.get(part), recorded.get(BACKEND)
-    if part == DOCS and backend is not None and backend.get("ok") is True:
-        if own is None or own["finished_at"] < backend["finished_at"]:
-            return backend
-    return own
+    docs, backend = recorded.get(DOCS), recorded.get(BACKEND)
+    if part == WEB or backend is None or backend["ok"] is not True:
+        return recorded.get(part)
+    if docs is None or docs["finished_at"] < backend["finished_at"]:
+        return backend
+    return backend if part == BACKEND and docs["ok"] is True else docs
 
 
 def uncovered(receipt: dict[str, Any] | None, parts: Sequence[str]) -> dict[str, str]:
