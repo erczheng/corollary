@@ -660,11 +660,26 @@ class _Running:
             self._out.write(f"could not start {self.argv[0]}: {exc}\n".encode())
 
     def wait(self) -> int:
-        return 127 if self._proc is None else self._proc.wait()
+        if self._proc is None:
+            return 127
+        if self._proc.poll() is None:
+            _banner(f"waiting for {self.name}")
+        return self._proc.wait()
 
     def kill(self) -> None:
-        if self._proc is not None:
-            self._proc.kill()
+        """End it and everything it started: ``npm`` is only a wrapper on Windows."""
+        if self._proc is None or self._proc.poll() is not None:
+            return
+        if sys.platform == "win32":
+            with contextlib.suppress(OSError):
+                tree = ["taskkill", "/T", "/F", "/PID", str(self._proc.pid)]
+                subprocess.run(tree, capture_output=True, check=False)
+        self._proc.kill()
+        self._proc.wait()
+
+    @property
+    def printed(self) -> bool:
+        return self._out.closed
 
     def finish(self) -> tuple[int, str]:
         """Its exit code and output, once it has ended."""
@@ -683,7 +698,8 @@ _Command = tuple[str, Sequence[str], Path]
 
 @contextlib.contextmanager
 def _beside(commands: Iterable[_Command]) -> Iterator[list[_Running]]:
-    """Start every command at once. If the body doesn't finish, neither do they."""
+    """Start every command at once. If the body doesn't finish, they are stopped and
+    what they had said is printed, since one of them may be what never ended."""
     running: list[_Running] = []
     try:
         for command in commands:
@@ -692,6 +708,10 @@ def _beside(commands: Iterable[_Command]) -> Iterator[list[_Running]]:
     except BaseException:
         for each in running:
             each.kill()
+        with contextlib.suppress(OSError):  # the terminal may be what failed
+            for each in running:
+                if not each.printed:
+                    each.finish()
         raise
 
 
@@ -1025,8 +1045,9 @@ def main(argv: Sequence[str]) -> int:
         return OK
 
     scope = backend_scope(root, tree)
-    earlier = None if args.force or BACKEND not in to_run else standing_backend_run(root, scope)
-    if earlier == tree:
+    standing = None if args.force or BACKEND not in to_run else standing_backend_run(root, scope)
+    earlier = standing
+    if standing == tree:
         # The full run on this very tree is green, so only a docs run since can have
         # left the backend uncovered. Settle that, and leave the full run on record.
         to_run = [part for part in to_run if part != BACKEND]
@@ -1044,9 +1065,9 @@ def main(argv: Sequence[str]) -> int:
                 return main(argv)
             results = run_parts(root, to_run, earlier)
             after = fingerprint(root)  # before the look below, because hashing takes a while
-            if earlier is not None and standing_backend_run(root, scope) != earlier:
-                # A recheck may run beside a full run. That one has finished
-                # since, and its answer replaces the pass this one kept.
+            if standing is not None and standing_backend_run(root, scope) != standing:
+                # A recheck or the docs part may run beside a full run. That one has
+                # finished since, and its answer replaces the pass this one relied on.
                 return main(argv)
             if BACKEND in results:
                 results[BACKEND]["scope"] = scope
