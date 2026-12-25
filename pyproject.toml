@@ -63,6 +63,7 @@ addopts = "--strict-markers"
 markers = [
     "risk: money-safety tests — rule 9's dead-man's switch today, RiskManager's limits when it lands. Run before any change to the engine.",
     "serial: asserts an upper bound on real elapsed time, or failed under parallel load — scripts/run_tests.py runs these alone, after the parallel lane. tests/test_serial_lane.py says which tests need it.",
+    "whole_tree: reads docs, agent or web files — scripts/gate.py runs these again when only such files changed and it keeps the rest of a green backend pass. tests/scope_guard.py fails a test that reads one without this.",
 ]
 # Strict, not auto: an async test without @pytest.mark.asyncio should fail
 # loudly rather than be silently collected and skipped. Same reasoning as

@@ -198,7 +198,12 @@ def runs(gate: ModuleType, monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
         return run
 
+    def recheck(root: Path, earlier: str) -> dict[str, Any]:
+        calls.append("recheck")
+        return {**_green("recheck"), "carried_from": earlier}
+
     monkeypatch.setattr(gate, "RUNNERS", {"backend": fake("backend"), "web": fake("web")})
+    monkeypatch.setattr(gate, "recheck_backend", recheck)
     return calls
 
 
@@ -333,6 +338,173 @@ def test_a_run_that_waited_looks_at_the_tree_again(
     assert runs == []
 
 
+# ------------------------------------------------- carrying a backend pass
+#
+# The failure that matters is a pass carried across an edit that could have
+# broken it: it signs off a tree on checks that never saw it.
+
+
+def _edit(repo: Path, path: str, text: str = "new\n") -> None:
+    target = repo / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("path", ["docs/spec.md", ".claude/agents/x.md", "CLAUDE.md", "web/src/App.tsx"])
+def test_an_edit_the_backend_never_reads_keeps_its_pass(
+    gate: ModuleType, repo: Path, runs: list[str], path: str
+) -> None:
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    ran_for = gate.fingerprint(repo)
+    _edit(repo, path)
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    assert runs == ["backend", "recheck"]
+    receipt = gate.load_receipt(repo, gate.fingerprint(repo))
+    assert receipt["parts"]["backend"]["carried_from"] == ran_for
+    # And that receipt answers like any other.
+    assert gate.main(["--check", "corollary/engine.py"]) == gate.OK
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    assert runs == ["backend", "recheck"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "corollary/engine.py",
+        "corollary/README.md",
+        "tests/fixtures/vendor.json",
+        "pyproject.toml",
+        "web/src/lib/types.ts",
+        "web/scripts/lint-blank.mjs",
+        "web/package-lock.json",
+        "docs/test_example.py",  # pytest collects it wherever it is
+        "conftest.py",
+        "a-file-nobody-has-thought-about",
+    ],
+)
+def test_any_other_edit_runs_the_backend_again(
+    gate: ModuleType, repo: Path, runs: list[str], path: str
+) -> None:
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    _edit(repo, path)
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    assert runs == ["backend", "backend"]
+
+
+def test_deleting_or_renaming_a_backend_file_runs_it_again(gate: ModuleType, repo: Path, runs: list[str]) -> None:
+    _edit(repo, "corollary/old.py")
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    (repo / "corollary" / "old.py").rename(repo / "corollary" / "new.py")
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    (repo / "corollary" / "new.py").unlink()
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    assert runs == ["backend", "backend", "backend"]
+
+
+def test_a_pass_carried_twice_still_names_the_run_behind_it(gate: ModuleType, repo: Path, runs: list[str]) -> None:
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    ran_for = gate.fingerprint(repo)
+    for text in ("one\n", "two\n"):
+        _edit(repo, "docs/spec.md", text)
+        assert gate.main(["corollary/engine.py"]) == gate.OK
+    assert runs == ["backend", "recheck", "recheck"]
+    receipt = gate.load_receipt(repo, gate.fingerprint(repo))
+    assert receipt["parts"]["backend"]["carried_from"] == ran_for
+
+
+def test_a_red_run_is_never_carried_and_outranks_an_older_green_one(
+    gate: ModuleType, repo: Path, runs: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def record(ok: bool, when: str) -> None:
+        tree = gate.fingerprint(repo)
+        entry = {**(_green() if ok else _red()), "finished_at": when, "scope": gate.backend_scope(repo, tree)}
+        gate.write_receipt(repo, tree, {"backend": entry})
+
+    record(ok=True, when="2026-12-07T00:00:00Z")
+    _edit(repo, "docs/spec.md", "one\n")
+    record(ok=False, when="2026-12-08T00:00:00Z")
+    _edit(repo, "docs/spec.md", "two\n")
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    assert runs == ["backend"]
+
+
+def test_a_receipt_without_a_scope_or_from_another_python_is_not_carried(
+    gate: ModuleType, repo: Path, runs: list[str]
+) -> None:
+    path = gate.write_receipt(repo, gate.fingerprint(repo), {"backend": _green()})  # as older gates wrote them
+    _edit(repo, "docs/spec.md", "one\n")
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    assert runs == ["backend"]
+    path = gate.receipt_dir(repo) / f"{gate.fingerprint(repo)}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["python"] = "3.12.0"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    _edit(repo, "docs/spec.md", "two\n")
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    assert runs == ["backend", "backend"]
+
+
+def test_force_runs_everything_and_check_reports_only_this_tree(
+    gate: ModuleType, repo: Path, runs: list[str]
+) -> None:
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    _edit(repo, "docs/spec.md")
+    assert gate.main(["--check", "corollary/engine.py"]) == gate.FAILED
+    assert gate.main(["--force", "corollary/engine.py"]) == gate.OK
+    assert runs == ["backend", "backend"]
+
+
+def test_a_red_recheck_is_a_red_gate(
+    gate: ModuleType, repo: Path, runs: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    monkeypatch.setattr(gate, "recheck_backend", lambda root, earlier: {**_red(), "carried_from": earlier})
+    _edit(repo, "docs/spec.md")  # a leaked account number, say
+    assert gate.main(["corollary/engine.py"]) == gate.FAILED
+    assert gate.main(["--check", "corollary/engine.py"]) == gate.FAILED
+    assert gate.main(["corollary/engine.py"]) == gate.FAILED
+
+
+def test_a_carried_pass_waits_for_nobody_but_the_web_part_still_does(
+    gate: ModuleType, repo: Path, runs: list[str], another_run: None
+) -> None:
+    tree = gate.fingerprint(repo)
+    gate.write_receipt(repo, tree, {"backend": {**_green(), "scope": gate.backend_scope(repo, tree)}})
+    _edit(repo, "web/src/App.tsx")
+    assert gate.main(["corollary/engine.py", "web/src/App.tsx"]) == gate.BUSY
+    assert runs == []
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    assert runs == ["recheck"]
+
+
+@pytest.mark.parametrize(("leaked", "ok"), [(False, True), (True, False)])
+def test_the_recheck_really_runs_the_whole_tree_tests_and_only_those(
+    gate: ModuleType, repo: Path, leaked: bool, ok: bool
+) -> None:
+    _edit(repo, "pyproject.toml", '[tool.pytest.ini_options]\nmarkers = ["whole_tree: reads it all"]\n')
+    _edit(
+        repo,
+        "tests/test_tree.py",
+        "from pathlib import Path\nimport pytest\n\n"
+        "@pytest.mark.whole_tree\n"
+        "def test_no_leak():\n    assert 'leak' not in Path('docs/spec.md').read_text()\n\n"
+        "def test_the_slow_rest():\n    assert False, 'carried, so not run'\n",
+    )
+    _edit(repo, "docs/spec.md", "leak\n" if leaked else "clean\n")
+    entry = gate.recheck_backend(repo, "f00")
+    assert entry["ok"] is ok
+    assert entry["carried_from"] == "f00"
+    assert [check["name"] for check in entry["checks"]] == ["rules lint (backend)", "pytest -m whole_tree"]
+    assert "1 deselected" in entry["checks"][1]["summary"]
+
+
+def test_a_recheck_that_finds_no_whole_tree_test_is_red(gate: ModuleType, repo: Path) -> None:
+    # The marker was renamed or dropped, so nothing looked at the edited files.
+    _edit(repo, "pyproject.toml", '[tool.pytest.ini_options]\nmarkers = ["whole_tree: reads it all"]\n')
+    _edit(repo, "tests/test_tree.py", "def test_unmarked():\n    pass\n")
+    assert gate.recheck_backend(repo, "f00")["ok"] is False
+
+
 def test_a_bad_wait_is_a_usage_error_before_anything_runs(
     gate: ModuleType, repo: Path, runs: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -384,11 +556,15 @@ def test_a_deleted_tracked_file_is_still_in_scope(
     assert runs == ["backend"]
 
 
-@pytest.mark.parametrize("path", ["web/src/lib/types.ts", "web/src/lib/settings.ts"])
+@pytest.mark.parametrize(
+    "path",
+    ["web/src/lib/types.ts", "web/src/lib/settings.ts", "web/scripts/lint-blank.mjs", "web/package-lock.json"],
+)
 def test_a_web_file_the_backend_suite_reads_scopes_both_parts(gate: ModuleType, path: str) -> None:
     assert gate.parts_for([path]) == ["backend", "web"]
 
 
+@pytest.mark.whole_tree
 def test_the_web_files_the_backend_reads_are_listed(gate: ModuleType) -> None:
     """Every ``web/`` file a backend test opens must put the backend in
     scope, or a web-only change to it is signed off without the backend

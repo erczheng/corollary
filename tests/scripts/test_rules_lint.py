@@ -257,6 +257,7 @@ def real_tree_hits() -> list[object]:
     return list(lint_module.lint(REPO, lint_module.tracked_files(REPO), whole_tree=True))
 
 
+@pytest.mark.whole_tree
 @pytest.mark.parametrize(
     "rule_id",
     [
@@ -271,6 +272,7 @@ def test_the_real_tree_is_clean(real_tree_hits: list[object], rule_id: str) -> N
 
 
 @pytest.mark.risk
+@pytest.mark.whole_tree
 def test_every_rule_scope_and_exemption_still_exists() -> None:
     """A rule whose scope evaporated lints nothing and reports clean."""
     for rule in lint_module.RULES:
@@ -279,6 +281,7 @@ def test_every_rule_scope_and_exemption_still_exists() -> None:
             assert (target.is_dir() if path.endswith("/") else target.is_file()), f"{rule.id}: {path} is gone"
 
 
+@pytest.mark.whole_tree
 def test_every_allowlist_entry_names_a_real_file_and_rule_and_a_reason() -> None:
     for path, rule_id, snippet, reason in lint_module.ALLOWLIST:
         assert (REPO / path).is_file(), path
