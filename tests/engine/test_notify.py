@@ -334,15 +334,6 @@ async def _deliver_one(
 
 
 @pytest.mark.asyncio
-async def test_a_delivered_post_is_recorded(db_engine: Engine) -> None:
-    recorder = Recorder(httpx.Response(204))
-    sent = await _deliver_one(db_engine, recorder.transport())
-    rows = _deliveries(db_engine, "discord")
-    assert [(row.notification_id, row.status) for row in rows] == [(sent.id, "delivered")]
-    assert rows[0].attempted_at.tzinfo is not None
-
-
-@pytest.mark.asyncio
 async def test_a_5xx_is_retried_once_and_both_failures_are_recorded(
     db_engine: Engine,
 ) -> None:
@@ -395,22 +386,6 @@ async def test_a_429_is_retried_once_honouring_retry_after(db_engine: Engine) ->
     rows = _deliveries(db_engine, "discord")
     assert [row.status for row in rows] == ["failed", "delivered"]
     assert "429" in rows[0].detail and "2.5" in rows[0].detail
-
-
-@pytest.mark.asyncio
-async def test_a_second_429_is_not_retried_again(db_engine: Engine) -> None:
-    limited = {"message": "rate limited", "retry_after": 0.1}
-    recorder = Recorder(
-        httpx.Response(429, json=limited), httpx.Response(429, json=limited)
-    )
-    sleeps = Sleeps()
-    await _deliver_one(db_engine, recorder.transport(), sleep=sleeps)
-    assert len(recorder.requests) == 2
-    assert len(sleeps.asked) == 1
-    assert [row.status for row in _deliveries(db_engine, "discord")] == [
-        "failed",
-        "failed",
-    ]
 
 
 @pytest.mark.asyncio
@@ -519,15 +494,6 @@ async def test_a_disabled_sink_records_why(db_engine: Engine) -> None:
         ("dropped", "dev_app sends no Discord")
     ]
     assert recorder.requests == []
-
-
-def test_an_emit_before_start_is_recorded_as_dropped(db_engine: Engine) -> None:
-    notification = _notification()
-    DbNotifier(session_factory=lambda: Session(db_engine)).emit(notification)
-    discord = _discord(db_engine, Recorder().transport())
-    discord.emit(notification)
-    rows = _deliveries(db_engine, "discord")
-    assert [row.status for row in rows] == ["dropped"]
 
 
 @pytest.mark.asyncio

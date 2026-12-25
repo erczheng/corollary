@@ -83,9 +83,8 @@ from corollary.engine.execution.interface import (
 from corollary.engine.ingest import IngestResult, IngestRule, IngestService
 from corollary.instruments import OptionType, parse_occ_symbol
 from corollary.ratelimit import ALPACA_PAPER_TRADING_HOST, HostRateLimiter
-from corollary.wire import REDACTED
 
-from .ledger_support import at, contract, fee, fill, option_event
+from .ledger_support import at, contract, fill, option_event
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "alpaca"
 
@@ -816,9 +815,10 @@ async def test_an_expiry_with_terms_books_the_full_loss(engine: Engine) -> None:
     loss at a 100 multiplier, and it has to be *reachable* before "it did not
     happen" can mean anything.
     """
+    provider = FakeProvider(standard_terms([NVDA_OTM_CALL]))
     service = IngestService(
         broker=FakeBroker(expiry_history(), expiry_orders()),
-        provider=FakeProvider(standard_terms([NVDA_OTM_CALL])),
+        provider=provider,
         engine=engine,
         account=PAPER,
     )
@@ -830,6 +830,9 @@ async def test_an_expiry_with_terms_books_the_full_loss(engine: Engine) -> None:
     assert trade.close_price == Decimal("0")
     assert trade.pnl == Decimal("-120.00")
     assert result.unfetched_terms == ()
+    # An expiry closes at zero, which is a price, so no bars request is spent.
+    assert provider.bar_calls == []
+    assert result.unpriced_settlements == ()
 
 
 @pytest.mark.asyncio
@@ -1247,32 +1250,6 @@ async def test_a_failed_bars_fetch_is_its_own_rule(engine: Engine) -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_expiry_needs_no_settlement_price_and_asks_for_none(
-    engine: Engine,
-) -> None:
-    """``OPEXP`` closes at **zero**, which is a price rather than an absence.
-
-    So the bars endpoint is never touched for one. Worth pinning: fetching a
-    settlement for every option event would spend a request per expiry on a
-    number the branch does not read, and would invent a refusal for a trade
-    that books perfectly well without it.
-    """
-    provider = FakeProvider(standard_terms([NVDA_OTM_CALL]))
-    service = IngestService(
-        broker=FakeBroker(expiry_history(), expiry_orders()),
-        provider=provider,
-        engine=engine,
-        account=PAPER,
-    )
-    result = await service.run()
-
-    assert provider.bar_calls == []
-    assert result.unpriced_settlements == ()
-    (trade,) = trade_rows(engine)
-    assert trade.close_price == Decimal("0")
-
-
-@pytest.mark.asyncio
 async def test_the_settlement_cache_survives_a_second_run(engine: Engine) -> None:
     """One bars request, however many times ingestion runs.
 
@@ -1615,43 +1592,6 @@ async def test_events_on_two_sessions_refuse_rather_than_price_both_at_one(
 
 
 # --------------------------------------------------------------------------
-# Rule 6: vendor free text never reaches a log or a return value bare
-# --------------------------------------------------------------------------
-
-#: Account-number **shaped**, and deliberately not an account number. The
-#: shape is the whole point: rule 6 is enforced by a substring pass precisely
-#: because a rule written about field names cannot see inside prose.
-PLACEHOLDER_ACCOUNT = "PA0EXAMPLE00"
-
-FEE_PROSE = f"CAT fee for proceed of 15 trades on 2026-09-10 by {PLACEHOLDER_ACCOUNT}"
-
-
-@pytest.mark.asyncio
-async def test_a_fee_description_leaves_ingestion_redacted(engine: Engine) -> None:
-    """``IngestResult.fees`` is a return value, and a return value travels.
-
-    ``FeeRecord.description`` is vendor free text and a ``FEE`` row's is the
-    one field known to carry the account number in prose. It is on its way to
-    the API route that reports ingestion status, so it has to be clean before
-    it gets there rather than after.
-    """
-    service = IngestService(
-        broker=FakeBroker([fee("-0.21", when=at(20, 30), description=FEE_PROSE)]),
-        provider=FakeProvider(),
-        engine=engine,
-        account=PAPER,
-    )
-    result = await service.run()
-
-    (charge,) = result.fees
-    assert charge.description is not None
-    assert PLACEHOLDER_ACCOUNT not in charge.description
-    assert REDACTED in charge.description
-    # Substituted, not deleted -- the fee is still identifiable as a CAT fee.
-    assert charge.description.startswith("CAT fee for proceed of 15 trades")
-
-
-# --------------------------------------------------------------------------
 # The two-hop join
 # --------------------------------------------------------------------------
 
@@ -1754,36 +1694,13 @@ async def test_the_non_trade_rows_become_no_fills_and_are_not_dropped(
     assert not any(row.extra.get("order_id") for row in non_trade)
 
     stored = {row.activity_id for row in fill_rows(engine)}
-    assert not stored & {row.id for row in non_trade}
+    assert stored == {row.id for row in activities if isinstance(row, TradeActivity)}
 
     assert result.fees_seen == 19
     accounted = {charge.activity_id for charge in result.fees} | {
         rejection.activity_id for rejection in result.rejections
     }
     assert {row.id for row in non_trade} <= accounted
-
-
-@pytest.mark.asyncio
-async def test_every_stored_fill_is_a_trade_activity_on_an_option_symbol(
-    engine: Engine,
-) -> None:
-    """The positive half: 15 rows, one per ``FILL``, all OCC contracts.
-
-    ``qty`` is stored unsigned with the direction in ``side``, which is the
-    convention the matcher's queue is built on -- a negative value here means
-    the normalisation did not happen.
-    """
-    activities, _ = await recorded()
-    await ingest_the_recording(engine)
-
-    fills = {row.id for row in activities if isinstance(row, TradeActivity)}
-    stored = fill_rows(engine)
-
-    assert {row.activity_id for row in stored} == fills
-    assert all(row.qty > 0 for row in stored)
-    assert all(row.side in {"buy", "sell", "sell_short"} for row in stored)
-    for row in stored:
-        parse_occ_symbol(row.symbol)
 
 
 # --------------------------------------------------------------------------

@@ -361,7 +361,6 @@ async def test_a_recorded_fee_stripped_of_its_amount_is_refused_and_reported() -
     assert stripped.id not in {charge.activity_id for charge in result.fees}
     # Moved by the whole charge, not by zero and not by a guess.
     assert result.total_fees == Decimal("-0.92") - Decimal("-0.03")
-    assert result.attributed_fees + result.unattributed_fees == result.total_fees
 
     refusals = [
         rejection

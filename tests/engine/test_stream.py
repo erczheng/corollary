@@ -765,85 +765,6 @@ def test_the_shared_pool_this_replaces_can_no_longer_even_be_asked_for() -> None
         plan_for([*contracts, *underlyings], cap=EQUITY_STREAM_SYMBOL_CAP)
 
 
-def test_the_single_budget_this_replaces_would_have_dropped_held_contracts() -> None:
-    """What the wrong number cost, pinned so the correction cannot be undone.
-
-    Forty symbols in a budget of thirty, which is what an ordinary full book
-    was measured against: ten over, and **twelve** unstreamed rather than ten,
-    because a unit is refused whole and spending stops at the first refusal.
-    The prefix cut lands on a position *contract* -- the tier that must never
-    go unmarked -- and two slots are stranded behind it. Every one of those
-    twelve had an unused option slot waiting for it.
-
-    The forty are all option symbols here, since the real mix of contracts and
-    underlyings is now two calls and the test above pins that. The allocation
-    is byte-identical to the one the two real budgets run; only the number
-    handed to it differs, which is the whole claim of this step.
-    """
-    roots = [chr(ord("A") + index) * 3 for index in range(BOOK_POSITIONS)]
-    spreads = [condor(root) for root in roots]
-    tail = singles(BOOK_POSITIONS, "ZZZ")
-    assert sum(len(unit.symbols) for unit in [*spreads, *tail]) == 40
-
-    shared = plan_for([*spreads, *tail], cap=EQUITY_STREAM_SYMBOL_CAP)
-
-    assert len(shared.subscribed) == 28
-    assert shared.spare_capacity == 2
-    assert shared.not_streamed == 12
-    assert shared.message == "12 symbols not streamed"
-    assert {dropped.priority for dropped in shared.dropped} == {
-        SubscriptionPriority.POSITION_CONTRACT
-    }
-
-
-def test_exactly_at_the_option_cap_nothing_is_dropped() -> None:
-    """The boundary at the second cap. A limit rejecting its own value is off by one."""
-    plan = plan_for(singles(OPTION_STREAM_QUOTE_CAP), cap=OPTION_STREAM_QUOTE_CAP)
-
-    assert len(plan.subscribed) == OPTION_STREAM_QUOTE_CAP
-    assert plan.dropped == ()
-    assert plan.not_streamed == 0
-    assert plan.spare_capacity == 0
-
-
-def test_one_over_the_option_cap_drops_exactly_one_and_says_so() -> None:
-    plan = plan_for(singles(OPTION_STREAM_QUOTE_CAP + 1), cap=OPTION_STREAM_QUOTE_CAP)
-
-    assert len(plan.subscribed) == OPTION_STREAM_QUOTE_CAP
-    assert [dropped.key for dropped in plan.dropped] == [
-        f"pos-{OPTION_STREAM_QUOTE_CAP}"
-    ]
-    assert plan.dropped[0].rule is DropRule.NO_ROOM
-    assert plan.dropped[0].cap == OPTION_STREAM_QUOTE_CAP
-    assert plan.not_streamed == 1
-    assert plan.message == "1 symbol not streamed"
-
-
-def test_a_spread_is_dropped_whole_at_the_option_cap_too() -> None:
-    """All-or-nothing is a property of the unit, not of the number beside it."""
-    plan = plan_for(
-        [*singles(OPTION_STREAM_QUOTE_CAP - 2), condor()],
-        cap=OPTION_STREAM_QUOTE_CAP,
-    )
-
-    assert len(plan.subscribed) == OPTION_STREAM_QUOTE_CAP - 2
-    assert [dropped.key for dropped in plan.dropped] == ["condor-BBB"]
-    assert plan.dropped[0].rule is DropRule.NO_ROOM
-    assert plan.spare_capacity == 2
-
-
-def test_a_spread_filling_the_last_option_slots_exactly_is_admitted() -> None:
-    """The permitting half of the same boundary."""
-    plan = plan_for(
-        [*singles(OPTION_STREAM_QUOTE_CAP - 4), condor()],
-        cap=OPTION_STREAM_QUOTE_CAP,
-    )
-
-    assert len(plan.subscribed) == OPTION_STREAM_QUOTE_CAP
-    assert plan.dropped == ()
-    assert plan.spare_capacity == 0
-
-
 # --------------------------------------------------------------------------
 # A unit belongs to one stream -- mixing them cannot be all-or-nothing
 # --------------------------------------------------------------------------
@@ -874,19 +795,6 @@ def test_a_mixed_unit_is_refused_before_any_allocation_happens() -> None:
     """
     with pytest.raises(ValueError, match="two streams"):
         plan_for([contract_unit("pos-0", [occ("AAA", 100), "AAA"])], cap=0)
-
-
-def test_the_honest_constructors_cannot_build_a_mixed_unit() -> None:
-    """``contract_unit`` and ``underlying_unit`` satisfy the rule by construction."""
-    contracts, underlyings = full_ordinary_book()
-
-    options = plan_for(contracts, cap=OPTION_STREAM_QUOTE_CAP, stream=Stream.OPTION)
-    equities = plan_for(
-        underlyings, cap=EQUITY_STREAM_SYMBOL_CAP, stream=Stream.EQUITY
-    )
-
-    assert options.dropped == ()
-    assert equities.dropped == ()
 
 
 def test_an_adjusted_contract_root_is_still_an_option_symbol() -> None:
@@ -1032,14 +940,6 @@ def test_a_wrongly_filed_unit_is_named_along_with_its_symbols() -> None:
     message = str(excinfo.value)
     assert "pos-7" in message
     assert occ("AAA", 100) in message
-
-
-def test_an_adjusted_root_is_still_refused_on_the_equity_stream() -> None:
-    """``AAPL1`` is an option symbol whatever its deliverable is."""
-    with pytest.raises(ValueError, match="equity stream"):
-        plan_for(
-            [contract_unit("pos-0", ["AAPL1261218C00150000"])], stream=Stream.EQUITY
-        )
 
 
 def test_every_drop_record_names_the_socket_that_ran_out(

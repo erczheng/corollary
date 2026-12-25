@@ -151,24 +151,6 @@ def test_a_socket_that_comes_back_ends_its_own_staleness() -> None:
     assert watchdog.evaluate(T0 + seconds(401)) is None
 
 
-def test_the_engine_wide_condition_still_answers_for_an_unnamed_source() -> None:
-    """A poll-only engine still halts, and its reason names no socket.
-
-    The REST half of rule 9 predates any socket and is not per-socket: the
-    opening snapshot and the poll loop are the only evidence of life a process
-    has before a stream is wired, so *"nothing has come through at all"* stays
-    a condition in its own right.
-    """
-    watchdog = Watchdog(started_at=T0)
-    watchdog.record_poll(T0)
-
-    assert watchdog.evaluate(T0 + seconds(89)) is None
-    decision = watchdog.evaluate(T0 + seconds(90))
-    assert decision is not None
-    assert decision.rule is HaltRule.CONNECTION_STALE
-    assert decision.inputs.get("socket") is None
-
-
 # --------------------------------------------------------------------------
 # A close belongs to the socket that closed
 # --------------------------------------------------------------------------

@@ -15,11 +15,10 @@ cost *twelve* unstreamed, because a unit is refused whole and spending stops at
 the first refusal, so four legs of a held spread took the eight underlyings
 behind it down as well. The plan dropped position *contracts*, reported
 *"12 symbols not streamed"* and left held positions marking at a last known
-price, while 170 option quotes sat unused beside them
-(``test_the_single_budget_this_replaces_would_have_dropped_held_contracts``
-pins both numbers). The allocation was never the problem; the number handed to
-it was. Under-spending a budget is only the safe direction when the thing being
-rationed is optional, and a held contract's mark is not.
+price, while 170 option quotes sat unused beside them. The allocation was never
+the problem; the number handed to it was. Under-spending a budget is only the
+safe direction when the thing being rationed is optional, and a held contract's
+mark is not.
 
 So where is the scarcity now? On the equity stream, a Markets viewport wider
 than the ~22 slots a full book leaves. On the option stream, a chain view

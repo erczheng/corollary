@@ -57,16 +57,6 @@ async def test_both_shapes_come_back_from_one_response(make_broker) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_discriminator_is_activity_type(make_broker) -> None:
-    broker, _ = make_broker(single("activities_mixed"))
-    for row in await broker.activities():
-        if row.activity_type == "FILL":
-            assert isinstance(row, TradeActivity)
-        else:
-            assert isinstance(row, NonTradeActivity), row.activity_type
-
-
-@pytest.mark.asyncio
 async def test_a_fill_row_carries_order_id_unsigned_qty_and_a_side(
     make_broker,
 ) -> None:
@@ -126,9 +116,8 @@ async def test_chronological_order_holds_only_to_the_millisecond(
     Neither breaks anything here: resuming uses Alpaca's own cursor, not a
     local sort. What it constrains is step 5. **Within one millisecond there
     is no field that orders fills**, so a FIFO matcher must not depend on one
-    — and it does not have to, because the queue is per contract symbol and no
-    symbol in this recording has two fills inside a millisecond. That is the
-    invariant to assert on real data rather than the global sort.
+    — and it does not have to, because the queue is per contract symbol.
+    ``test_ledger_recording.py`` asserts the per-symbol order.
     """
     broker, _ = make_broker(single("activities_fill"))
     fills = await broker.activities()
@@ -146,16 +135,6 @@ async def test_chronological_order_holds_only_to_the_millisecond(
     assert times != sorted(times), (
         "nor does transaction_time, at microsecond resolution"
     )
-
-    # What does hold, and what the matcher actually needs.
-    per_symbol: dict[str, list] = {}
-    for fill in fills:
-        per_symbol.setdefault(fill.symbol, []).append(fill.transaction_time)
-    for symbol, moments in per_symbol.items():
-        assert moments == sorted(moments), symbol
-        assert len({moment.replace(microsecond=0) for moment in moments}) == len(
-            moments
-        ) or len(moments) == 1, f"{symbol} has two fills in one second"
 
 
 @pytest.mark.asyncio

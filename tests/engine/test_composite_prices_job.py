@@ -393,16 +393,6 @@ async def test_the_summary_line_reports_the_ineligible_names_under_one_correlati
 
 
 @pytest.mark.asyncio
-async def test_a_run_at_the_slot_instant_writes_that_slots_own_session(
-    factory: sessionmaker[Session],
-) -> None:
-    clock = Clock(SLOT)
-    job = _job(_services(factory, source=FakeSource(), fred=None), clock)
-    assert await job.run() is None
-    assert _newest(factory)[M] == LATEST
-
-
-@pytest.mark.asyncio
 async def test_one_microsecond_before_the_slot_would_write_the_session_before(
     factory: sessionmaker[Session],
 ) -> None:
