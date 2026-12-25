@@ -19,7 +19,7 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 @pytest.hookimpl(tryfirst=True)  # before -m leaves the serial tests out
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def pytest_collection_modifyitems(session: pytest.Session, items: list[pytest.Item]) -> None:
     """Fail the run if a ``serial`` test is in a file the serial lane won't load.
 
     The parallel lane leaves tests out by marker and the serial lane finds
@@ -28,14 +28,18 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     (Don't write the marker out in this file: serial_files would then load
     every test in the serial lane.)
     """
-    marked = {item.path for item in items if item.get_closest_marker("serial")}
+    marked = {item.path.resolve() for item in items if item.get_closest_marker("serial")}
     loads = serial_files(ROOT) if marked else []
     missed = marked - {ROOT / name for name in loads}
     if loads and missed:
-        raise pytest.UsageError(
+        problem = (
             "these hold a serial test but don't mark it in their own text, so both lanes of "
             f"scripts/run_tests.py would skip it: {sorted(map(str, missed))}"
         )
+        if hasattr(session.config, "workerinput"):
+            session.shouldfail = problem  # xdist loses the text of anything a worker raises here
+        else:
+            raise pytest.UsageError(problem)
 
 
 @pytest.fixture(scope="session", autouse=True)

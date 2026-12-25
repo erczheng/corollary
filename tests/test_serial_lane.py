@@ -237,10 +237,18 @@ def test_a_serial_test_the_lane_would_miss_fails_the_run() -> None:
     def item(path: Path) -> Any:
         return SimpleNamespace(path=path, get_closest_marker=lambda name: name == "serial")
 
-    spelled = TESTS.parent / run_tests.serial_files(TESTS.parent)[0]
-    pytest_collection_modifyitems([item(spelled)])
+    spelled = item(TESTS.parent / run_tests.serial_files(TESTS.parent)[0])
+    borrowed = item(TESTS / "test_borrows_it.py")
+    alone: Any = SimpleNamespace(config=SimpleNamespace(), shouldfail=False)
+    worker: Any = SimpleNamespace(config=SimpleNamespace(workerinput={}), shouldfail=False)
+
+    pytest_collection_modifyitems(alone, [spelled])
     with pytest.raises(pytest.UsageError, match="test_borrows_it.py"):
-        pytest_collection_modifyitems([item(spelled), item(TESTS / "test_borrows_it.py")])
+        pytest_collection_modifyitems(alone, [spelled, borrowed])
+    pytest_collection_modifyitems(worker, [spelled])
+    assert worker.shouldfail is False
+    pytest_collection_modifyitems(worker, [spelled, borrowed])
+    assert "test_borrows_it.py" in worker.shouldfail
 
 
 def test_the_lists_name_only_tests_that_exist_and_agree_with_their_markers() -> None:
