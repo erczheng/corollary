@@ -131,7 +131,7 @@ def test_the_migrations_component_check_is_c2s_key_set(db_path: Path) -> None:
     assert set(listed) == {k.value for k in ComponentKey}
 
 
-def test_the_universe_check_names_strength_and_breadth() -> None:
+def test_the_universe_components_are_strength_and_breadth() -> None:
     assert set(COMPOSITE_UNIVERSE_COMPONENTS) == {
         ComponentKey.STRENGTH.value,
         ComponentKey.BREADTH.value,

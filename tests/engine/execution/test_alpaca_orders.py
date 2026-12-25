@@ -6,9 +6,8 @@ order each leg is a full order object with its own ``id`` and the parent id
 appears nowhere on the fill. Reaching the parent therefore needs
 ``?nested=true`` and a leg-id to parent-id map built from ``legs[]``.
 
-A one-hop join groups nothing, silently. The negative control below proves
-that by stripping ``legs[]`` off the recorded parents and watching eight of
-fifteen fills become unreachable -- the same eight that carry the spreads.
+A one-hop join groups nothing, silently: eight of the fifteen recorded fills,
+the ones that carry the spreads, reach a parent only through ``legs[]``.
 
 Intent comes from the order, never from ``side``. On the activities endpoint
 ``side`` takes three values (``buy`` 9, ``sell_short`` 5, ``sell`` 1 in this
