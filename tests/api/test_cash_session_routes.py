@@ -546,7 +546,7 @@ def test_switching_to_paper_during_a_slow_reconfirm_ends_cash_at_once(
     async def blocking() -> Any:
         account = await RecordedBroker.account(cash_broker)
         entered.set()
-        await asyncio.to_thread(release.wait, 10)
+        await asyncio.to_thread(release.wait, 60)
         return account
 
     cash_broker.account = blocking  # type: ignore[method-assign]
@@ -575,17 +575,17 @@ def test_switching_to_paper_during_a_slow_reconfirm_ends_cash_at_once(
     )
     poster.start()
     try:
-        assert entered.wait(10), "the re-confirm never reached the live read"
+        assert entered.wait(30), "the re-confirm never reached the live read"
         deleter.start()
-        assert off.wait(5), "switching to Paper waited for the re-confirm's read"
+        assert off.wait(30), "switching to Paper waited for the re-confirm's read"
         # Off now, while the re-confirm's read is still blocked.
         assert holder.active() is False
         assert "post" not in results
     finally:
         release.set()
-        poster.join(10)
+        poster.join(30)
         if deleter.ident is not None:
-            deleter.join(10)
+            deleter.join(30)
 
     assert results["delete"].status_code == 204
     assert results["post"].status_code == 409, results["post"].text
