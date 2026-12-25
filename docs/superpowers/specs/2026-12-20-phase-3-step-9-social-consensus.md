@@ -3183,7 +3183,9 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   - `uv run python -m pytest tests/scripts/test_weekday_session.py
     tests/scripts/test_backfill_verdicts.py -q` passes, and the gate is
     green (the backend part: these paths are under `scripts/` and
-    `tests/`);
+    `tests/`). *(`backfill_verdicts.py`, its test and `probe_phase3_step8.py`
+    were removed on 2026-12-25, their work done, so this command now names a
+    missing file. They are in git history.)*;
   - `T08:30:00` appears nowhere under `scripts/` or `tests/scripts/`, and
     every remaining `08:30` in `scripts/weekday_session.py` is a release
     time;

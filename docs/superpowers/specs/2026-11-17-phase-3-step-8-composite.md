@@ -1839,7 +1839,7 @@ is option (b), with the provisional marker (Q28, C8).
 - *Decimal:* response text is kept raw. Parsed figures in its report use
   `parse_float=Decimal`.
 - *Files:*
-  - `scripts/probe_phase3_step8.py`.
+  - `scripts/probe_phase3_step8.py` (removed on 2026-12-25; in git history).
   - `tests/fixtures/alpaca/p8_*.json`, `tests/fixtures/fred/p8_*.json`.
   - this spec's *Not verified*, each item struck through with its result.
 - *Done when:*

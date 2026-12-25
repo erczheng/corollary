@@ -335,7 +335,7 @@ after 23, below, so no earlier number moves):
     **holds** the run lock while it reads the need and fills it, recorded as
     its holder, so a run refused meanwhile names it rather than "another
     audit run"; it stands aside when a run holds the lock, so a run cannot
-    backfill the same pairs meanwhile. ``scripts/backfill_verdicts.py``
+    backfill the same pairs meanwhile. A script, since removed,
     drained the backlog once, off-hours and with the app stopped -- checked
     at launch and again before each session's refresh, against both the
     calendar and the app -- through the same pieces. Both are

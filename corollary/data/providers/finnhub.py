@@ -1208,10 +1208,9 @@ def correct_publisher_clock(published_at: datetime, publisher: str | None) -> da
     stamped Benzinga row there would be pushed hours into the future. Extend
     it to the general feed only once that feed has been measured too.
 
-    Rows stored in EST before 2026-12-24 hold the wrong stamp until
-    ``scripts/repair_benzinga_clock.py`` runs. A correction that lands in the
-    future is caught one level up, in :meth:`FinnhubProvider.company_news`,
-    which has a clock.
+    Rows stored in EST before 2026-12-24 held the wrong stamp and were repaired
+    that day. A correction that lands in the future is caught one level up, in
+    :meth:`FinnhubProvider.company_news`, which has a clock.
 
     **Not corrected here: Motley Fool via Yahoo.** Those rows arrive 20
     minutes after the time fool.com states (575 measured twins, exactly
