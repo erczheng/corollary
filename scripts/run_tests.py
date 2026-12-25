@@ -10,7 +10,8 @@ From the repo root::
 workers, one per physical core (10 on the dev machine; see :func:`workers`).
 **Lane 2** then runs the
 ``serial`` tests in one process with xdist switched off, after lane 1 has
-exited, so nothing in this run competes with them for the CPU. On 2026-12-07
+exited, so nothing in this run competes with them for the CPU. It loads only
+the files that use the marker (:func:`serial_files`). On 2026-12-07
 the serial suite took ~15.7 min and the two lanes ~4 min, with all 7,585
 tests passing.
 
@@ -212,9 +213,28 @@ def stops_early(rest: Sequence[str]) -> bool:
     return False
 
 
-def commands(rest: Sequence[str], *, marker: str | None, workers: str) -> tuple[list[str], list[str]]:
-    """The two pytest command lines, parallel lane first."""
+def serial_files(root: Path) -> list[str]:
+    """The test files the serial lane has to load, relative to ``root``; none means all of them.
+
+    ``-m serial`` alone imports the whole suite to find its two dozen tests,
+    which took longer than running them. A file that uses the marker spells it
+    ``mark.serial``, so the rest are left out. When a file that holds no tests
+    spells it (a conftest, a shared helper), it could reach any test, so
+    nothing is left out. ``tests/test_serial_lane.py`` checks this against the
+    markers it reads.
+    """
+    found = [path for path in sorted((root / "tests").rglob("*.py")) if b"mark.serial" in path.read_bytes()]
+    if not all(path.name.startswith("test_") for path in found):
+        return []
+    return [path.relative_to(root).as_posix() for path in found]
+
+
+def commands(
+    rest: Sequence[str], *, marker: str | None, workers: str, root: Path | None = None
+) -> tuple[list[str], list[str]]:
+    """The two pytest command lines, parallel lane first. ``root``: where they will run, if not here."""
     parallel_marker, serial_marker = lane_markers(marker)
+    files = [] if names_a_path(rest) else serial_files(root or Path.cwd())
     pytest = [sys.executable, "-m", "pytest"]
     # worksteal, not the default load: load hands out big chunks early, so one
     # worker can finish the slowest tests alone while the others sit idle. But
@@ -223,7 +243,7 @@ def commands(rest: Sequence[str], *, marker: str | None, workers: str) -> tuple[
     dist = [] if stops_early(rest) else ["--dist", "worksteal"]
     return (
         [*pytest, "-n", workers, *dist, "-m", parallel_marker, *rest],
-        [*pytest, "-p", "no:xdist", "-m", serial_marker, *rest],
+        [*pytest, "-p", "no:xdist", "-m", serial_marker, *rest, *files],
     )
 
 

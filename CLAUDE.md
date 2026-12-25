@@ -715,7 +715,8 @@ Run `uv run python scripts/run_tests.py -m risk` before any change to the engine
 
 **Full runs go through `scripts/run_tests.py`, which runs two lanes.** It
 runs every test not marked `serial` across pytest-xdist workers, then the
-`serial` tests alone in one process. Serially the suite took ~15.7 min on
+`serial` tests alone in one process, loading only the files that spell
+`mark.serial`. Serially the suite took ~15.7 min on
 2026-12-07; the two lanes take ~3. A test is `serial` when it asserts an
 *upper* bound on real elapsed time, such as a regex finishing in 0.5 s or the
 event loop never stalling 0.15 s, or when it failed under parallel load.
@@ -755,7 +756,7 @@ Its checks depend on the paths:
   `.py` file, and any file no other part names):
   - the two-lane suite;
   - `mypy corollary`, run beside the parallel lane;
-  - a collect-only check that `-m risk` still selects tests.
+  - a collect-only check that `-m risk` still selects tests, also beside it.
 - **`web/` paths:** `npm run typecheck` and `npm run test`, both running beside
   whatever else is in scope and printed at the end. `web/src/lib/types.ts`,
   `settings.ts`, `web/scripts/` and `web/package-lock.json` also bring in the

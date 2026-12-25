@@ -34,9 +34,9 @@ read as "no ungated commits".
   ``.py`` file, and any file the other two don't name, since nobody has said
   the backend can't read it: :func:`reaches_the_backend`):
   ``scripts/rules_lint.py --part backend`` over the whole tree, the full
-  suite through ``run_tests.py``'s two lanes, ``mypy corollary`` running
-  beside the parallel lane, and a collect-only check that ``-m risk`` still
-  selects tests. The full suite already runs every risk test, so running
+  suite through ``run_tests.py``'s two lanes, and beside the parallel lane
+  ``mypy corollary`` and a collect-only check that ``-m risk`` still selects
+  tests. The full suite already runs every risk test, so running
   ``-m risk`` again in the gate repeats ~1.5 min of work. What that second
   run uniquely proved was that the marker selects something, and collecting
   proves that in seconds.
@@ -691,14 +691,15 @@ class _Running:
     def printed(self) -> bool:
         return self._out.closed
 
-    def finish(self) -> tuple[int, str]:
-        """Its exit code and output, once it has ended."""
+    def finish(self, *, show_green: bool = True) -> tuple[int, str]:
+        """Its exit code and output, once it has ended. ``show_green=False`` prints only a failure's."""
         code = self.wait()
         self._out.seek(0)
         raw = self._out.read()
         self._out.close()
-        _banner(f"{self.name} output")
-        _echo(raw)
+        if show_green or code != OK:
+            _banner(f"{self.name} output")
+            _echo(raw)
         return code, _text(raw)
 
 
@@ -725,43 +726,47 @@ def _beside(commands: Iterable[_Command]) -> Iterator[list[_Running]]:
         raise
 
 
-def _collect_risk(root: Path) -> dict[str, Any]:
-    """That ``-m risk`` still selects tests."""
-    risk = [sys.executable, "-m", "pytest", "-p", "no:xdist", "--collect-only", "-q", "-m", "risk"]
-    _banner("risk marker: collect only")
-    result = subprocess.run(risk, cwd=root, capture_output=True, check=False)
-    risk_raw = result.stdout + result.stderr
-    risk_text = _text(risk_raw)
-    collected = [line.strip() for line in risk_text.splitlines() if "collected" in line]
-    risk_line = collected[-1] if collected else _last_line(risk_text)
-    print(risk_line, flush=True)
-    # 5 is "no tests collected": a renamed or dropped marker. That is a
-    # finding, not a pass, and the full run cannot show it.
-    if result.returncode != OK:
-        _echo(risk_raw)
-    return _check("pytest -m risk (collect only)", risk, result.returncode, risk_line)
+#: That ``-m risk`` still selects tests.
+COLLECT_RISK = ["-m", "pytest", "-p", "no:xdist", "--collect-only", "-q", "-m", "risk"]
+
+
+def _risk_check(collect: _Running) -> dict[str, Any]:
+    """What :data:`COLLECT_RISK` found.
+
+    5 is "no tests collected": a renamed or dropped marker. That is a
+    finding, not a pass, and the full run cannot show it. A green one lists
+    900 test names, so only its count is kept.
+    """
+    code, text = collect.finish(show_green=False)
+    collected = [line.strip() for line in text.splitlines() if "collected" in line]
+    return _check(collect.name, collect.argv, code, collected[-1] if collected else _last_line(text))
 
 
 MYPY = ["-m", "mypy", "corollary"]
 
 
 def run_backend(root: Path, beside: Sequence[_Running] = ()) -> dict[str, Any]:
-    """The rules lint, the risk collect, the full suite in two lanes, and mypy beside the first.
+    """The rules lint, the full suite in two lanes, and mypy and the risk collect beside the first.
 
     ``beside`` is what the web part already has running. The parallel lane
-    asserts nothing about time, so mypy and those share the machine with it.
-    The serial lane does, so all of them are waited for before it starts.
+    asserts nothing about time, so mypy, the collect and those share the
+    machine with it. The serial lane does, so all of them are waited for
+    before it starts.
     """
-    checks = [run_rules_lint(root, BACKEND), _collect_risk(root)]
-    parallel_cmd, serial_cmd = run_tests.commands([], marker=None, workers=run_tests.workers())
+    parallel_cmd, serial_cmd = run_tests.commands([], marker=None, workers=run_tests.workers(), root=root)
     copied_from = mypy_cache.seed(root)
     if copied_from is not None:
         _banner(f"mypy: no cache here yet, so it starts from the one in {copied_from}")
-    with _beside([("mypy corollary", [sys.executable, *MYPY], root)]) as (mypy,):
-        _banner("mypy corollary: beside the parallel lane, output after it")
+    commands = [
+        ("mypy corollary", [sys.executable, *MYPY], root),
+        ("pytest -m risk (collect only)", [sys.executable, *COLLECT_RISK], root),
+    ]
+    with _beside(commands) as (mypy, collect):
+        _banner(f"{mypy.name} and {collect.name}: beside the parallel lane, output after it")
+        checks = [run_rules_lint(root, BACKEND)]
         _banner("pytest parallel lane")
         parallel, parallel_text = _stream(parallel_cmd, root)
-        for other in (mypy, *beside):
+        for other in (mypy, collect, *beside):
             other.wait()
     checks.append(_check("pytest parallel lane", parallel_cmd, parallel, pytest_summary(parallel_text)))
 
@@ -773,6 +778,7 @@ def run_backend(root: Path, beside: Sequence[_Running] = ()) -> dict[str, Any]:
         serial_line = pytest_summary(serial_text)
     checks.append(_check("pytest serial lane", serial_cmd, serial, serial_line))
 
+    checks.append(_risk_check(collect))
     mypy_code, mypy_text = mypy.finish()
     checks.append(_check(mypy.name, mypy.argv, mypy_code, _last_line(mypy_text)))
 

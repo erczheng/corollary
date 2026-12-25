@@ -238,6 +238,27 @@ def test_a_full_run_that_finds_another_one_exits_busy_and_runs_nothing(
     assert len(ran) == 2
 
 
+def _suite(root: Path, **files: str) -> Path:
+    (root / "tests" / "api").mkdir(parents=True)
+    for name, text in files.items():
+        (root / "tests" / f"{name.replace('__', '/')}.py").write_text(text, encoding="utf-8")
+    return root
+
+
+def test_the_serial_lane_loads_only_the_files_that_use_the_marker(rt: ModuleType, tmp_path: Path) -> None:
+    root = _suite(tmp_path, test_a="@pytest.mark.serial\n", api__test_b="pytestmark = pytest.mark.serial\n", test_c="")
+    parallel, serial = rt.commands([], marker=None, workers="2", root=root)
+    assert serial[-3:] == ["serial", "tests/api/test_b.py", "tests/test_a.py"]
+    assert parallel[-1] == "not serial", "the parallel lane still loads everything"
+
+
+@pytest.mark.parametrize("shared", ["conftest", "api__helpers"])
+def test_a_marker_in_a_shared_file_loads_the_whole_suite(rt: ModuleType, tmp_path: Path, shared: str) -> None:
+    # Any test could take the marker from there, so no file can be left out.
+    root = _suite(tmp_path, test_a="@pytest.mark.serial\n", **{shared: "slow = pytest.mark.serial\n"})
+    assert rt.serial_files(root) == []
+
+
 # ------------------------------------------------------------- end to end
 
 

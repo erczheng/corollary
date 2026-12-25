@@ -27,7 +27,7 @@ paths:
   - the full suite in `scripts/run_tests.py`'s two lanes (parallel, then the
     `serial` tests alone);
   - `mypy corollary`, run beside the parallel lane;
-  - a collect-only check that `-m risk` still selects tests.
+  - a collect-only check that `-m risk` still selects tests, also beside it.
 - **web**, for `web/`: `npm run typecheck` and `npm run test`, running beside
   the other parts, with their output printed at the end.
   `web/src/lib/types.ts`, `settings.ts`, `web/scripts/` and
