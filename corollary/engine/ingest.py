@@ -24,7 +24,8 @@ an upsert against what the table already holds: a second run over the same
 history leaves the same rows, under the same ids, and raises nothing.
 
 The resume cursor is ``since_id``, which is the vendor's own page token — the
-composite id of the last activity the broker returned. It is emphatically
+composite id of an activity the broker returned, a week behind the newest
+(:data:`_LATE_POSTING`), because rows posted late are listed earlier. It is emphatically
 **not** a ``MAX`` over a sorted column. Measured against the real recording
 neither the composite activity id nor ``transaction_time`` orders reliably:
 stamps repeat and the UUID half then breaks ties arbitrarily, and
@@ -141,6 +142,7 @@ endpoint did not answer" are not the same problem and only one of them heals
 on the next run.
 """
 
+import asyncio
 import hashlib
 import logging
 from collections import Counter
@@ -155,7 +157,7 @@ from uuid import uuid4
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from corollary.calendars import NYSE_TZ
+from corollary.calendars import NYSE_TZ, nyse_session_close
 from corollary.data.providers.interface import (
     Bar,
     BarTimeframe,
@@ -231,6 +233,20 @@ _SETTLED_EVENT_TYPES: Final[frozenset[str]] = frozenset(
 #: *found* — the bar is still matched on its Eastern session date, never taken
 #: as "the first" or "the last" of the window.
 _SETTLEMENT_WINDOW = timedelta(days=1)
+
+#: How long after a session's close its daily bar can be read as the close. The
+#: historical feed runs fifteen minutes behind, plus the provider's own margin;
+#: read any sooner, the bar is short of the closing auction.
+_SETTLEMENT_DELAY: Final = timedelta(minutes=20)
+
+#: How far behind today the cursor rests. The broker lists a day's non-trade
+#: rows ahead of that day's fills, whenever they were posted: in the 2026-09-10
+#: recording, fees created at 20:31Z and 00:06Z come back before a fill of
+#: 17:37Z. A cursor resting on that fill would never return an expiry or an
+#: assignment posted the same evening, so its P&L would be missing with nothing
+#: saying so. A week covers a weekend, a holiday and a late correction, and the
+#: upserts absorb the overlap.
+_LATE_POSTING: Final = timedelta(days=7)
 
 
 class IngestRule(StrEnum):
@@ -348,8 +364,8 @@ class IngestResult:
 
     #: Activities the broker returned **this run**, not the accumulated total.
     activities_pulled: int
-    #: The ``since_id`` the next run resumes from: the id of the last activity
-    #: the vendor returned. ``None`` when nothing has ever been pulled.
+    #: The ``since_id`` the next run resumes from: an id the vendor returned, a
+    #: week behind (:data:`_LATE_POSTING`). ``None`` until a row is that old.
     cursor: str | None
 
     fills_written: int
@@ -431,6 +447,10 @@ class _Settlement:
     #: The event dates this collapsed from, sorted. More than one only when
     #: they all cap to the same session.
     event_dates: tuple[date, ...]
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def _activity_stamp(activity: Activity) -> datetime | None:
@@ -525,6 +545,7 @@ class IngestService:
         account: str = "paper",
         secrets: Sequence[str] = (),
         correlation_id: Callable[[], str] | None = None,
+        clock: Callable[[], datetime] = _utc_now,
     ) -> None:
         if account not in ACCOUNT_MODES:
             raise ValueError(
@@ -556,9 +577,15 @@ class IngestService:
         #: pass makes: see :meth:`_rejection_values`.
         self._secrets: tuple[str, ...] = tuple(secrets)
         self._new_correlation_id = correlation_id or (lambda: str(uuid4()))
+        self._clock = clock
 
         #: The vendor's page token, not a sort key. See the module docstring.
         self._cursor: str | None = None
+        #: What the last :meth:`pull` returned, and whether :meth:`book` has
+        #: yet to finish with it.
+        self._pulled = 0
+        self._orders: list[Order] = []
+        self._unbooked = False
         #: Every activity this process has pulled, keyed by the composite id.
         #: FIFO is not incremental, so the matcher needs all of it.
         self._history: dict[str, Activity] = {}
@@ -582,7 +609,50 @@ class IngestService:
     async def run(
         self, *, settlements: Mapping[str, Decimal] | None = None
     ) -> IngestResult:
-        """One ingestion pass. Safe to call again immediately.
+        """One whole pass: :meth:`pull`, then :meth:`book`. Safe to call again
+        immediately."""
+        await self.pull()
+        return await self.book(settlements=settlements)
+
+    async def pull(self) -> bool:
+        """Read the broker's history. ``True`` if :meth:`book` has work to do.
+
+        ``False`` means the broker said nothing that has not been booked. The
+        matcher is pure, so booking the same history again would write nothing
+        and log every refusal a second time.
+        """
+        pulled = await self._broker.activities(since_id=self._cursor)
+        # ALL, and nested — the two-hop join has no other source for the
+        # leg-id -> parent-id map, and a one-hop join groups nothing at all
+        # while looking exactly like a history of single-leg orders.
+        orders = await self._broker.orders(status=OrderQueryStatus.ALL)
+
+        if orders != self._orders or any(row.id not in self._history for row in pulled):
+            self._unbooked = True
+        self._pulled = len(pulled)
+        self._orders = orders
+        for activity in pulled:
+            self._history[activity.id] = activity
+        self._advance_cursor(pulled)
+        return self._unbooked
+
+    def _advance_cursor(self, pulled: Sequence[Activity]) -> None:
+        """Move past the rows too old to have anything posted before them.
+
+        In the vendor's own order, stopping at the first recent row: the token
+        is one it returned, never a ``MAX`` (decision 13).
+        """
+        today = self._clock().astimezone(NYSE_TZ).date()
+        for activity in pulled:
+            session = _event_session(activity)
+            if session is None or session >= today - _LATE_POSTING:
+                return
+            self._cursor = activity.id
+
+    async def book(
+        self, *, settlements: Mapping[str, Decimal] | None = None
+    ) -> IngestResult:
+        """Match everything pulled so far, and write what it comes to.
 
         ``settlements`` maps an option symbol to the **underlying's**
         settlement price, and entries passed here are **authoritative**: they
@@ -592,20 +662,14 @@ class IngestService:
         ``build_ledger``'s own argument of the same name, one convention
         rather than two, and it is the seam a backfill over a window the bars
         endpoint no longer covers would use.
+
+        The matching and the writes run on a worker thread: a write can wait
+        five seconds for SQLite's lock, and rule 9's sockets share this loop. A
+        thread cannot be cancelled, so a cancelled pass waits for it. None may
+        commit after its caller has been told it stopped.
         """
         correlation = self._new_correlation_id()
-        started = datetime.now(timezone.utc)
-
-        pulled = await self._broker.activities(since_id=self._cursor)
-        if pulled:
-            self._cursor = pulled[-1].id
-        for activity in pulled:
-            self._history[activity.id] = activity
-
-        # ALL, and nested — the two-hop join has no other source for the
-        # leg-id -> parent-id map, and a one-hop join groups nothing at all
-        # while looking exactly like a history of single-leg orders.
-        orders = await self._broker.orders(status=OrderQueryStatus.ALL)
+        started = self._clock()
 
         refusals: list[IngestRefusal] = []
         demand = self._demand()
@@ -614,6 +678,29 @@ class IngestService:
             demand, terms, settlements or {}, refusals, correlation
         )
 
+        writing = asyncio.ensure_future(
+            asyncio.to_thread(
+                self._write, terms, prices, refusals, correlation, started
+            )
+        )
+        try:
+            result = await asyncio.shield(writing)
+        except asyncio.CancelledError:
+            await asyncio.wait({writing})
+            raise
+        self._unbooked = False
+        return result
+
+    def _write(
+        self,
+        terms: Mapping[str, OptionContract],
+        prices: Mapping[str, Decimal],
+        refusals: list[IngestRefusal],
+        correlation: str,
+        started: datetime,
+    ) -> IngestResult:
+        """The half of :meth:`book` that waits on nothing but the database."""
+        orders = self._orders
         ledger = build_ledger(
             self._history.values(),
             account=self._account,
@@ -690,7 +777,7 @@ class IngestService:
             account=self._account,
             correlation_id=correlation,
             at=started,
-            activities_pulled=len(pulled),
+            activities_pulled=self._pulled,
             cursor=self._cursor,
             fills_written=fills_written,
             fills_updated=fills_updated,
@@ -940,7 +1027,13 @@ class IngestService:
         without the terms the underlying cannot even be named, since an
         adjusted root is not a ticker.
 
-        **A close that cannot be fetched is refused, never substituted.**
+        They are asked for ``raw``, as printed. The strike in the symbol is not
+        adjusted for a later split, and every restart asks again, so an
+        adjusted close would rebook a settled exercise at the wrong price.
+
+        **A close that cannot be fetched is refused, never substituted**, and
+        so is one whose session has not closed yet: until then the daily bar
+        carries the latest price, and this process would keep it.
         """
         settlements: dict[str, Decimal] = dict(supplied)
 
@@ -978,16 +1071,22 @@ class IngestService:
                 event_dates=event_dates,
             )
 
+        now = self._clock()
+        failures: dict[tuple[str, date], str] = {}
+        unclosed: set[date] = set()
         by_session: dict[date, set[str]] = {}
         for entry_settlement in wanted.values():
             key = (entry_settlement.underlying, entry_settlement.session)
             if key in self._settlements:
                 continue
+            closes = nyse_session_close(entry_settlement.session)
+            if closes is not None and now < closes + _SETTLEMENT_DELAY:
+                unclosed.add(entry_settlement.session)
+                continue
             by_session.setdefault(entry_settlement.session, set()).add(
                 entry_settlement.underlying
             )
 
-        failures: dict[tuple[str, date], str] = {}
         for session, underlyings in sorted(by_session.items()):
             start = _session_midnight(session - _SETTLEMENT_WINDOW)
             end = _session_midnight(session + _SETTLEMENT_WINDOW)
@@ -997,6 +1096,7 @@ class IngestService:
                     timeframe=BarTimeframe.DAY,
                     start=start,
                     end=end,
+                    adjustment="raw",
                 )
             except ProviderError as exc:
                 detail = f"{type(exc).__name__}: {exc}"
@@ -1016,7 +1116,13 @@ class IngestService:
                 settlements[symbol] = close
                 continue
             self._refuse_settlement(
-                refusals, correlation, symbol, demand[symbol], found, failures.get(key)
+                refusals,
+                correlation,
+                symbol,
+                demand[symbol],
+                found,
+                failures.get(key),
+                unclosed=found.session in unclosed,
             )
         return settlements
 
@@ -1028,6 +1134,8 @@ class IngestService:
         entry: _Demand,
         found: _Settlement,
         failure: str | None,
+        *,
+        unclosed: bool,
     ) -> None:
         """No close for the session this event actually settled on.
 
@@ -1053,6 +1161,8 @@ class IngestService:
             "books a phantom gain, net_amount is '0' and books a total loss, "
             "and the last quote prices a contract that no longer exists"
         )
+        if unclosed:
+            detail = f"{detail}. That session has not closed yet, so this is tried again"
         if failure:
             detail = f"{detail}. The bars endpoint did not answer: {failure}"
         self._refuse(

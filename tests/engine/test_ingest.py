@@ -52,6 +52,7 @@ from corollary.calendars import NYSE_TZ
 from corollary.data.providers.alpaca import AlpacaCredentials
 from corollary.data.providers.interface import (
     Bar,
+    BarAdjustment,
     BarTimeframe,
     ContractStatus,
     MarketDataProvider,
@@ -337,6 +338,7 @@ class FakeProvider(MarketDataProvider):
         start: datetime | None = None,
         end: datetime | None = None,
         limit: int | None = None,
+        adjustment: BarAdjustment = "split",
     ) -> dict[str, list[Bar]]:
         self.bar_calls.append((tuple(symbols), timeframe, start, end))
         for symbol in symbols:
