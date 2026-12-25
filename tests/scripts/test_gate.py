@@ -16,8 +16,10 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import time
 import warnings
 from collections.abc import Iterator
 from pathlib import Path
@@ -85,7 +87,8 @@ def repo(committed_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         (["pyproject.toml"], ["backend"]),
         (["uv.lock"], ["backend"]),
         ([".env.example"], ["backend"]),
-        (["web/src/lib/orders.ts"], ["web"]),
+        # The credential sweep reads the web app, so an edit to it runs the docs part too.
+        (["web/src/lib/orders.ts"], ["web", "docs"]),
         (["web/src/App.tsx", "corollary/api/app.py"], ["backend", "web"]),
         ([".\\corollary\\x.py"], ["backend"]),
         (["docs/spec.md", ".claude/agents/x.md", "CLAUDE.md"], ["docs"]),
@@ -210,7 +213,7 @@ def runs(gate: ModuleType, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     calls: list[str] = []
 
     def fake(part: str) -> Any:
-        def run(root: Path) -> dict[str, Any]:
+        def run(root: Path, *_beside: Any) -> dict[str, Any]:
             calls.append(part)
             return _green(part)
 
@@ -220,8 +223,10 @@ def runs(gate: ModuleType, monkeypatch: pytest.MonkeyPatch) -> list[str]:
         calls.append("recheck")
         return {**_green("recheck"), "carried_from": earlier}
 
-    monkeypatch.setattr(gate, "RUNNERS", {part: fake(part) for part in gate.PARTS})
+    for part in gate.PARTS:
+        monkeypatch.setattr(gate, f"run_{part}", fake(part))
     monkeypatch.setattr(gate, "recheck_backend", recheck)
+    monkeypatch.setattr(gate, "web_commands", lambda root, *, sharing: [])
     return calls
 
 
@@ -246,7 +251,7 @@ def test_force_runs_again_and_an_edit_means_a_new_run(
     (repo / "web" / "a.ts").write_text("export {}\n", encoding="utf-8")
     assert gate.main(["--check", "web/a.ts"]) == gate.FAILED
     assert gate.main(["web/a.ts"]) == gate.OK
-    assert runs[-1] == "web"
+    assert sorted(runs[4:]) == ["docs", "web"]
 
 
 def test_only_the_parts_a_receipt_lacks_are_run(
@@ -264,11 +269,11 @@ def test_a_red_run_is_recorded_red_and_not_skipped(
 ) -> None:
     calls: list[str] = []
 
-    def red(root: Path) -> dict[str, Any]:
+    def red(root: Path, *_beside: Any) -> dict[str, Any]:
         calls.append("backend")
         return _red()
 
-    monkeypatch.setattr(gate, "RUNNERS", {"backend": red, "web": red})
+    monkeypatch.setattr(gate, "run_backend", red)
     assert gate.main(["corollary/engine.py"]) == gate.FAILED
     assert gate.main(["--check", "corollary/engine.py"]) == gate.FAILED
     assert gate.main(["corollary/engine.py"]) == gate.FAILED
@@ -278,12 +283,12 @@ def test_a_red_run_is_recorded_red_and_not_skipped(
 def test_a_tree_that_moves_during_the_run_gets_no_receipt(
     gate: ModuleType, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def edits_mid_run(root: Path) -> dict[str, Any]:
+    def edits_mid_run(root: Path, *_beside: Any) -> dict[str, Any]:
         (root / "corollary" / "engine.py").write_text("x = 3\n", encoding="utf-8")
         return _green()
 
     tree = gate.fingerprint(repo)
-    monkeypatch.setattr(gate, "RUNNERS", {"backend": edits_mid_run, "web": edits_mid_run})
+    monkeypatch.setattr(gate, "run_backend", edits_mid_run)
     assert gate.main(["corollary/engine.py"]) == gate.TREE_CHANGED
     assert gate.load_receipt(repo, tree) is None
     assert gate.load_receipt(repo, gate.fingerprint(repo)) is None
@@ -296,11 +301,11 @@ def test_a_red_run_over_a_moving_tree_is_tree_changed_not_failed(
     tree that moved describes no tree, so it must not reject the one now
     on disk: it is "run again", the same as a green one."""
 
-    def edits_and_fails(root: Path) -> dict[str, Any]:
+    def edits_and_fails(root: Path, *_beside: Any) -> dict[str, Any]:
         (root / "corollary" / "engine.py").write_text("x = 4\n", encoding="utf-8")
         return _red()
 
-    monkeypatch.setattr(gate, "RUNNERS", {"backend": edits_and_fails, "web": edits_and_fails})
+    monkeypatch.setattr(gate, "run_backend", edits_and_fails)
     assert gate.main(["corollary/engine.py"]) == gate.TREE_CHANGED
 
 
@@ -644,6 +649,43 @@ def test_the_newer_of_a_docs_run_and_a_backend_run_has_the_last_word(
     assert gate.main(["--check", "docs/spec.md", "corollary/engine.py"]) == covered[backend_covered]
 
 
+def test_a_red_docs_run_after_a_full_run_on_one_tree_keeps_the_full_run(
+    gate: ModuleType, repo: Path, runs: list[str]
+) -> None:
+    # Only the whole-tree tests are in doubt, so only they run again. Recorded as a
+    # kept backend pass, that answer replaced the full run it was keeping, and the
+    # next docs edit paid for a whole new one.
+    _edit(repo, "docs/spec.md")
+    tree = gate.fingerprint(repo)
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    gate.write_receipt(repo, tree, {"docs": {**_red(), "finished_at": "2027-01-01T00:00:00Z"}})
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    assert runs == ["backend", "docs"]
+    assert "carried_from" not in gate.load_receipt(repo, tree)["parts"]["backend"]
+    _edit(repo, "docs/spec.md", "two\n")
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    assert runs == ["backend", "docs", "recheck"]
+
+
+def test_a_red_full_run_that_lands_beside_that_docs_run_is_not_overwritten(
+    gate: ModuleType, repo: Path, runs: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The docs part takes no lock either, so a --force run can finish beside it.
+    tree = gate.fingerprint(repo)
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    gate.write_receipt(repo, tree, {"docs": {**_red(), "finished_at": "2027-01-01T00:00:00Z"}})
+
+    def docs_beside_a_forced_run(root: Path) -> dict[str, Any]:
+        runs.append("docs")
+        red = {**_red(), "finished_at": "2027-01-02T00:00:00Z", "scope": gate.backend_scope(repo, tree)}
+        gate.write_receipt(repo, tree, {"backend": red})
+        return _green("docs")
+
+    monkeypatch.setattr(gate, "run_docs", docs_beside_a_forced_run)
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    assert runs == ["backend", "docs", "backend"], "the red run stands, so only a new full run can answer"
+
+
 def test_a_red_docs_run_in_the_same_second_as_a_green_backend_run_counts(gate: ModuleType, repo: Path) -> None:
     tree = gate.fingerprint(repo)
     when = "2026-12-07T00:00:00Z"
@@ -716,7 +758,7 @@ def test_an_absolute_path_or_one_from_a_subdirectory_scopes_like_the_relative_on
     assert runs == ["backend"]
     monkeypatch.chdir(repo / "web")
     assert gate.main(["a.ts"]) == gate.OK
-    assert runs == ["backend", "web"]
+    assert runs == ["backend", "web"]  # the backend's suite answered for the credential sweep
     assert gate.main(["../corollary"]) == gate.OK  # a directory, covered already
     assert runs == ["backend", "web"]
 
@@ -821,22 +863,34 @@ def test_the_rules_lint_is_green_on_a_clean_tree_and_red_on_a_hit(gate: ModuleTy
 
 
 class _FakePopen:
+    """A command that started and ended well, saying nothing."""
+
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         pass
 
-    def wait(self) -> int:
+    def poll(self) -> int:
+        return 0
+
+    def wait(self, timeout: float | None = None) -> int:
         return 0
 
     def kill(self) -> None:
         pass
 
 
-def _stub_backend_suites(gate: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+def _stub_backend_suites(gate: ModuleType, monkeypatch: pytest.MonkeyPatch, *, popen: bool = True) -> None:
     """Every backend check green except whatever ``run_rules_lint`` says."""
-    monkeypatch.setattr(
-        gate.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, b"1 test collected", b"")
-    )
-    monkeypatch.setattr(gate.subprocess, "Popen", _FakePopen)
+    if popen:
+        monkeypatch.setattr(
+            gate.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, b"1 test collected", b"")
+        )
+        monkeypatch.setattr(gate.subprocess, "Popen", _FakePopen)
+    else:
+        # git and the commands beside the lanes stay real; the collect-only check is not.
+        monkeypatch.setattr(gate, "_collect_risk", lambda root: gate._check("risk", ["risk"], 0, "1 test collected"))
+        monkeypatch.setattr(
+            gate, "run_rules_lint", lambda root, part: gate._check(f"rules lint ({part})", ["lint"], 0, "clean")
+        )
     monkeypatch.setattr(gate, "_stream", lambda argv, cwd: (0, "===== 1 passed in 0.1s ====="))
 
 
@@ -850,9 +904,267 @@ def test_a_lint_hit_turns_each_part_red(
     monkeypatch.setattr(gate, "run_rules_lint", lint)
     _stub_backend_suites(gate, monkeypatch)
     for runner in (gate.run_backend, gate.run_web):
-        result = runner(tmp_path)
+        result = runner(tmp_path, [])
         assert result["checks"][0]["name"].startswith("rules lint"), "the lint is recorded in the receipt"
         assert result["ok"] is (lint_exit == 0)
+
+
+# ---------------------------------------------------- the web checks, beside the rest
+
+
+def _python(code: str) -> list[str]:
+    return [sys.executable, "-c", code]
+
+
+@pytest.fixture()
+def lanes(gate: ModuleType, repo: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The backend part with its lanes stubbed. Each notes that it ran, and what it found done."""
+    seen: list[str] = []
+    _stub_backend_suites(gate, monkeypatch, popen=False)
+
+    def stream(argv: list[str], cwd: Path) -> tuple[int, str]:
+        lane = "serial" if "serial" in argv else "parallel" if "not serial" in argv else "other"
+        if lane != "other":
+            (repo / "ignored").mkdir(exist_ok=True)
+            seen.append(f"{lane}, web {'done' if (repo / 'ignored' / 'web').exists() else 'going'}")
+            (repo / "ignored" / lane).touch()
+        return 0, "===== 1 passed in 0.1s ====="
+
+    monkeypatch.setattr(gate, "_stream", stream)
+    monkeypatch.setattr(gate, "MYPY", ["-c", "print('Success: no issues found')"])
+    return seen
+
+
+#: Ends only once the parallel lane has started, so run before it, this fails.
+_WAITS_FOR_THE_PARALLEL_LANE = """
+import pathlib, sys, time
+for _ in range(1000):
+    if pathlib.Path("ignored/parallel").exists():
+        time.sleep(0.3)
+        pathlib.Path("ignored/web").touch()
+        print("Test Files  1 passed (1)")
+        sys.exit(0)
+    time.sleep(0.01)
+sys.exit("the parallel lane never started")
+"""
+
+
+def test_the_web_checks_run_beside_the_parallel_lane_and_end_before_the_serial_one(
+    gate: ModuleType, repo: Path, lanes: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    command = ("npm run test", _python(_WAITS_FOR_THE_PARALLEL_LANE), repo)
+    monkeypatch.setattr(gate, "web_commands", lambda root, *, sharing: [command])
+    assert gate.main(["--all"]) == gate.OK
+    # The serial lane holds the tests that time things, so it shares the machine with nothing.
+    assert lanes == ["parallel, web going", "serial, web done"]
+    parts = gate.load_receipt(repo, gate.fingerprint(repo))["parts"]
+    assert list(parts) == ["backend", "web"]
+    assert parts["web"]["checks"][-1]["summary"] == "Test Files  1 passed (1)"
+    assert [check["name"] for check in parts["backend"]["checks"]][-1] == "mypy corollary"
+
+
+def test_mypy_starts_after_its_cache_is_copied(
+    gate: ModuleType, repo: Path, lanes: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def seed(root: Path) -> Path:
+        (root / "ignored").mkdir()
+        (root / "ignored" / "cache").touch()
+        return root
+
+    monkeypatch.setattr(gate.mypy_cache, "seed", seed)
+    found = "import pathlib; print('Success' if pathlib.Path('ignored/cache').exists() else 'cold')"
+    monkeypatch.setattr(gate, "MYPY", ["-c", found])
+    assert gate.run_backend(repo)["checks"][-1]["summary"] == "Success"
+
+
+@pytest.mark.parametrize(
+    ("argv", "code", "says"),
+    [
+        (_python("print('error TS2322'); raise SystemExit(2)"), 2, "error TS2322"),
+        (["no-such-program-anywhere"], 127, "could not start no-such-program-anywhere"),
+    ],
+)
+def test_a_red_web_check_is_a_red_gate_beside_a_green_backend(
+    gate: ModuleType,
+    repo: Path,
+    lanes: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsysbinary: pytest.CaptureFixture[bytes],
+    argv: list[str],
+    code: int,
+    says: str,
+) -> None:
+    monkeypatch.setattr(gate, "web_commands", lambda root, *, sharing: [("npm run typecheck", argv, repo)])
+    assert gate.main(["--all"]) == gate.FAILED
+    assert says in capsysbinary.readouterr().out.decode("utf-8")
+    parts = gate.load_receipt(repo, gate.fingerprint(repo))["parts"]
+    assert (parts["backend"]["ok"], parts["web"]["ok"]) == (True, False)
+    assert parts["web"]["checks"][-1]["exit"] == code
+
+
+def test_vitest_takes_fewer_workers_only_beside_the_whole_suite(
+    gate: ModuleType, repo: Path, runs: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shared: list[bool] = []
+
+    def commands(root: Path, *, sharing: bool) -> list[Any]:
+        shared.append(sharing)
+        return []
+
+    monkeypatch.setattr(gate, "web_commands", commands)
+    assert gate.main(["--all"]) == gate.OK
+    _edit(repo, "web/src/App.tsx")
+    assert gate.main(["corollary/engine.py", "web/src/App.tsx"]) == gate.OK  # keeps the backend pass
+    _edit(repo, "web/src/App.tsx", "two\n")
+    assert gate.main(["web/src/App.tsx"]) == gate.OK
+    assert runs == ["backend", "web", "recheck", "web", "docs", "web"]
+    assert shared == [True, False, False]
+
+
+def test_the_shared_worker_count_reaches_vitest(gate: ModuleType, repo: Path) -> None:
+    def vitest(sharing: bool) -> list[str]:
+        (argv,) = [argv for name, argv, _ in gate.web_commands(repo, sharing=sharing) if name == "npm run test"]
+        return argv[1:]
+
+    assert vitest(False) == ["run", "test"]
+    assert vitest(True) == ["run", "test", "--", f"--maxWorkers={gate.WEB_WORKERS_BESIDE_PYTEST}"]
+
+
+#: Says one thing, then hangs.
+_HANGS = """
+import pathlib, time
+print("RUN  hangs.test.ts", flush=True)
+pathlib.Path("ignored").mkdir(exist_ok=True)
+pathlib.Path("ignored/said").touch()
+time.sleep(60)
+"""
+
+
+def _until(path: Path) -> None:
+    for _ in range(3000):
+        if path.exists():
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"{path.name} never appeared")
+
+
+def test_an_interrupted_gate_stops_the_web_checks_and_prints_what_they_said(
+    gate: ModuleType,
+    repo: Path,
+    runs: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsysbinary: pytest.CaptureFixture[bytes],
+) -> None:
+    started: list[Any] = []
+    running = gate._Running
+
+    def start(*args: Any) -> Any:
+        started.append(running(*args))
+        return started[-1]
+
+    def interrupted(root: Path, *_beside: Any) -> dict[str, Any]:
+        _until(repo / "ignored" / "said")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(gate, "_Running", start)
+    command = ("npm run test", _python(_HANGS), repo)
+    monkeypatch.setattr(gate, "web_commands", lambda root, *, sharing: [command])
+    monkeypatch.setattr(gate, "run_backend", interrupted)
+    assert gate.main(["--all"]) == gate.run_tests.INTERRUPTED
+    assert started[0].wait() != 0, "still running, or ran to its end"
+    assert "RUN  hangs.test.ts" in capsysbinary.readouterr().out.decode("utf-8")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="npm is a wrapper only on Windows")
+def test_stopping_a_wrapper_stops_what_it_started(gate: ModuleType, tmp_path: Path) -> None:
+    connects = "import socket, sys; socket.create_connection(('127.0.0.1', int(sys.argv[1]))).recv(1)"
+    (tmp_path / "child.py").write_text(connects, encoding="utf-8")
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server.settimeout(60)
+        wrapper = tmp_path / "npm.cmd"
+        wrapper.write_text(f'@"{sys.executable}" child.py {server.getsockname()[1]}\n', encoding="utf-8")
+        running = gate._Running("npm run test", [str(wrapper)], tmp_path)
+        line, _ = server.accept()
+        with line:
+            line.settimeout(30)
+            running.kill()
+            # The child never hangs up, so the line drops only when it dies.
+            try:
+                assert line.recv(1) == b""
+            except ConnectionResetError:
+                pass
+    running.finish()
+
+
+#: Waits for a hung ``npm`` the way the gate does, and presses Ctrl+C on itself.
+_PRESSES_CTRL_C = """
+import ctypes, msvcrt, sys, threading, time
+sys.path.insert(0, sys.argv[1])
+import gate
+
+# npm's question goes to a real keyboard, as in a terminal. pytest's stdin would answer it.
+keyboard = open("CONIN$", "r+b", buffering=0)
+ctypes.windll.kernel32.SetStdHandle(-10, ctypes.c_void_p(msvcrt.get_osfhandle(keyboard.fileno())))
+
+def press() -> None:
+    while not gate.Path("ignored/said").exists():
+        time.sleep(0.01)
+    time.sleep(0.5)  # until the wait below has begun
+    ctypes.windll.kernel32.GenerateConsoleCtrlEvent(0, 0)
+
+ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)  # a parent may have turned Ctrl+C off
+threading.Thread(target=press, daemon=True).start()
+try:
+    with gate._beside([("npm run test", [sys.argv[2]], gate.Path.cwd())]) as (npm,):
+        npm.wait()
+except KeyboardInterrupt:
+    print("stopped", flush=True)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows waits through Ctrl+C")
+def test_ctrl_c_stops_a_gate_that_is_waiting_for_npm(gate: ModuleType, tmp_path: Path) -> None:
+    (tmp_path / "hangs.py").write_text(_HANGS, encoding="utf-8")
+    (tmp_path / "press.py").write_text(_PRESSES_CTRL_C, encoding="utf-8")
+    wrapper = tmp_path / "npm.cmd"
+    wrapper.write_text(f'@"{sys.executable}" hangs.py\n', encoding="utf-8")
+    waiting = subprocess.Popen(
+        [sys.executable, "press.py", str(SCRIPTS), str(wrapper)],
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        creationflags=subprocess.CREATE_NO_WINDOW,  # a console of its own, so only it hears Ctrl+C
+    )
+    try:
+        said = waiting.communicate(timeout=45)[0].decode("utf-8")
+    finally:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(waiting.pid)], capture_output=True, check=False)
+    assert "RUN  hangs.test.ts" in said and "stopped" in said
+
+
+_WAITS_TO_BE_NAMED = """
+import pathlib, sys, time
+for _ in range(1000):
+    if pathlib.Path("ignored/go").exists():
+        sys.exit(0)
+    time.sleep(0.01)
+sys.exit("nobody said they were waiting")
+"""
+
+
+def test_the_gate_says_what_it_is_waiting_for(
+    gate: ModuleType, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: list[str] = []
+
+    def banner(text: str) -> None:
+        said.append(text)
+        (repo / "ignored").mkdir()
+        (repo / "ignored" / "go").touch()  # what the command below is waiting for
+
+    monkeypatch.setattr(gate, "_banner", banner)
+    assert gate._Running("npm run test", _python(_WAITS_TO_BE_NAMED), repo).wait() == 0
+    assert said == ["waiting for npm run test"]
 
 
 # ------------------------------------------------------- the gated-commits log

@@ -41,11 +41,15 @@ read as "no ungated commits".
   run uniquely proved was that the marker selects something, and collecting
   proves that in seconds.
 - *web* (``web/``): ``scripts/rules_lint.py --part web`` over the whole tree,
-  then ``npm run typecheck`` and ``npm run test``, from ``web/``.
+  and ``npm run typecheck`` and ``npm run test``, from ``web/``. Those two
+  start first and run beside whatever else is in scope, and their output is
+  printed at the end. Beside the full suite, Vitest takes fewer workers and
+  both end before the serial lane, whose tests time things.
   ``web/src/lib/types.ts``, ``web/src/lib/settings.ts``, ``web/scripts/``
   and ``web/package-lock.json`` also put the backend part in scope, because
   backend tests read or run them.
-- *docs* (``docs/``, ``.claude/``, top-level Markdown): the
+- *docs* (``docs/``, ``.claude/``, top-level Markdown, and the ``web/`` files
+  the backend part doesn't read): the
   tests marked ``whole_tree``, the leaked-credential sweep among them, in
   20 to 40 seconds. The backend part runs those tests too, so it answers for
   this one: they are never both in scope, and a green backend run on this tree
@@ -72,6 +76,9 @@ writes it, after the checks it names really ran. A receipt is per worktree,
 and is ignored when the Python version differs from the one that wrote it.
 Ignored files are not hashed: ``.venv`` and ``node_modules`` count only
 through ``uv.lock`` and ``web/package-lock.json``.
+
+A worktree with no mypy cache is given a copy of another's first
+(``scripts/mypy_cache.py``), which takes its first mypy from 73 s to 2 s.
 
 **Keeping a backend pass.** An edit to docs, agent files, top-level Markdown
 or most of ``web/`` changes the tree, but no backend check that isn't about
@@ -138,7 +145,8 @@ from pathlib import Path
 from typing import Any, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import run_tests  # noqa: E402  -- a sibling script, not a package
+import mypy_cache  # noqa: E402  -- a sibling script, not a package
+import run_tests  # noqa: E402
 import suite_lock  # noqa: E402
 
 BACKEND = "backend"
@@ -196,13 +204,9 @@ def parts_for(paths: Iterable[str]) -> list[str]:
     """Which parts of the gate these paths put in scope, in ``PARTS`` order."""
     found: set[str] = set()
     for raw in paths:
-        web = normalize(raw).startswith(_WEB_PREFIX)
-        if web:
+        if normalize(raw).startswith(_WEB_PREFIX):
             found.add(WEB)
-        if reaches_the_backend(raw):
-            found.add(BACKEND)
-        elif not web:
-            found.add(DOCS)
+        found.add(BACKEND if reaches_the_backend(raw) else DOCS)
     if BACKEND in found:
         found.discard(DOCS)  # the full suite holds every test the docs part runs
     return [part for part in PARTS if part in found]
@@ -642,13 +646,88 @@ def run_rules_lint(root: Path, part: str) -> dict[str, Any]:
     return _check(f"rules lint ({part})", argv, result.returncode, _last_line(_text(raw)))
 
 
-def run_backend(root: Path) -> dict[str, Any]:
-    """The rules lint, the full suite in two lanes, mypy beside the parallel lane, the risk collect."""
-    lint = run_rules_lint(root, BACKEND)
-    checks: list[dict[str, Any]] = [lint]
-    python = sys.executable
+class _Running:
+    """A command running beside others, its output kept until :meth:`finish` prints it."""
 
-    risk = [python, "-m", "pytest", "-p", "no:xdist", "--collect-only", "-q", "-m", "risk"]
+    def __init__(self, name: str, argv: Sequence[str], cwd: Path) -> None:
+        self.name = name
+        self.argv = list(argv)
+        self._out = tempfile.TemporaryFile()  # not a pipe, which would stall it once full
+        self._proc: subprocess.Popen[bytes] | None = None
+        try:
+            self._proc = subprocess.Popen(
+                self.argv,
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,  # or npm answers Ctrl+C with a question nobody sees
+                stdout=self._out,
+                stderr=subprocess.STDOUT,
+            )
+        except OSError as exc:
+            self._out.write(f"could not start {self.argv[0]}: {exc}\n".encode())
+
+    def wait(self) -> int:
+        if self._proc is None:
+            return 127
+        if self._proc.poll() is None:
+            _banner(f"waiting for {self.name}")
+        while True:
+            try:
+                return self._proc.wait(timeout=0.5)  # with no timeout, Windows ignores Ctrl+C
+            except subprocess.TimeoutExpired:
+                continue
+
+    def kill(self) -> None:
+        """End it and everything it started: ``npm`` is only a wrapper on Windows."""
+        if self._proc is None or self._proc.poll() is not None:
+            return
+        if sys.platform == "win32":
+            with contextlib.suppress(OSError):
+                tree = ["taskkill", "/T", "/F", "/PID", str(self._proc.pid)]
+                subprocess.run(tree, capture_output=True, check=False)
+        self._proc.kill()
+        self._proc.wait()
+
+    @property
+    def printed(self) -> bool:
+        return self._out.closed
+
+    def finish(self) -> tuple[int, str]:
+        """Its exit code and output, once it has ended."""
+        code = self.wait()
+        self._out.seek(0)
+        raw = self._out.read()
+        self._out.close()
+        _banner(f"{self.name} output")
+        _echo(raw)
+        return code, _text(raw)
+
+
+#: A command to run beside others: its name, its arguments and where it runs.
+_Command = tuple[str, Sequence[str], Path]
+
+
+@contextlib.contextmanager
+def _beside(commands: Iterable[_Command]) -> Iterator[list[_Running]]:
+    """Start every command at once. If the body doesn't finish, they are stopped and
+    what they had said is printed, since one of them may be what never ended."""
+    running: list[_Running] = []
+    try:
+        for command in commands:
+            running.append(_Running(*command))
+        yield running
+    except BaseException:
+        for each in running:
+            each.kill()
+        with contextlib.suppress(OSError):  # the terminal may be what failed
+            for each in running:
+                if not each.printed:
+                    each.finish()
+        raise
+
+
+def _collect_risk(root: Path) -> dict[str, Any]:
+    """That ``-m risk`` still selects tests."""
+    risk = [sys.executable, "-m", "pytest", "-p", "no:xdist", "--collect-only", "-q", "-m", "risk"]
     _banner("risk marker: collect only")
     result = subprocess.run(risk, cwd=root, capture_output=True, check=False)
     risk_raw = result.stdout + result.stderr
@@ -658,28 +737,32 @@ def run_backend(root: Path) -> dict[str, Any]:
     print(risk_line, flush=True)
     # 5 is "no tests collected": a renamed or dropped marker. That is a
     # finding, not a pass, and the full run cannot show it.
-    checks.append(_check("pytest -m risk (collect only)", risk, result.returncode, risk_line))
     if result.returncode != OK:
         _echo(risk_raw)
+    return _check("pytest -m risk (collect only)", risk, result.returncode, risk_line)
 
+
+MYPY = ["-m", "mypy", "corollary"]
+
+
+def run_backend(root: Path, beside: Sequence[_Running] = ()) -> dict[str, Any]:
+    """The rules lint, the risk collect, the full suite in two lanes, and mypy beside the first.
+
+    ``beside`` is what the web part already has running. The parallel lane
+    asserts nothing about time, so mypy and those share the machine with it.
+    The serial lane does, so all of them are waited for before it starts.
+    """
+    checks = [run_rules_lint(root, BACKEND), _collect_risk(root)]
     parallel_cmd, serial_cmd = run_tests.commands([], marker=None, workers=run_tests.workers())
-    mypy = [python, "-m", "mypy", "corollary"]
-    with tempfile.TemporaryFile() as mypy_out:
-        # mypy is one process and the suite's lanes are not timing-sensitive,
-        # so it costs the parallel lane little and saves its ~80 s outright.
-        # It is waited for before the serial lane, which must run alone.
+    copied_from = mypy_cache.seed(root)
+    if copied_from is not None:
+        _banner(f"mypy: no cache here yet, so it starts from the one in {copied_from}")
+    with _beside([("mypy corollary", [sys.executable, *MYPY], root)]) as (mypy,):
         _banner("mypy corollary: beside the parallel lane, output after it")
-        mypy_proc = subprocess.Popen(mypy, cwd=root, stdout=mypy_out, stderr=subprocess.STDOUT)
-        try:
-            _banner("pytest parallel lane")
-            parallel, parallel_text = _stream(parallel_cmd, root)
-            mypy_code = mypy_proc.wait()
-        except KeyboardInterrupt:
-            mypy_proc.kill()
-            raise
-        mypy_out.seek(0)
-        mypy_raw = mypy_out.read()
-    mypy_text = _text(mypy_raw)
+        _banner("pytest parallel lane")
+        parallel, parallel_text = _stream(parallel_cmd, root)
+        for other in (mypy, *beside):
+            other.wait()
     checks.append(_check("pytest parallel lane", parallel_cmd, parallel, pytest_summary(parallel_text)))
 
     if parallel in run_tests._STOP:
@@ -690,12 +773,13 @@ def run_backend(root: Path) -> dict[str, Any]:
         serial_line = pytest_summary(serial_text)
     checks.append(_check("pytest serial lane", serial_cmd, serial, serial_line))
 
-    _banner("mypy corollary output")
-    _echo(mypy_raw)
-    checks.append(_check("mypy corollary", mypy, mypy_code, _last_line(mypy_text)))
+    mypy_code, mypy_text = mypy.finish()
+    checks.append(_check(mypy.name, mypy.argv, mypy_code, _last_line(mypy_text)))
 
-    suite = run_tests.combine(parallel, serial)
-    ok = lint["exit"] == OK and result.returncode == OK and suite == OK and mypy_code == OK
+    # One lane may hold no tests (5), which is no failure, so the lanes are judged together.
+    lanes = ("pytest parallel lane", "pytest serial lane")
+    others = [check["exit"] for check in checks if check["name"] not in lanes]
+    ok = run_tests.combine(parallel, serial) == OK and all(code == OK for code in others)
     return {"ok": ok, "finished_at": _now(), "checks": checks}
 
 
@@ -726,15 +810,28 @@ def recheck_backend(root: Path, earlier: str) -> dict[str, Any]:
     }
 
 
-def run_web(root: Path) -> dict[str, Any]:
-    """The rules lint, then ``npm run typecheck`` and ``npm run test`` from ``web/``."""
+#: Vitest's workers while pytest's have the machine. Its own default is one per
+#: logical core less one, for 35 s alone. Four take 84 s, well inside the
+#: parallel lane's three minutes (2026-12-25).
+WEB_WORKERS_BESIDE_PYTEST = 4
+
+
+def web_commands(root: Path, *, sharing: bool) -> list[_Command]:
+    """The web part's type check and tests. ``sharing``: the whole Python suite is running too."""
     npm = shutil.which("npm") or "npm"
-    web = root / "web"
-    checks: list[dict[str, Any]] = [run_rules_lint(root, WEB)]
-    for name, args in (("npm run typecheck", ["run", "typecheck"]), ("npm run test", ["run", "test"])):
-        _banner(name)
-        code, text = _stream([npm, *args], web)
-        checks.append(_check(name, [npm, *args], code, web_summary(text, code)))
+    fewer = ["--", f"--maxWorkers={WEB_WORKERS_BESIDE_PYTEST}"] if sharing else []
+    return [
+        ("npm run typecheck", [npm, "run", "typecheck"], root / "web"),
+        ("npm run test", [npm, "run", "test", *fewer], root / "web"),
+    ]
+
+
+def run_web(root: Path, running: Sequence[_Running]) -> dict[str, Any]:
+    """The rules lint, and the results of :func:`web_commands`, already ``running``."""
+    checks = [run_rules_lint(root, WEB)]
+    for each in running:
+        code, text = each.finish()
+        checks.append(_check(each.name, each.argv, code, web_summary(text, code)))
     return {"ok": all(c["exit"] == OK for c in checks), "finished_at": _now(), "checks": checks}
 
 
@@ -754,7 +851,24 @@ def web_summary(text: str, code: int) -> str:
     return "no output (clean)" if code == OK else "no output"
 
 
-RUNNERS = {BACKEND: run_backend, WEB: run_web, DOCS: run_docs}
+def run_parts(root: Path, parts: Sequence[str], earlier: str | None) -> dict[str, dict[str, Any]]:
+    """Every part's result. ``earlier``: the tree whose full backend run still stands, if one does.
+
+    The web part's commands start first and run beside the others, so a change
+    to both halves takes about as long as the backend alone.
+    """
+    results: dict[str, dict[str, Any]] = {}
+    commands = web_commands(root, sharing=BACKEND in parts and earlier is None) if WEB in parts else []
+    with _beside(commands) as web:
+        if web:
+            _banner(f"{' and '.join(each.name for each in web)}: beside the rest, output after it")
+        if BACKEND in parts:
+            results[BACKEND] = run_backend(root, web) if earlier is None else recheck_backend(root, earlier)
+        if DOCS in parts:
+            results[DOCS] = run_docs(root)
+        if WEB in parts:
+            results[WEB] = run_web(root, web)
+    return results
 
 
 def _describe(part: str, entry: dict[str, Any]) -> None:
@@ -941,10 +1055,14 @@ def main(argv: Sequence[str]) -> int:
         return OK
 
     scope = backend_scope(root, tree)
-    earlier = None if args.force or BACKEND not in to_run else standing_backend_run(root, scope)
-    runners = dict(RUNNERS)
-    if earlier is not None:
-        runners[BACKEND] = functools.partial(recheck_backend, earlier=earlier)
+    standing = None if args.force or BACKEND not in to_run else standing_backend_run(root, scope)
+    earlier = standing
+    if standing == tree:
+        # The full run on this very tree is green, so only a docs run since can have
+        # left the backend uncovered. Settle that, and leave the full run on record.
+        to_run = [part for part in to_run if part != BACKEND]
+        to_run += [] if DOCS in to_run else [DOCS]
+        earlier = None
     # A recheck or the docs part is one process for 20 to 40 s, so alone it waits for nobody.
     light = WEB not in to_run and (BACKEND not in to_run or earlier is not None)
     try:
@@ -955,11 +1073,11 @@ def main(argv: Sequence[str]) -> int:
                 # Start over, now holding the lock: the tree may have been
                 # edited since, or covered by the run this one waited for.
                 return main(argv)
-            results = {part: runners[part](root) for part in to_run}
+            results = run_parts(root, to_run, earlier)
             after = fingerprint(root)  # before the look below, because hashing takes a while
-            if earlier is not None and standing_backend_run(root, scope) != earlier:
-                # A recheck may run beside a full run. That one has finished
-                # since, and its answer replaces the pass this one kept.
+            if standing is not None and standing_backend_run(root, scope) != standing:
+                # A recheck or the docs part may run beside a full run. That one has
+                # finished since, and its answer replaces the pass this one relied on.
                 return main(argv)
             if BACKEND in results:
                 results[BACKEND]["scope"] = scope

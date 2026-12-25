@@ -46,6 +46,7 @@ uv run python -m uvicorn corollary.api:app --env-file .env             # start A
 uv run python scripts/weekly_audit.py  # unattended weekly audit: starts corollary.api:headless_app (no sockets, Discord on), waits for the Saturday run, stops it
 uv run python scripts/weekday_session.py  # unattended trading day: runs corollary.api:headless_app until the later of the calendar close + 30 min and 18:05 ET (R8), keeping the machine awake only meanwhile; holds port 8000 -- see its docstring to stop it
 uv run python -m mypy corollary  # type check, must be clean — NOT `uv run mypy`, see below
+uv run python scripts/mypy_cache.py          # once in a new worktree, before a first mypy by hand: 73 s becomes 2 s. The gate does it itself
 ```
 
 **Run Python tools as `uv run python -m <tool>`, never through their console
@@ -755,14 +756,17 @@ Its checks depend on the paths:
   - the two-lane suite;
   - `mypy corollary`, run beside the parallel lane;
   - a collect-only check that `-m risk` still selects tests.
-- **`web/` paths:** `npm run typecheck` and `npm run test`. `web/src/lib/types.ts`,
+- **`web/` paths:** `npm run typecheck` and `npm run test`, both running beside
+  whatever else is in scope and printed at the end. `web/src/lib/types.ts`,
   `settings.ts`, `web/scripts/` and `web/package-lock.json` also bring in the
   backend part, because backend tests check the API against the first two and
-  run the scripts.
-- **docs paths** (`docs/`, `.claude/`, top-level Markdown): the tests
-  marked `whole_tree`, among them the leaked-credential sweep, in 20 to 40
-  seconds. The backend part runs them too, so when it is in scope, or already
-  green on this tree, they aren't run again.
+  run the scripts. Any other `web/` file brings in the docs part, because the
+  leaked-credential sweep reads the web app.
+- **docs paths** (`docs/`, `.claude/`, top-level Markdown, and the rest of
+  `web/` as above): the tests marked `whole_tree`, among them the
+  leaked-credential sweep, in 20 to 40 seconds. The backend part runs them
+  too, so when it is in scope, or already green on this tree, they aren't run
+  again.
 
 Paths may be absolute or relative to the current directory. A path that is
 not in the repo is a usage error (exit 4), because a typo would pick the

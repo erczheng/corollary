@@ -28,12 +28,14 @@ paths:
     `serial` tests alone);
   - `mypy corollary`, run beside the parallel lane;
   - a collect-only check that `-m risk` still selects tests.
-- **web**, for `web/`: `npm run typecheck` and `npm run test`.
-  `web/src/lib/types.ts` and `settings.ts` also put the backend part in
-  scope, because backend tests check the API against them.
-- **docs**, for `docs/`, `.claude/` or top-level Markdown: the
-  `whole_tree` tests, the leaked-credential sweep among them, in 20-40 s. The
-  backend part covers these, so the two never run together.
+- **web**, for `web/`: `npm run typecheck` and `npm run test`, running beside
+  the other parts, with their output printed at the end.
+  `web/src/lib/types.ts`, `settings.ts`, `web/scripts/` and
+  `web/package-lock.json` also put the backend part in scope, because backend
+  tests read or run them.
+- **docs**, for `docs/`, `.claude/`, top-level Markdown or the rest of
+  `web/`: the `whole_tree` tests, the leaked-credential sweep among them, in
+  20-40 s. The backend part covers these, so the two never run together.
 
 The backend part takes ~3 min. The full suite already runs every risk test,
 so the gate does not run `-m risk` a second time. It checks that the marker
@@ -85,8 +87,8 @@ Always the `python -m` forms underneath, never the bare `pytest` or `mypy`
 shims, which Windows Application Control blocks (`os error 4551`). For mypy
 that has held in fresh worktrees since 2026-11-11, even where an older
 venv's shim still launches. A 4551 from a bare shim is the policy block, not
-a failing suite. mypy is built from its sdist (`compiled: no`), so it takes
-roughly 80 s, hidden behind the parallel lane.
+a failing suite. mypy is built from its sdist (`compiled: no`), so with no
+cache it takes roughly 80 s, hidden behind the parallel lane.
 
 **Additionally, if `@theme` gained or renamed a token:**
 

@@ -52,7 +52,9 @@ instead of silently running zero tests.
 - **Feed names are config**, read only inside the provider, from
   `ALPACA_OPTIONS_FEED` / `ALPACA_STOCK_FEED_HISTORICAL` /
   `ALPACA_STOCK_FEED_REALTIME`. Never a literal.
-- **Type hints everywhere. `uv run python -m mypy corollary` clean.**
+- **Type hints everywhere. `uv run python -m mypy corollary` clean.** In a new
+  worktree, run `uv run python scripts/mypy_cache.py` once before the first one:
+  it copies another worktree's cache, and 73 s becomes 2 s.
   The `python -m` form, because the bare `uv run mypy` shim is blocked by
   Windows Application Control (`os error 4551`) in fresh worktrees.
 - UTC in storage, `America/New_York` on display. Market calendar for session
