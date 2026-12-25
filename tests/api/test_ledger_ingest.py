@@ -253,9 +253,12 @@ async def test_a_cash_session_that_ends_mid_pass_stops_it_there(
 
     class Broker(FakeBroker):
         async def activities(self, **kwargs: object) -> list[Activity]:  # type: ignore[override]
+            rows = await super().activities()
             if during == "activities":
                 sessions.end()
-            return await super().activities()
+                kwargs["before_page"]()  # type: ignore[operator]  # page two
+                raise AssertionError("the read went on to another page")
+            return rows
 
         async def orders(self, **kwargs: object) -> list[Order]:  # type: ignore[override]
             if during == "orders":

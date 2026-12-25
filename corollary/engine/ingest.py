@@ -584,7 +584,7 @@ class IngestService:
         self._secrets: tuple[str, ...] = tuple(secrets)
         self._new_correlation_id = correlation_id or (lambda: str(uuid4()))
         self._clock = clock
-        #: Asked before each broker read and before the commit, from the event
+        #: Asked before each broker request and before the commit, from the event
         #: loop and from the writing thread. Rule 5: Cash can end mid-pass.
         self._may_read = may_read
 
@@ -630,8 +630,9 @@ class IngestService:
         matcher is pure, so booking the same history again would write nothing
         and log every refusal a second time.
         """
-        self._require_permission()
-        pulled = await self._broker.activities(since_id=self._cursor)
+        pulled = await self._broker.activities(
+            since_id=self._cursor, before_page=self._require_permission
+        )
         self._require_permission()
         # ALL, and nested — the two-hop join has no other source for the
         # leg-id -> parent-id map, and a one-hop join groups nothing at all

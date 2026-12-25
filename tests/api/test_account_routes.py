@@ -139,6 +139,7 @@ class StubBroker(BrokerAccount):
         until: datetime | None = None,
         since_id: str | None = None,
         page_size: int | None = None,
+        before_page: Callable[[], None] | None = None,
     ) -> list[Activity]:
         self.activity_calls.append(
             {"types": tuple(types) if types is not None else None, "category": category}

@@ -841,6 +841,7 @@ class AlpacaBroker(BrokerAccount):
         until: datetime | None = None,
         since_id: str | None = None,
         page_size: int | None = None,
+        before_page: Callable[[], None] | None = None,
     ) -> list[Activity]:
         if types is not None and category is not None:
             # Alpaca: "Cannot be used with activity_types parameter."
@@ -870,6 +871,8 @@ class AlpacaBroker(BrokerAccount):
         rows: list[Activity] = []
         token = since_id
         for _ in range(_MAX_PAGES):
+            if before_page is not None:
+                before_page()
             payload = await self._get(
                 "/v2/account/activities", {**base, "page_token": token}
             )

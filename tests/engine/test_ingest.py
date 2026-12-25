@@ -38,7 +38,7 @@ surface (the ``since_id`` cursor, the call counts) is the test's.
 import dataclasses
 import json
 import logging
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -213,7 +213,10 @@ class FakeBroker(BrokerAccount):
         until: datetime | None = None,
         since_id: str | None = None,
         page_size: int | None = None,
+        before_page: Callable[[], None] | None = None,
     ) -> list[Activity]:
+        if before_page is not None:
+            before_page()
         self.activity_calls.append(since_id)
         if since_id is None or not self.honour_since_id:
             return list(self._activities)

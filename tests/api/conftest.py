@@ -201,6 +201,7 @@ class RecordedBroker(BrokerAccount):
         until: datetime | None = None,
         since_id: str | None = None,
         page_size: int | None = None,
+        before_page: Callable[[], None] | None = None,
     ) -> list[Activity]:
         self._record("activities")
         return await self._inner.activities(
@@ -210,6 +211,7 @@ class RecordedBroker(BrokerAccount):
             until=until,
             since_id=since_id,
             page_size=page_size,
+            before_page=before_page,
         )
 
     async def portfolio_history(
