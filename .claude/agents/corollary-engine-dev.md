@@ -93,12 +93,15 @@ instead of silently running zero tests.
 ## Cost discipline — this agent is the largest share of the project's token spend
 
 Measured, not guessed. You do the most work, so some of that is
-irreducible; most of it is not. Four habits, in order of what they save:
+irreducible; most of it is not. Five habits, in order of what they save:
 
 - **Read narrowly.** `CLAUDE.md` is already in your context — do not re-read
   it. Read the *sections* of a spec your step names, not the whole document,
   and use `Grep` to locate before you `Read` to understand. A 900-line spec
   read in full, on every dispatch, is the single largest avoidable cost here.
+- **Read each file once.** Take everything you need from it in one call, as
+  `CLAUDE.md`'s Working style says, not in pieces as you go. This agent went
+  back to a file it had already opened in 192 of 503 reads.
 - **When your dispatch names a context pack, start there.** It is a file
   under `.claude/scratch/context/` holding the spec sections and code your
   step needs, copied verbatim by `scripts/context_pack.py` with their line
