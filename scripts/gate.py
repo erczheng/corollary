@@ -196,13 +196,9 @@ def parts_for(paths: Iterable[str]) -> list[str]:
     """Which parts of the gate these paths put in scope, in ``PARTS`` order."""
     found: set[str] = set()
     for raw in paths:
-        web = normalize(raw).startswith(_WEB_PREFIX)
-        if web:
+        if normalize(raw).startswith(_WEB_PREFIX):
             found.add(WEB)
-        if reaches_the_backend(raw):
-            found.add(BACKEND)
-        elif not web:
-            found.add(DOCS)
+        found.add(BACKEND if reaches_the_backend(raw) else DOCS)
     if BACKEND in found:
         found.discard(DOCS)  # the full suite holds every test the docs part runs
     return [part for part in PARTS if part in found]

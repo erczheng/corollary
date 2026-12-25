@@ -424,6 +424,15 @@ SWEEP_SUFFIXES = (".py", ".md")
 #: and all. Its ``.local`` sibling is personal, and gitignored.
 AGENT_SETTINGS = Path(".claude") / "settings.json"
 
+#: The web app's own kinds of file, swept under ``web/`` only. Its bundle is
+#: served to a browser, so a key pasted there leaves the machine.
+WEB_SUFFIXES = (".ts", ".tsx", ".js", ".mjs", ".css", ".html", ".json", ".svg")
+
+#: Not swept: npm's lockfile is hashes, which match the secret shape, and
+#: ``dist`` is built from the files that are.
+WEB_LOCKFILE = Path("web") / "package-lock.json"
+WEB_BUILD = Path("web") / "dist"
+
 
 def swept_paths(root: Path) -> list[Path]:
     """Every file the sweep reads, under ``root``."""
@@ -433,10 +442,15 @@ def swept_paths(root: Path) -> list[Path]:
         subdirectories[:] = [
             name
             for name in sorted(subdirectories)
-            if name not in SWEEP_SKIP_DIRS and here / name != WORKTREES
+            if name not in SWEEP_SKIP_DIRS and here / name not in (WORKTREES, root / WEB_BUILD)
         ]
+        suffixes = SWEEP_SUFFIXES
+        if here.is_relative_to(root / "web"):
+            suffixes += WEB_SUFFIXES
         found.extend(
-            here / name for name in sorted(filenames) if name.endswith(SWEEP_SUFFIXES)
+            here / name
+            for name in sorted(filenames)
+            if name.endswith(suffixes) and here / name != root / WEB_LOCKFILE
         )
     if (root / AGENT_SETTINGS).is_file():
         found.append(root / AGENT_SETTINGS)
@@ -463,8 +477,8 @@ def offenders(compiled: "re.Pattern[str]", root: Path) -> dict[str, list[str]]:
 
 #: The shapes a credential takes here. **Alpaca's three, and a stated gap.**
 #:
-#: The sweep's *scope* is every vendor -- ``.py``, ``.md`` and every
-#: recorded body under ``fixtures/*/`` -- but its *vocabulary* is
+#: The sweep's *scope* is every vendor -- ``.py``, ``.md``, the web app and
+#: every recorded body under ``fixtures/*/`` -- but its *vocabulary* is
 #: single-vendor, and deliberately stays that way. A Finnhub token is about
 #: twenty lowercase alphanumerics with no prefix to anchor on, so matching it
 #: means matching bare ``[0-9a-z]{20}``: abbreviated hashes, base32 ids,
@@ -555,7 +569,7 @@ def test_the_sweep_reads_every_vendors_recorded_bodies() -> None:
 
 
 @pytest.mark.parametrize("pattern, what", IDENTIFIER_SHAPES)
-def test_the_sweep_can_see_a_python_file_and_a_markdown_file(
+def test_the_sweep_sees_every_kind_of_file_it_names(
     tmp_path: Path, pattern: str, what: str
 ) -> None:
     """Proof the sweep above is not vacuous, one shape at a time.
@@ -563,9 +577,9 @@ def test_the_sweep_can_see_a_python_file_and_a_markdown_file(
     Three patterns matching nothing are indistinguishable from three patterns
     matching nothing *because they are wrong*, and the version this replaced
     could not have seen a ``.py`` or a ``.md`` at all. Each shape is planted in
-    both, mid-sentence, the way the real one was -- and in two places the sweep
-    must ignore, so that "sees everything" does not quietly mean "reads the
-    whole disk".
+    every kind of file the sweep reads, mid-sentence, the way the real one was --
+    and in places the sweep must ignore, so that "sees everything" does not
+    quietly mean "reads the whole disk".
     """
     value = PLANTED[what]
     assert re.search(pattern, value), "the sample must match the shape it plants"
@@ -578,12 +592,36 @@ def test_the_sweep_can_see_a_python_file_and_a_markdown_file(
     (tmp_path / "quiet.txt").write_text(value, "utf-8")
     (tmp_path / "__pycache__").mkdir()
     (tmp_path / "__pycache__" / "cached.py").write_text(value, "utf-8")
+    app = "web/src"
+    source = tmp_path / app
+    source.mkdir(parents=True)
+    (source / "client.ts").write_text(f"const key = '{value}'\n", "utf-8")
+    (source / "Page.tsx").write_text(f"<p>{value}</p>\n", "utf-8")
+    (tmp_path / "web" / "index.html").write_text(f"<!-- {value} -->\n", "utf-8")
+    (tmp_path / "web" / "package-lock.json").write_text(value, "utf-8")  # npm's hashes
+    (tmp_path / "web" / "dist").mkdir()
+    (tmp_path / "web" / "dist" / "bundle.js").write_text(value, "utf-8")  # built from src
+    (tmp_path / "elsewhere.ts").write_text(value, "utf-8")  # web's kinds count in web/ only
 
     assert offenders(re.compile(pattern), tmp_path) == {
         ".claude/settings.json": [value],
         "leak.py": [value],
         "notes.md": [value],
+        "web/index.html": [value],
+        f"{app}/Page.tsx": [value],
+        f"{app}/client.ts": [value],
     }
+
+
+@pytest.mark.whole_tree
+def test_the_sweep_reads_the_whole_web_app() -> None:
+    """Every kind of file the web app is written in, so a new one has to be placed."""
+    web = REPO_ROOT / "web"
+    swept = {path for path in swept_paths(REPO_ROOT) if path.is_relative_to(web)}
+    assert {path.suffix for path in swept} >= {".ts", ".tsx", ".css", ".html", ".mjs", ".json", ".svg"}
+    assert web / "package-lock.json" not in swept
+    source = {path for path in (web / "src").rglob("*") if path.is_file()}
+    assert source and source <= swept
 
 
 # --------------------------------------------------------------------------

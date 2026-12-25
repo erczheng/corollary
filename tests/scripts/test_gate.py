@@ -85,7 +85,8 @@ def repo(committed_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         (["pyproject.toml"], ["backend"]),
         (["uv.lock"], ["backend"]),
         ([".env.example"], ["backend"]),
-        (["web/src/lib/orders.ts"], ["web"]),
+        # The credential sweep reads the web app, so an edit to it runs the docs part too.
+        (["web/src/lib/orders.ts"], ["web", "docs"]),
         (["web/src/App.tsx", "corollary/api/app.py"], ["backend", "web"]),
         ([".\\corollary\\x.py"], ["backend"]),
         (["docs/spec.md", ".claude/agents/x.md", "CLAUDE.md"], ["docs"]),
@@ -246,7 +247,7 @@ def test_force_runs_again_and_an_edit_means_a_new_run(
     (repo / "web" / "a.ts").write_text("export {}\n", encoding="utf-8")
     assert gate.main(["--check", "web/a.ts"]) == gate.FAILED
     assert gate.main(["web/a.ts"]) == gate.OK
-    assert runs[-1] == "web"
+    assert sorted(runs[4:]) == ["docs", "web"]
 
 
 def test_only_the_parts_a_receipt_lacks_are_run(
