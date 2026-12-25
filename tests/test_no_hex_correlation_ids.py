@@ -6,9 +6,6 @@ that way reads ``<redacted>`` in ``logs/app.log`` and the trace it exists for
 is lost. Correlation ids are ``str(uuid4())``. The one exception is
 ``Notification.id`` in ``engine/runtime.py``, a ``String(32)`` database key,
 which its log lines write hyphenated through ``notification_log_id``.
-
-U5's ``composite_prices`` minted hex ids after the switch and were caught only
-by reading the live log on 2026-12-08; this keeps the next one out.
 """
 
 from __future__ import annotations

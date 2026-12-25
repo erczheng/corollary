@@ -185,10 +185,8 @@ def _version_and_tables(url: str) -> tuple[str, set[str]]:
 def test_upgrade_refuses_an_orphan_row_before_touching_anything(
     tmp_path: Path, table: str
 ) -> None:
-    """The rebuild's copy is checked against both foreign keys, and a failure
-    there used to strand ``_alembic_tmp_<table>`` at 0019, failing every retry
-    on the leftover. Now the upgrade refuses first, naming the table and the
-    row, and the database is exactly as it was; repaired, it upgrades."""
+    """The upgrade refuses before any DDL, naming the table and the row, and
+    the database is unchanged; repaired, it upgrades."""
     path = tmp_path / "orphan.db"
     url = sqlite_url(path)
     cfg = _config(url)
@@ -301,10 +299,9 @@ def _two_outcomes_and_an_archive(url: str, first: int, second: int, run_id: int)
 def test_upgrade_refuses_a_stray_batch_table_before_touching_anything(
     at_0019: tuple[Config, str, tuple[int, int, int]], table: str
 ) -> None:
-    """A stray ``_alembic_tmp_<table>`` used to fail the rebuild with an
-    opaque "table already exists" -- for the archive, after ``label_outcome``
-    had already been rebuilt. Now the upgrade refuses first, naming the table
-    and its row count, and never drops it: it may hold copied rows."""
+    """The upgrade refuses before any DDL, naming a stray
+    ``_alembic_tmp_<table>`` and its row count, and never drops it because it
+    may hold copied rows."""
     cfg, url, (first, second, run_id) = at_0019
     _two_outcomes_and_an_archive(url, first, second, run_id)
     stray, copied = _stray(url, table)

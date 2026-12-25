@@ -1,6 +1,6 @@
 """Migration 0016: the ``account`` audit category and the Cash session routes.
 
-Autogenerate does not compare CHECK constraints, so the account-row CHECK is
+Autogenerate compares CHECKs by name, not their SQL, so the account-row CHECK is
 run against both ways a database is built -- ``create_all()`` + ``seed()``,
 and Alembic -- with the same rows.
 """

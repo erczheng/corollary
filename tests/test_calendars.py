@@ -71,8 +71,8 @@ def test_a_date_the_calendar_cannot_answer_falls_back_rather_than_raising() -> N
 def test_the_fallback_close_is_stated_in_eastern_not_utc() -> None:
     """UTC drifts against the exchange twice a year; ET does not.
 
-    A hardcoded 21:00 UTC close would be an hour wrong for the four months
-    the US is on standard time.
+    A hardcoded 21:00 UTC close would be an hour wrong for the eight months
+    the US is on daylight time.
     """
     assert NYSE_DEFAULT_CLOSE.hour == 16
     summer = nyse_close_at(date(2026, 7, 1))
@@ -139,8 +139,8 @@ def test_a_date_past_the_published_schedule_has_no_open() -> None:
 def test_the_open_is_stated_in_eastern_not_utc() -> None:
     """09:30 ET is 13:30 UTC in summer and 14:30 in winter.
 
-    A constant offset would be an hour wrong for the four months the US is on
-    standard time -- the same trap :data:`NYSE_DEFAULT_CLOSE` documents.
+    A constant offset would be an hour wrong for the eight months the US is on
+    daylight time -- the same trap :data:`NYSE_DEFAULT_CLOSE` documents.
     """
     summer = nyse_session_open(date(2026, 7, 1))
     winter = nyse_session_open(date(2026, 1, 5))

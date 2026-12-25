@@ -1,39 +1,7 @@
 """``corollary/logsetup.py`` and ``corollary/logconfig.json``: the app log.
 
-What is pinned, against the rule 6 list in
-``docs/superpowers/specs/2026-12-08-app-logging.md``:
-
-* a key-shaped query parameter in an httpx-style URL, raised and logged with
-  ``logger.exception``, appears nowhere in the written line;
-* a 20-character lowercase credential env value -- no shape catches it, only
-  the literal -- is redacted from the message, an extra, a nested extra and
-  an exception message, including when it was set **after** the formatter was
-  built (uvicorn configures logging before it loads ``--env-file``);
-* each credential shape (``PK...``, ``sk-ant-...``, a Discord webhook URL, a
-  32+ run) is redacted in each field kind;
-* a record that fails to format yields the fallback line, carrying neither the
-  message nor the secret, and nothing escapes;
-* the field-scoped exemptions keep their values verbatim -- an id under any
-  ``*_id``/``*_ids`` key at any depth and in lists and tuples (a UUID,
-  Alpaca's activity form, a ``#replan-N`` suffix), a sha256 under
-  ``fingerprint``, snake_case in
-  ``event``, ``rule`` and key names with every segment under 20, and a long
-  snake_case name in free text -- and in every one of those places a
-  key-shaped value (a 20-character key in env, a 32-hex FRED-shaped key in
-  none, ``sk-ant-``, ``PK...``) is still redacted, as is an exempt shape that
-  is itself a current credential; every ``event`` literal in the source
-  passes the snake_case rule;
-* colliding scrubbed keys keep both values; ``color_message`` is skipped;
-  every ``dev_app`` route path renders verbatim; a double-spaced secret is
-  redacted;
-* ``handleError`` writes nothing from the record;
-* rotation rotates, a failed rollover keeps writing without eating a
-  backup, and the next attempt waits for the file to grow by 1 MB more;
-* ``logconfig.json`` through ``dictConfig`` wires what the spec says (the
-  ``httpx``, ``httpcore`` and ``watchfiles`` pins included), and a
-  destination that cannot be written fails per record, never at
-  ``dictConfig``;
-* importing ``corollary.api`` adds no root handler.
+Pinned against the rule 6 list in
+``docs/superpowers/specs/2026-12-08-app-logging.md``.
 
 Every logger here is **detached** from the logging tree (constructed, not
 fetched), so nothing reaches the root and no global logging state is changed.

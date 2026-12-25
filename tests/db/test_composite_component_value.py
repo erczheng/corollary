@@ -1,6 +1,6 @@
 """``composite_component_value`` (step 8, U3): migration and model.
 
-Autogenerate does not compare CHECK constraints, so every CHECK case below
+Autogenerate compares CHECKs by name, not their SQL, so every CHECK case below
 runs against both builds -- ``alembic upgrade head`` and ``create_all()`` --
 and a CHECK one side has and the other lacks fails here. Column parity is
 ``tests/db/test_migrations.py::test_upgrade_head_matches_the_models``. The

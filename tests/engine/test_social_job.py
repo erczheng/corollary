@@ -371,12 +371,7 @@ async def test_a_walk_97_hours_behind_restarts_at_the_anchor_and_leaves_a_gap(
 
 @pytest.mark.asyncio
 async def test_a_walk_97_hours_behind_with_no_anchor_starts_fresh(engine: Engine) -> None:
-    """S4 case 3 after case 1. **Known spec contradiction**, asserted as U2 derives it.
-
-    S4 and U4's *Testing* list say the windows under way after a fresh restart
-    are ``started_late``; U2 and S6 derive ``gap`` for them, because the walk
-    has an older interval. The owner decides; this pins what ships.
-    """
+    """S4 case 3 after case 1 is gap, because the walk has an older interval (S6)."""
     start = et(2026, 12, 16, 7, 0)
     old_front = start - timedelta(hours=97)
     clock = Clock(start)
@@ -402,7 +397,7 @@ async def test_a_walk_97_hours_behind_with_no_anchor_starts_fresh(engine: Engine
 async def test_a_fresh_restart_that_continues_drains_from_the_stored_cursor(engine: Engine) -> None:
     """97 hours behind, no anchor, and the newest message at or before the front.
 
-    U3 (as committed, 70cccf2) answers ``CONTINUED`` and never moves the
+    U3 answers ``CONTINUED`` and never moves the
     cursor; U4 relies on nothing else: no gap, and the next poll asks from
     the stored cursor.
     """
@@ -623,7 +618,7 @@ async def test_a_stalled_walk_resumes_on_progress_and_its_windows_still_complete
 async def test_a_repeated_duplicate_id_page_is_a_shape_error_not_a_crash(
     engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """PR #66: U1 accepts an id twice and U2's tally raises a plain ValueError on it.
+    """U1 accepts an id twice and U2's tally raises a plain ValueError on it.
 
     The job checks before any transaction, so the page never reaches
     ``apply_page`` and no page transaction is rolled back under the record:
@@ -660,7 +655,7 @@ async def test_a_repeated_duplicate_id_page_is_a_shape_error_not_a_crash(
 # A fresh walk that keeps failing stalls too, in memory (S5)
 # --------------------------------------------------------------------------
 #
-# PR #69's Deep review (tree 9fb3cade): a fresh walk asks with no ``since``
+# A fresh walk asks with no ``since``
 # (S4 case 3, or a restart past 96 h with no anchor), and the store records no
 # poll that sent none. So these tests run the fresh path, not a seeded walk:
 # the walker itself has to count the failures toward S5's five-poll stall.
@@ -680,11 +675,7 @@ def _events(caplog: pytest.LogCaptureFixture, event: str) -> list[logging.LogRec
 async def test_a_fresh_walk_that_keeps_failing_stalls_in_memory_at_the_fifth(
     engine: Engine, caplog: pytest.LogCaptureFixture, kind: str
 ) -> None:
-    """A has no walk and no anchor; B has a ten-page backlog and answers.
-
-    Before the fix A stayed "behind" forever: the 20-second pace held, and
-    every stop logged ``social_stopped_behind``.
-    """
+    """A has no walk and no anchor; B has a ten-page backlog and answers."""
     start = et(2026, 12, 14, 18, 0)  # Monday evening: outside the 20-second stretch
     clock = Clock(start)
     world = World(clock)
@@ -1277,7 +1268,7 @@ async def test_a_raising_social_job_leaves_the_halt_state_as_it_was(
 
 
 # --------------------------------------------------------------------------
-# The write lock (PR #66 review): a second process on the same database
+# The write lock: a second process on the same database
 # --------------------------------------------------------------------------
 
 
@@ -1335,7 +1326,7 @@ async def test_two_processes_applying_the_same_page_count_it_once(
 
 @pytest.mark.asyncio
 async def test_no_write_lock_is_held_while_a_request_is_in_flight(engine: Engine) -> None:
-    """U3's rules audit: fetch first, then lock. A slow answer must block no writer.
+    """Fetch first, then lock. A slow answer must block no writer.
 
     During every request the fake takes the write lock itself, from a second
     connection, with no busy wait: a lock the job held across the request
@@ -1383,7 +1374,7 @@ async def test_no_write_lock_is_held_while_a_request_is_in_flight(engine: Engine
 async def test_an_answer_fetched_against_a_cursor_another_writer_moved_changes_nothing(
     engine: Engine, caplog: pytest.LogCaptureFixture, answer: str
 ) -> None:
-    """U3's second fix round: ``requested_since``. Walker A fetches against cursor C;
+    """``requested_since``. Walker A fetches against cursor C;
     walker B, another process on the same file, advances the cursor while A's
     request is in flight; A's answer is then refused and writes nothing --
     not its counts, not ``last_polled_at``, not ``no_progress`` -- and an
@@ -1458,11 +1449,6 @@ async def test_an_answer_fetched_against_a_cursor_another_writer_moved_changes_n
     after = cursor_of(engine, "AAPL")
     assert (after.no_progress, after.stalled_since) == (0, None)
     assert mentions(engine, "AAPL") == 2 * PAGE
-
-
-# --------------------------------------------------------------------------
-# Rules audit, tree 9fb3cade
-# --------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

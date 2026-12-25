@@ -346,28 +346,6 @@ async def test_the_client_is_closed_only_when_the_broker_opened_it(
     assert account.status == "ACTIVE"
 
 
-# --------------------------------------------------------------------------
-# What a vendor error body is allowed to write into a log
-# --------------------------------------------------------------------------
-#
-# A 4xx body is interpolated into the exception message, and an exception
-# message reaches the logs. Rule 6 is not only about keys in source: *"no keys
-# in code, in tests, in fixtures, or in log output"*.
-#
-# No concrete leak has been constructed -- Alpaca's GET error bodies are
-# `{"code": ..., "message": ...}` and carry no credential. This bounds the
-# channel rather than patching a known hole, and the reason it is worth
-# bounding is that this same change set found an account number in vendor
-# **free text**: a `FEE` row's description read "CAT fee for proceed of 15
-# trades on 2026-09-10 by PA0EXAMPLE00", where a field-name rule could not see
-# it. An error `message` is free text from the same vendor. The number quoted
-# there is the placeholder below, not the one that leaked -- rule 6 does not
-# stop at the fixtures, and a comment is a worse place to keep an identifier
-# than a fixture is, because nothing scans it on the way in.
-#
-# The error must stay *readable* -- an error nobody can debug is its own
-# failure -- so the last test here is as important as the others.
-
 #: An account number's shape, fabricated. Same shape as the real one that
 #: leaked, deliberately not the real one: rule 6 covers tests too, and the
 #: point of a shape rule is that it needs no real example to fire.
@@ -433,17 +411,7 @@ ECHOING_CREDENTIALS = AlpacaCredentials(
 async def test_the_key_pair_is_redacted_if_a_body_ever_echoes_it(
     make_broker,
 ) -> None:
-    """Rule 6, **both halves**. Alpaca echoes neither; that is not a guarantee.
-
-    The key id alone used to go into the redaction set, on the stated grounds
-    that it was "the one piece of credential material this object holds". It
-    was not: ``headers()`` sends ``APCA-API-SECRET-KEY`` on every request, so
-    anything in front of Alpaca that echoes request headers into an error page
-    -- a WAF, a corporate proxy, a future Alpaca error shape -- puts the
-    credential that actually *authenticates* into a body this code then
-    interpolates into an exception message, and an exception message is log
-    output. Of the two, the secret is the one that must not survive.
-    """
+    """Rule 6, **both halves**. Alpaca echoes neither; that is not a guarantee."""
     body = (
         '{"message": "blocked at the gateway; request headers were '
         f'APCA-API-KEY-ID: {ECHOING_CREDENTIALS.key_id}, '

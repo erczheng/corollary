@@ -2,44 +2,21 @@
 
 Read this first, because it is the honesty marker for the whole module.
 
-``OPEXP``, ``OPEXC`` and ``OPASN`` have **no real data on this account**. Every
-row below is written by hand from Alpaca's published documentation examples,
-so these tests prove the matcher is *self-consistent* and prove nothing at all
-about the shapes Alpaca actually sends. That distinction matters more here
+``OPEXP``, ``OPEXC`` and ``OPASN`` were confirmed live on 2026-09-11
+(``docs/superpowers/specs/2026-09-10-phase-2-real-data-design.md``), but no
+fixture file holds them, so every row below is authored from Alpaca's
+published documentation examples. That distinction matters more here
 than anywhere else in the ledger, because the money for an option event sits
 on a **different row** than the event -- the event's own ``net_amount`` is
 ``"0"`` -- so the failure mode is silent and directional rather than loud.
-
-The reconciliation checkpoint is dated, and it is not a formality
------------------------------------------------------------------
-
-Three near-dated NVDA contracts are held on the paper account, opened
-2026-09-10 13:37 ET and expiring **2026-09-11**. With NVDA closing at 218.17
-they cover all three branches at once:
-
-===========================  ========  =================  ================
-Contract                     Position  Close vs strike    Event
-===========================  ========  =================  ================
-``NVDA260911C00205000``      long      ITM by $13.17      ``OPEXC`` pair
-``NVDA260911C00240000``      long      OTM                ``OPEXP``
-``NVDA260911P00230000``      short     ITM                ``OPASN``
-===========================  ========  =================  ================
-
-They settle overnight, so the activity rows land **2026-09-14 at the latest**.
-Whoever records them should replace the three tests named after those symbols
-at the bottom of this file, first and before anything else -- each authored
-test names the exact contract it stands in for, so the swap is mechanical.
-
-Until then, the ``NVDA`` tests below are the *predicted* rows, and being
-predicted is the point: if a real ``OPEXC`` disagrees with what is written
-here, the disagreement is the finding.
 
 The one deliberate deviation from the design spec
 -------------------------------------------------
 
 The spec says ``OPASN``/``OPEXC`` *"close at the strike"*. Taken literally,
 the NVDA 205 call bought at 14.20 books a **+$19,080 gain** -- the account's
-equity moved by -$103. The strike is an *input* to the close price, not the
+equity moved by -$91 (at the official 218.29 close; the authored fixture below
+uses 218.17 and -$103). The strike is an *input* to the close price, not the
 close price: the lot settles at its **intrinsic value**, which needs the
 strike *and* the underlying's settlement price. ``test_an_exercise_closes_at
 _intrinsic`` pins both failure modes at once -- not
@@ -90,8 +67,8 @@ PAPER = "paper"
 AAPL_CALL = "AAPL230721C00150000"
 AAPL_SETTLEMENT = Decimal("160.00")
 
-#: The three contracts whose real rows land 2026-09-14. See the module
-#: docstring: these named constants are how a recorder finds what to replace.
+#: The three NVDA contracts, authored at a 218.17 close (the official 218.29
+#: close booked -$91 on the call and -$16 on the put).
 NVDA_ITM_CALL = "NVDA260911C00205000"
 NVDA_OTM_CALL = "NVDA260911C00240000"
 NVDA_ITM_SHORT_PUT = "NVDA260911P00230000"
@@ -114,7 +91,7 @@ def standard(symbol: str, underlying: str) -> OptionContract:
     return contract(symbol, deliverables=(equity_deliverable(underlying, "100"),))
 
 
-#: Contract terms for the same four. Only :class:`ShareDelivery` reads these.
+#: Contract terms for the same four. Without them an exercise books no P&L.
 CONTRACTS = {
     AAPL_CALL: standard(AAPL_CALL, "AAPL"),
     NVDA_ITM_CALL: standard(NVDA_ITM_CALL, "NVDA"),
@@ -270,13 +247,7 @@ def test_an_exercise_closes_at_intrinsic() -> None:
 
 
 def test_an_exercise_with_no_settlement_price_is_refused_rather_than_zeroed() -> None:
-    """No price, no trade. Refusing is the only honest answer here.
-
-    Zero would report a total loss on every ITM expiry, and lifetime P&L,
-    average win, average loss and win rate would all be wrong in the same
-    direction with nothing on screen to say so. The first symptom is a
-    terminal that believes you never win.
-    """
+    """No price, no trade. Refusing is the only honest answer here."""
     result = build_ledger(
         [
             fill(AAPL_CALL, FillSide.BUY, 2, "4.00", when=at(14), order_id="open"),
@@ -342,9 +313,8 @@ def test_the_paired_optrd_price_corroborates_the_strike() -> None:
     """Agreement is silent; disagreement is reported and the symbol wins.
 
     The OCC symbol always carries the strike and needs no pairing, so it is
-    the source. The ``OPTRD`` is a second witness -- and only where a
-    ``group_id`` links the two, which is null on every recorded row of this
-    account and is therefore itself untested against reality.
+    the source. The ``OPTRD`` is a second witness where a ``group_id`` links
+    the two.
     """
     agreeing = build_ledger(
         exercise_pair("grp-1"),
@@ -441,10 +411,9 @@ def test_an_assignment_closes_a_short_at_intrinsic() -> None:
 def test_predicted_nvda_itm_call_exercises_for_a_small_loss() -> None:
     """Stands in for the real ``OPEXC`` on ``NVDA260911C00205000``.
 
-    Bought at 14.20 on 2026-09-10; NVDA closed at 218.17, so the 205 call is
-    worth 13.17 and the trade loses $1.03 a share. The equity check: cash goes
-    -20,500 and 100 shares worth 21,817 arrive, a net +1,317, against the
-    1,420 premium already paid -- **-$103**, which is what the row must say.
+    Bought at 14.20 on 2026-09-10; authored at a 218.17 close, where the 205
+    call is worth 13.17 and loses -$103 (cash -20,500, 100 shares worth
+    21,817, net +1,317 vs 1,420 paid). Official 218.29 close booked -$91.
     """
     result = build_ledger(
         [
@@ -489,10 +458,10 @@ def test_predicted_nvda_otm_call_expires_worthless() -> None:
 def test_predicted_nvda_short_put_is_assigned() -> None:
     """Stands in for the real ``OPASN`` on ``NVDA260911P00230000``.
 
-    Sold at 11.55; NVDA closed at 218.17, so the 230 put is worth 11.83 and the
-    short loses $0.28 a share. The assignment delivers 100 shares **to** the
-    account at 230 -- which, with the exercised call above, is the ~200 NVDA
-    shares the account wakes up holding.
+    Sold at 11.55; authored at a 218.17 close, where the 230 put is worth
+    11.83 and loses -$28 (official 218.29 close booked -$16). The assignment
+    delivers 100 shares **to** the account at 230 -- which, with the exercised
+    call above, is the ~200 NVDA shares the account wakes up holding.
     """
     result = build_ledger(
         [
@@ -625,14 +594,6 @@ def test_a_delivery_with_no_contract_terms_falls_back_to_the_root_and_says_so() 
 def test_an_exercised_adjusted_contract_books_no_pnl_and_reports_why() -> None:
     """The money path is the one every deliverable test above leaves untouched.
 
-    Everything from ``ADJUSTED_CALL`` down asserts a :class:`ShareDelivery`;
-    none of it asserts a ``pnl``. That gap was the defect. An exercise prices
-    the close off the **underlying**, and ``(close - open) x qty x multiplier``
-    is the contract's settlement value only if the contract delivers
-    ``multiplier`` shares of the underlying at the strike. On an adjusted
-    contract that premise is false by construction -- and it is the premise
-    this module already declines to make in ``_deliverable_shares``.
-
     The wrong number here would be ``(10.00 - 4.00) x 2 x 100 = +$1,200``,
     booked in silence: ``net_amount`` is never consulted, the multiplier was
     supplied, and every other rule passes.
@@ -687,18 +648,7 @@ def movement_for(result: Ledger, symbol: str, activity_type: str) -> object:
 
 
 def test_a_refused_exercise_carries_no_price_either() -> None:
-    """The refusal has to reach the *price*, not only the P&L.
-
-    ``max(close - strike, 0)`` is an intrinsic value against the **unadjusted
-    OCC strike**, and the whole reason the trade is refused is that the
-    adjustment invalidates that strike as a settlement input. Carried onto the
-    movement anyway it becomes ``fill.price``, and lands on the Activity page
-    as an estimate sitting in a column of prices actually paid -- on a row
-    already counted as not booked. Open question 4 forbade deriving a ratio
-    from ``deliverables``, ``size`` or an assumed split factor because each is
-    a guess about money; a price derived from the invalidated strike is the
-    same guess one column over.
-    """
+    """The refusal has to reach the *price*, not only the P&L."""
     result = exercised(
         ADJUSTED_CALL,
         contracts={
@@ -733,14 +683,7 @@ def test_a_verified_exercise_still_carries_its_intrinsic() -> None:
 def test_an_exercise_with_no_contract_terms_is_refused_because_it_cannot_be_asked() -> (
     None
 ):
-    """Unknown is a third answer here too, and must not collapse into "standard".
-
-    ``AAPL230721C00150000`` is a perfectly standard contract -- but without
-    the terms there is no way to establish that, because detection is
-    ``root_symbol != underlying_symbol`` and that comparison needs both sides.
-    Reading "not adjusted" off the absence of an answer is the same shape of
-    mistake as defaulting the multiplier to 100.
-    """
+    """Unknown is a third answer here too, and must not collapse into "standard"."""
     result = exercised(AAPL_CALL)
 
     assert result.trades == ()

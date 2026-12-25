@@ -14,18 +14,6 @@ reader meets them** -- an iron condor and a ratio spread. A hand-written
 fixture proves the logic is self-consistent, never that it matches what Alpaca
 sends. ``make_position`` and ``mleg_order`` are the only hand-authored
 builders; everything reached through :func:`recorded` is a recording.
-
-The negative control is the important one
------------------------------------------
-
-"It grouped correctly" and "it would also have grouped correctly with a broken
-join" are different claims. The join is **two-hop** -- a fill carries its
-*leg's* order id, so reaching the parent needs ``?nested=true`` and a leg-id to
-parent-id map built from ``legs[]`` -- and a one-hop implementation groups
-nothing at all, silently, because on a simple order the two ids coincide.
-:func:`test_a_one_hop_join_groups_nothing_and_does_not_do_it_silently` strips
-``legs[]`` off the recorded parents and pins both halves: nothing groups, and
-the grouper says so.
 """
 
 import asyncio

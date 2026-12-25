@@ -490,9 +490,7 @@ def test_0015_downgrades_to_0014_and_back(db_path: Path) -> None:
     assert "ix_calendar_event_date" in indexes
     # Decision 7's earnings session survives the round trip, nullable.
     assert columns["session"]["nullable"] is True
-    # Q15's IPO-only columns (amended into the calendar migration in-branch,
-    # unit 7.2b-F, when it was still numbered 0013) come
-    # back too, every one nullable.
+    # Q15's IPO-only columns come back too, every one nullable.
     for name in ("exchange", "shares", "price_low", "price_high", "ipo_status"):
         assert columns[name]["nullable"] is True, name
     assert {
@@ -506,8 +504,8 @@ def test_0015_downgrades_to_0014_and_back(db_path: Path) -> None:
     } <= checks
 
 
-# Autogenerate does not compare CHECK constraints; run the same rows against
-# both the migrated schema and the models'.
+# Autogenerate compares CHECK constraint names, not their SQL text; run the
+# same rows against both the migrated schema and the models'.
 _ISIN_TICKER_CASES = [
     # (isin, ticker, composite_figi, source, accepted)
     ("IE000S9YS762", "LIN", "BBG01FND0CC1", "openfigi", True),
@@ -755,9 +753,9 @@ def test_downgrade_removes_everything(db_path: Path) -> None:
     assert tables & EXPECTED_TABLES == set()
 
 
-# Autogenerate does not compare CHECK constraints, so the model/migration match
-# test above cannot see a CHECK that one side has and the other lacks. These run
-# the same rows against both.
+# Autogenerate compares CHECK constraint names, not their SQL text, so the
+# model/migration match test above cannot see differing constraint SQL. These
+# run the same rows against both.
 _SPDR_ID_CASES = [
     # (cusip, isin, accepted)
     ("67066G104", None, True),  # a CUSIP line

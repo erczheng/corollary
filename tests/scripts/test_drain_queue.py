@@ -596,12 +596,6 @@ def test_a_subject_of_exactly_the_limit_commits(dq: ModuleType, repo: Path, caps
     assert code == dq.OK, out
 
 
-# ------------------------------------------------------------------ review of PR #54
-#
-# Each test below is a way a credential, a half-move or a landed commit got
-# past the drain before that review. Fake values are built from parts, as
-# everywhere in this file, so the drain's own scan of this file stays clean.
-
 FAKE_FINNHUB = "c0ab12cd" + "34ef56gh78ij"
 FAKE_FRED = "7f3a9c2e81d4b6f0" + "5e2c8a1f9d73b4e6"
 
@@ -632,9 +626,6 @@ def test_descriptions_obvious_fakes_and_long_names_are_not_credentials(dq: Modul
     assert dq.scan_diff(f"+++ b/x.py\n@@ -0,0 +1 @@\n+{line}\n") == []
 
 
-# The second review's lines: fakes already in this repo, each of which the
-# drain used to refuse the moment its line was touched. Real keys are
-# random; these are not, and the scan now reads that.
 @pytest.mark.parametrize(
     "line",
     [
@@ -676,9 +667,6 @@ def test_a_random_key_is_still_found_beside_the_fake_filters(dq: ModuleType, lin
     assert dq.scan_diff(f"+++ b/x.py\n@@ -0,0 +1 @@\n+{line}\n"), line
 
 
-# Third review: skipping every base64 run inside a URL let a key through
-# when the URL carried one. A run inside a URL is now split on ``/`` and
-# nothing else, so each of these still hits.
 @pytest.mark.parametrize(
     "line",
     [
@@ -690,9 +678,8 @@ def test_a_key_carried_in_a_url_is_found(dq: ModuleType, line: str) -> None:
     assert dq.scan_diff(f"+++ b/x.py\n@@ -0,0 +1 @@\n+{line}\n"), line
 
 
-# The reviewer's suggested check, so the next filter is measured rather than
-# patched: seeded random keys of every vendor shape, in every line form that
-# shape is expected to hit in, must all be found. Seeded, so it never flakes.
+# Seeded random keys of every vendor shape must hit in every form.
+# Seeded, so it never flakes.
 _KEY_SHAPES: dict[str, tuple[str, str, int]] = {
     # name: (prefix, alphabet, length of the random part)
     "ALPACA_PAPER_API_KEY": ("PK", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 18),
@@ -832,10 +819,6 @@ def test_a_locked_index_leaves_the_entry_for_the_next_drain(dq: ModuleType, repo
     assert entry.exists() and not entry.with_name(entry.stem + ".rejected.json").exists()
 
 
-# PR #54 review nit: an entry the drain read while it was still being
-# written was renamed *.rejected.json, losing a valid approval.
-
-
 def test_a_half_written_entry_is_left_for_the_next_run(dq: ModuleType, repo: Path, capsys: Any) -> None:
     edit_a(repo)
     partial = queue(repo)
@@ -869,7 +852,7 @@ def test_a_broken_entry_that_has_settled_is_still_rejected(dq: ModuleType, repo:
 def test_an_entry_that_is_not_utf8_is_busy_while_fresh_and_rejected_once_settled(
     dq: ModuleType, repo: Path, capsys: Any, fresh: bool
 ) -> None:
-    """PR #55 review: a cp1252 byte raised UnicodeDecodeError, a crash on every run."""
+    """A cp1252 byte must not crash the drain."""
     entry = queue(repo)
     entry.write_bytes(b'{"subject": "feat(engine): a \x97 b"}')
     if not fresh:

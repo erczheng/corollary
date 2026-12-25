@@ -122,21 +122,7 @@ class HangingSocket:
 
 
 async def test_a_shutdown_inside_the_connect_window_closes_the_new_socket() -> None:
-    """``aclose()`` during the handshake used to leave a socket nobody held.
-
-    ``aclose()`` reads ``self._socket``, which is ``None`` while a connect is
-    in flight, so it closed nothing and only set the intent flag.
-    ``run_session`` then carried on: assign the socket, send auth, read frames
-    forever. The result was a vendor connection with no reference to it
-    anywhere in the process, calling ``record_message`` on every frame -- so
-    an engine that believed its sockets were shut had rule 9's *staleness*
-    condition suppressed by a socket it could not close -- while holding a
-    vendor connection slot the next process may be refused for.
-
-    And because ``_closing`` was set, the eventual close was attributed to us
-    and recorded nowhere: a vendor close read as a shutdown, which is the
-    worse direction of the two.
-    """
+    """``aclose()`` during the handshake closes the socket the connect then returns."""
     socket = FakeSocket([{"T": "never read"}], codec=JSON_CODEC)
     stream, recorder = probe(socket)
 
@@ -186,14 +172,7 @@ async def test_a_shutdown_inside_the_connect_window_ends_the_reconnect_loop() ->
 
 
 async def test_a_shutdown_during_the_backoff_is_not_waited_out() -> None:
-    """A thirty-second delay must not become a thirty-second shutdown.
-
-    ``aclose()`` sets the intent flag and closes the socket, but the reconnect
-    loop was inside ``self._sleep(reconnect_delay(attempt))`` with no way to
-    hear about it -- so a lifespan shutdown in late backoff blocked for up to
-    :data:`MAX_RECONNECT_DELAY_SECONDS`. The wait is now abandoned as soon as
-    a close is asked for, and ``run`` returns.
-    """
+    """A thirty-second delay must not become a thirty-second shutdown."""
     sleeping = asyncio.Event()
 
     async def slow_sleep(seconds: float) -> None:
@@ -287,17 +266,7 @@ async def test_the_handshake_failures_are_not_os_errors() -> None:
 async def test_every_handshake_failure_becomes_a_socket_closed(
     failure: Exception, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``connect_websocket``'s stated contract, over the whole taxonomy.
-
-    ``InvalidMessage`` is the one that mattered: it is what ``websockets``
-    raises when the server accepts TCP and then hangs up or answers with
-    something that is not HTTP -- a captive portal, a corporate proxy, and the
-    transport-level shape of a vendor refusing a surplus concurrent
-    connection. Uncaught, it escaped ``run_session`` *and* ``run`` (which
-    catches only :class:`SocketClosed`), so no close was recorded, the
-    reconnect loop ended permanently, and the socket never came back even
-    when the network did.
-    """
+    """``connect_websocket``'s stated contract, over the whole taxonomy."""
 
     async def refuse(url: str, **kwargs: Any) -> Any:
         raise failure
@@ -352,13 +321,6 @@ class _StopProbing(RuntimeError):
 # --------------------------------------------------------------------------
 # RepeatedWarning: loud once, then counted -- never silent
 # --------------------------------------------------------------------------
-#
-# 2026-09-29: 632 identical "unreadable quote" warnings in ~25 live minutes.
-# A log that repeats one line six hundred times is a log nobody reads, which
-# is its own way of being silent. These pin the replacement: the first
-# occurrence of each rule is a full WARNING with its sample, the repeats are
-# counted, and the count is always reported -- on the next occurrence past
-# the interval, or on ``flush()`` when the socket's session ends.
 
 
 def _throttle_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
@@ -481,13 +443,7 @@ async def test_after_a_quiet_interval_the_next_occurrence_is_loud_again(
 async def test_report_due_reports_a_pending_count_once_its_window_has_passed(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A burst's tail is reported by time, not by the fault recurring.
-
-    Before ``report_due`` the only reporters were the next occurrence past
-    the interval and ``flush()``: a thirty-second burst at 10:00 was counted
-    and then said nothing until the fault next happened or the session ended,
-    which could be hours.
-    """
+    """A burst's tail is reported by time, not by the fault recurring."""
     clock = Clock()
     throttle = _throttle(clock)
     with caplog.at_level("WARNING"):

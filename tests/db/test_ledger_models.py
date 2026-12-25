@@ -9,8 +9,8 @@ Three groups of tests matter more than the rest.
   ``risk_limit``'s ``ck_risk_limit_value`` would have rejected outright.
 * **``pnl`` refuses to be ordered, compared or aggregated in SQL.** That is
   the guard rail, not a limitation: ``Money`` is TEXT on SQLite, so
-  ``ORDER BY pnl`` sorts ``-7`` after ``120`` and ``MIN(pnl)`` answers with
-  whichever loss happens to start with the earliest character. "Biggest
+  ``ORDER BY pnl`` sorts ``-80`` after ``-7`` and ``MIN(pnl)`` answers with
+  whichever loss happens to sort earliest as text. "Biggest
   loser" is a Python sort over loaded rows, and the tests below prove the
   wrong version raises rather than answering.
 * **``activity_id`` UNIQUE is what makes re-ingestion safe.** Ingestion runs

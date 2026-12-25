@@ -1,7 +1,7 @@
 """``analyst_consensus``, ``analyst_consensus_fetch`` (step 9, U8): migration and models.
 
 Spec ``2026-12-20-phase-3-step-9-social-consensus.md``, *Database* and S10.
-Autogenerate does not compare CHECK constraints, so every CHECK case runs
+Autogenerate compares CHECKs by name, not their SQL, so every CHECK case runs
 against both builds -- ``alembic upgrade head`` and ``create_all()``. Column
 parity is ``tests/db/test_migrations.py::test_upgrade_head_matches_the_models``.
 The rules no CHECK can see (which leaders are due, what is served) are the

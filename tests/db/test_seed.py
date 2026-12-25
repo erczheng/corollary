@@ -1,13 +1,4 @@
-"""Shipped defaults for the three config tables and the engine singleton.
-
-The seed exists so Phase 6's risk manager reads a table that already has the
-CLAUDE.md ceilings in it. It is deliberately *not* a fallback: seeding writes
-a row, and a key with no row reads back as ``None``. The frontend's
-``riskLimitFor`` makes the same promise — it returns ``number | null``, and
-null means "no ceiling configured", never a substituted number. Two order
-tickets once invented different fallbacks (``?? 7`` and ``?? 0``) for exactly
-this lookup, so the null path is tested here as well as the seeded one.
-"""
+"""Shipped defaults for the three config tables and the engine singleton."""
 
 from decimal import Decimal
 

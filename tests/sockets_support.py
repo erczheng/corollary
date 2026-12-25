@@ -2,11 +2,9 @@
 
 ``corollary.sockets.VendorSocket`` is a four-method protocol precisely so that
 these exist: a test queues the frames Alpaca would send, reads back what was
-transmitted, and decides when the far end goes away. Shared between
-``tests/data/providers/test_alpaca_stream.py``,
-``tests/engine/execution/test_trade_update_stream.py`` and
-``tests/engine/test_stream_watchdog.py``, because a second copy of a fake
-socket is a second protocol to drift from the first.
+transmitted, and decides when the far end goes away. Shared across the
+websocket test suites because a second copy of a fake socket is a second
+protocol to drift from the first.
 """
 
 import asyncio

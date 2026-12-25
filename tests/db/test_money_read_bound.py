@@ -1,13 +1,6 @@
 """``Money``'s read path holds a stored value to the exponent bound.
 
-``Money.process_result_value`` builds a ``Decimal`` from the column's text.
-Not every ``Money`` column carries the ``_money_shape`` CHECK that refuses an
-exponent on the way in, and a raw-SQL write or an edited file can put
-``'1E-99999999'`` in one -- after which every ``format(d, "f")`` (the API's
-``DecimalString``, the next write back through ``Money``) builds a
-hundred-megabyte string, on the event loop rule 9's watchdog shares. So the
-read applies ``wire.bounded_decimal``, the same check every number entering
-from a vendor or a client passes.
+See ``corollary.db.types._within_exponent_bound`` for why.
 
 Nothing here can hang: the refusal is asserted on the read, which builds a
 Decimal and never formats or converts it.

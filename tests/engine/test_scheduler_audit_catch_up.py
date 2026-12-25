@@ -519,7 +519,7 @@ async def test_the_audit_catch_up_never_moves_the_halt_state(
     halted_before: bool,
     case: str,
 ) -> None:
-    """Rule 9: the catch-up, in each of its three outcomes, through the real scheduler.
+    """Rule 9: the catch-up, in each of its outcomes, through the real scheduler.
 
     On a writable database holding the real ``engine_state`` row, watched by
     a real :class:`EngineRuntime` whose every watchdog input is spied on. A

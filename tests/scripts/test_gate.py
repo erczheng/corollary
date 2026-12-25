@@ -134,9 +134,7 @@ def test_any_non_ignored_edit_moves_the_fingerprint(gate: ModuleType, repo: Path
 
 
 def test_a_same_size_edit_with_an_unchanged_mtime_still_moves_it(gate: ModuleType, repo: Path) -> None:
-    # What a rewrite inside one Windows clock tick looks like to git's stat
-    # cache. A fingerprint seeded from a copy of the real index trusted the
-    # cached entry here and hashed the old content.
+    # What a rewrite inside one Windows clock tick looks like to git's stat cache.
     engine = repo / "corollary" / "engine.py"
     stat = engine.stat()
     clean = gate.fingerprint(repo)
@@ -297,10 +295,6 @@ def test_a_tree_that_moves_during_the_run_gets_no_receipt(
 def test_a_red_run_over_a_moving_tree_is_tree_changed_not_failed(
     gate: ModuleType, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Exit 1 makes the committer reject the entry. A red result over a
-    tree that moved describes no tree, so it must not reject the one now
-    on disk: it is "run again", the same as a green one."""
-
     def edits_and_fails(root: Path, *_beside: Any) -> dict[str, Any]:
         (root / "corollary" / "engine.py").write_text("x = 4\n", encoding="utf-8")
         return _red()
@@ -749,8 +743,6 @@ def test_a_docs_part_that_finds_no_whole_tree_test_is_red(gate: ModuleType, repo
 def test_an_absolute_path_or_one_from_a_subdirectory_scopes_like_the_relative_one(
     gate: ModuleType, repo: Path, runs: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Agents are told to use absolute paths. Scoped as given, one matched
-    no part, and the gate exited 0 having run nothing."""
     (repo / "web").mkdir()
     (repo / "web" / "a.ts").write_text("export {}\n", encoding="utf-8")
     assert gate.main(["--check", str(repo / "corollary" / "engine.py")]) == gate.FAILED
@@ -1195,8 +1187,6 @@ def test_a_commit_holding_exactly_the_reviewed_content_is_logged_reviewed(
 
 
 def test_an_edit_after_the_review_is_logged_unreviewed(gate: ModuleType, repo: Path) -> None:
-    """The committer's tests re-run on a moved tree and pass, so the content
-    check here is the only thing between that edit and a "reviewed" line."""
     (repo / "corollary" / "engine.py").write_text("x = 10\n", encoding="utf-8")
     reviewed = gate.fingerprint(repo)
     (repo / "corollary" / "engine.py").write_text("x = 11  # nobody reviewed this\n", encoding="utf-8")
@@ -1231,8 +1221,6 @@ def test_a_path_with_a_space_is_matched_whole(gate: ModuleType, repo: Path) -> N
 
 
 def test_a_merge_commit_is_logged_unreviewed(gate: ModuleType, repo: Path) -> None:
-    """diff-tree prints nothing for a merge, so the files check would pass
-    having compared nothing."""
     base = _git(repo, "rev-parse", "HEAD").strip()
     entry = _commit_unit(repo, gate)
     _git(repo, "checkout", "-q", "-b", "side", base)
@@ -1264,8 +1252,6 @@ def test_a_missing_or_unusable_review_block_is_logged_unreviewed(
 
 
 def test_a_subject_with_shell_and_json_metacharacters_round_trips(gate: ModuleType, repo: Path) -> None:
-    r"""The shell heredoc this replaces ran backticks as commands, expanded
-    ``$HOME`` and wrote ``\`` as invalid JSON."""
     (repo / "corollary" / "engine.py").write_text("x = 12\n", encoding="utf-8")
     reviewed = gate.fingerprint(repo)
     subject = 'docs: `--reload` costs $HOME a "\\" each'

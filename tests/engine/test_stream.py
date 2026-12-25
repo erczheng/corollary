@@ -3,39 +3,15 @@
 The caps are Alpaca's; the consequence is Corollary's. There are **two** of
 them, one per stream: thirty equity symbols and two hundred option quotes on
 Basic. An ordinary full book -- eight grouped multi-leg positions, 32 option
-symbols and eight underlyings -- fits inside both with room to spare, and
-:func:`test_a_full_ordinary_book_fits_both_budgets_whole` is the test that
-says so, because the module previously fitted all forty of those symbols into
-one budget of thirty and dropped held contracts for a shortage that did not
-exist. Scarcity is real further out -- a wide chain view, a long viewport
+symbols and eight underlyings -- fits inside both with room to spare.
+Scarcity is real further out -- a wide chain view, a long viewport
 list, a cap of one in a test -- and these tests pin *which* something loses,
 that it is the same something every poll for the same book, and that nothing
 is ever dropped quietly.
 
 The same allocation runs at both caps: every budget test below is written
 against :data:`EQUITY_STREAM_SYMBOL_CAP`, and a parallel set re-runs the ones
-that are about the number against :data:`OPTION_STREAM_QUOTE_CAP`. That the
-first set still passes unchanged at 30 is the evidence the two-budget
-correction moved the inputs and not the logic.
-
-Four policies are asserted here rather than assumed, because each is a choice
-the module states in its docstring and each could defensibly have gone the
-other way:
-
-* **A logical position's legs are all-or-nothing.** Three live legs and one
-  stale one net to a figure that ticks and is wrong. Both halves of that limit
-  are pinned: a unit too wide for the room left is refused whole, *and* a unit
-  that exactly fills the last slots is admitted whole.
-* **The drop is a strict prefix cut on slot consumption.** Once a unit is
-  refused, everything behind it that needs a new symbol is refused too, even
-  where it would have fitted in the slots the refused unit left behind.
-* **A unit that spends nothing is admitted anyway, drop or no drop.** Two
-  logical positions on one contract -- a roll in flight, two lots of a strike
-  -- and the second is fully marked, so calling it dropped would misreport a
-  live position as stale.
-* **``exceeds_cap`` is decided on the unit's own width**, not on what is left
-  of it after dedup. The two rules mean different things to an operator: one
-  clears when the book shrinks and one never clears.
+that are about the number against :data:`OPTION_STREAM_QUOTE_CAP`.
 """
 
 import logging
@@ -92,19 +68,8 @@ def plan_for(
 ) -> SubscriptionPlan:
     """:func:`plan_subscriptions` with the audit arguments filled in.
 
-    ``at`` and ``correlation_id`` are required of every caller, and repeating
-    the same two literals in thirty calls would bury the thing each test is
-    actually about. The tests that are *about* those two arguments call
-    :func:`plan_subscriptions` directly, so the requirement itself is still
-    exercised rather than papered over here.
-
-    ``stream`` defaults to :attr:`Stream.OPTION` because :func:`singles` and
-    :func:`condor` build OCC symbols; the tests whose units are tickers pass
-    :attr:`Stream.EQUITY` explicitly, and the tests that are *about* the
-    parameter call :func:`plan_subscriptions` directly for the same reason as
-    above. ``cap`` stays independent of it: the budget tests below run the
-    same allocation at 30 and at 200, and which socket a number came from is
-    not what they are measuring.
+    ``at`` and ``correlation_id`` are required of every caller; this helper
+    fills them in so the tests about allocation do not repeat both literals.
     """
     return plan_subscriptions(
         units, cap=cap, stream=stream, at=at, correlation_id=correlation_id
@@ -357,12 +322,8 @@ def test_an_underlying_requested_twice_consumes_one_slot() -> None:
 def test_dedup_across_tiers_does_not_disturb_priority_order() -> None:
     """A recommendation naming a held contract is free, and stays last.
 
-    The recommendation carries option symbols only. It named its underlying
-    too until the two budgets were separated, and that is now a refusal: one
-    unit cannot straddle two streams and still be all-or-nothing. Phase 4
-    builds a recommendation as an option unit plus an equity unit, and the
-    units it shares this plan with are the ones that share its *socket* --
-    the held contract above it and a chain row below.
+    The recommendation carries option symbols only; one unit cannot straddle
+    two streams and still be all-or-nothing.
     """
     held = occ("AAA", 100)
     plan = plan_for(
@@ -669,18 +630,6 @@ def test_the_cap_is_required_because_neither_stream_is_the_default_one() -> None
     ``cap`` default and *always forwards it explicitly* -- so no test in this
     file exercises the signature's own default, and a wrong one would leave the
     whole suite green.
-
-    It used to default to the single ``STREAM_SYMBOL_CAP``, and the direction
-    that costs money is now *downward*: an option-stream caller who omits
-    ``cap`` would silently plan 200 contracts against a budget of 30, drop 170
-    of them with ``no_room``, and report held positions as unstreamed while
-    the option socket sat 170 quotes under its real limit. Held contracts
-    marking at a last known price is the exact failure the module opens by
-    naming.
-
-    A default is a hidden choice of *which stream*, and there is no defensible
-    answer, so the parameter is required and the choice is made at the call
-    site where the stream is known.
     """
     with pytest.raises(TypeError):
         plan_subscriptions(  # type: ignore[call-arg]
@@ -723,13 +672,7 @@ def full_ordinary_book() -> tuple[list[SubscriptionUnit], list[SubscriptionUnit]
 
 
 def test_a_full_ordinary_book_fits_both_budgets_whole() -> None:
-    """The behaviour change the two-budget correction exists for.
-
-    Planned against one budget of thirty this book dropped held contracts and
-    surfaced *"N symbols not streamed"* for slots that were never contended.
-    Planned against the two real budgets it drops nothing, and both streams
-    finish with most of their capacity unspent.
-    """
+    """A full ordinary book fits both stream budgets with nothing dropped."""
     contracts, underlyings = full_ordinary_book()
 
     options = plan_for(contracts, cap=OPTION_STREAM_QUOTE_CAP, stream=Stream.OPTION)
@@ -751,14 +694,7 @@ def test_a_full_ordinary_book_fits_both_budgets_whole() -> None:
 
 
 def test_the_shared_pool_this_replaces_can_no_longer_even_be_asked_for() -> None:
-    """The bug's own shape, refused at the door.
-
-    The old arithmetic put all forty of a full book's symbols -- 32 contracts
-    and the 8 underlyings behind them -- into one budget of thirty. That call
-    is what this test used to make. It cannot be made any more: one plan is
-    one socket, and a list holding both kinds of unit is a caller bug now
-    rather than a shortage, which is the strongest form the correction takes.
-    """
+    """A single plan cannot mix option and equity units."""
     contracts, underlyings = full_ordinary_book()
 
     with pytest.raises(ValueError, match="option stream"):
@@ -1010,14 +946,6 @@ def test_stream_of_is_the_same_judgement_the_planner_refuses_on() -> None:
 # --------------------------------------------------------------------------
 # The client tier -- what a browser's viewport may and may not cause
 # --------------------------------------------------------------------------
-#
-# ``MARKETS_VISIBLE`` is the one tier whose input arrives from a browser, and
-# two consequences of that were missing rather than wrong. Losing a viewport
-# slot is the *expected* outcome of the cut -- every Markets row is polled
-# anyway -- so it is neither a symbol "not streamed" nor a warning; and a
-# plan whose only equity content is a viewport hint is not evidence that the
-# engine needs an equity socket, because nothing the engine owns asked for
-# one.
 
 
 def test_a_dropped_viewport_row_is_not_counted_as_unmarked() -> None:

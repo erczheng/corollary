@@ -1,27 +1,5 @@
 """``AlpacaBroker.portfolio_history()`` -- the one trading endpoint that sends
-money as bare JSON numbers.
-
-Everything else on ``paper-api.alpaca.markets`` returns money as a string
-(``"avg_entry_price": "8.21"``), which is the easy case: it parses straight to
-``Decimal`` and no float can exist on the path. ``GET
-/v2/account/portfolio/history`` does not -- ``"base_value": 8413.04`` and
-``"equity": [8425.21, ...]`` are JSON numbers, so a parser written on the
-entirely reasonable belief that *"the trading API sends strings"* would put
-the whole equity curve through doubles and nothing would say so.
-
-``corollary.wire.decode_json`` is the only sanctioned entry point for a
-response body for exactly this reason, and ``as_decimal`` **raises** on a
-``float`` rather than converting one. The first test below is the one that
-would fail if ``httpx``'s ``.json()`` were ever used here: it carries more
-significant figures than a double holds, so the value cannot survive the wrong
-path even by luck.
-
-The parallel-array shape is the second trap. ``timestamp``, ``equity``,
-``profit_loss`` and ``profit_loss_pct`` are four separate arrays that are only
-a time series because their indices line up; a length mismatch is a silent
-off-by-one across the whole chart, so it raises here rather than zipping
-short.
-"""
+money as bare JSON numbers."""
 
 import logging
 from datetime import date, datetime, timezone
@@ -157,34 +135,6 @@ async def test_the_period_and_timeframe_are_sent(make_broker) -> None:
     params = transport.params_for("/v2/account/portfolio/history")
     assert params["period"] == "3M"
     assert params["timeframe"] == "1D"
-
-
-# --------------------------------------------------------------------------
-# The cashflow map -- the *fifth* array, and the one that used to go unchecked
-# --------------------------------------------------------------------------
-#
-# `PortfolioHistory.cashflow` is documented as "aligned index-for-index with
-# `points`", and Alpaca documents each bucket as "accumulated value in dollar
-# amount as of the end of each time window" -- one value per window, same as
-# `equity`. The parser checked the other three arrays against `timestamp` and
-# passed this one straight through, so a bucket of the wrong length was
-# accepted silently and a consumer zipping it with `points` to date a fee or a
-# deposit dated it to the wrong day.
-#
-# A mismatch **drops that bucket** rather than raising, which is the one place
-# this endpoint differs from the three required arrays:
-#
-# * `equity`, `profit_loss` and `profit_loss_pct` are `required` in Alpaca's
-#   schema and *are* the curve. Without them there is no answer to return.
-# * `cashflow` is optional and annotates the curve. A bucket that cannot be
-#   dated does not make the equity curve wrong, and raising would take the
-#   whole chart down -- and, through rule 9's watchdog, halt the engine --
-#   over a fee column.
-#
-# A bucket already goes missing for ordinary reasons (a `JNLC` dated outside
-# the window is simply absent from the recorded fixture), so absence is
-# already not an assertion of zero. Mis-dating is the failure that has no
-# honest reading, and dropping is what removes it.
 
 
 @pytest.mark.asyncio

@@ -1,25 +1,7 @@
 """Rule 9 per socket: three feeds, three liveness clocks, one halt.
 
-``tests/engine/test_runtime.py`` proves the switch with a single unnamed
-source, which is what it had. One ``Watchdog`` served all three sockets, so
-``record_message`` from the stock stream refreshed the last-activity clock for
-**all** of them and ``CONNECTION_STALE`` asked *"is any socket alive"*.
-Measured on the shipped code:
-
-    A silent 400s, B chatty            -> evaluate: None
-    A closes, B authenticates 0.2s on  -> reconnected: True
-
-Both answers are wrong in the same direction, and the socket it is worst on is
-``trade_updates``: it can die -- an escaped ``OverflowError``, an undocumented
-close code falling through to a warning -- and the engine never halts while
-quotes keep flowing. The book stops receiving fills with rule 9 believing the
-feed healthy, which is *"reconnecting into an unverified position state"* with
-no reconnect even attempted.
-
-So the tracking splits and the decision does not: the ``Watchdog`` holds
-last-activity and an unreported close **per socket** and halts if *any* of
-them goes ninety seconds silent. Rule 9's halt is engine-wide, so there is
-still exactly one halt path.
+Three sockets, three clocks; any one silent for ninety seconds halts the
+engine. See :class:`corollary.engine.runtime.Watchdog`.
 
 Every test here is ``risk``-marked, on the line ``test_runtime.py`` states:
 breaking one means the engine traded on through a feed it had lost.
@@ -56,13 +38,7 @@ def seconds(count: float) -> timedelta:
 
 
 def test_a_chatty_socket_does_not_refresh_a_silent_one() -> None:
-    """The measured defect, as a test. This is the whole of fix B.
-
-    The option stream quotes all morning; the order socket said nothing after
-    the first message. Under one shared clock the watchdog answered ``None``
-    at four hundred seconds, which is the engine trading on with no idea
-    whether its fills are arriving.
-    """
+    """A silent socket halts even while another socket stays chatty."""
     watchdog = Watchdog(started_at=T0)
     watchdog.record_message(T0, socket=TRADES)
     for at in range(10, 401, 10):
@@ -157,12 +133,7 @@ def test_a_socket_that_comes_back_ends_its_own_staleness() -> None:
 
 
 def test_a_reopen_on_one_socket_does_not_mark_anothers_close_reconnected() -> None:
-    """``_close_reopened`` attributed one socket's reopen to another's close.
-
-    The alert said *"has since reconnected"* about a socket that was still
-    down. Same root cause as the shared liveness clock, and worse to read: it
-    tells the operator the feed is back when it is not.
-    """
+    """A reopen on one socket does not mark another socket's close reconnected."""
     watchdog = Watchdog(started_at=T0)
     watchdog.record_message(T0, socket=QUOTES)
     watchdog.record_message(T0, socket=TRADES)

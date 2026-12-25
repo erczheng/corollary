@@ -5,7 +5,7 @@ reader treats as eligible -- and ``ck_sentiment_accuracy_sessions`` refuses a
 negative or fractional count. SQLite cannot add a table CHECK in place, so
 the column and its CHECK arrive in one batch rebuild; these tests prove the
 rebuild keeps every row and every constraint the table already had.
-Autogenerate compares neither CHECKs nor their SQL, so
+Autogenerate compares CHECKs by name, not their SQL, so
 ``test_sentiment_audit.py`` also runs the CHECK against both ``create_all()``
 and the migration.
 

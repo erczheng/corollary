@@ -28,16 +28,11 @@ Three safety properties, enforced below rather than merely intended:
   ``tests/test_hard_rules.py`` asserts it: its vendor-surface write-verb
   guard globs ``record_*.py``, so this file is in scope by construction
   rather than by being listed, and so is the next recorder anybody writes.
-  That guard used to name ``record_alpaca.py`` alone, and for one revision
-  the sentence above this one was simply false.
 
 **Nothing here loads ``.env``, in any mode** (rule 6). Every mode reads the
 process environment and nothing else, exactly as ``corollary/`` does; the
-launcher's ``--env-file`` is what puts the key there. The default path used to
-call ``load_dotenv`` itself -- the news mode did not -- and
-``tests/data/news/test_recorders_read_no_env_file.py`` now asserts, over the
-syntax tree, that this file neither imports ``dotenv`` nor calls
-``load_dotenv``.
+launcher's ``--env-file`` is what puts the key there.
+``tests/data/news/test_recorders_read_no_env_file.py`` pins that absence.
 """
 
 import json
@@ -94,10 +89,7 @@ def save(name: str, status_code: int, body_text: str, secrets: list[str]) -> Non
     print(f"  wrote {name}.json ({status_code}, {len(body_text)} bytes)")
 
 
-#: Phase 3 step 4's news recordings, as ``fixture name -> (path, params)``.
-#: Filled in by :func:`news_requests` because the dates are relative to the
-#: day of recording. Every name carries the ``p4_`` prefix, and
-#: :func:`save_news` refuses to overwrite a file that already exists.
+#: Every news fixture name starts with this, and :func:`save_news` refuses any other.
 NEWS_PREFIX: Final = "p4_"
 
 #: Rows kept per recorded news body. The full count is recorded beside it in
@@ -188,12 +180,7 @@ def save_news(
 
 
 def record_news() -> None:
-    """``record_finnhub.py news``: step 4's company- and market-news bodies.
-
-    Loads nothing from ``.env`` -- run it as
-    ``uv run --env-file <path-to>/.env python tests/fixtures/record_finnhub.py news``
-    so the key arrives in the process environment only (rule 6).
-    """
+    """``record_finnhub.py news``: step 4's company- and market-news bodies."""
     from zoneinfo import ZoneInfo
 
     credentials = FinnhubCredentials.from_env()
