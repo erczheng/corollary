@@ -182,12 +182,38 @@ def workers() -> str:
     )
 
 
+#: The long options that end a run at a failure.
+_STOPS_EARLY = frozenset(
+    {"--exitfirst", "--maxfail", "--stepwise", "--sw"}
+    | {"--stepwise-reset", "--stepwise-skip", "--sw-reset", "--sw-skip"}
+)
+
+
+def stops_early(rest: Sequence[str]) -> bool:
+    """Whether the caller asked for the run to end at a failure (``-x``, ``--maxfail``)."""
+    for arg in rest:
+        if arg.startswith("--"):
+            if arg.split("=")[0] in _STOPS_EARLY:
+                return True
+        elif arg.startswith("-"):
+            letters = arg[1:]
+            value = letters.lstrip(_SHORT_FLAGS)  # -rx: the x belongs to -r
+            if "x" in letters[: len(letters) - len(value)]:
+                return True
+    return False
+
+
 def commands(rest: Sequence[str], *, marker: str | None, workers: str) -> tuple[list[str], list[str]]:
     """The two pytest command lines, parallel lane first."""
     parallel_marker, serial_marker = lane_markers(marker)
     pytest = [sys.executable, "-m", "pytest"]
+    # worksteal, not the default load: load hands out big chunks early, so one
+    # worker can finish the slowest tests alone while the others sit idle. But
+    # worksteal hands out every test at the start, and a worker told to stop
+    # finishes what it holds: under -x that ran 300 of 400 tests, not 75.
+    dist = [] if stops_early(rest) else ["--dist", "worksteal"]
     return (
-        [*pytest, "-n", workers, "-m", parallel_marker, *rest],
+        [*pytest, "-n", workers, *dist, "-m", parallel_marker, *rest],
         [*pytest, "-p", "no:xdist", "-m", serial_marker, *rest],
     )
 

@@ -141,11 +141,37 @@ def test_a_worker_count_that_is_not_one_is_refused(
 def test_the_lanes_go_through_the_interpreter_not_a_console_shim(rt: ModuleType) -> None:
     parallel, serial = rt.commands(["tests/api"], marker="risk", workers="4")
     assert parallel == [
-        sys.executable, "-m", "pytest", "-n", "4", "-m", "(risk) and not serial", "tests/api",
+        sys.executable, "-m", "pytest", "-n", "4", "--dist", "worksteal",
+        "-m", "(risk) and not serial", "tests/api",
     ]
     assert serial == [
         sys.executable, "-m", "pytest", "-p", "no:xdist", "-m", "(risk) and serial", "tests/api",
     ]
+
+
+@pytest.mark.parametrize(
+    ("rest", "stealing"),
+    [
+        ([], True),
+        (["-q", "tests/api"], True),
+        (["--lf"], True),
+        (["-rx"], True),  # x is -r's value here
+        (["-k", "x"], True),
+        (["-x"], False),
+        (["-qx", "tests/api"], False),
+        (["-xk", "halt"], False),
+        (["--exitfirst"], False),
+        (["--maxfail=2"], False),
+        (["--maxfail", "2"], False),
+        (["--sw"], False),
+        (["--stepwise-skip"], False),
+    ],
+)
+def test_a_run_that_stops_early_keeps_the_scheduler_that_can(
+    rt: ModuleType, rest: list[str], stealing: bool
+) -> None:
+    parallel, _ = rt.commands(rest, marker=None, workers="4")
+    assert ("--dist" in parallel) is stealing
 
 
 # ------------------------------------------------- one full run at a time
