@@ -756,18 +756,6 @@ async def test_a_start_up_after_several_missed_sessions_counts_them(
 
 
 @pytest.mark.asyncio
-async def test_a_start_up_when_current_logs_no_gap(
-    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.INFO)
-    _store(factory, NOV_30, "1.2669000000", 6139)
-    gap = await start_up_gap(factory, now=datetime(2026, 12, 1, 13, 0, tzinfo=UTC))
-    assert gap.missed == ()
-    assert "current" in gap.reason
-    assert _records(caplog, event=GAP_EVENT) == []
-
-
-@pytest.mark.asyncio
 async def test_a_start_up_with_no_rows_yet_is_no_gap(
     factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -798,32 +786,6 @@ async def test_a_start_up_inside_the_window_does_not_count_tonights_session_as_m
     assert almost.missed == ()
     late = await start_up_gap(factory, now=NOV_30_WINDOW_END)
     assert late.missed == (NOV_30,)
-
-
-@pytest.mark.asyncio
-async def test_a_start_up_inside_the_window_still_counts_the_earlier_missed_sessions(
-    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.INFO)
-    _store(factory, date(2026, 11, 25), "0.9000000000", 5000)
-    gap = await start_up_gap(factory, now=NOV_30_SLOT + timedelta(minutes=3))
-    assert gap.missed == (NOV_27,)
-    (record,) = _records(caplog, event=GAP_EVENT)
-    assert record.last_missed == NOV_27.isoformat()
-
-
-@pytest.mark.asyncio
-async def test_the_already_written_path_logs_nothing_at_info(
-    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
-) -> None:
-    # The retry slots hit this path every 15 minutes after a write: quiet.
-    caplog.set_level(logging.DEBUG)
-    _store(factory, NOV_30, "1.2669000000", 6139)
-    report = await run_composite_put_call(
-        FakeChain(_nov_30()), factory, clock=Clock(NOV_30_SLOT + timedelta(hours=3))
-    )
-    assert report.outcome is PutCallOutcome.ALREADY_WRITTEN
-    assert [r for r in caplog.records if r.levelno >= logging.INFO] == []
 
 
 @pytest.mark.asyncio

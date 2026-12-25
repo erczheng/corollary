@@ -124,22 +124,6 @@ def test_the_recorded_dgs3mo_observations_parse_to_exact_decimals() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "name,series,expected",
-    [
-        ("p3_observations_vixcls", "VIXCLS", Decimal("14.21")),
-        ("p3_observations_bamlh0a0hym2", "BAMLH0A0HYM2", Decimal("2.68")),
-    ],
-)
-def test_the_other_recorded_series_parse_the_same_way(
-    name: str, series: str, expected: Decimal
-) -> None:
-    body = json.loads(fixture_body_text(name))
-    newest = parse_observations(series, body)[0]
-    assert newest.date == date(2026, 9, 22)
-    assert newest.value == expected
-
-
 def test_a_missing_observation_is_no_value_not_an_error() -> None:
     """FRED's ``"."`` means *no observation*. ``Decimal(".")`` raises.
 

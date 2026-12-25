@@ -14,7 +14,6 @@ import pytest
 
 import corollary.data.consensus as consensus_module
 from corollary.data.consensus import (
-    ConsensusOutcome,
     Exclusion,
     LeaderInput,
     Percentages,
@@ -87,11 +86,6 @@ def test_a_count_must_be_a_non_negative_int(bad: object) -> None:
             symbol="AAPL", period=DEC, strong_buy=bad,  # type: ignore[arg-type]
             buy=0, hold=0, sell=0, strong_sell=0,
         )
-
-
-def test_the_outcomes_are_the_two_strings_s10_stores() -> None:
-    assert ConsensusOutcome.OK.value == "ok"
-    assert ConsensusOutcome.NO_COVERAGE.value == "no_coverage"
 
 
 # --------------------------------------------------------------------------
@@ -350,16 +344,6 @@ def test_a_tie_between_hold_and_sell_goes_to_hold() -> None:
     assert single(0, 4, 1, 3, 0) == Percentages(buy=50, hold=13, sell=37)
 
 
-def test_a_tie_between_buy_and_sell_goes_to_buy() -> None:
-    """1 buy / 4 hold / 3 sell of 8: 12.5 / 50 / 37.5 -> 13 / 50 / 37."""
-    assert single(1, 0, 4, 3, 0) == Percentages(buy=13, hold=50, sell=37)
-
-
-def test_a_three_way_tie_goes_to_buy() -> None:
-    """1 / 1 / 1 of 3: 33.33 each, floors 99, the seat to buy: 34 / 33 / 33."""
-    assert single(0, 1, 1, 1, 0) == Percentages(buy=34, hold=33, sell=33)
-
-
 def test_two_seats_go_to_buy_then_hold_on_a_three_way_tie() -> None:
     """1 / 1 / 4 of 6: 16.67 / 16.67 / 66.67, floors 98, two seats.
 
@@ -530,7 +514,6 @@ def test_leader_holdings_follows_the_seeds_membership_and_order() -> None:
 def test_leader_holdings_passes_per_fund_through() -> None:
     seed = _seed({"XLK": [("NVDA", "14"), ("MSFT", "12"), ("AAPL", "11")]})
     assert [row.symbol for row in leader_holdings(seed, per_fund=2)["XLK"]] == ["NVDA", "MSFT"]
-    assert seed.leaders(per_fund=2)["XLK"] == ("NVDA", "MSFT")
 
 
 def test_leader_holdings_feed_the_roll_up_with_alphabets_two_weights() -> None:

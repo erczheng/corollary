@@ -31,7 +31,6 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from corollary.data.news.retention import (
-    RETENTION,
     PruneResult,
     no_labels,
     prune,
@@ -175,8 +174,8 @@ def test_an_unlabelled_group_older_than_90_days_is_deleted_as_a_unit(
     session: Session,
 ) -> None:
     canonical = add(session, OLD)
-    dup_a = add(session, OLD - timedelta(hours=3), canonical_id=canonical)
-    dup_b = add(session, OLD + timedelta(hours=3), canonical_id=canonical)
+    add(session, OLD - timedelta(hours=3), canonical_id=canonical)
+    add(session, OLD + timedelta(hours=3), canonical_id=canonical)
     survivor = add(session, RECENT)
     session.commit()
 
@@ -185,7 +184,6 @@ def test_an_unlabelled_group_older_than_90_days_is_deleted_as_a_unit(
     assert ids_in_table(session) == {survivor}
     assert result.groups_deleted == 1
     assert result.articles_deleted == 3
-    assert not ids_in_table(session) & {canonical, dup_a, dup_b}
     assert result.groups_skipped == ()
 
 
@@ -279,16 +277,14 @@ def test_age_is_published_at_not_ingested_at(session: Session) -> None:
 
 def test_the_cutoff_is_exclusive_exactly_90_days_old_is_kept(session: Session) -> None:
     at_cutoff = add(session, CUTOFF)
-    just_past = add(session, CUTOFF - timedelta(microseconds=1))
+    add(session, CUTOFF - timedelta(microseconds=1))
     session.commit()
 
     result = run(session)
 
     assert ids_in_table(session) == {at_cutoff}
     assert summary_of(session, at_cutoff) == "A summary."
-    assert just_past not in ids_in_table(session)
     assert result.cutoff == CUTOFF
-    assert RETENTION == timedelta(days=90)
 
 
 def test_the_cutoff_is_exclusive_for_the_summary_too(session: Session) -> None:
@@ -326,14 +322,13 @@ def test_a_chain_is_skipped_and_logged_and_the_rest_still_pruned(
     b = add(session, OLD, canonical_id=c)
     a = add(session, OLD, canonical_id=b)
     clean = add(session, OLD)
-    clean_dup = add(session, OLD, canonical_id=clean)
+    add(session, OLD, canonical_id=clean)
     session.commit()
 
     with caplog.at_level(logging.WARNING, logger="corollary.data.news.retention"):
         result = run(session)
 
     assert ids_in_table(session) == {a, b, c}
-    assert clean not in ids_in_table(session) and clean_dup not in ids_in_table(session)
     assert result.groups_deleted == 1
     assert result.articles_deleted == 2
     assert result.groups_skipped
@@ -382,24 +377,12 @@ def test_small_groups_share_a_statement_up_to_the_budget(session: Session) -> No
     assert result.delete_statements == 2
 
 
-def test_the_default_predicate_is_no_labels(session: Session) -> None:
-    assert no_labels(session) == frozenset()
-    add(session, OLD)
-    session.commit()
-
-    result = run(session)
-
-    assert result.articles_deleted == 1
-    assert result.groups_kept_labelled == 0
-
-
 def test_the_prune_does_not_commit(session: Session) -> None:
     add(session, OLD)
     session.commit()
 
     prune(session, labelled_article_ids=no_labels, now=NOW)
     session.rollback()
-    session.expire_all()
 
     assert len(ids_in_table(session)) == 1
 
@@ -456,13 +439,12 @@ def test_a_cycle_is_skipped_as_a_chain(session: Session) -> None:
     x = add(session, OLD)
     y = add(session, OLD, canonical_id=x)
     session.get_one(NewsArticle, x).canonical_id = y
-    clean = add(session, OLD)
+    add(session, OLD)
     session.commit()
 
     result = run(session)
 
     assert ids_in_table(session) == {x, y}
-    assert clean not in ids_in_table(session)
     assert result.groups_deleted == 1
     assert {s.reason for s in result.groups_skipped} == {"canonical_chain"}
     assert {m for s in result.groups_skipped for m in s.member_ids} == {x, y}

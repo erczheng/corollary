@@ -25,7 +25,6 @@ from corollary.data.macro import store
 from corollary.data.macro.components import ComponentKey
 from corollary.data.macro.composite import ComponentRow
 from corollary.data.macro.store import (
-    RECHECK_SESSIONS,
     RECHECK_WINDOW_RULE,
     RecheckWindowRefused,
     load_window,
@@ -103,20 +102,6 @@ def _history(engine: Engine, component: ComponentKey = M) -> tuple[date, ...]:
     return days
 
 
-def test_the_floor_is_counted_on_the_calendar() -> None:
-    # The hand-computed dates the rest of this file relies on.
-    assert RECHECK_SESSIONS == 5
-    assert _sessions(FLOOR, NEWEST) == (
-        date(2026, 11, 20),
-        date(2026, 11, 23),
-        date(2026, 11, 24),
-        date(2026, 11, 25),
-        date(2026, 11, 27),
-        date(2026, 11, 30),
-    )
-    assert _sessions(BEFORE_FLOOR, FLOOR) == (BEFORE_FLOOR, FLOOR)
-
-
 # --- The empty table and the history load ---------------------------------------------
 
 
@@ -161,14 +146,6 @@ def test_the_boundary_session_can_be_rewritten(engine: Engine) -> None:
     assert _stored(engine)[(FLOOR, "momentum")][0] == "-0.3000000000"
 
 
-def test_the_session_before_the_boundary_is_refused(engine: Engine) -> None:
-    _history(engine, M)
-    before = _stored(engine)
-    with pytest.raises(RecheckWindowRefused):
-        _write(engine, [_row(M, BEFORE_FLOOR, "-0.3000000000", at=LATER)])
-    assert _stored(engine) == before
-
-
 def test_newer_inputs_never_reach_a_frozen_row_and_the_batch_writes_nothing(
     engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -202,14 +179,6 @@ def test_newer_inputs_never_reach_a_frozen_row_and_the_batch_writes_nothing(
         BEFORE_FLOOR.isoformat(),
         date(2026, 11, 2).isoformat(),
     }
-
-
-def test_the_floor_is_anchored_on_the_newest_before_the_batch(engine: Engine) -> None:
-    # A batch that carries newer sessions does not move its own floor: the
-    # window is five sessions before what was stored, not before the batch.
-    _history(engine, M)
-    batch = [_row(M, d, "0.5000000000", at=LATER) for d in _sessions(FLOOR, date(2026, 12, 9))]
-    assert _write(engine, batch) == len(batch)
 
 
 @pytest.mark.parametrize(

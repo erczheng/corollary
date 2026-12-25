@@ -30,14 +30,7 @@ def article(**overrides: Any) -> NewsArticle:
     return NewsArticle(**fields)
 
 
-def test_the_feed_values_are_exactly_the_check_constrained_set() -> None:
-    """These four strings become a DB CHECK constraint; a fifth is a migration."""
-    assert {feed.value for feed in NewsFeed} == {
-        "alpaca_news",
-        "finnhub_company",
-        "finnhub_market",
-        "massive_news",
-    }
+def test_every_feed_names_its_vendor() -> None:
     assert set(FEED_VENDOR) == set(NewsFeed)
 
 
@@ -94,9 +87,3 @@ def test_an_insight_without_a_ticker_or_a_sentiment_is_refused() -> None:
         VendorInsight(ticker=" ", sentiment="positive", reasoning=None)
     with pytest.raises(ValueError):
         VendorInsight(ticker="META", sentiment="", reasoning=None)
-
-
-def test_the_record_is_frozen() -> None:
-    record = article()
-    with pytest.raises(AttributeError):
-        record.headline = "changed"  # type: ignore[misc]

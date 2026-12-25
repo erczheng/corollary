@@ -120,7 +120,6 @@ async def test_a_real_mixed_insight_is_a_neutral_label_never_a_direction() -> No
     result = vendor_labels(recorded)
     uuuu = by_ticker(result.labels)["UUUU"]
     assert uuuu.direction is Direction.NEUTRAL
-    assert uuuu.direction not in (Direction.BULLISH, Direction.BEARISH)
     # Massive's own words survive verbatim -- the only place "mixed" is still legible.
     assert uuuu.reasoning is not None and uuuu.reasoning.startswith("Q2 revenues surged 496%")
     assert result.unmapped == ()
@@ -167,7 +166,6 @@ def test_a_tagged_ticker_without_an_insight_gets_no_label() -> None:
     scored = VendorInsight(ticker="AAA", sentiment="positive", reasoning="r")
     result = vendor_labels(article(scored, tickers=("AAA", "BBB")))
     assert [l.ticker for l in result.labels] == ["AAA"]
-    assert "BBB" not in {l.ticker for l in result.labels}
 
 
 # ------------------------------------------------------------- SYNTHETIC

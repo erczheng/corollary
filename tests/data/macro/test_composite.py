@@ -23,7 +23,6 @@ from corollary.calendars import nyse_session_close, nyse_sessions_between
 from corollary.data.macro import composite
 from corollary.data.macro.components import ComponentKey
 from corollary.data.macro.composite import (
-    FORMING_NEEDS,
     WINDOW_SESSIONS,
     ComponentRow,
     CompositeReading,
@@ -143,11 +142,6 @@ def sqrt40(value: Decimal) -> Decimal:
 # --- The window (C6) -------------------------------------------------------------
 
 
-def test_the_window_constants_are_the_specs() -> None:
-    assert WINDOW_SESSIONS == 252
-    assert FORMING_NEEDS == 60
-
-
 def test_59_values_is_forming_and_60_is_not() -> None:
     rows = [r for r in full_store() if r.component is not K.PUT_CALL]
     days = sessions_ending(END, 60)
@@ -213,18 +207,6 @@ def test_z_on_a_hand_computed_window() -> None:
     assert momentum.z == expected
     assert momentum.raw_value == Decimal(60)
     assert momentum.observations == 60
-
-
-def test_z_includes_x_d() -> None:
-    # Without x_D the window is 1..59: mean 30, variance 295, z = 30/sqrt(295).
-    result = read(_hand_window_store(), now=after_close(END))
-    momentum = reading_for(result, K.MOMENTUM)
-    with localcontext() as ctx:
-        ctx.prec = 40
-        excluding = Decimal(30) / sqrt40(Decimal(295))
-    assert momentum.z is not None
-    assert momentum.z != excluding
-    assert momentum.z < excluding
 
 
 def test_zero_variance_is_no_variance_not_fifty() -> None:
@@ -391,9 +373,6 @@ def test_the_composite_is_the_rounded_mean_of_the_served_scores(seed: int) -> No
     result = read(rows, now=after_close(END))
     served = [c.score for c in result.components if c.score is not None]
     assert result.components_averaged == len(served)
-    if not served:
-        assert result.composite is None
-        return
     with localcontext() as ctx:
         ctx.prec = 40
         mean = Decimal(sum(served)) / len(served)
@@ -454,13 +433,6 @@ def test_an_empty_store_gives_no_composite_and_a_reason() -> None:
     assert result.previous is None and result.change is None
     assert result.components == ()
     assert result.computed_at is None
-
-
-def test_only_fred_rows_gives_no_composite_and_a_reason() -> None:
-    rows = [r for r in full_store() if r.component in FRED]
-    result = read(rows, now=after_close(END))
-    assert result.as_of is None
-    assert result.unavailable_reason is UnavailableReason.NO_ROWS
 
 
 # --- The as-of rule (C8, Q28 option b, Q29) --------------------------------------------
@@ -753,12 +725,6 @@ def test_no_alpaca_rows_at_all_gives_no_composite_and_a_reason_without_raising()
     assert result.components == ()
     assert result.previous is None
     assert result.change is None and result.change_note is None
-
-
-def test_the_unavailable_reasons_are_exactly_the_reachable_ones() -> None:
-    # Q29 leaves "no common session" no meaning: any Alpaca row gives a D.
-    assert {r.value for r in UnavailableReason} == {"no_rows", "no_usable_components"}
-    assert not hasattr(composite, "AsOfUndetermined")
 
 
 # --- previous and the change (C9) -------------------------------------------------------

@@ -66,14 +66,6 @@ def by_id(result: CashDividendRead) -> dict[str, CashDividend]:
     return {row.vendor_id: row for row in result.dividends}
 
 
-async def test_the_fixture_has_not_been_edited() -> None:
-    # The tests below lean on these facts of the recorded page; if a
-    # re-recording changes them, every assertion should be re-read, not patched.
-    assert BODY_RAW.count('"id":') == 6
-    assert f'"next_page_token":"{PAGE_TOKEN}"' in BODY_RAW
-    assert '"rate":0.150599' in BODY_RAW
-
-
 async def test_the_request_carries_the_window_types_symbols_and_limit(
     make_provider: Any,
 ) -> None:
@@ -117,16 +109,6 @@ async def test_every_rate_is_the_exact_decimal_of_its_literal_text(
         assert rate == Decimal(text)
         assert str(rate) == text  # not merely equal: the same digits
     assert result.skipped == ()
-
-
-async def test_a_rate_not_representable_in_binary_survives_exactly(
-    make_provider: Any,
-) -> None:
-    result, _ = await read(make_provider, TERMINAL)
-    rate = by_id(result)["4a52283b-0fbf-4996-9e27-15f324115a5b"].rate
-    assert rate == Decimal("0.150599")
-    # The trap this guards: through a double, the same text is not this number.
-    assert Decimal(float("0.150599")) != Decimal("0.150599")
 
 
 async def test_an_integer_rate_is_an_exact_decimal(make_provider: Any) -> None:

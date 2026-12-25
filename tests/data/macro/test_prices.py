@@ -853,7 +853,6 @@ async def test_a_450_name_universe_goes_out_in_three_batches_and_adjustments_are
     assert [len(c.symbols) for c in universe] == [200, 200, 50]
     # ``_fetch`` calls, not HTTP requests: each call may page.
     assert report.fetch_calls == len(source.calls) == 5
-    assert not hasattr(report, "requests")
     assert all(len(c.symbols) <= UNIVERSE_BATCH for c in universe)
     assert sorted(s for c in universe for s in c.symbols) == names
     assert {c.adjustment for c in universe} == {"split"}

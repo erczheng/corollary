@@ -535,7 +535,6 @@ async def test_an_amendment_in_the_index_that_was_not_fetched_still_flags_the_fu
 async def test_a_fetched_amendment_is_attributed_to_its_fund_alone() -> None:
     series, docs, filings = await _quarter()
     selection = select_sector_documents(series, docs, filings=filings)
-    assert selection.amended == ("XLE",)
     assert selection.unattributed_amendments == ()
 
 

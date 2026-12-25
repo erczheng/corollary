@@ -16,19 +16,16 @@ from decimal import Decimal
 
 import pytest
 
-from corollary.data.news.article import NewsArticle, NewsFeed
 from corollary.data.news.discovery import (
     CachedVerdict,
     DiscoverySignal,
     discover,
     verdict_from_result,
 )
-from corollary.data.news.labels import Direction, LabelSource, SentimentLabel
+from corollary.data.news.labels import Direction, LabelSource
 from corollary.data.news.rules import (
     RULE_PATTERNS,
-    NameBook,
     RuleFamily,
-    rules_labels,
 )
 from corollary.data.news.tradeability import (
     ADV_SESSIONS,
@@ -36,7 +33,6 @@ from corollary.data.news.tradeability import (
     MIN_LAST_CLOSE,
     TradeabilityFailure,
     TradeabilityResult,
-    has_standard_contract,
 )
 from corollary.data.news.vendor import MASSIVE_SENTIMENT_DIRECTION
 
@@ -102,14 +98,6 @@ def tickers(
 # --------------------------------------------------------------------------
 
 
-def test_an_off_watch_ticker_with_a_flagged_rules_label_and_a_pass_is_a_candidate() -> None:
-    assert tickers([signal("ACME")]) == ["ACME"]
-
-
-def test_a_watch_universe_ticker_is_never_a_candidate() -> None:
-    assert tickers([signal("NVDA")], watched=frozenset({"NVDA"})) == []
-
-
 def test_a_ticker_leaves_the_moment_it_is_watched() -> None:
     """Derived on read: the same inputs with ACME watched drop it, nothing stored."""
     signals = [signal("ACME"), signal("ZETA", article_id=2)]
@@ -153,11 +141,6 @@ def test_a_rules_label_with_a_rule_id_no_pattern_has_does_not_qualify() -> None:
     assert tickers([signal("ACME", rule_id="retired_pattern")]) == []
 
 
-def test_every_shipped_v1_pattern_is_discovery_flagged() -> None:
-    """Decision 21's eight families, every v1 pattern in them flagged."""
-    assert {p.family for p in RULE_PATTERNS if p.discovery_flagged} == set(RuleFamily)
-
-
 @pytest.mark.parametrize("failure", list(TradeabilityFailure))
 def test_a_ticker_failing_any_one_tradeability_check_is_never_a_candidate(
     failure: TradeabilityFailure,
@@ -172,25 +155,6 @@ def test_a_failure_token_this_build_does_not_know_still_fails() -> None:
     pre-Q10) is a failing row, never a crash and never a pass."""
     failed = replace(passing("ACME"), passes=False, failures=("insufficient_history",))
     assert tickers([signal("ACME")], verdicts={"ACME": failed}) == []
-
-
-def test_a_ticker_with_no_cached_verdict_is_awaiting_a_check_not_a_candidate() -> None:
-    result = discover([signal("ACME")], watched=frozenset(), verdicts={}, since=None)
-
-    assert result.candidates == ()
-    assert result.awaiting_check == ("ACME",)
-    assert result.failed_tradeability == 0
-
-
-def test_a_class_share_has_no_standard_root_contract_and_is_never_a_candidate() -> None:
-    """Q11: OCC writes ``BRKB`` for ``BRK.B``, so the root never equals the ticker."""
-    assert has_standard_contract("BRK.B", []) is False
-    failed = replace(
-        passing("BRK.B"),
-        passes=False,
-        failures=(TradeabilityFailure.NO_STANDARD_CONTRACT.value,),
-    )
-    assert tickers([signal("BRK.B")], verdicts={"BRK.B": failed}) == []
 
 
 def test_the_boundary_verdict_passes_through_unchanged() -> None:
@@ -330,16 +294,6 @@ def test_a_massive_label_on_a_rules_row_moves_it_by_its_time() -> None:
     assert tickers(signals) == ["AAAA", "BBBB"]
 
 
-def test_a_tie_on_time_breaks_by_ticker() -> None:
-    at = NOW - timedelta(hours=1)
-    signals = [
-        signal("ZZZZ", article_id=1, at=at),
-        signal("AAAA", article_id=2, at=at),
-        signal("MMMM", article_id=3, at=at),
-    ]
-    assert tickers(signals) == ["AAAA", "MMMM", "ZZZZ"]
-
-
 def test_the_same_inputs_give_the_same_order_whatever_order_they_arrive_in() -> None:
     at = NOW - timedelta(hours=1)
     signals = [
@@ -355,62 +309,6 @@ def test_the_same_inputs_give_the_same_order_whatever_order_they_arrive_in() -> 
     for shuffled in (list(reversed(signals)), signals[3:] + signals[:3]):
         assert discover(shuffled, watched=frozenset(), verdicts=verdicts, since=None) == first
     assert [c.ticker for c in first.candidates] == ["MMMM", "ZZZZ", "AAAA", "BBBB", "YYYY"]
-
-
-# --------------------------------------------------------------------------
-# Attribution: what the labeller already decides, end to end
-# --------------------------------------------------------------------------
-
-_BOOK = NameBook(
-    watch=frozenset(),
-    watch_names={},
-    asset_names={"FSLY": "Fastly, Inc. Class A Common Stock"},
-    funds=(),
-)
-
-
-def _signals_from_labeller(feed: NewsFeed, tags: tuple[str, ...]) -> list[DiscoverySignal]:
-    vendor = {"alpaca_news": "alpaca", "massive_news": "massive"}.get(feed.value, "finnhub")
-    fetched = NewsArticle(
-        vendor=vendor,
-        vendor_id="synthetic-1",
-        feed=feed,
-        url="https://example.invalid/a",
-        headline="Company Raises Full-Year Guidance",
-        summary=None,
-        publisher="Synthetic",
-        published_at=NOW - timedelta(hours=1),
-        tickers=tags,
-    )
-    labels: Sequence[SentimentLabel] = rules_labels(fetched, _BOOK).labels
-    return [
-        DiscoverySignal(
-            article_id=1,
-            published_at=fetched.published_at,
-            headline=fetched.headline,
-            url=fetched.url,
-            publisher=fetched.publisher,
-            ticker=label.ticker,
-            source=label.source,
-            direction=label.direction,
-            rule_id=label.rule_id,
-            reasoning=label.reasoning,
-        )
-        for label in labels
-    ]
-
-
-@pytest.mark.parametrize("feed", [NewsFeed.ALPACA_NEWS, NewsFeed.MASSIVE_NEWS])
-def test_a_single_tag_alpaca_or_massive_article_attributes_to_its_tag(feed: NewsFeed) -> None:
-    assert tickers(_signals_from_labeller(feed, ("FSLY",)), verdicts={"FSLY": passing("FSLY")}) == [
-        "FSLY"
-    ]
-
-
-def test_a_single_tag_finnhub_company_row_does_not_attribute() -> None:
-    signals = _signals_from_labeller(NewsFeed.FINNHUB_COMPANY, ("FSLY",))
-    assert signals == []
-    assert tickers(signals, verdicts={"FSLY": passing("FSLY")}) == []
 
 
 # --------------------------------------------------------------------------

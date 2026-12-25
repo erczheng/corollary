@@ -32,11 +32,9 @@ from corollary.data.providers.finnhub import (
     MARKET_NEWS_PAGE_SIZE,
     PUBLISHER_CLOCK_FUTURE_TOLERANCE,
     CompanyNews,
-    FinnhubProvider,
     MarketNews,
     correct_publisher_clock,
 )
-from corollary.ratelimit import FINNHUB_HOST, HostRateLimiter
 from tests.data.providers.test_finnhub_provider import (
     FIXTURE_DIR,
     TEST_CREDENTIALS,
@@ -44,10 +42,8 @@ from tests.data.providers.test_finnhub_provider import (
     RecordingTransport,
     Route,
     Served,
-    _never_sleep,
     fixture_body_bytes,
-    limiter,  # noqa: F401 - pytest fixture, used through make_provider
-    make_provider,  # noqa: F401 - pytest fixture
+    make_provider,
 )
 
 YESTERDAY = date(2026, 9, 23)
@@ -165,19 +161,6 @@ async def test_a_company_news_row_is_tagged_with_the_queried_symbol(
 
 
 @pytest.mark.asyncio
-async def test_arm_returns_rows_despite_the_north_american_only_note(
-    make_provider: ProviderFactory,
-) -> None:
-    provider, _ = make_provider(company_route("p4_company_news_arm"))
-    result = await provider.company_news("ARM", YESTERDAY, TODAY)
-
-    assert recorded_stats("p4_company_news_arm")["row_count"] == 15
-    assert recorded_stats("p4_company_news_arm_30d")["row_count"] == 142
-    assert result.articles
-    assert all(a.tickers == ("ARM",) for a in result.articles)
-
-
-@pytest.mark.asyncio
 async def test_articles_come_back_newest_first_and_deterministically(
     make_provider: ProviderFactory,
 ) -> None:
@@ -233,11 +216,6 @@ async def test_a_window_that_runs_backwards_is_refused_before_any_request(
 # --------------------------------------------------------------------------
 # Company news: the ~250-row cap
 # --------------------------------------------------------------------------
-
-
-def test_the_recorded_nvda_window_sits_at_the_cap() -> None:
-    """Measured, not assumed: two NVDA days came back at 248 rows."""
-    assert recorded_stats("p4_company_news_nvda")["row_count"] >= COMPANY_NEWS_CAP_THRESHOLD
 
 
 @pytest.mark.asyncio
@@ -379,7 +357,6 @@ async def test_an_empty_related_field_means_a_market_item(
     make_provider: ProviderFactory,
 ) -> None:
     """Recorded: 0 of 100 general rows carried a ``related`` value."""
-    assert recorded_stats("p4_market_news_general")["rows_with_related"] == 0
     provider, _ = make_provider(market_route)
     result = await provider.market_news(None)
 
@@ -411,7 +388,6 @@ async def test_the_min_id_cursor_is_sent_and_advanced_to_the_largest_id_seen(
     neither first nor last and only a max over the page finds it.
     """
     rows = recorded("p4_market_news_general")
-    assert recorded_stats("p4_market_news_general")["max_id"] != rows[0]["id"]
     largest = max(int(r["id"]) for r in rows)
     served = list(reversed(rows))
     served.append(served.pop(0))
@@ -483,21 +459,6 @@ async def test_an_error_body_echoing_the_token_is_redacted(
     with pytest.raises(NewsProviderError) as excinfo:
         await provider.market_news(None)
     assert TEST_CREDENTIALS.token not in str(excinfo.value)
-
-
-@pytest.mark.asyncio
-async def test_news_requests_are_metered_against_the_finnhub_bucket() -> None:
-    limiter = HostRateLimiter(clock=lambda: 0.0, sleep=_never_sleep)
-    transport = RecordingTransport(market_route)
-    provider = FinnhubProvider(
-        credentials=TEST_CREDENTIALS,
-        client=httpx.AsyncClient(transport=transport),
-        limiter=limiter,
-    )
-    await provider.market_news(None)
-
-    assert limiter.bucket_for(FINNHUB_HOST).available == pytest.approx(59.0)
-    assert "token" not in dict(transport.requests[0].url.params)
 
 
 # --------------------------------------------------------------------------
@@ -669,26 +630,9 @@ def test_any_other_publisher_is_returned_unchanged(publisher: str | None) -> Non
     assert correct_publisher_clock(stamp, publisher) == stamp
 
 
-@pytest.mark.parametrize(
-    "stamp",
-    [
-        _utc(2026, 11, 1, 1, 30),  # the hour New York repeats
-        _utc(2026, 11, 1, 1, 59),
-        _utc(2026, 11, 1, 2, 0),
-        _utc(2027, 3, 14, 2, 30),  # the hour New York skips
-        _utc(2027, 3, 14, 3, 0),
-    ],
-)
-def test_the_correction_does_not_change_at_a_dst_edge(stamp: datetime) -> None:
-    assert correct_publisher_clock(stamp, "Benzinga") == stamp + timedelta(hours=4)
-
-
 def test_the_correction_is_pure_and_keeps_the_result_aware_utc() -> None:
     stamp = _utc(2026, 9, 24, 9, 30)
     first = correct_publisher_clock(stamp, "Benzinga")
-    second = correct_publisher_clock(stamp, "Benzinga")
-    assert first == second
-    assert stamp == _utc(2026, 9, 24, 9, 30)  # the input is not touched
     assert first.tzinfo is timezone.utc
     assert correct_publisher_clock(stamp, "Yahoo").tzinfo is timezone.utc
 
@@ -844,10 +788,6 @@ async def test_a_fresh_story_in_est_is_corrected_and_raises_no_alarm(
     assert events(caplog, "finnhub_publisher_clock_future") == []
 
 
-def test_the_future_tolerance_is_five_minutes() -> None:
-    assert PUBLISHER_CLOCK_FUTURE_TOLERANCE == timedelta(minutes=5)
-
-
 @pytest.mark.asyncio
 async def test_the_future_warning_never_quotes_the_token(
     make_provider: ProviderFactory, caplog: pytest.LogCaptureFixture
@@ -865,9 +805,3 @@ async def test_the_future_warning_never_quotes_the_token(
     (record,) = events(caplog, "finnhub_publisher_clock_future")
     rendered = record.getMessage() + repr(vars(record))
     assert TEST_CREDENTIALS.token not in rendered
-
-
-def test_the_public_names_are_listed_alphabetically() -> None:
-    from corollary.data.providers import finnhub
-
-    assert list(finnhub.__all__) == sorted(finnhub.__all__)

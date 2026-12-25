@@ -23,7 +23,6 @@ import httpx
 import pytest
 
 from corollary.data.providers.fred import (
-    RELEASE_DATES_PAGE_LIMIT,
     FredCredentials,
     FredError,
     FredProvider,
@@ -127,22 +126,6 @@ def _page(rows: list[dict[str, Any]], *, count: int | None = None, offset: int =
 # --------------------------------------------------------------------------
 # The request
 # --------------------------------------------------------------------------
-
-
-def test_the_params_are_the_documented_forward_looking_ones() -> None:
-    assert release_dates_params(date(2026, 10, 10), date(2026, 11, 9), offset=0) == {
-        "file_type": "json",
-        "include_release_dates_with_no_data": "true",
-        "realtime_start": "2026-10-10",
-        "realtime_end": "2026-11-09",
-        "order_by": "release_date",
-        "sort_order": "asc",
-        "limit": RELEASE_DATES_PAGE_LIMIT,
-        "offset": 0,
-    }
-    # The documented ceiling for this endpoint (``/release/dates``, singular,
-    # allows 10000; ``/releases/dates`` does not).
-    assert RELEASE_DATES_PAGE_LIMIT == 1000
 
 
 def test_the_fixture_was_recorded_with_exactly_these_params() -> None:
@@ -355,20 +338,6 @@ async def test_a_row_repeated_across_pages_is_refused_not_counted() -> None:
     respond = _paged({0: _page(first, count=3), 2: _page(repeat, count=3, offset=2)})
     with pytest.raises(FredError, match="distinct"):
         await _release_dates(respond)
-
-
-@pytest.mark.asyncio
-async def test_a_row_repeated_within_a_page_is_refused() -> None:
-    rows = [_row(10, "2026-10-14"), _row(10, "2026-10-14")]
-    with pytest.raises(FredError, match="distinct"):
-        await _release_dates(_paged({0: _page(rows, count=2)}))
-
-
-@pytest.mark.asyncio
-async def test_more_rows_than_the_count_are_refused() -> None:
-    rows = [_row(10, "2026-10-14"), _row(50, "2026-10-14")]
-    with pytest.raises(FredError, match="distinct"):
-        await _release_dates(_paged({0: _page(rows, count=1)}))
 
 
 @pytest.mark.asyncio

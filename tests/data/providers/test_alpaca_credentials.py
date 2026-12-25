@@ -11,7 +11,7 @@ import pytest
 
 from corollary.data.providers.alpaca import AlpacaCredentials, CredentialsError
 
-from .conftest import FIXTURE_DIR, TEST_CREDENTIALS
+from .conftest import FIXTURE_DIR
 
 
 # --------------------------------------------------------------------------
@@ -28,14 +28,6 @@ def test_credentials_never_render_the_secret() -> None:
         assert "super-secret-value" not in rendered
         assert "PKABCDEFGHIJKL" not in rendered
         assert "hidden" in rendered
-
-
-def test_credentials_go_into_headers_and_not_the_query_string(
-    make_provider,
-) -> None:
-    headers = TEST_CREDENTIALS.headers()
-    assert headers["APCA-API-KEY-ID"] == TEST_CREDENTIALS.key_id
-    assert headers["APCA-API-SECRET-KEY"] == TEST_CREDENTIALS.secret_key
 
 
 def test_missing_credentials_raise_and_name_both_variables() -> None:

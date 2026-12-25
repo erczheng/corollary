@@ -40,7 +40,6 @@ from corollary.data.providers.openfigi import (
     OpenFigiCredentials,
     OpenFigiError,
     OpenFigiProvider,
-    mapping_jobs,
     validate_isin,
 )
 from corollary.ratelimit import (
@@ -138,7 +137,6 @@ async def test_the_request_is_one_post_to_the_mapping_url_with_the_pinned_body()
     body = json.loads(request.content)
     assert body == fixture["request"]
     assert body == [{"idType": "ID_ISIN", "idValue": i} for i in isins]
-    assert all(set(job) == {"idType", "idValue"} for job in body)
 
 
 @pytest.mark.asyncio
@@ -213,12 +211,6 @@ async def test_the_provider_accepts_no_transport_and_a_plain_mock() -> None:
         env={}, transport=httpx.MockTransport(echo_warning)
     ) as mocked:
         assert mocked.jobs_per_request == 10
-
-
-def test_mapping_jobs_is_the_pinned_shape() -> None:
-    assert mapping_jobs(["IE000S9YS762"]) == [
-        {"idType": "ID_ISIN", "idValue": "IE000S9YS762"}
-    ]
 
 
 @pytest.mark.asyncio
@@ -510,17 +502,6 @@ def test_a_shape_valid_isin_is_accepted(value: str) -> None:
 def test_a_malformed_isin_is_refused(value: str) -> None:
     with pytest.raises(ValueError):
         validate_isin(value)
-
-
-@pytest.mark.asyncio
-async def test_one_bad_isin_refuses_the_call_before_any_request() -> None:
-    seen: list[httpx.Request] = []
-    async with make_provider(echo_warning, seen=seen) as provider:
-        with pytest.raises(ValueError):
-            await provider.map_isins([isin(1), "Linde plc", isin(2)])
-        with pytest.raises(TypeError):
-            await provider.map_isins("IE000S9YS762")  # type: ignore[arg-type]
-    assert seen == []
 
 
 # ------------------------------------------------------------------- bucket

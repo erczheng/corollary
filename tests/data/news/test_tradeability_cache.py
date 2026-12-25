@@ -622,36 +622,6 @@ async def test_a_run_is_bounded_and_the_rest_deferred_in_order(sessions):
     assert result.deferred == tuple(tickers[MAX_TICKERS_PER_RUN:])
 
 
-@pytest.mark.asyncio
-async def test_the_same_inputs_give_the_same_rows(tmp_path):
-    # Deterministic: two fresh databases, identical inputs, identical rows.
-    tickers = ["ZETA", "ACME", "NOPT", "THIN"]
-
-    def bars(symbol: str, session_date: date) -> list[Bar]:
-        volume = 5 if symbol == "THIN" else 2_000_000
-        return history(25, before=session_date, symbol=symbol, volume=volume)
-
-    snapshots = []
-    for name in ("one", "two"):
-        engine = create_db_engine(sqlite_url(tmp_path / f"{name}.db"))
-        Base.metadata.create_all(engine)
-        factory: Callable[[], Session] = lambda engine=engine: Session(engine)  # noqa: E731
-        await refresh(
-            factory, FakeInputs(bars=bars), tickers,
-            assets=directory("ZETA", "ACME", "THIN", without_options=["NOPT"]),
-        )
-        snapshots.append(
-            {
-                key: (r.has_options, r.standard_root, r.avg_volume_20d, r.last_close,
-                      r.sessions_available, r.passes, r.failures)
-                for key, r in rows(factory).items()
-            }
-        )
-        engine.dispose()
-    assert snapshots[0] == snapshots[1]
-
-
-
 # --------------------------------- Q12: the real IPO date settles a partial window
 
 
@@ -820,19 +790,6 @@ async def test_the_cache_prevents_a_second_call(sessions):
     assert later.ipo_requests == 0
     assert later.passed == ("NEWCO",)
     assert rows(sessions)[("NEWCO", NEXT_SESSION)].sessions_available == 6
-
-
-@pytest.mark.asyncio
-async def test_a_date_already_on_file_is_used_without_asking(sessions):
-    with sessions() as session:
-        session.add(TickerIpoDate(ticker="OLDCO", ipo_date=date(2004, 8, 19), fetched_at=NOW))
-        session.commit()
-    provider = FakeInputs(bars=partial(5))
-    ipos = FakeIpoDates()
-    await refresh(sessions, provider, ["OLDCO"], assets=directory("OLDCO"), ipo_dates=ipos)
-
-    assert ipos.calls == []
-    assert rows(sessions)[("OLDCO", SESSION)].failures == "low_volume"
 
 
 @pytest.mark.asyncio

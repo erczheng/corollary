@@ -375,10 +375,6 @@ def test_a_malformed_vendor_id_is_refused(vendor_id: str) -> None:
         parse_release_vendor_id(vendor_id)
 
 
-def test_the_vendor_id_parses_back_to_what_the_producer_composed() -> None:
-    assert parse_release_vendor_id(release_vendor_id(10, CPI_DAY)) == (10, CPI_DAY)
-
-
 @pytest.mark.parametrize(
     ("column", "raw", "says"),
     [

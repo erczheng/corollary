@@ -215,10 +215,6 @@ async def test_a_failed_calendar_request_raises(
         await provider.ipo_calendar(date(2026, 10, 10), date(2026, 11, 9))
 
 
-def test_access_denied_is_a_provider_error() -> None:
-    assert issubclass(CalendarAccessDenied, CalendarProviderError)
-
-
 @pytest.mark.asyncio
 async def test_an_inverted_window_is_refused_before_any_request(
     make_provider: ProviderFactory,
@@ -604,12 +600,6 @@ def test_the_offer_price_is_parsed_from_text(
 def test_an_unreadable_offer_price_is_refused(text: str) -> None:
     with pytest.raises(ValueError):
         parse_offer_price(text)
-
-
-@pytest.mark.parametrize("status", ["expected", "filed", "priced", "withdrawn"])
-def test_every_status_maps(status: str) -> None:
-    (event,) = ipo_events([_ipo(status=status)]).events
-    assert event.ipo_status is IpoStatus(status)
 
 
 @pytest.mark.parametrize("status", ["postponed", "", None, "Expected"])

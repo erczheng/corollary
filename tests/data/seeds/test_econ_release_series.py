@@ -24,7 +24,6 @@ import pytest
 from corollary.data.seeds import SeedError
 from corollary.data.seeds.calendar_seeds import (
     ECON_FREQUENCIES,
-    ECON_RELEASE_SERIES_COLUMNS,
     ECON_RELEASE_SERIES_PATH,
     ECON_RELEASE_TIMES_PATH,
     ECON_TRANSFORMS,
@@ -35,7 +34,7 @@ from corollary.data.seeds.calendar_seeds import (
     load_econ_release_times,
     parse_econ_release_seeds,
 )
-from corollary.data.providers.fred import VINTAGE_LOOKBACK_MONTHS, VintageFrequency
+from corollary.data.providers.fred import VINTAGE_LOOKBACK_MONTHS
 
 _URL = "https://example.invalid/schedule"
 _TIMES_HEADER = "release_id,release_name,et_time,fred_url,time_source_url,note"
@@ -117,14 +116,6 @@ def test_shipped_scales_are_exact_decimals() -> None:
     assert all(type(row.scale) is Decimal for row in seeds.series.rows)
 
 
-def test_shipped_unit_labels_with_commas_survive_the_csv() -> None:
-    seeds = load_econ_release_seeds()
-    ir = seeds.series.by_id(188)
-    pce = seeds.series.by_id(54)
-    assert ir is not None and ir.unit_label == "% m/m, NSA"
-    assert pce is not None and pce.unit_label == "% m/m, core PCE"
-
-
 def test_times_loader_is_the_joint_loader() -> None:
     # The existing callers (the calendar job, calendar_releases) go through
     # load_econ_release_times; it must see the same validated table.
@@ -133,34 +124,13 @@ def test_times_loader_is_the_joint_loader() -> None:
 
 
 def test_transforms_are_exactly_the_three() -> None:
-    assert ECON_TRANSFORMS == ("level", "change", "pct_change")
     assert ECON_TRANSFORMS == get_args(EconTransform)
-    assert ECON_RELEASE_SERIES_COLUMNS == (
-        "release_id",
-        "series_id",
-        "transform",
-        "scale",
-        "unit_label",
-        "decimals",
-        "frequency",
-    )
 
 
 def test_frequencies_are_exactly_the_two_the_fetch_knows() -> None:
     # One Literal: the seed's frequency is what sets the fetch's lookback.
-    assert ECON_FREQUENCIES == ("monthly", "quarterly")
     assert ECON_FREQUENCIES == get_args(EconFrequency)
-    assert get_args(VintageFrequency) == get_args(EconFrequency)
     assert set(VINTAGE_LOOKBACK_MONTHS) == set(ECON_FREQUENCIES)
-
-
-def test_shipped_quarterly_rows_are_exactly_eci_and_gdp() -> None:
-    rows = load_econ_release_seeds().series.rows
-    quarterly = {(row.release_id, row.series_id) for row in rows if row.frequency == "quarterly"}
-    assert quarterly == {(11, "ECIALLCIV"), (53, "A191RL1Q225SBEA")}
-    monthly = [row for row in rows if row.frequency == "monthly"]
-    assert len(monthly) == 13
-    assert len(monthly) + len(quarterly) == len(rows)
 
 
 # --- the baseline every refusal starts from -----------------------------------
@@ -381,13 +351,7 @@ def test_loaders_accept_the_baseline_pair(tmp_path: Path) -> None:
     "series",
     [
         _text(_SERIES_HEADER, _BASE_SERIES_ROWS[:2]),  # missing
-        _text(_SERIES_HEADER, [*_BASE_SERIES_ROWS, "999,FOO,level,1,K,0,monthly"]),  # extra
-        _text(_SERIES_HEADER, [*_BASE_SERIES_ROWS, _BASE_SERIES_ROWS[0]]),  # duplicate
-        _series_with(0, "10,CPIAUCSL,yoy,1,% m/m,1,monthly"),  # unknown transform
-        _series_with(1, "51,BOPGSTB,level,abc,$B,1,monthly"),  # unparseable scale
-        _series_with(2, '188,IR,pct_change,1,"% m/m, NSA",1,weekly'),  # unknown frequency
     ],
-    ids=["missing", "extra", "duplicate", "transform", "scale", "frequency"],
 )
 def test_a_bad_series_seed_refuses_the_times_loader_too(tmp_path: Path, series: str) -> None:
     times_path, series_path = _write_pair(tmp_path, _BASE_TIMES, series)

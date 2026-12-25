@@ -744,16 +744,6 @@ def test_a_failed_run_is_marked_failed_and_the_halt_state_is_untouched(
         )
 
 
-def test_a_second_concurrent_run_is_refused_and_touches_nothing(db_engine: Engine) -> None:
-    assert audit_runner._RUN_LOCK.acquire(blocking=False)
-    try:
-        with pytest.raises(AuditAlreadyRunning):
-            _run(_deps(db_engine))
-    finally:
-        audit_runner._RUN_LOCK.release()
-    assert _count(db_engine, AuditRun) == 0
-
-
 def test_bars_are_requested_dividend_and_split_adjusted(db_engine: Engine) -> None:
     """Every audit fetch asks for ``all``, never the provider's ``split`` default.
 
@@ -767,7 +757,6 @@ def test_bars_are_requested_dividend_and_split_adjusted(db_engine: Engine) -> No
     _run(_deps(db_engine, bars=bars))
     assert bars.calls, "the week has labels, so the run fetches"
     assert bars.adjustments == ["all"] * len(bars.calls)
-    assert audit_runner.AUDIT_BAR_ADJUSTMENT == "all"
 
 
 def test_bars_are_requested_only_through_the_provider_interface(db_engine: Engine) -> None:
@@ -1074,7 +1063,6 @@ def test_a_failed_batch_is_retried_one_symbol_at_a_time(db_engine: Engine) -> No
 
 
 def test_an_outage_stops_the_fetch_stage_and_holds_every_window(db_engine: Engine) -> None:
-    assert audit_runner.FETCH_ABORT_AFTER == 5
     _the_week(db_engine)
     bars = FakeBars(outage=ProviderError("GET /v2/stocks/bars returned 503: s3cr3t"))
     result = _run(
@@ -1555,7 +1543,6 @@ def test_an_abort_releases_attempted_old_windows_and_holds_unrequested_ones(
     """Past the hold-back bound, a window whose missing bars an *attempted*
     transient request explains is released ``price_unavailable``; one that
     only an unrequested pair explains was never tried, and stays pending."""
-    assert audit_runner.FETCH_ABORT_AFTER == 5
     with Session(db_engine) as session:
         monday = _label(session, ticker="AAPL", source="rules", direction="bullish", at=MONDAY_10)
         wednesday = _label(

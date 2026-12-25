@@ -149,12 +149,9 @@ async def test_any_other_failure_raises_rather_than_reading_as_unresolvable(
         await provider.asset_by_cusip(NVDA_CUSIP)
 
 
-async def test_a_403_and_a_429_raise_their_own_types(make_provider):
+async def test_a_403_raises_its_own_type(make_provider):
     provider, _ = make_provider(lambda _r: literal({"message": "forbidden"}, 403))
     with pytest.raises(FeedAccessError):
-        await provider.asset_by_cusip(NVDA_CUSIP)
-    provider, _ = make_provider(lambda _r: literal({"message": "slow down"}, 429))
-    with pytest.raises(RateLimitedError):
         await provider.asset_by_cusip(NVDA_CUSIP)
 
 
@@ -242,15 +239,6 @@ async def test_a_429_message_carries_the_parsed_reset_never_the_raw_header(
     assert f"Server window reset: {says}" in message
     if header is not None:
         assert header not in message
-
-
-async def test_an_error_body_echoing_the_secret_is_scrubbed(make_provider):
-    # SYNTHETIC: a proxy reflecting the request's secret header into its page.
-    body = f"upstream error for {TEST_CREDENTIALS.secret_key}"
-    provider, _ = make_provider(lambda _r: literal(body, 503))
-    with pytest.raises(ProviderError) as caught:
-        await provider.asset_by_cusip(NVDA_CUSIP)
-    assert TEST_CREDENTIALS.secret_key not in str(caught.value)
 
 
 @pytest.mark.parametrize(

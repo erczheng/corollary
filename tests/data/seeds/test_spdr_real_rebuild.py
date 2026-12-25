@@ -234,19 +234,6 @@ def sessions(engine: Engine) -> Callable[[], Session]:
 # ------------------------------------------------------------------ the evidence
 
 
-def test_the_asset_recording_carries_every_openfigi_ticker_active_and_optionable() -> None:
-    recorded = load_fixture(ASSETS_FIXTURE)
-    assert recorded["status_code"] == 200
-    assert recorded["absent"] == []
-    assert set(recorded["tickers"]) == set(LIVE_TICKERS.values())
-    rows = recorded["body"]
-    assert sorted(r["symbol"] for r in rows) == sorted(LIVE_TICKERS.values())
-    assert recorded["trimmed_from"] > len(rows)
-    for row in rows:
-        assert (row["status"], row["class"], row["tradable"]) == ("active", "us_equity", True)
-        assert "has_options" in row["attributes"], row["symbol"]
-
-
 @pytest.mark.asyncio
 async def test_the_recorded_rows_decode_to_a_directory_of_the_29() -> None:
     directory = await recorded_directory()

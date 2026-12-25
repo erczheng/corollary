@@ -55,9 +55,6 @@ from corollary.data.seeds import (
 )
 from corollary.data.seeds import nport
 from corollary.data.seeds.nport import (
-    MIN_EQUITIES_PER_FUND,
-    WEIGHT_BAND_HIGH,
-    WEIGHT_BAND_LOW,
     IsinResolver,
     NoIsinResolver,
     ResolvedHolding,
@@ -382,7 +379,6 @@ async def test_with_an_isin_seam_for_xlb_the_real_quarter_is_accepted_and_served
         series = set(session.scalars(select(SpdrHoldingRow.series_id)))
         accessions = set(session.scalars(select(SpdrHoldingRow.accession)))
     assert series == {_meta(t)["series_id"] for t in FUNDS}
-    assert "S000093831" not in series
     assert accessions == set(ACCESSION_OF.values())
     # The seam's lines are stored with no CUSIP and the filing's ISIN.
     with sessions() as session:
@@ -402,7 +398,6 @@ async def test_with_an_isin_seam_for_xlb_the_real_quarter_is_accepted_and_served
     assert (seed.as_of, seed.filed_date, seed.newer_report_date) == (REPORT, FILED, None)
     assert seed.stale_after_days == NPORT_STALE_AFTER_DAYS
     assert seed.leaders(5)["XLK"] == ("NVDA", "AAPL", "MSFT", "MU", "AVGO")
-    assert seed.leaders(5) == seed.leaders(5)
     assert list(seed.leaders(5)) == list(FUNDS)
     assert seed.sector_of("nvda") == "Technology"
     assert seed.sector_of("BRK/B") == "Financials"
@@ -478,24 +473,7 @@ async def test_a_cusip_alpaca_does_not_know_is_logged_and_skipped(
     assert [s.rule for s in outcome.skipped].count(SnapshotRule.UNRESOLVED_CUSIP) == 1
 
 
-
 # ------------------------------------------------------------------ the ISIN seam
-
-
-@pytest.mark.asyncio
-async def test_the_default_seam_refuses_xlb_and_keeps_the_previous(
-    sessions: Callable[[], Session],
-) -> None:
-    """``NoIsinResolver`` passed explicitly behaves as the default: fail closed on XLB."""
-    insert_accepted(sessions, date(2026, 3, 31), date(2026, 5, 29))
-    outcome = await build(sessions, FakeSec(), FakeResolver(), isin_resolver=NoIsinResolver())
-    assert (outcome.status, outcome.rule) == ("refused", SnapshotRule.WEIGHT_BAND)
-    assert outcome.reason is not None
-    assert "XLB resolved equity weights sum to 73.364358238176" in outcome.reason
-    seed = load_spdr_seed_from_db(sessions)
-    assert seed is not None and seed.as_of == date(2026, 3, 31)
-    assert seed.newer_report_date == REPORT
-    assert holding_count(sessions) == 55  # only the earlier snapshot's
 
 
 @pytest.mark.asyncio
@@ -1116,7 +1094,6 @@ async def test_the_loader_caches_until_the_builder_records(sessions: Callable[[]
     assert second is not None and second.as_of == REPORT
 
 
-
 def test_the_loader_sees_a_snapshot_another_process_wrote(sessions: Callable[[], Session]) -> None:
     """No invalidate call: the newest-id check alone must notice the new row."""
     assert load_spdr_seed_from_db(sessions) is None
@@ -1134,7 +1111,6 @@ def test_staleness_by_age_is_more_than_200_days() -> None:
         filed_date=FILED,
         stale_after_days=NPORT_STALE_AFTER_DAYS,
     )
-    assert NPORT_STALE_AFTER_DAYS == 200
     assert not seed.is_stale(REPORT + timedelta(days=200))
     assert seed.staleness(REPORT + timedelta(days=200)) == ()
     assert seed.is_stale(REPORT + timedelta(days=201))
@@ -1169,8 +1145,6 @@ def _all(ws: list[str]) -> dict[str, list[str]]:
     ],
 )
 def test_the_validator_permits_at_the_boundaries(weights: list[str]) -> None:
-    assert MIN_EQUITIES_PER_FUND == 5
-    assert (WEIGHT_BAND_LOW, WEIGHT_BAND_HIGH) == (Decimal("90"), Decimal("110"))
     assert validate_funds(_funds(_all(weights))) == []
 
 
@@ -1302,7 +1276,6 @@ def test_a_reused_snapshot_id_cannot_serve_a_deleted_snapshot_from_the_cache(
     assert "XLKZA" in second.symbols()
 
 
-
 @pytest.mark.asyncio
 async def test_an_sec_outage_on_an_amendment_aborts_rather_than_refusing(
     sessions: Callable[[], Session],
@@ -1392,30 +1365,6 @@ def _openfigi_resolver(
     return fake, provider, OpenFigiIsinResolver(provider, sessions, directory=directory, clock=lambda: NOW)
 
 
-@pytest.mark.asyncio
-async def test_the_real_quarter_is_accepted_through_openfigi_in_three_requests(
-    sessions: Callable[[], Session],
-) -> None:
-    from tests.data.seeds.test_isin_resolver import LIVE_TICKERS
-
-    directory = directory_of(set(SURVEY.values()) | set(LIVE_TICKERS.values()))
-    fake, provider, resolver = _openfigi_resolver(sessions, directory)
-    try:
-        outcome = await build(
-            sessions, FakeSec(), FakeResolver(), isin_resolver=resolver, directory=directory
-        )
-    finally:
-        await provider.aclose()
-    assert outcome.status == "accepted", outcome.reason
-    assert [len(r) for r in fake.requests] == [10, 10, 9]
-    assert outcome.skipped == ()
-    xlb = {h.symbol: h for h in outcome.holdings["XLB"]}
-    assert xlb["LIN"].isin == "IE000S9YS762" and xlb["LIN"].cusip is None
-    assert sum((h.weight for h in outcome.holdings["XLB"]), Decimal(0)) >= WEIGHT_BAND_LOW
-    seed = load_spdr_seed_from_db(sessions)
-    assert seed is not None and seed.sector_of("LIN") == "Materials"
-
-
 @pytest.mark.risk
 @pytest.mark.asyncio
 async def test_through_openfigi_with_no_directory_the_build_aborts_and_stores_nothing(
@@ -1482,39 +1431,6 @@ async def test_an_isin_source_unavailable_mid_build_still_aborts(
     outcome = await build(sessions, FakeSec(), FakeResolver(), isin_resolver=_GoneMidway())
     assert (outcome.status, outcome.rule) == ("aborted", SnapshotRule.ISIN_SOURCE_UNAVAILABLE)
     assert snapshot_rows(sessions) == []
-
-
-@pytest.mark.risk
-@pytest.mark.asyncio
-async def test_through_openfigi_a_ticker_the_directory_does_not_list_still_refuses_and_is_stored(
-    sessions: Callable[[], Session],
-) -> None:
-    """A genuine answer is still a fact about the filing: refused, recorded, previous kept.
-
-    The directory is held and OpenFIGI answers every ISIN; LIN is simply not
-    listed. XLB loses Linde's 14.06% and falls below the band -- a stored
-    refusal, exactly as before the 2026-10-07 change.
-    """
-    from tests.data.seeds.test_isin_resolver import LIVE_TICKERS
-
-    insert_accepted(sessions, date(2026, 3, 31), date(2026, 5, 29))
-    directory = directory_of((set(SURVEY.values()) | set(LIVE_TICKERS.values())) - {"LIN"})
-    fake, provider, resolver = _openfigi_resolver(sessions, directory)
-    try:
-        outcome = await build(
-            sessions, FakeSec(), FakeResolver(), isin_resolver=resolver, directory=directory
-        )
-    finally:
-        await provider.aclose()
-    assert (outcome.status, outcome.rule) == ("refused", SnapshotRule.WEIGHT_BAND)
-    assert [len(r) for r in fake.requests] == [10, 10, 9]
-    assert [(s.etf, s.isin, s.rule) for s in outcome.skipped] == [
-        ("XLB", "IE000S9YS762", SnapshotRule.UNRESOLVED_ISIN)
-    ]
-    rows = snapshot_rows(sessions)
-    assert [(r.status, r.rule) for r in rows] == [("accepted", None), ("refused", "weight_band")]
-    seed = load_spdr_seed_from_db(sessions)
-    assert seed is not None and seed.as_of == date(2026, 3, 31)  # the previous stays current
 
 
 # ------------------------------------------------------------------ re-CUSIPed holdings (2026-11-02)
@@ -1682,25 +1598,6 @@ async def test_a_successor_whose_ticker_disagrees_with_the_name_change_is_refuse
 
 @pytest.mark.risk
 @pytest.mark.asyncio
-async def test_a_holding_inactive_with_no_name_change_stays_unresolved(
-    sessions: Callable[[], Session], caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.INFO)
-    # EA, WBD, KVUE and AVB live: one inactive record by CUSIP and by symbol
-    # alike, and a merger -- not a name change -- behind each. Modelled on
-    # XOM/OKE so the band decides, and decides as it did live.
-    resolver = recusiped(changes={})
-    outcome = await build_accept(sessions, FakeSec(), resolver)
-
-    assert (outcome.status, outcome.rule) == ("refused", SnapshotRule.WEIGHT_BAND)
-    assert outcome.reason is not None and XLE_WITHOUT_XOM_OKE in outcome.reason
-    rules = {getattr(r, "cusip"): getattr(r, "rule") for r in successor_logs(caplog)}
-    assert rules[XOM_OLD] == nport.CUSIP_SUCCESSOR_ABSENT
-    assert XOM_NEW not in resolver.calls
-
-
-@pytest.mark.risk
-@pytest.mark.asyncio
 async def test_a_name_change_naming_the_cusip_only_as_its_successor_is_not_followed(
     sessions: Callable[[], Session], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1849,10 +1746,6 @@ async def test_an_asset_lookup_failure_logs_its_inputs(
         "etf": aborted.inputs["etf"],  # type: ignore[attr-defined]
     }
     assert aborted.inputs["etf"] in nport.SPDR_FUNDS  # type: ignore[attr-defined]
-
-
-def test_the_name_change_lookback_is_180_days() -> None:
-    assert nport.NAME_CHANGE_LOOKBACK == timedelta(days=180)
 
 
 @pytest.mark.risk

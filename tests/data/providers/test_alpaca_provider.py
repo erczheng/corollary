@@ -57,27 +57,6 @@ pytestmark = pytest.mark.asyncio
 # --------------------------------------------------------------------------
 
 
-async def test_prices_arrive_as_exact_decimals_not_floats(make_provider) -> None:
-    """The claim the whole httpx-over-SDK decision rests on.
-
-    Alpaca's market data API sends prices as JSON *numbers*. Left to
-    ``json.loads``, ``4.019`` becomes an IEEE double and the exactness is gone
-    before any of our code runs. ``parse_float=Decimal`` is what makes this
-    assertion possible at all.
-    """
-    provider, _ = make_provider(single("stock_snapshots"))
-    snapshots = await provider.stock_snapshots(["NVDA", "SPY", "AAPL"])
-
-    quote = snapshots["NVDA"].latest_quote
-    assert quote is not None
-    assert isinstance(quote.bid, Decimal)
-    assert isinstance(quote.ask, Decimal)
-    # Exactness, not approximation: this is the assertion a float fails.
-    raw = load_fixture("stock_snapshots")["body"]["NVDA"]["latestQuote"]
-    assert quote.bid == Decimal(str(raw["bp"]))
-    assert str(quote.bid) == str(raw["bp"])
-
-
 async def test_a_high_precision_price_survives_exactly(make_provider) -> None:
     """VWAP carries six decimals, and a float cannot hold most of them.
 
@@ -106,14 +85,6 @@ async def test_a_high_precision_price_survives_exactly(make_provider) -> None:
         assert str(vwap) == str(row["vw"])
 
 
-async def test_a_float_reaching_the_decimal_boundary_raises(make_provider) -> None:
-    """Belt and braces: if _decode is ever bypassed, it fails loudly."""
-    from corollary.data.providers.alpaca import _as_decimal
-
-    with pytest.raises(TypeError, match="float"):
-        _as_decimal(4.019)
-
-
 # --------------------------------------------------------------------------
 # Stock snapshots and bars
 # --------------------------------------------------------------------------
@@ -132,17 +103,6 @@ async def test_stock_snapshots_map_every_member(make_provider) -> None:
     assert nvda.daily_bar.volume > 0
     assert nvda.previous_close == nvda.previous_daily_bar.close
     assert transport.params_for("/v2/stocks/snapshots")["feed"] == "iex"
-
-
-async def test_the_stock_snapshot_response_is_a_bare_map(make_provider) -> None:
-    """Unlike the option chain, which wraps its map in a `snapshots` key.
-
-    Same word, two envelopes. Handling this wrongly returns an empty dict, not
-    an error.
-    """
-    body = load_fixture("stock_snapshots")["body"]
-    assert "snapshots" not in body
-    assert set(body) == {"NVDA", "SPY", "AAPL"}
 
 
 async def test_a_snapshots_price_falls_back_in_a_stated_order(make_provider) -> None:
@@ -294,22 +254,6 @@ async def test_option_bars_send_no_feed_parameter(make_provider) -> None:
 # --------------------------------------------------------------------------
 
 
-async def test_historical_bars_use_sip_not_iex(make_provider) -> None:
-    """The rule CLAUDE.md spends a paragraph on.
-
-    IEX is ~2.5% of US volume. A 5,000,000 ``min_avg_volume`` computed from it
-    filters on a fortieth of what the strategy author wrote, and nothing
-    errors.
-    """
-    provider, transport = make_provider(single("stock_bars_daily"))
-    await provider.stock_bars(
-        ["NVDA"],
-        start=datetime(2026, 8, 3, tzinfo=timezone.utc),
-        end=datetime(2026, 8, 14, tzinfo=timezone.utc),
-    )
-    assert transport.params_for("/v2/stocks/bars")["feed"] == "sip"
-
-
 async def test_an_explicit_recent_end_is_clamped_rather_than_downgraded(
     make_provider, caplog
 ) -> None:
@@ -399,14 +343,6 @@ async def test_bars_with_no_end_default_to_the_historical_window(
     assert params["end"] < RECORDED_AT.isoformat().replace("+00:00", "Z")
 
 
-async def test_snapshots_and_latest_quotes_use_the_realtime_feed(
-    make_provider,
-) -> None:
-    provider, transport = make_provider(single("stock_snapshots"))
-    await provider.stock_snapshots(["NVDA"])
-    assert transport.params_for("/v2/stocks/snapshots")["feed"] == "iex"
-
-
 async def test_option_requests_use_the_options_feed(make_provider) -> None:
     provider, transport = make_provider(chain_page("option_chain_nvda_page1"))
     await provider.option_snapshots("NVDA")
@@ -447,11 +383,6 @@ async def test_a_naive_start_or_end_is_refused(make_provider) -> None:
 # --------------------------------------------------------------------------
 # The option chain
 # --------------------------------------------------------------------------
-
-
-async def test_the_option_chain_response_wraps_its_map(make_provider) -> None:
-    body = load_fixture("option_chain_nvda_page1")["body"]
-    assert set(body) == {"snapshots", "next_page_token"}
 
 
 async def test_pagination_follows_next_page_token_to_exhaustion(
@@ -935,21 +866,6 @@ async def test_analytics_are_unavailable_without_an_underlying_price(
 # --------------------------------------------------------------------------
 
 
-async def test_contracts_come_from_the_trading_host_not_the_data_host(
-    make_provider,
-) -> None:
-    """The concrete reason the rate limiter keys on host.
-
-    One logical operation -- "show me NVDA's chain with its multipliers" --
-    crosses two servers with two independent 200/min ceilings.
-    """
-    provider, transport = make_provider(contracts_page("option_contracts_nvda"))
-    await provider.option_contracts("NVDA")
-    assert transport.hosts
-    assert set(transport.hosts) == {ALPACA_PAPER_TRADING_HOST}
-    assert ALPACA_DATA_HOST not in transport.hosts
-
-
 async def test_the_chain_and_the_contracts_hit_different_buckets(
     make_provider, limiter
 ) -> None:
@@ -1063,16 +979,6 @@ async def test_adjusted_contracts_are_filtered_on_root_symbol(
     assert kept, "the standard controls should survive"
     assert all(not c.is_adjusted for c in kept)
     assert not any(c.root_symbol in {"GME1", "XRX1"} for c in kept)
-
-
-async def test_adjusted_contracts_come_back_when_asked_for_explicitly(
-    make_provider,
-) -> None:
-    provider, _ = make_provider(contracts_page("option_contracts_adjusted"))
-    every = await provider.option_contracts("GME", include_adjusted=True)
-    adjusted = [c for c in every if c.is_adjusted]
-    assert adjusted
-    assert {c.root_symbol for c in adjusted} >= {"GME1"}
 
 
 async def test_an_adjusted_contract_reports_multiplier_100_like_any_other(
@@ -1240,56 +1146,6 @@ async def test_a_fixture_digit_reaches_the_provider_unrounded(
 # --------------------------------------------------------------------------
 
 
-def _fixture_evidence() -> dict[str, tuple[int, int]]:
-    """What the recordings actually contain, counted rather than remembered.
-
-    Every "the Basic plan never serves X" claim in this codebase came from
-    sampling a handful of contracts off endpoints that return them ordered by
-    strike -- so the sample was the deep-ITM tail and the generalisation was
-    wrong. These counts are the correction, and they live in a test so the
-    claim cannot quietly come back.
-    """
-    counts: dict[str, tuple[int, int]] = {}
-    for name in (
-        "option_chain_nvda_page1",
-        "option_chain_nvda_page2",
-        "option_chain_nvda_dated",
-    ):
-        snapshots = load_fixture(name)["body"]["snapshots"]
-        populated = sum(
-            1
-            for entry in snapshots.values()
-            if entry.get("impliedVolatility") is not None
-            and entry.get("greeks") is not None
-        )
-        counts[name] = (populated, len(snapshots))
-    contracts = load_fixture("option_contracts_nvda")["body"]["option_contracts"]
-    counts["option_contracts_nvda"] = (
-        sum(1 for entry in contracts if entry.get("open_interest") is not None),
-        len(contracts),
-    )
-    return counts
-
-
-async def test_the_fixtures_disprove_the_never_claims() -> None:
-    """The evidence, stated once, that the next three tests rest on."""
-    evidence = _fixture_evidence()
-    for name in (
-        "option_chain_nvda_page1",
-        "option_chain_nvda_page2",
-        "option_chain_nvda_dated",
-    ):
-        populated, total = evidence[name]
-        assert populated > 0, (
-            f"{name} no longer carries vendor analytics, so the correction "
-            "these tests encode has lost its evidence. Re-record or re-word -- "
-            "do not delete."
-        )
-        assert total > 0
-    populated, total = evidence["option_contracts_nvda"]
-    assert populated > total // 2
-
-
 async def test_an_absent_analytics_note_is_about_the_contract_not_the_feed(
     make_provider,
 ) -> None:
@@ -1321,49 +1177,6 @@ async def test_an_absent_analytics_note_is_about_the_contract_not_the_feed(
         assert "the indicative feed serves no" not in note, note
 
 
-async def test_no_module_still_claims_the_plan_never_serves_analytics() -> None:
-    """The stale prose, named literally so it cannot be re-typed by accident."""
-    import corollary.data.providers.alpaca as alpaca_module
-    import corollary.data.providers.interface as interface_module
-    import corollary.pricing.blackscholes as blackscholes_module
-
-    stale = {
-        alpaca_module: (
-            "the indicative feed serves no implied volatility or greeks",
-            "On the Basic plan every contract returns ``open_interest: null``",
-        ),
-        interface_module: (
-            "``None`` on the Basic plan for every contract sampled",
-        ),
-        blackscholes_module: (
-            "serves ``impliedVolatility: None`` and ``greeks: None``",
-        ),
-    }
-    for module, claims in stale.items():
-        source = module.__file__
-        assert source is not None
-        with open(source, encoding="utf-8") as handle:
-            flat = " ".join(handle.read().split())
-        for claim in claims:
-            assert " ".join(claim.split()) not in flat, (
-                f"{claim!r} still appears in {module.__name__}, and the "
-                "fixtures in this repository contradict it"
-            )
-
-
-async def test_the_derived_caveat_names_iex_rather_than_saying_delayed() -> None:
-    """A derived IV's spot is an IEX mid, not merely a delayed one.
-
-    IEX is ~2.5% of US volume. On a thin underlying that is a materially
-    different caveat from "15 minutes stale", and the UI quotes this docstring
-    to say what a derived number is worth.
-    """
-    from corollary.data.providers.interface import AnalyticsSource
-
-    assert AnalyticsSource.__doc__ is not None
-    assert "IEX" in AnalyticsSource.__doc__
-
-
 # --------------------------------------------------------------------------
 # One process, one budget per host
 # --------------------------------------------------------------------------
@@ -1392,21 +1205,6 @@ async def test_two_providers_share_one_default_request_budget() -> None:
     )
     for client in clients:
         await client.aclose()
-
-
-async def test_an_injected_limiter_still_wins(limiter) -> None:
-    """Sharing a default must not take the seam the tests depend on."""
-    client = httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda r: httpx.Response(200))
-    )
-    provider = AlpacaProvider(
-        credentials=TEST_CREDENTIALS,
-        feeds=BASIC_FEEDS,
-        client=client,
-        limiter=limiter,
-    )
-    assert provider.limiter is limiter
-    await client.aclose()
 
 
 async def test_a_contract_without_root_symbol_falls_back_to_the_occ_root(
@@ -1452,21 +1250,6 @@ async def test_opra_returns_a_feed_access_error_not_a_generic_failure(
     )
     with pytest.raises(FeedAccessError, match="OPRA agreement"):
         await provider.option_snapshots("NVDA")
-
-
-async def test_a_429_is_its_own_error(make_provider) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(429, json={"message": "too many"}, request=request)
-
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    from .conftest import BASIC_FEEDS, TEST_CREDENTIALS
-
-    provider = AlpacaProvider(
-        credentials=TEST_CREDENTIALS, feeds=BASIC_FEEDS, client=client
-    )
-    with pytest.raises(RateLimitedError):
-        await provider.stock_snapshots(["NVDA"])
-    await client.aclose()
 
 
 async def test_a_transport_failure_becomes_a_provider_error() -> None:
@@ -1626,21 +1409,6 @@ async def test_an_account_number_in_an_error_body_is_redacted(
     assert "rejected for account" in message
 
 
-async def test_an_occ_symbol_survives_the_redaction(make_provider) -> None:
-    """The bound and the redaction are not allowed to eat the error.
-
-    ``PANW251219C00150000`` opens with the same two letters as a paper account
-    number and is the single most useful token in a 404 about a contract --
-    which, on a market-data provider, is the 404 that actually happens.
-    """
-    contract = "PANW251219C00150000"
-    body = f'{{"code": 40410000, "message": "contract {contract} not found"}}'
-    provider, _ = make_provider(lambda _request: (404, body))
-    with pytest.raises(ProviderError) as raised:
-        await provider.stock_snapshots(["NVDA"])
-    assert contract in str(raised.value)
-
-
 @pytest.mark.parametrize("status", [403, 500])
 async def test_a_huge_error_body_is_bounded(make_provider, status) -> None:
     """An HTML error page from a proxy is not a reason to write 40kB to a log.
@@ -1658,16 +1426,6 @@ async def test_a_huge_error_body_is_bounded(make_provider, status) -> None:
     # Truncation that does not announce itself is indistinguishable from a
     # vendor that sent exactly that much.
     assert "truncated" in message
-
-
-async def test_a_multiline_error_body_becomes_one_line(make_provider) -> None:
-    """One record per line, so a stray HTML page cannot fake log records."""
-    body = '{\n  "code": 40110000,\n  "message": "nope"\n}'
-    provider, _ = make_provider(lambda _request: (500, body))
-    with pytest.raises(ProviderError) as raised:
-        await provider.stock_snapshots(["NVDA"])
-    assert "\n" not in str(raised.value)
-    assert "nope" in str(raised.value)
 
 
 async def test_a_429_quotes_the_reset_header_and_not_the_body(

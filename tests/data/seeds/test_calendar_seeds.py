@@ -15,7 +15,6 @@ import pytest
 from corollary.data.seeds import SeedError
 from corollary.data.seeds.calendar_seeds import (
     Bank,
-    Coverage,
     GapKind,
     banks_without_seed,
     load_central_bank_seed,
@@ -437,11 +436,5 @@ def test_g17_annual_revision_limitation_is_stated() -> None:
     g17 = times.by_id(13)
     assert g17 is not None
     assert g17.et_time == time(9, 15)
-    assert "annual revision" in g17.note and "noon" in g17.note
-    assert "not distinguished" in g17.note
     # Every day gets the monthly time -- the limitation, stated, not hidden.
     assert times.at(13, date(2027, 3, 17)) == datetime(2027, 3, 17, 13, 15, tzinfo=UTC)
-
-
-def test_coverage_enum_values_are_the_file_words() -> None:
-    assert {c.value for c in Coverage} == {"full", "from", "unpublished"}

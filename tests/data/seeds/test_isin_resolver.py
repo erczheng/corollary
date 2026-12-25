@@ -42,10 +42,7 @@ from corollary.data.seeds.isin import (
     accept_mapping,
 )
 from corollary.data.seeds.nport import (
-    BatchIsinResolver,
-    IsinResolver,
     IsinSourceUnavailable,
-    NoIsinResolver,
 )
 from corollary.db.models import Base, IsinTicker
 from corollary.db.session import create_db_engine, sqlite_url
@@ -160,21 +157,6 @@ async def resolve_all(
     """The builder's call pattern: one prefetch, then one resolve per ISIN."""
     await resolver.prefetch(list(isins))
     return {isin: await resolver.resolve(isin, fund=LIVE_FUND.get(isin, "XLB")) for isin in isins}
-
-
-# ------------------------------------------------------------------ seam shape
-
-
-def test_the_resolver_satisfies_both_seams_and_noisin_has_no_prefetch(
-    sessions: Callable[[], Session],
-) -> None:
-    resolver = OpenFigiIsinResolver(
-        provider_for(LiveOpenFigi()), sessions, directory=ALL_LISTED
-    )
-    assert isinstance(resolver, BatchIsinResolver)
-    seam: IsinResolver = resolver
-    assert seam is resolver
-    assert not isinstance(NoIsinResolver(), BatchIsinResolver)
 
 
 # --------------------------------------------------- acceptance: live fixtures

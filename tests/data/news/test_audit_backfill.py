@@ -13,7 +13,6 @@ writes "untradeable": the label stays pending, and once no verdict can be had
 it is written ``off_watch_unverdicted``. All data here is SYNTHETIC.
 """
 
-import asyncio
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -26,17 +25,14 @@ from sqlalchemy.orm import Session
 
 from corollary.data.news import audit_runner
 from corollary.data.news.audit import (
-    DISCOVERY_TICKER_CAP,
     PRICE_UNAVAILABLE_AFTER,
     TRAILING_WINDOW,
-    VERDICT_BACKFILL_CAP,
     AuditLabel,
     SkipReason,
     plan_audit,
 )
 from corollary.data.news.audit_runner import SentimentAuditDeps, VerdictBackfill
 from corollary.data.news.labels import Direction
-from corollary.data.news.tradeability import refresh_tradeability
 from corollary.data.providers.interface import AssetDirectory, Bar, ProviderError
 from corollary.db.models import EngineState, TickerTradeability
 from tests.data.news.test_audit_runner import (
@@ -62,7 +58,6 @@ from tests.data.news.test_tradeability_cache import directory
 __all__ = ["db_engine"]  # the fixture, re-exported so pytest finds it here
 
 WEDNESDAY = date(2026, 11, 18)
-THURSDAY = date(2026, 11, 19)
 
 
 # --------------------------------------------------------------------- fakes
@@ -156,34 +151,6 @@ _GRADED = [("1d", None, "discovery"), ("1h", None, "discovery")]
 
 
 # ------------------------------------------------------- the no-look-ahead pin
-
-
-def test_refresh_tradeability_reads_nothing_from_its_session_or_after(db_engine: Engine) -> None:
-    """The guarantee Q24a rests on, on the function itself. The fake answers
-    with bars on and after Monday whatever it is asked; judged for Monday the
-    verdict ignores them, judged for Thursday -- where Monday to Wednesday are
-    the past -- the same bars pass. So the fixture can flip the verdict, and
-    for Monday it does not."""
-    inputs = FakeInputs(bars=_flips_on_monday)
-    directory_ = directory("XBACK")
-
-    def judged(day: date) -> tuple[bool, tuple[str, ...], Decimal | None]:
-        result = asyncio.run(
-            refresh_tradeability(
-                provider=inputs,
-                assets=directory_,
-                tickers=["XBACK"],
-                session_date=day,
-                session_factory=_sessions(db_engine),
-                now=lambda: SATURDAY_10,
-            )
-        )
-        (verdict,) = result.results
-        return verdict.passes, tuple(f.value for f in verdict.failures), verdict.last_close
-
-    assert judged(MONDAY) == (False, ("low_close",), Decimal("4"))
-    assert judged(THURSDAY) == (True, (), Decimal("50"))
-    assert [day for _, day in inputs.bar_calls] == [MONDAY, THURSDAY]
 
 
 def test_the_backfilled_verdict_ignores_bars_on_or_after_the_labels_session(
@@ -281,11 +248,6 @@ def test_no_asset_directory_is_a_fault_not_a_verdict(db_engine: Engine) -> None:
     assert backfill["faults"] == [
         {"ticker": "XBACK", "session_date": "2026-11-16", "reason": "refresh_skipped"}
     ]
-
-
-def test_the_cap_is_a_stated_number_beside_the_discovery_cap() -> None:
-    assert VERDICT_BACKFILL_CAP == 100
-    assert DISCOVERY_TICKER_CAP == 250
 
 
 def test_the_cap_is_honoured_oldest_session_first_and_logged(

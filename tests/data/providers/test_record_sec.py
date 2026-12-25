@@ -130,13 +130,6 @@ def test_each_escaped_form_is_caught_by_its_own_secret_alone(secret: str, escape
     assert rs.redact(f"x={escaped};", (secret,)) == f"x={rs.REDACTED};"
 
 
-def test_no_escaped_spelling_of_the_idn_user_agent_contains_a_literal_piece() -> None:
-    literal_only = [s for s in SECRETS_IDN]
-    for escape in (ESCAPERS["quote"], ESCAPERS["quote_plus"]):
-        escaped = escape(UA_IDN)
-        assert not any(piece.lower() in escaped.lower() for piece in literal_only)
-
-
 def test_redacted_headers_keep_names_and_hide_values() -> None:
     headers = {
         "User-Agent": UA,

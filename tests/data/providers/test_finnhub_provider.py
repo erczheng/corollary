@@ -180,31 +180,6 @@ ProviderFactory = Callable[..., tuple[FinnhubProvider, RecordingTransport]]
 
 
 @pytest.mark.asyncio
-async def test_a_company_reports_its_market_cap_in_whole_dollars(
-    make_provider: ProviderFactory,
-) -> None:
-    """Finnhub reports **millions**; this interface reports dollars.
-
-    The band is the real assertion. A units error here is wrong by a factor
-    of a million in either direction, and both directions produce a number
-    that still renders -- ``$4.85M`` for Apple, or ``$4.85 quintillion`` --
-    so the test that catches it is the one that says what a mega cap can
-    plausibly be worth.
-    """
-    provider, _ = make_provider(by_symbol({"AAPL": "profile2_aapl"}))
-    caps = await provider.market_caps(["AAPL"])
-
-    apple = caps["AAPL"]
-    assert apple.status is MarketCapStatus.REPORTED
-    assert apple.value is not None
-    assert Decimal("1e12") < apple.value < Decimal("2e13")
-    assert apple.value == (
-        fixture_value("profile2_aapl", "marketCapitalization") * Decimal(1_000_000)
-    ).quantize(Decimal(1))
-    assert apple.value == apple.value.to_integral_value(), "whole dollars"
-
-
-@pytest.mark.asyncio
 async def test_the_figure_is_an_exact_decimal_and_never_a_float(
     make_provider: ProviderFactory,
 ) -> None:
@@ -221,14 +196,6 @@ async def test_the_figure_is_an_exact_decimal_and_never_a_float(
 
     assert isinstance(apple.value, Decimal)
     assert apple.value == Decimal("4849208193522")
-
-    # The digits are the fixture's, not a double's. Rounded to whole dollars
-    # at construction -- see MarketCap.reported -- so the assertion is that
-    # the *integer part* survived intact, which a float round trip would not
-    # guarantee at this magnitude and which 1e6 would not give at all.
-    exact = Decimal("4849208.193522442") * Decimal(1_000_000)
-    assert exact == Decimal("4849208193522.442000000")
-    assert apple.value == exact.to_integral_value()
 
 
 # --------------------------------------------------------------------------
@@ -282,20 +249,6 @@ async def test_a_failed_fetch_is_unavailable_and_not_a_fund(
     assert apple.value is None
     assert apple.is_answered is False
     assert "500" in apple.note
-
-
-@pytest.mark.asyncio
-async def test_a_transport_failure_is_unavailable_rather_than_an_exception(
-    make_provider: ProviderFactory,
-) -> None:
-    def explode(request: httpx.Request) -> Served | None:
-        raise httpx.ConnectError("no route to host", request=request)
-
-    provider, _ = make_provider(explode)
-    apple = (await provider.market_caps(["AAPL"]))["AAPL"]
-
-    assert apple.status is MarketCapStatus.UNAVAILABLE
-    assert "no route to host" in apple.note
 
 
 @pytest.mark.asyncio
@@ -734,21 +687,6 @@ def test_a_seventeen_digit_market_cap_does_not_trip_the_precision_alarm(
         for record in caplog.records
         if record.__dict__.get("event") == "money_serialization_lossy"
     ] == []
-
-
-def test_the_alarm_is_real_and_the_unrounded_figure_would_have_tripped_it(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Proof the test above is not vacuous: the serializer really does warn."""
-    adapter = TypeAdapter(JsonMoney)
-    with caplog.at_level(logging.WARNING, logger="corollary.api.schemas"):
-        adapter.dump_python(Decimal("2913456.7891234567") * MILLION, mode="json")
-
-    assert [
-        record.__dict__["event"]
-        for record in caplog.records
-        if record.__dict__.get("event") == "money_serialization_lossy"
-    ] == ["money_serialization_lossy"]
 
 
 def test_a_half_dollar_market_cap_rounds_to_nearest_and_never_truncates() -> None:

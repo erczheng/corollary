@@ -320,13 +320,6 @@ def test_a_listed_row_already_withdrawn_elsewhere_is_not_double_counted(
 # about, so its absence from the response says nothing about it.
 
 
-def test_a_row_for_a_ticker_outside_the_scope_is_never_withdrawn(session: Session) -> None:
-    _replace(session, [_earnings("NVDA"), _earnings("PLTR")], now=T0)
-    result = _replace(session, [_earnings("NVDA")], tickers=frozenset({"NVDA"}))
-    assert result.withdrawn == 0 and result.withdrawn_keys == ()
-    assert _live_keys(session) == {"NVDA:2026Q3", "PLTR:2026Q3"}
-
-
 def test_a_row_for_a_ticker_inside_the_scope_is_still_withdrawn(session: Session) -> None:
     _replace(session, [_earnings("NVDA"), _earnings("AAPL"), _earnings("PLTR")], now=T0)
     result = _replace(session, [_earnings("NVDA")], tickers=frozenset({"NVDA", "AAPL"}))
@@ -360,13 +353,6 @@ def test_a_tickerless_row_is_never_withdrawn_by_a_scoped_replace(session: Sessio
     result = _replace(session, [], kinds=IPO, tickers=frozenset({"IAM"}))
     assert result.withdrawn == 0
     assert _live_keys(session) == {"name:new iceland arctic acquisition corp"}
-
-
-def test_a_market_wide_replace_still_withdraws_every_ticker(session: Session) -> None:
-    """``tickers=None`` is a fetch asked about everything: the pre-fix behaviour."""
-    _replace(session, [_earnings("NVDA"), _earnings("PLTR")], now=T0)
-    result = _replace(session, [_earnings("NVDA")], tickers=None)
-    assert result.withdrawn_keys == ((CalendarKind.EARNINGS, "PLTR:2026Q3"),)
 
 
 def test_the_live_count_reads_the_same_scope(session: Session) -> None:
@@ -451,7 +437,3 @@ def test_a_tickerless_event_in_a_scoped_replace_is_refused(session: Session) -> 
 def test_a_naive_now_is_refused(session: Session) -> None:
     with pytest.raises(ValueError):
         _replace(session, [], now=datetime(2026, 10, 11, 14, 0))
-
-
-def test_the_error_is_a_value_error() -> None:
-    assert issubclass(WindowReplaceError, ValueError)

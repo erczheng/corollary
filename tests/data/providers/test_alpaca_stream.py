@@ -24,7 +24,6 @@ from corollary.api.fanout import Fanout, quote_sink
 from corollary.api.schemas import WsQuoteFrame
 import corollary.data.providers.alpaca as alpaca_provider
 from corollary.data.providers.alpaca import (
-    FATAL_STREAM_CODES,
     OPTION_STREAM_URL_TEMPLATE,
     QUOTES_CHANNEL,
     STOCK_STREAM_URL_TEMPLATE,
@@ -957,7 +956,6 @@ async def test_a_refusal_that_recurs_on_reconnect_is_fatal(
     with pytest.raises(StreamProtocolError) as raised:
         await client.run_session()
     assert raised.value.code == code
-    assert code in FATAL_STREAM_CODES
     # Still a lost feed: rule 9's condition is recorded either way.
     assert len(recorder.closes) == 1
 
@@ -1738,11 +1736,6 @@ def stamped_quote(symbol: str = CONTRACT) -> dict[str, Any]:
 
 def records_for(caplog: pytest.LogCaptureFixture, event: str) -> list[Any]:
     return [r for r in caplog.records if getattr(r, "event", "") == event]
-
-
-async def test_the_synthetic_option_frame_is_labelled_as_synthetic() -> None:
-    assert TIMESTAMP_FRAME["synthetic"] is True
-    assert TIMESTAMP_FRAME["description"].startswith("SYNTHETIC")
 
 
 async def test_an_option_quote_stamped_with_a_msgpack_timestamp_is_published() -> None:
