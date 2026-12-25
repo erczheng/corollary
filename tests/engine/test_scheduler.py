@@ -136,7 +136,6 @@ UTC = timezone.utc
 #: Wednesday 25 Nov 2026, 20:00 UTC = 15:00 ET: the last hour before the
 #: Thanksgiving holiday.
 WED_1500_ET = datetime(2026, 11, 25, 20, 0, tzinfo=UTC)
-THANKSGIVING = date(2026, 11, 26)
 #: Friday 27 Nov 2026: opens 09:30 ET (14:30 UTC), closes early at 13:00 ET
 #: (18:00 UTC).
 HALF_DAY_OPEN = datetime(2026, 11, 27, 14, 30, tzinfo=UTC)

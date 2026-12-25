@@ -9,9 +9,8 @@ list, a cap of one in a test -- and these tests pin *which* something loses,
 that it is the same something every poll for the same book, and that nothing
 is ever dropped quietly.
 
-The same allocation runs at both caps: every budget test below is written
-against :data:`EQUITY_STREAM_SYMBOL_CAP`, and a parallel set re-runs the ones
-that are about the number against :data:`OPTION_STREAM_QUOTE_CAP`.
+The same allocation runs at both caps, so the budget tests below are written
+against :data:`EQUITY_STREAM_SYMBOL_CAP` alone.
 """
 
 import logging

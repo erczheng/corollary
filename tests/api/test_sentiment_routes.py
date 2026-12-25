@@ -1777,6 +1777,7 @@ _MUST_CATCH = [
     "conn.exec_driver_sql(f'INSERT INTO audit_run (id, {body.column}) VALUES (?, ?)')",
     # The dunder spellings of setattr.
     "run.__setattr__('voided_at', now)",
+    "object.__setattr__(run, name, value)",
     # The void's module reached by attribute rather than imported by name.
     "import corollary.data.news\n"
     "corollary.data.news.audit_void._write_void(session, n, (), now, reason)",

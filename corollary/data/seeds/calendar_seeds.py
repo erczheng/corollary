@@ -216,8 +216,8 @@ _DECIMALS_RE: Final = re.compile(r"\A(0|[1-9][0-9]*)\Z")
 #: quantized to 4 decimal places, so display cannot honestly show more: a fifth
 #: place would be a zero that was never measured. **This is the stored
 #: precision too:** ``econ_values.STORED_EXPONENT`` is derived from it (that
-#: module imports this one, so the number lives at the lower layer), and a
-#: test pins the two together. Raising it raises both.
+#: module imports this one, so the number lives at the lower layer). Raising it
+#: raises both.
 MAX_DISPLAY_DECIMALS: Final = 4
 
 
