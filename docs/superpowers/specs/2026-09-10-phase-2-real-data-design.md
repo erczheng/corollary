@@ -892,6 +892,16 @@ Rejected: sorting on `transaction_time` in SQL instead. Non-trade rows carry
 `date` rather than `transaction_time`, so the column that would do the
 ordering is not populated on the rows most likely to be skipped.
 
+**Amended 2026-12-25: the token rests a week behind the newest row.** The
+vendor's order has the same hole as `MAX(activity_id)`. It lists a day's
+non-trade rows ahead of that day's fills whenever they were posted: in
+`activities_mixed.json`, fees created at 20:31Z and 00:06Z come back before a
+fill of 17:37Z. The last id of an afternoon page is therefore a fill, and an
+expiry or assignment posted that evening lands *below* it. The cursor now stops
+at the last row more than seven days old, still an id the vendor returned, and
+the upserts absorb the overlap. It surfaced when the ingest loop was written,
+because a pass per restart re-reads everything and never meets it.
+
 ### 14. A refused closing carries its reason, persisted — decided 2026-09-12
 
 `ActivityStats` ships `notBooked` and `notBookedSymbols`: how many closings
@@ -2215,7 +2225,12 @@ chain, contracts; rate limiter, feed config.
 - *Status:* landed — the matcher `28397eb`, ingestion validated against a real
   settlement `3f894c6`. The reconciliation identity in *Open questions 2* is the
   check to re-run whenever the ledger changes.
-- *Files:* `corollary/engine/{ingest,ledger}.py`.
+- *Correction, 2026-12-25:* nothing outside the tests ever ran it, so the ledger
+  tables stayed empty. Step 8 gave the loop to `EngineRuntime` and it was not
+  written. It is now `corollary/api/ledger_ingest.py`, beside the position
+  refreshers: a loop that holds a broker and no runtime, so a failed pass cannot
+  halt the engine.
+- *Files:* `corollary/engine/{ingest,ledger}.py`, `corollary/api/ledger_ingest.py`.
 
 **6. Multi-leg grouping.**
 - *Status:* landed `db2d012`.
