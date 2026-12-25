@@ -13,11 +13,17 @@ const WINDOW = windowForRange('3M')
  * payoff curve is drawn against, so it needs no second request and stands
  * when the history fails. The previous close and the closes are read here, for
  * an expanded position only. `previousClose` and the move are null while
- * nobody has measured them: never a zero, and never a fixture. */
+ * nobody has measured them: never a zero, and never a fixture. They are null
+ * after a failed refresh too, because the price beside them may have moved on
+ * a session since. */
 export function useHeldUnderlying(position: Position) {
   const query = useUnderlyings([position.symbol], WINDOW)
   const quote = query.data?.find((q) => q.symbol === position.symbol) ?? null
-  const day = { price: position.underlying, previousClose: quote?.previousClose ?? null }
+  const refreshFailed = query.failureReason !== null
+  const day = {
+    price: position.underlying,
+    previousClose: refreshFailed ? null : (quote?.previousClose ?? null),
+  }
   const closes: SeriesPoint[] = quote ? quoteSeries(quote).points : []
 
   return {

@@ -12,7 +12,7 @@ import {
 import { type Position } from '../lib/types'
 import { useHeldUnderlying } from '../hooks/useHeldUnderlying'
 import { RequestFailed } from './RequestFailed'
-import { breakevens, payoffBounds, payoffCurve } from '../lib/orders'
+import { breakevens, expiresTogether, payoffBounds, payoffCurve } from '../lib/orders'
 import { formatDateOnly, formatPct, formatUsd, signClass } from '../lib/format'
 
 type ChartMode = 'value' | 'payoff' | 'underlying'
@@ -196,6 +196,7 @@ export function PositionChart({ position }: { position: Position }) {
   const payoff = useMemo(() => payoffCurve(position), [position])
   const payoffBreakevens = useMemo(() => breakevens(payoff), [payoff])
   const { maxProfit, maxLoss } = useMemo(() => payoffBounds(position), [position])
+  const hasPayoff = expiresTogether(position)
 
   return (
     <div>
@@ -223,6 +224,11 @@ export function PositionChart({ position }: { position: Position }) {
 
       {mode === 'underlying' ? (
         <UnderlyingView position={position} />
+      ) : mode === 'payoff' && !hasPayoff ? (
+        <p role="status" className="text-caption text-on-surface-variant">
+          The legs expire on different dates, so there is no single payoff at expiry. What the later
+          leg is worth when the first expires depends on its price that day.
+        </p>
       ) : (
         <div className="h-56">
           <ResponsiveContainer width="100%" height="100%">
@@ -312,7 +318,7 @@ export function PositionChart({ position }: { position: Position }) {
         </div>
       )}
 
-      {mode === 'payoff' && (
+      {mode === 'payoff' && hasPayoff && (
         /* The three numbers you would otherwise read off the curve by eye.
            Max loss on a defined-risk structure is the number that decides
            whether the position is sized correctly, so it should not

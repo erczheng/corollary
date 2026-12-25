@@ -1073,6 +1073,12 @@ SymbolsQuery = Annotated[
 # --------------------------------------------------------------------------
 
 
+def _listed_symbols(raw: str | None) -> list[str]:
+    """``?symbols=`` split, upper-cased and deduplicated, in the order given."""
+    listed = [part.strip().upper() for part in (raw or "").split(",")]
+    return list(dict.fromkeys(symbol for symbol in listed if symbol))
+
+
 def _requested_symbols(raw: str | None, *, default: Sequence[str]) -> tuple[str, ...]:
     """Parse ``?symbols=``, or fall back to the whole default set.
 
@@ -1081,15 +1087,7 @@ def _requested_symbols(raw: str | None, *, default: Sequence[str]) -> tuple[str,
     stock has no data" when the truth is "this server has never heard of it",
     and the two want different remedies.
     """
-    if raw is None or not raw.strip():
-        return tuple(default)
-
-    requested: list[str] = []
-    for part in raw.split(","):
-        symbol = part.strip().upper()
-        if symbol and symbol not in requested:
-            requested.append(symbol)
-
+    requested = _listed_symbols(raw)
     unknown = [symbol for symbol in requested if symbol not in UNIVERSE_BY_SYMBOL]
     if unknown:
         raise _refuse_symbols(
@@ -1112,11 +1110,12 @@ def _requested_symbols(raw: str | None, *, default: Sequence[str]) -> tuple[str,
 
 
 def _validated_underlying(raw: str) -> str:
-    """Shape-check a path parameter before it reaches the vendor.
+    """Shape-check a symbol before it reaches the vendor.
 
-    The chain deliberately accepts any well-formed equity symbol rather than
-    only the curated universe: a chain is market data keyed by symbol and
-    needs no name, so there is nothing this server would have to invent. What
+    The chain and the underlyings deliberately accept any well-formed equity
+    symbol rather than only the curated universe: each is market data keyed by
+    symbol and needs no name, so there is nothing this server would have to
+    invent, and a position can be held on a stock outside the list. What
     it will not do is forward an arbitrary string -- that is three requests
     against two rate-limit buckets for a typo.
     """
@@ -2181,7 +2180,16 @@ async def stocks(
 async def underlyings(
     provider: ProviderDep,
     caches: CachesDep,
-    symbols: SymbolsQuery = None,
+    symbols: Annotated[
+        str | None,
+        Query(
+            description=(
+                "Comma-separated symbols to answer for. Any well-formed equity "
+                "symbol, in the configured universe or not; a malformed one is "
+                "refused."
+            ),
+        ),
+    ] = None,
     period: Annotated[
         str | None,
         Query(
@@ -2262,7 +2270,10 @@ async def underlyings(
     condition rather than a failure: ``1D`` asked on a Sunday has nothing in
     it, and the honest answer is nothing.
     """
-    requested = _requested_symbols(symbols, default=UNDERLYING_SYMBOLS)
+    requested = tuple(
+        _validated_underlying(symbol)
+        for symbol in _listed_symbols(symbols) or UNDERLYING_SYMBOLS
+    )
     today = caches.today()
     now = caches.now()
 

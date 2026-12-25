@@ -19,6 +19,7 @@ import {
   openUnitValue,
   orderQuote,
   payoffAt,
+  expiresTogether,
   payoffBounds,
   payoffCurve,
   resolvedSide,
@@ -291,6 +292,22 @@ describe('exit validation', () => {
       timeInForce: 'day',
     })
     expect(errors).toHaveLength(2)
+  })
+})
+
+describe('expiresTogether', () => {
+  const leg = (symbol: string): Position['legs'][number] => ({
+    symbol, strike: 470, right: 'call', side: 'long', ratio: 1,
+  })
+
+  it('reads each leg’s own date, whatever its root', () => {
+    expect(expiresTogether({ ...shortSpread, legs: [leg('AMD270115C00470000')] })).toBe(true)
+    expect(
+      expiresTogether({ ...shortSpread, legs: [leg('AMD270115C00470000'), leg('AMD1270115P00460000')] }),
+    ).toBe(true)
+    expect(
+      expiresTogether({ ...shortSpread, legs: [leg('AMD270115C00470000'), leg('AMD270219C00470000')] }),
+    ).toBe(false)
   })
 })
 

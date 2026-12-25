@@ -1149,6 +1149,53 @@ describe('The underlying behind a live position', () => {
     expect(figure(panel, 'Previous close')).toBe('—')
     expect(within(panel).queryByText(/today/)).not.toBeInTheDocument()
   })
+
+  it('reads the previous close again with the price, so the day is one session', async () => {
+    const answers: Answers = { positions: [LONG_CALL] }
+    stubFetch(answers)
+    const panel = await openDetails(LONG_CALL)
+    expect(await within(panel).findByText('+$2.50')).toBeInTheDocument()
+
+    // The next session: Friday's close is now the basis.
+    answers.positions = [{ ...LONG_CALL, underlying: 334.0 }]
+    answers.underlyings = [{ ...AAPL_QUOTE, price: 334.0, previousClose: 332.55 }]
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh the ledger' }))
+
+    expect(await within(panel).findByText('+$1.45')).toBeInTheDocument()
+  })
+
+  it('drops the day when the close cannot be read again', async () => {
+    const answers: Answers = { positions: [LONG_CALL] }
+    stubFetch(answers)
+    const panel = await openDetails(LONG_CALL)
+    expect(await within(panel).findByText('+$2.50')).toBeInTheDocument()
+
+    answers.positions = [{ ...LONG_CALL, underlying: 334.0 }]
+    answers.underlyings = jsonResponse(503, { error: { code: 'upstream', message: 'Bars are unavailable.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh the ledger' }))
+
+    await within(panel).findByText('$334.00')
+    await waitFor(() => expect(within(panel).queryByText(/today/)).not.toBeInTheDocument())
+  })
+})
+
+describe('A position whose legs expire on different dates', () => {
+  it('says there is no payoff at expiry rather than drawing one', async () => {
+    const calendar: Position = {
+      ...SHORT_SPREAD,
+      contract: '$470 Call calendar',
+      legs: [
+        { symbol: 'AMD270115C00470000', strike: 470, right: 'call', side: 'long', ratio: 1 },
+        { symbol: 'AMD270219C00470000', strike: 470, right: 'call', side: 'short', ratio: 1 },
+      ],
+    }
+    stubFetch({ positions: [calendar] })
+    const panel = await openDetails(calendar)
+    fireEvent.click(within(panel).getByRole('button', { name: 'Payoff at expiry' }))
+
+    expect(within(panel).getByText(/expire on different dates/)).toBeInTheDocument()
+    expect(within(panel).queryByText('Max loss')).not.toBeInTheDocument()
+  })
 })
 
 /* ------------------------------------------------------------------------

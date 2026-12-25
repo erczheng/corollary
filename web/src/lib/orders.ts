@@ -392,6 +392,17 @@ export function breakevens(curve: PayoffPoint[]): number[] {
   return out
 }
 
+/** Whether every leg expires on one date, read from the date each OCC symbol
+ * ends with.
+ *
+ * The payoff below values every leg at its intrinsic value on one day. Where
+ * the dates differ, the later leg still has time value when the first expires,
+ * and a short one is left uncovered, so there is no curve and no limit to
+ * state. */
+export function expiresTogether(position: Position): boolean {
+  return new Set(position.legs.map((leg) => leg.symbol.slice(-15, -9))).size <= 1
+}
+
 /** The most a position can make and lose at expiry, `null` where there is no
  * limit.
  *
@@ -399,7 +410,7 @@ export function breakevens(curve: PayoffPoint[]): number[] {
  * either side of the strikes, and an open-ended position's extremes lie
  * outside it. A payoff only bends at a strike, so its extremes are at a
  * strike, at a worthless stock, or without end above the highest strike, where
- * the calls alone decide which way it runs. */
+ * the calls alone decide which way it runs. Only where `expiresTogether`. */
 export function payoffBounds(position: Position): { maxProfit: number | null; maxLoss: number | null } {
   const pnls = [0, ...position.legs.map((leg) => leg.strike)].map((at) => payoffAt(position, at))
   const callsHeld = position.legs.reduce(

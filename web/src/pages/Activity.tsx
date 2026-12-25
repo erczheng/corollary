@@ -20,6 +20,7 @@ import {
   useActivity,
   useActivityStats,
   usePositions,
+  useRefreshUnderlyings,
   useWorkingOrders,
 } from '../lib/queries'
 import { fetchActivity, isAccountUnavailable, isApiError, type ActivityQuery } from '../lib/api'
@@ -187,6 +188,7 @@ export function Activity() {
   const activityQuery = useActivity(query)
   const statsQuery = useActivityStats()
   const positionsQuery = usePositions()
+  const refreshUnderlyings = useRefreshUnderlyings()
   const workingQuery = useWorkingOrders()
   // Equity, for the ticket's advisory risk estimate only. The engine
   // enforces the limit; this number informs.
@@ -468,6 +470,7 @@ export function Activity() {
                 void activityQuery.refetch()
                 void statsQuery.refetch()
                 void positionsQuery.refetch()
+                void refreshUnderlyings()
                 void workingQuery.refetch()
                 void accountQuery.refetch()
               }}
