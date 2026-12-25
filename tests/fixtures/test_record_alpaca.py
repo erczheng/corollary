@@ -420,6 +420,10 @@ WORKTREES = REPO_ROOT / ".claude" / "worktrees"
 #: own output, and the reason any of this exists.
 SWEEP_SUFFIXES = (".py", ".md")
 
+#: Swept too, because a permission rule in it can record a whole command, key
+#: and all. Its ``.local`` sibling is personal, and gitignored.
+AGENT_SETTINGS = Path(".claude") / "settings.json"
+
 
 def swept_paths(root: Path) -> list[Path]:
     """Every file the sweep reads, under ``root``."""
@@ -434,6 +438,8 @@ def swept_paths(root: Path) -> list[Path]:
         found.extend(
             here / name for name in sorted(filenames) if name.endswith(SWEEP_SUFFIXES)
         )
+    if (root / AGENT_SETTINGS).is_file():
+        found.append(root / AGENT_SETTINGS)
     if FIXTURES_ROOT.is_relative_to(root):
         found.extend(sorted(FIXTURES_ROOT.glob(FIXTURE_JSON)))
     return found
@@ -566,11 +572,15 @@ def test_the_sweep_can_see_a_python_file_and_a_markdown_file(
 
     (tmp_path / "notes.md").write_text(f"the fee row ended `by {value}`\n", "utf-8")
     (tmp_path / "leak.py").write_text(f"#: recorded as {value}\n", "utf-8")
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text(f'{{"allow": ["Bash(curl {value})"]}}', "utf-8")
+    (tmp_path / ".claude" / "settings.local.json").write_text(value, "utf-8")  # gitignored
     (tmp_path / "quiet.txt").write_text(value, "utf-8")
     (tmp_path / "__pycache__").mkdir()
     (tmp_path / "__pycache__" / "cached.py").write_text(value, "utf-8")
 
     assert offenders(re.compile(pattern), tmp_path) == {
+        ".claude/settings.json": [value],
         "leak.py": [value],
         "notes.md": [value],
     }

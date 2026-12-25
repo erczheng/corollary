@@ -17,6 +17,9 @@ dist/
 .claude/commit-queue/*
 !.claude/commit-queue/README.md
 
+# Personal agent settings: a permission rule can record a command, key and all
+.claude/settings.local.json
+
 # Claude Code worktrees -- isolated checkouts, never part of the repo
 .claude/worktrees/
 

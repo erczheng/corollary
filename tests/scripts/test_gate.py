@@ -54,7 +54,8 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
     _git(root, "init", "-q")
-    (root / ".gitignore").write_text("ignored/\n", encoding="utf-8")
+    # The caches as in the real repo: a pytest run here must not move the tree.
+    (root / ".gitignore").write_text("ignored/\n__pycache__/\n.pytest_cache/\n", encoding="utf-8")
     (root / "corollary").mkdir()
     (root / "corollary" / "engine.py").write_text("x = 1\n", encoding="utf-8")
     _git(root, "add", "-A")
@@ -77,7 +78,14 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         (["web/src/lib/orders.ts"], ["web"]),
         (["web/src/App.tsx", "corollary/api/app.py"], ["backend", "web"]),
         ([".\\corollary\\x.py"], ["backend"]),
-        (["docs/spec.md", ".claude/agents/x.md", "CLAUDE.md"], []),
+        (["docs/spec.md", ".claude/agents/x.md", "CLAUDE.md"], ["docs"]),
+        # What reaches_the_backend() lets in, however unlikely the place.
+        (["conftest.py"], ["backend"]),
+        ([".gitignore"], ["backend"]),
+        (["docs/test_example.py"], ["backend"]),
+        (["web/tool.py"], ["backend", "web"]),
+        (["docs/spec.md", "web/src/App.tsx"], ["web", "docs"]),
+        (["docs/spec.md", "corollary/api/app.py"], ["backend"]),  # its suite sweeps the docs too
         ([], []),
     ],
 )
@@ -202,7 +210,7 @@ def runs(gate: ModuleType, monkeypatch: pytest.MonkeyPatch) -> list[str]:
         calls.append("recheck")
         return {**_green("recheck"), "carried_from": earlier}
 
-    monkeypatch.setattr(gate, "RUNNERS", {"backend": fake("backend"), "web": fake("web")})
+    monkeypatch.setattr(gate, "RUNNERS", {part: fake(part) for part in gate.PARTS})
     monkeypatch.setattr(gate, "recheck_backend", recheck)
     return calls
 
@@ -549,11 +557,141 @@ def test_a_bad_wait_is_a_usage_error_before_anything_runs(
 
 
 def test_nothing_in_scope_runs_nothing(gate: ModuleType, repo: Path, runs: list[str]) -> None:
-    (repo / "docs").mkdir()
-    (repo / "docs" / "spec.md").write_text("# spec\n", encoding="utf-8")
+    assert gate.main([]) == gate.OK
+    assert runs == []
+
+
+# ---------------------------------------------------------- the docs part
+
+
+def test_a_docs_only_change_is_swept_once_and_leaves_a_receipt(
+    gate: ModuleType, repo: Path, runs: list[str]
+) -> None:
+    _edit(repo, "docs/spec.md")
+    assert gate.main(["--check", "docs/spec.md"]) == gate.FAILED
     assert gate.main([]) == gate.OK
     assert gate.main(["docs/spec.md"]) == gate.OK
+    assert gate.main(["--check", "docs/spec.md"]) == gate.OK
+    assert runs == ["docs"]
+    _edit(repo, "docs/spec.md", "newer\n")
+    assert gate.main(["docs/spec.md"]) == gate.OK
+    assert runs == ["docs", "docs"]
+
+
+def test_a_green_backend_run_on_this_tree_answers_for_its_docs(
+    gate: ModuleType, repo: Path, runs: list[str]
+) -> None:
+    # A step is gated whole, then its docs are committed as a unit of their own.
+    _edit(repo, "docs/spec.md")
+    assert gate.main(["corollary/engine.py", "docs/spec.md"]) == gate.OK
+    assert gate.main(["docs/spec.md"]) == gate.OK
+    assert gate.main(["--check", "docs/spec.md"]) == gate.OK
+    assert runs == ["backend"]
+
+
+def test_a_docs_pass_or_a_red_backend_run_answers_for_nothing_else(
+    gate: ModuleType, repo: Path, runs: list[str]
+) -> None:
+    _edit(repo, "docs/spec.md")
+    gate.write_receipt(repo, gate.fingerprint(repo), {"backend": _red()})
+    assert gate.main(["docs/spec.md"]) == gate.OK
+    assert runs == ["docs"]
+    assert gate.main(["--check", "corollary/engine.py"]) == gate.FAILED
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    assert runs == ["docs", "backend"]
+
+
+@pytest.mark.parametrize(
+    ("ran", "docs_covered", "backend_covered"),
+    [
+        # Each run on this tree, oldest first. The backend suite holds the docs
+        # part's tests, so the newer run has the last word on those for both.
+        (["docs green"], True, False),
+        (["docs red"], False, False),
+        (["backend green"], True, True),
+        (["backend red"], False, False),
+        (["backend green", "docs green"], True, True),
+        (["backend green", "docs red"], False, False),
+        (["backend red", "docs green"], True, False),
+        (["backend red", "docs red"], False, False),
+        (["docs green", "backend green"], True, True),
+        (["docs green", "backend red"], True, False),
+        (["docs red", "backend green"], True, True),
+        (["docs red", "backend red"], False, False),
+    ],
+)
+def test_the_newer_of_a_docs_run_and_a_backend_run_has_the_last_word(
+    gate: ModuleType, repo: Path, ran: list[str], docs_covered: bool, backend_covered: bool
+) -> None:
+    _edit(repo, "docs/spec.md")
+    for day, run in enumerate(ran, start=1):
+        part, colour = run.split()
+        entry = {**(_green() if colour == "green" else _red()), "finished_at": f"2026-12-0{day}T00:00:00Z"}
+        gate.write_receipt(repo, gate.fingerprint(repo), {part: entry})
+    covered = {True: gate.OK, False: gate.FAILED}
+    assert gate.main(["--check", "docs/spec.md"]) == covered[docs_covered]
+    assert gate.main(["--check", "corollary/engine.py"]) == covered[backend_covered]
+    assert gate.main(["--check", "docs/spec.md", "corollary/engine.py"]) == covered[backend_covered]
+
+
+def test_a_red_docs_run_in_the_same_second_as_a_green_backend_run_counts(gate: ModuleType, repo: Path) -> None:
+    tree = gate.fingerprint(repo)
+    when = "2026-12-07T00:00:00Z"
+    results = {"backend": {**_green(), "finished_at": when}, "docs": {**_red(), "finished_at": when}}
+    gate.write_receipt(repo, tree, results)
+    assert set(gate.uncovered(gate.load_receipt(repo, tree), ["backend", "docs"])) == {"backend", "docs"}
+
+
+def test_two_runs_that_finish_together_both_reach_the_receipt(
+    gate: ModuleType, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The docs part takes no suite lock, so a full run on the same tree can be
+    # writing its result at that moment.
+    tree = gate.fingerprint(repo)
+    try_lock = gate.suite_lock._try_lock
+
+    def the_other_run_is_writing(_fd: int) -> bool:
+        monkeypatch.setattr(gate.suite_lock, "_try_lock", try_lock)
+        gate.write_receipt(repo, tree, {"backend": _red()})
+        return False
+
+    monkeypatch.setattr(gate.suite_lock, "_try_lock", the_other_run_is_writing)
+    gate.write_receipt(repo, tree, {"docs": _green("docs")})
+    parts = gate.load_receipt(repo, tree)["parts"]
+    assert (parts["backend"]["ok"], parts["docs"]["ok"]) == (False, True)
+
+
+def test_the_docs_part_waits_for_nobody_but_the_web_part_still_does(
+    gate: ModuleType, repo: Path, runs: list[str], another_run: None
+) -> None:
+    _edit(repo, "docs/spec.md")
+    _edit(repo, "web/src/App.tsx")
+    assert gate.main(["docs/spec.md", "web/src/App.tsx"]) == gate.BUSY
     assert runs == []
+    assert gate.main(["docs/spec.md"]) == gate.OK
+    assert runs == ["docs"]
+
+
+@pytest.mark.parametrize(("text", "code"), [("clean\n", 0), ("leak\n", 1)])
+def test_a_leak_in_a_docs_only_change_is_red(gate: ModuleType, repo: Path, text: str, code: int) -> None:
+    _edit(repo, "pyproject.toml", '[tool.pytest.ini_options]\nmarkers = ["whole_tree: reads it all"]\n')
+    _edit(
+        repo,
+        "tests/test_tree.py",
+        "from pathlib import Path\nimport pytest\n\n"
+        "@pytest.mark.whole_tree\n"
+        "def test_no_leak():\n    assert 'leak' not in Path('docs/spec.md').read_text()\n\n"
+        "def test_the_slow_rest():\n    assert False, 'not about docs, so not run'\n",
+    )
+    _edit(repo, "docs/spec.md", text)
+    assert gate.main(["docs/spec.md"]) == code
+
+
+def test_a_docs_part_that_finds_no_whole_tree_test_is_red(gate: ModuleType, repo: Path) -> None:
+    _edit(repo, "pyproject.toml", '[tool.pytest.ini_options]\nmarkers = ["whole_tree: reads it all"]\n')
+    _edit(repo, "tests/test_tree.py", "def test_unmarked():\n    pass\n")
+    _edit(repo, "CLAUDE.md")
+    assert gate.main(["CLAUDE.md"]) == gate.FAILED
 
 
 def test_an_absolute_path_or_one_from_a_subdirectory_scopes_like_the_relative_one(
