@@ -6,6 +6,9 @@ about the exchange, checked against ``exchange_calendars``' XNYS rather than
 against this module's own arithmetic.
 """
 
+import os
+import subprocess
+import sys
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -335,3 +338,58 @@ def test_sessions_between_refuses_a_datetime() -> None:
             datetime(2026, 10, 5, tzinfo=timezone.utc),
             date(2026, 10, 7),
         )
+
+
+# ---------------------------------------------------- what the build costs
+
+#: Builds the calendar in a fresh interpreter and prints
+#: ``OPENBLAS_NUM_THREADS`` as it stood when numpy was first imported. That
+#: instant is the one that counts: OpenBLAS sizes its buffers when it loads.
+_THREADS_AT_NUMPY_IMPORT = """
+import os, sys
+from datetime import date
+
+seen = []
+
+class Spy:
+    def find_spec(self, name, path=None, target=None):
+        if name == "numpy" and not seen:
+            seen.append(os.environ.get("OPENBLAS_NUM_THREADS"))
+        return None
+
+sys.meta_path.insert(0, Spy())
+from corollary.calendars import nyse_session_close
+
+assert not seen, "importing the module must not import numpy"
+assert nyse_session_close(date(2026, 11, 27)) is not None
+print(seen[0])
+"""
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [
+        pytest.param(None, "1", id="unset-becomes-one-thread"),
+        pytest.param("4", "4", id="an-operators-own-value-stands"),
+    ],
+)
+def test_the_calendar_loads_numpy_with_one_blas_thread(
+    configured: str | None, expected: str
+) -> None:
+    """Loading numpy reserved ~630 MB per process on a 20-thread machine.
+
+    In a child process, because numpy loads once per interpreter and another
+    test has usually loaded it here already.
+    """
+    env = {k: v for k, v in os.environ.items() if k != "OPENBLAS_NUM_THREADS"}
+    if configured is not None:
+        env["OPENBLAS_NUM_THREADS"] = configured
+    done = subprocess.run(
+        [sys.executable, "-c", _THREADS_AT_NUMPY_IMPORT],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == expected
