@@ -382,7 +382,7 @@ def test_a_page_at_or_below_the_stored_cursor_is_refused_whole(
 def test_a_page_overlapping_the_stored_cursor_is_refused_whole(
     engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # The reviewer's case: ids 101..125 arriving after the cursor reached
+    # Ids 101..125 arriving after the cursor reached
     # 120. Its largest id is past the cursor, but 101..120 were counted
     # already; counting the page would store 45 mentions for 25 messages.
     _open(engine, cursor=100)
@@ -538,7 +538,7 @@ def test_a_continuation_never_moves_the_cursor(
 
 
 def test_a_late_message_inside_complete_coverage_is_still_counted(engine: Engine) -> None:
-    # The reviewer's case: a caught-up walk at front R; a message created just
+    # A caught-up walk at front R; a message created just
     # before R arrives late, and a case-3 start sees it as the newest. The
     # walk continues with its cursor kept, so the next since=stored poll
     # fetches that message and counts it.
@@ -831,7 +831,7 @@ def test_refresh_keeps_the_cursor_with_no_anchor(engine: Engine) -> None:
 
 
 def test_refresh_never_reads_case_2s_bucket(engine: Engine) -> None:
-    """PR #66's edge, closed: the last half hour's ids leave seconds of margin, so they never raise it.
+    """The last half hour's ids leave seconds of margin, so they never raise it.
 
     With only 15:30-16:00 ET stored, a 15:59 anchor would step over a 15:58
     message that turned visible just after a front at the close.

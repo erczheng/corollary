@@ -14,15 +14,9 @@ checked end to end rather than only at the unit level.
 No float, anywhere on the replay path
 -------------------------------------
 
-The replay used to re-serialise through ``httpx.Response(json=...)``, so the
-bytes the provider parsed were Python's ``repr`` of a double rather than the
-text in the file. The loud half of the guarantee still held -- a ``.json()``
-regression puts a float into ``_as_decimal``, which raises -- but a *quiet*
-precision regression on a value that does not round-trip through a double
-would have been invisible, because both sides of every assertion were reading
-the same double back out.
-
-So :class:`RecordingTransport` now serves the fixture file's own bytes, and
+Re-serialising the body would put every number through a double on both sides
+of each assertion and hide a precision regression, so
+:class:`RecordingTransport` serves the fixture file's own bytes, and
 :func:`load_fixture` parses them with ``parse_float=Decimal`` exactly as the
 provider's ``_decode`` does. The file is the source of truth character for
 character.

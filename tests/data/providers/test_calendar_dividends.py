@@ -230,8 +230,8 @@ async def test_when_every_announced_row_is_unreadable_the_outcome_is_not_empty(
 async def test_a_vendor_id_listed_twice_with_different_rows_skips_both(
     make_provider: Any,
 ) -> None:
-    # Unit 7.2c-1: first-wins made the result depend on page order. Two rows
-    # under one id that disagree are both skipped and reported as conflicting.
+    # Two rows under one id that disagree are both skipped and reported as
+    # conflicting, independent of page order.
     body = edited(
         "4a52283b-0fbf-4996-9e27-15f324115a5b", ABBV_ID
     )  # AAPW's row now carries ABBV's id
@@ -278,7 +278,7 @@ async def test_identical_inputs_give_identical_output(make_provider: Any) -> Non
     assert first == second
 
 
-# --- unit 7.2c-1: width bounds, order-independent duplicates, foreign rows ------
+# --- width bounds, order-independent duplicates, foreign rows -------------------
 
 def _cash(vendor_id: str = "ca-1", **overrides: Any) -> CashDividend:
     fields: dict[str, Any] = {

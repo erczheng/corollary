@@ -1,10 +1,7 @@
 """Vendor window replacement: ``replace_window`` (Phase 3 step 7, unit 7.2c-1).
 
-The stale-row gap all three fetcher audits reported: a vendor row that
-disappears from a fresh, complete fetch was never withdrawn. These tests pin
-the replacement's semantics -- upsert, then soft-delete the live rows of that
-source and those kinds in the window that the fetch no longer lists -- and
-every refusal, which must write nothing.
+Pins upsert-then-soft-delete semantics and every refusal, which must write
+nothing (see ``replace_window`` in ``corollary/data/calendar.py``).
 """
 
 from __future__ import annotations
@@ -312,12 +309,7 @@ def test_a_listed_row_already_withdrawn_elsewhere_is_not_double_counted(
     assert _row(session, CalendarSource.FINNHUB, "AAPL:2026Q3").deleted_at == T1
 
 
-# --- ticker scope: withdraw only what the fetch was asked about (fix 2) -------
-#
-# The earnings and dividends fetches are asked about the watch universe only.
-# A stored row for a ticker that has left the universe -- a position closed,
-# or held only in the Cash book the calendar cannot read -- was never asked
-# about, so its absence from the response says nothing about it.
+# --- ticker scope: withdraw only what the fetch was asked about ---------------
 
 
 def test_a_row_for_a_ticker_inside_the_scope_is_still_withdrawn(session: Session) -> None:
@@ -424,7 +416,7 @@ def test_a_bad_event_late_in_the_batch_writes_nothing(session: Session) -> None:
 
 
 def test_an_event_for_a_ticker_outside_the_scope_is_refused(session: Session) -> None:
-    """A fetch that claims to have asked about NVDA only cannot list AAPL."""
+    """A fetch that claims to have asked about NVDA only cannot list MSFT."""
     err = _refused(session, events=[_earnings("MSFT")], tickers=frozenset({"NVDA"}))
     assert "MSFT" in str(err)
 

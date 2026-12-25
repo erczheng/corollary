@@ -193,18 +193,9 @@ def test_the_names_are_all_present_in_env_example() -> None:
 
 
 def test_the_recorder_resolves_feeds_the_same_way_the_provider_does() -> None:
-    """The one script outside the provider that used to know a feed name.
+    """The recorder calls ``from_env`` and holds no feed literal.
 
-    ``tests/fixtures/record_alpaca.py`` built a ``FeedConfig`` by hand with
-    ``or``-fallbacks to the three Basic-plan values, sitting next to the very
-    environment variable names those defaults were meant to make unnecessary.
-    Defensible in a hand-run script and indefensible as a thing to copy from:
-    three lines like that are exactly what someone pastes when ``from_env``
-    raises on them somewhere it matters. It calls ``from_env`` and lets it
-    raise.
-
-    Checked over the parsed source rather than the raw text, so the *history*
-    can stay written in a comment while the *value* cannot come back.
+    Checked over the parsed source, so a comment may still name one.
     """
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__)

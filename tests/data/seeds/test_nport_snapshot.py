@@ -10,10 +10,9 @@ carry ``<cusip>000000000</cusip>`` and only an ISIN -- foreign-domiciled S&P 500
 members (Linde, CRH, Amcor, Smurfit Westrock, LyondellBasell in XLB; Chubb, Aon,
 Eaton, Medtronic, Accenture, ...), not cash lines. The owner's rule skips an
 unresolved line and never guesses, so XLB's resolved weight is 73.36 and the
-90-110 band refuses the whole snapshot. That is the state of the running
-system whenever no ISIN source is configured: ``NoIsinResolver`` resolves
-nothing. The owner's source is OpenFIGI (spec Q17); the tests at the end of
-this file drive :class:`~corollary.data.seeds.isin.OpenFigiIsinResolver`
+90-110 band refuses the whole snapshot. With no ISIN answer (``NoIsinResolver``),
+nothing is resolved. The owner's source is OpenFIGI (spec Q17); the tests at
+the end of this file drive :class:`~corollary.data.seeds.isin.OpenFigiIsinResolver`
 over the live OpenFIGI recording.
 
 Tests that need the accept path drop a fake :class:`IsinResolver` into the
@@ -256,7 +255,7 @@ async def build(
     directory: AssetDirectory | None = None,
     sleep: Callable[[float], Awaitable[None]] = _never_sleep,
 ) -> nport.SnapshotOutcome:
-    """The builder as the running system calls it: ``isin_resolver=None`` is the default seam."""
+    """``isin_resolver=None`` defaults to ``NoIsinResolver``."""
     provider = sec_provider(fake)
     try:
         return await build_spdr_snapshot(
@@ -633,12 +632,6 @@ async def test_a_missing_fund_refuses(sessions: Callable[[], Session]) -> None:
 
 
 # ------------------------------------------------------------------ NPORT-P/A: adopt or refuse
-#
-# Owner decision 2026-09-30: an amendment for a quarter already loaded (or
-# being loaded) is adopted under the same validation, the latest-filed one per
-# fund; a refusal keeps the previous snapshot whole. The notice itself is the
-# job's (tests/engine/test_scheduler.py); here the builder's outcome carries
-# what it adopted, and nothing on a refusal.
 
 XLK_SERIES = "S000006415"
 AMENDMENT = "0001410368-26-099999"  # SYNTHETIC accession
@@ -871,11 +864,8 @@ async def test_an_alpaca_failure_aborts_without_storing(
 
 # ------------------------------------------------------------------ 429 on a CUSIP lookup
 #
-# 2026-11-02: the catch-up aborted on two starts at the same holding, Fair
-# Isaac (XLK), lookup #233 of 474, on a 429 -- this process's own burst
-# against the trading host's 200/min. A 429 is the server saying "not yet",
-# not "no": the lookup waits for ``X-RateLimit-Reset`` and is asked again, a
-# bounded number of times, and only then does the build abort, storing nothing.
+# Fair Isaac (XLK), lookup #233 of 474, hit a live 429 on 2026-11-02;
+# ``nport.rate_limit_wait`` holds the wait.
 
 FAIR_ISAAC = "303250104"
 
@@ -956,9 +946,7 @@ async def test_a_429_past_the_retry_bound_aborts_stores_nothing_and_the_loaded_s
         (NOW + timedelta(seconds=30), 31.0),  # to the reset, plus the margin
         (NOW + timedelta(seconds=1), 2.0),
         (NOW + timedelta(milliseconds=1), 1.001),
-        # A reset at or before our "now" is unknown, not "go at once": a local
-        # clock running ahead of the vendor's makes every reset look past, and
-        # a short wait would land each retry in the same exhausted window.
+        # Past reset is treated as unknown (see ``RATE_LIMIT_WAIT_DEFAULT_SECONDS``).
         (NOW, 60.0),
         (NOW - timedelta(seconds=5), 60.0),
         (NOW + timedelta(hours=1), 61.0),  # a skewed header cannot stall the job for an hour
@@ -1015,13 +1003,7 @@ async def test_a_build_may_spend_exactly_its_retry_budget_and_complete(
 async def test_a_build_past_its_retry_budget_aborts_stores_nothing_and_logs_the_inputs(
     sessions: Callable[[], Session], caplog: pytest.LogCaptureFixture
 ) -> None:
-    """474 CUSIPs x 3 retries x 61 s has no useful ceiling; the build has one.
-
-    The eleventh 429 of one build aborts it under ``cusip_lookup_failed``
-    even though that CUSIP has used none of its own retries: a run that keeps
-    meeting the server's window is a key-sharing or plan problem, and one
-    that ran for hours would silently miss the job's weekly slot.
-    """
+    """474 CUSIPs x 3 retries x 61 s has no useful ceiling; the build has one."""
     insert_accepted(sessions, date(2026, 3, 31), date(2026, 5, 29))
     budget = nport.SPDR_BUILD_RATE_LIMIT_RETRIES
     sleep = RecordingSleep()
@@ -1394,19 +1376,10 @@ async def test_an_isin_source_unavailable_mid_build_still_aborts(
     assert snapshot_rows(sessions) == []
 
 
-# ------------------------------------------------------------------ re-CUSIPed holdings (2026-11-02)
+# ------------------------------------------------------------------ re-CUSIPed holdings
 #
-# Live, 2026-11-02: the build resolved every CUSIP and was then refused,
-# XLE at 73.868850651100, because ``GET /v2/assets/{cusip}`` answered
-# ``status: inactive`` for Exxon (30231G102) and ONEOK (682680103). Probed:
-# both re-CUSIPed under their own tickers (XOM 30231G102 -> 30233Q108 on
-# 2026-07-02, OKE 682680103 -> 30609A109 on 2026-09-11, recorded in
-# ``tests/fixtures/alpaca/p4_corporate_actions_name_change_xom_oke.json``),
-# and the old CUSIP still names the old, inactive asset record. Asset objects
-# carry no ``cusip`` field, so the by-symbol record cannot be proved to be
-# the same security; the vendor's ``name_change`` record (old CUSIP -> new
-# CUSIP) can. An unresolved CUSIP is followed through exactly one such record,
-# and the successor is resolved **by CUSIP**, never by ticker.
+# Recorded in ``tests/fixtures/alpaca/p4_corporate_actions_name_change_xom_oke.json``;
+# see ``nport.py`` for the single-hop CUSIP identity rule.
 
 XOM_OLD, XOM_NEW = "30231G102", "30233Q108"
 OKE_OLD, OKE_NEW = "682680103", "30609A109"
@@ -1689,13 +1662,7 @@ def test_the_name_change_lookback_is_180_days() -> None:
 async def test_a_name_change_processed_before_the_report_date_is_followed(
     sessions: Callable[[], Session], caplog: pytest.LogCaptureFixture, days_before: int
 ) -> None:
-    """A fund administrator lags: the filing can list a CUSIP already re-CUSIPed.
-
-    Next quarter's filing (report date 2026-09-30) could still carry OKE's
-    682680103, changed 2026-09-11. Identity is still the vendor's CUSIP ->
-    CUSIP record, so looking back adds no identity risk; up to and including
-    ``NAME_CHANGE_LOOKBACK`` before the report date is followed.
-    """
+    """A fund administrator lags: the filing can list a CUSIP already re-CUSIPed."""
     caplog.set_level(logging.INFO)
     processed = REPORT - timedelta(days=days_before)
     resolver = recusiped(changes={

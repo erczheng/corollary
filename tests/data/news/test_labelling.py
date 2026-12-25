@@ -1,15 +1,5 @@
 """Unit 5.2: labels are persisted at ingest, and the prune keeps what they touch.
 
-Phase 3 decision 4: every article stored is labelled by every source that can
-reach it -- the rules tier on every headline, Massive on the articles it
-carries ``insights[]`` for -- and each label is its own ``sentiment_label``
-row, upserted by ``(article_id, ticker, source)``. No label, no row.
-
-Decision 21: the prune deletes only canonical groups of which **no** member
-carries a label, and nulls ``summary`` on every old article regardless. There
-is **no backfill** (spec *Out of scope*: "No label backfill (Q7)") -- labelling
-happens when an article is stored, from this unit forward.
-
 Headlines here are SYNTHETIC unless a test says it loads a recorded fixture:
 no recorded headline fires a rule.
 """
@@ -61,7 +51,7 @@ def equity(symbol: str, name: str) -> EquityAsset:
 
 
 #: The active US equities these tests' vendor insights may land on. Ingest and
-#: the vendor labeller filter through the same directory (5.2 audit L5), so an
+#: the vendor labeller filter through the same directory, so an
 #: insight ticker absent here gets no label. The recorded Massive pages also
 #: carry tickers deliberately left out -- a preferred (HLPB), warrants
 #: (BBAI.WS, MNYWW) and OTC ADRs (BYDDY, FWDYY, ZURVY) -- which are dropped.
@@ -317,7 +307,7 @@ async def test_the_first_written_label_is_immutable_and_a_revision_is_logged(
     kept: tuple[str, str | None],
     rejected: tuple[str, str | None],
 ) -> None:
-    """5.2 audit M2 / Q7: the label that was live is the label that is graded."""
+    """Q7: the label that was live is the label that is graded."""
     await store.store([first], now=NOW)
     (before,) = rows(sessions)
     assert (before.direction, before.rule_id) == kept
@@ -508,7 +498,7 @@ async def test_the_book_treats_exactly_the_flagged_entries_as_funds(books: NameB
 @pytest.mark.asyncio
 async def test_a_fund_lone_tag_takes_no_single_tag_label(store: NewsStore, sessions: Callable[[], Session]) -> None:
     """SYNTHETIC: a subject-less phrase tagged SPY alone fires, and the fund flag
-    keeps it off SPY (AUDIT3-M1). Not an earnings phrase: since 5.2 audit M1 the
+    keeps it off SPY (AUDIT3-M1). Not an earnings phrase: the
     earnings family never takes a lone tag, fund or not, so a macro print would
     make the control below silent for the wrong reason."""
     from corollary.data.news.rules import NameBook, rules_labels
@@ -723,7 +713,7 @@ async def test_a_failed_book_build_skips_the_rules_tier_and_still_stores_the_new
 async def test_an_unavailable_watch_source_is_logged_as_bounded_text(
     holder: AssetDirectoryHolder, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """5.2 audit L6: the raw exception text is truncated, as the pollers do it."""
+    """The raw exception text is truncated, as the pollers do it."""
 
     async def broken() -> Iterable[str]:
         raise RuntimeError("seed table locked " + "y" * 5000)

@@ -1,9 +1,10 @@
 """Every state-changing request the owner makes lands on the bell and Discord.
 
 The owner, 2026-09-24: *"put it on the bell and discord, any action i do
-should be put into the discord."* Five routes change state -- halt, resume,
-and the three settings writes -- and each emits exactly one notification
-through the **same** path rule 9's halt alert takes
+should be put into the discord."* This file covers the engine and settings
+state-changing routes -- halt, resume, and the three settings writes -- and
+each emits exactly one notification through the **same** path rule 9's halt
+alert takes
 (``EngineRuntime.notify_operator_action`` -> ``_channels_for`` -> the
 ``FanoutNotifier``). There is no second notifier and no second routing gate.
 
@@ -577,12 +578,8 @@ def test_no_runtime_means_the_action_succeeds_and_the_log_says_so(
         for r in caplog.records
         if r.__dict__.get("event") == "operator_notice_not_emitted"
     ]
-    # ``_each_action`` drives the five engine and settings actions. The other
-    # three events have their own suites: ``watchlist_changed`` is the watch
-    # routes' (``tests/api/test_watch_routes.py``), ``calendar_changed`` the
-    # calendar's manual routes' (``tests/api/test_calendar_routes.py``), and
-    # ``sentiment_audit_requested`` the manual audit trigger's
-    # (``tests/api/test_sentiment_routes.py``).
+    # ``_each_action`` drives the five engine and settings actions; the other
+    # events are tested with their own routes.
     elsewhere = {
         OperatorEvent.WATCHLIST_CHANGED,
         OperatorEvent.CALENDAR_CHANGED,

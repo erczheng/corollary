@@ -1,19 +1,4 @@
-"""``GET /api/news`` -- the canonical-row feed (Phase 3 step 4).
-
-What is pinned, from the spec's *API* section and decisions 3, 4 and 21:
-
-* canonical rows only; a duplicate group is shown once, naming the canonical
-  row's publisher, once per ticker the group is tagged to;
-* an item no source labelled is ``unclassified``, with no tier, source or status
-  (labels themselves: ``test_news_labels.py``);
-* sector from the SPDR seed, ``Other`` outside it or with no seed (and the
-  response says the seed is missing), ``MARKET`` under ``Macro``;
-* every lookback's boundary is the start of an ET calendar date, in both
-  daylight and standard time -- the same rule ``web/src/lib/news.ts`` uses;
-* ``scope=watch`` (the default) is the watch universe plus ``MARKET``;
-* filters combine, sort is server-side, pagination is offset/limit <= 200;
-* the route depends on no broker and no provider.
-"""
+"""``GET /api/news`` -- the canonical-row feed (Phase 3 step 4)."""
 
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone

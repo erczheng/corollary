@@ -1,9 +1,6 @@
 """Owner decision Q25 (2026-11-16): decision 27's need, read and filled outside the audit run.
 
-The weekly audit backfills at most ``VERDICT_BACKFILL_CAP`` (100) missing
-verdicts a run, and live run 5 needed 2117. Q25 has the daily tradeability
-refresh fill the same need, and a one-off script drain it once. Both go
-through the two public pieces pinned here:
+The audit run and the daily tradeability refresh share these two public pieces:
 
 * :func:`audit_runner.load_verdicts_needed` -- exactly
   :attr:`AuditPlan.verdicts_needed`, from the runner's own loaders, so
@@ -180,7 +177,7 @@ class _CountingIpo:
 def test_the_ipo_bound_holds_when_a_sessions_refresh_raises(
     db_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Audit L2: lookups are counted at the source, so a raise still spends them.
+    """Lookups are counted at the source, so a raise still spends them.
 
     Monday's refresh asks 15 IPO dates and then raises, returning no
     ``RefreshResult``; Tuesday may ask only the 5 left of 20, not 20 again.
@@ -218,7 +215,7 @@ def test_the_ipo_bound_holds_when_a_sessions_refresh_raises(
 
 
 def test_a_stop_check_ends_the_call_before_the_next_session(db_engine: Engine) -> None:
-    """Audit M1's hook: asked before each session; an answer stops the call there.
+    """Asked before each session; an answer stops the call there.
 
     Monday's pairs were refreshed and are stored; Tuesday's were never asked,
     are not counted as attempted, and stay held -- pending, never untradeable.
@@ -253,7 +250,7 @@ def test_a_stop_check_ends_the_call_before_the_next_session(db_engine: Engine) -
     assert [(t, d) for t, d, *_ in _stored(db_engine)] == [("XA", MONDAY), ("XB", MONDAY)]
 
 
-# ------------------------------------ Q25 re-audit 2: the run lock's holder
+# ------------------------------------ the run lock's holder
 
 
 def test_a_run_refused_by_the_backfills_lock_names_the_holder() -> None:

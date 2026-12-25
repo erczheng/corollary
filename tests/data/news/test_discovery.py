@@ -5,8 +5,7 @@ candidate, the ranking rule, determinism, and attribution as the labeller
 already decides it. The tradeability *boundaries* (ADV at 999,999 / 1,000,000,
 a close at $4.99 / $5, zero vs one completed session, Q12's IPO dates) are
 ``test_tradeability.py``'s; this layer reads the verdict the cache already
-holds and must never re-decide it, so the verdicts here are built by
-:func:`assess_tradeability` itself where a boundary is the point.
+holds and must never re-decide it.
 """
 
 from collections.abc import Sequence

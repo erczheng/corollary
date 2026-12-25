@@ -9,8 +9,8 @@ older than 90 days), a group with one recent member stays whole, a chain is
 skipped and logged without stopping the rest, and chunking never splits a
 group.
 
-Labels do not exist until step 5, so every test drives the "is labelled"
-predicate by injection.
+These tests inject the predicate; ``test_labelling.py`` runs prune with the
+real one.
 
 The group-as-a-unit delete leans on the self-FK having **no** delete action.
 ``tests/db/test_news_watchlist_tradeability.py`` checks that on both a

@@ -15,28 +15,11 @@ database and the reader no better off than with the bare count, so every rule
 either vocabulary can emit is asserted to reach the wire *with its cause*,
 iterated from the enums themselves.
 
-That last claim used to be written as *"adding a member to either one fails
-here"* and it was **false**, which is worse than absent -- the audit of step 8d
-caught it. ``refusal_groups`` passes ``row.rule`` through as an opaque string
-with no whitelist anywhere, so a new enum member is seeded by ``every_rule``
-and served unchanged, and the test goes green having proved only that the read
-path did not drop it. What the iteration really buys is the *converse*: if
-anybody ever adds a rule whitelist to the read path and it goes stale, or
-renames a rule on the way out, this fails. The rule a *page* cannot render is
-not guarded here at all, and neither is a third ``source`` value: see
-:func:`test_every_rule_either_vocabulary_can_emit_reaches_the_wire`.
-
 **Rule 6 reaches a read path.** ``detail`` and ``inputs`` are free text and are
-redacted on the way *in*; they are redacted again on the way *out*, against
-the environment's own credentials, which the writer does not pass. Redaction
-runs **before** truncation, because the other order cuts a secret in half and
-keeps the half -- the exact bug step 8d part 1 shipped and audit caught.
-
-**Money lives inside the row without a money column.** ``inputs`` carries
-stringified ``strike``, ``multiplier``, ``net_amount`` and ``paired_price`` as
-TEXT inside a JSON blob, where neither ``Money``'s refusing comparator nor
-``guard_money_sql`` can see it. ``'10' < '9.5'`` as text and the opposite as
-``Decimal``, so nothing here may ask SQL a question about those values.
+redacted on the way *in*; they are redacted again on the way *out* to cover
+rows written before the writer redacted, or by a process holding fewer
+credentials. Redaction runs **before** truncation, because the other order cuts
+a secret in half and keeps the half.
 """
 
 import ast
@@ -212,9 +195,8 @@ def seed(engine: Engine, populate: Callable[[Session], None]) -> None:
         session.commit()
 
 
-#: Every rule that can reach the table: the matcher's, less the two it never
-#: stores, plus ingestion's. Derived from the enums so a new member is a
-#: failing test rather than a rule the page cannot name.
+#: Every rule that can reach the table: derived from the enums, less the two
+#: never stored.
 STORED_LEDGER_RULES: tuple[RejectionRule, ...] = tuple(
     rule for rule in RejectionRule if rule not in BY_DESIGN_RULES
 )
@@ -298,15 +280,8 @@ def test_a_stored_rule_is_served_with_no_second_vocabulary_check(
 ) -> None:
     """The read path serves the rule it finds. Filtering is the writer's job.
 
-    This slot held a test named for the two by-design declines --
-    ``NOT_A_LEDGER_ACTIVITY`` and ``NOT_AN_OPTION`` -- asserting that neither
-    is served. It could not fail. ``STORED_LEDGER_RULES`` is ``RejectionRule``
-    *less* ``BY_DESIGN_RULES``, so ``every_rule`` never seeded one and the
-    loop compared a constant with itself; deleting the writer's own
-    ``if rejection.rule in BY_DESIGN_RULES: continue`` -- the exact disaster
-    it was named for -- left it green. **The real guard is
-    ``tests/engine/test_ingest_rejections.py::test_a_by_design_decline_is_not_stored``**,
-    which is where the skip lives.
+    The guard against storing a by-design rule is
+    ``tests/engine/test_ingest_rejections.py::test_a_by_design_decline_is_not_stored``.
 
     What this layer can state honestly is the other half, and it is worth
     stating: there is **no** second filter here. A by-design row, which the
@@ -517,10 +492,6 @@ def test_a_book_with_no_refusals_reads_as_zero(
     every client treat its absence as "nothing unexplained" by accident. The
     three answers are empty for three different reasons -- no stored refusal,
     no group to put it in, and no fill to be short of a realized trade.
-
-    The other half of "ordinary" is that nothing is logged, which is
-    :func:`test_a_book_with_no_refusals_logs_nothing` below; ``get`` asserts
-    the 200 this docstring is about.
     """
     body = get(registry, db_engine)
 
@@ -779,19 +750,15 @@ def test_the_module_asks_sql_no_question_about_the_inputs_blob() -> None:
     ``WHERE json_extract(inputs, '$.strike') > ...`` gets SQLite's
     lexicographic answer with no raise. "Do not write that query."
 
-    **Subscript as well as attribute**, which is the form the idiom actually
-    takes and the one this gate missed until step 8d's audit compiled it::
+    **Subscript as well as attribute**, because the subscript form compiles
+    to ``JSON_EXTRACT``::
 
         .where(RejectionRecord.inputs["strike"].as_string() > "10")
         -> WHERE JSON_EXTRACT(ledger_rejection.inputs, ?) > ?
 
     ``code_of`` drops every string, so that tokenises to
-    ``...inputs[].as_string()>...`` -- which the old list's
-    ``RejectionRecord.inputs.`` did not contain, nor ``json_extract``, since
-    the SQL is emitted by the dialect rather than written. ``ORDER BY`` on the
-    blob was caught and ``WHERE`` was not, and ``WHERE`` is the one that drops
-    rows: a ``?minStrike=10`` filter asking SQLite lexicographically keeps the
-    $9.50 refusal and loses the $100 one, with the suite green.
+    ``...inputs[].as_string()>...`` -- neither ``RejectionRecord.inputs.``
+    nor ``json_extract`` appears in it.
 
     The JSON accessors are listed by **suffix** rather than by column, because
     the type of the left-hand side is what makes them available: they exist on
@@ -826,16 +793,7 @@ def test_the_module_asks_sql_no_question_about_the_inputs_blob() -> None:
 
 @pytest.mark.risk
 def test_the_module_imports_nothing_that_can_build_raw_sql() -> None:
-    """The half a token search cannot do: an alias.
-
-    ``from sqlalchemy import func as f`` is not a hypothetical evasion -- it
-    is what a reader reaches for when the gate above rejects ``func.``, and it
-    leaves the gate looking shut. So the names are checked at the import,
-    where renaming is the thing being read rather than the thing hiding.
-
-    Fails loudly and names the extra import, because "add it to the allowlist"
-    is sometimes the right answer and "why is this test failing" never is.
-    """
+    """The half a token search cannot do: an alias."""
     bound = sqlalchemy_imports(MODULE)
 
     assert bound <= SQLALCHEMY_NAMES, (
@@ -856,11 +814,9 @@ def test_the_module_imports_nothing_that_can_build_raw_sql() -> None:
 def test_a_credential_in_a_stored_detail_never_reaches_the_response(
     registry: ServiceRegistry, db_engine: Engine
 ) -> None:
-    """The writer redacts against the account-number shape and no secrets.
-
-    ``IngestService`` calls ``vendor_detail`` with no ``secrets``, so a
-    credential echoed by a vendor error body is in the row. Rule 6 says it is
-    not in the response.
+    """A second redaction pass covers rows written before the writer redacted,
+    or by a process holding fewer credentials. Rule 6 says no credential
+    reaches the response.
     """
 
     def leaky(session: Session) -> None:
@@ -886,8 +842,8 @@ def test_redaction_runs_before_truncation(
 ) -> None:
     """Truncating first cuts a secret in half and keeps the half.
 
-    Step 8d part 1 shipped exactly this and audit caught it: redaction is
-    literal substitution, so a cut secret matches nothing. The row here is
+    Redaction is literal substitution, so a cut secret matches nothing. The row
+    here is
     longer than the response bound and carries the credential astride it.
     """
     prefix = "a" * 1075
@@ -918,7 +874,7 @@ def test_the_log_line_names_the_rules_and_never_the_free_text(
 
     ``detail`` and ``inputs`` are the two free-text fields and neither is
     re-emitted here: a log record's ``extra`` bypasses the response scrubber
-    entirely, which is the second bug 8d part 1 shipped.
+    entirely.
     """
 
     def leaky(session: Session) -> None:

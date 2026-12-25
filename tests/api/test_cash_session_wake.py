@@ -1,9 +1,7 @@
 """A Cash session confirmed mid-day reaches the calendar the same day (cash-session unit 2b).
 
 The calendar's earnings and dividends jobs run at 07:00 and 07:10 ET, and a
-Cash session exists only once the owner confirms it -- never at start. Before
-this unit a session confirmed at 08:00 joined the calendar the next morning,
-and its first Cash read could wait up to five minutes. Now:
+Cash session exists only once the owner confirms it -- never at start. So:
 
 * the Cash positions refresher looks for a change of session every
   :data:`CASH_SESSION_POLL` and reads at once on one;

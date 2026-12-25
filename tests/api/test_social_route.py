@@ -3,10 +3,8 @@
 Spec ``docs/superpowers/specs/2026-12-20-phase-3-step-9-social-consensus.md``,
 *API*, *Testing -> U5*, and S5, S6, S7, S13, S14.
 
-The store is seeded straight through the models (the U3 store's write API is
-being revised in another worktree, and these tests must not lean on the
-behaviour it is changing). Every seeded walk counts **one message in every
-30-minute bucket** it covers, so every baseline is exact by hand: a session
+The store is seeded straight through the models. Every seeded walk counts
+**one message in every 30-minute bucket** it covers, so every baseline is exact by hand: a session
 runs at 1/30 of a mention per minute (13 per 390-minute day, 7 per half-day)
 and an overnight at 2 an hour, and a uniform symbol's velocity is 1.00 in
 both columns. A symbol whose shown session doubles reads 2.00.

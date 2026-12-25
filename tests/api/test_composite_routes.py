@@ -778,7 +778,7 @@ def test_a_feed_config_error_names_the_feed_variable_not_the_keys(
     db_engine: Engine,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """F1: a mistyped feed is not missing keys, and the card must not say it is."""
+    """A mistyped feed is not missing keys, and the card must not say it is."""
     _seed_history(db_engine)
     _seed_vix(db_engine, [(date(2026, 11, 23), "16.35"), (date(2026, 11, 24), "15.00")])
     client, transport, _ = make_app(provider_raises=_bad_feed_config())
@@ -823,7 +823,7 @@ def test_a_malformed_snapshot_is_unavailable_not_a_500(
     caplog: pytest.LogCaptureFixture,
     served: Served,
 ) -> None:
-    """F2: "each independently available" -- a bad sector body costs only its own card."""
+    """Each card is independently available: a bad sector body costs only its own."""
     _seed_history(db_engine)
     _seed_vix(db_engine, [(date(2026, 11, 23), "16.35"), (date(2026, 11, 24), "15.00")])
     client, _, _ = make_app(_sector_route(served))
@@ -863,9 +863,8 @@ def test_a_fault_in_our_own_ranking_is_an_error_with_its_traceback(
 ) -> None:
     """A bug fails the same way every call: it must not read as a vendor outage.
 
-    The auditor's case -- a later change makes ranking raise on every call.
-    The card still costs only itself, but it says the fault is in the
-    terminal, and the log keeps the traceback at ERROR.
+    If ranking raises on every call, the card still costs only itself, but it
+    says the fault is in the terminal, and the log keeps the traceback at ERROR.
     """
     _seed_history(db_engine)
     _seed_vix(db_engine, [(date(2026, 11, 23), "16.35"), (date(2026, 11, 24), "15.00")])

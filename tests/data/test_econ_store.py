@@ -540,8 +540,7 @@ def test_a_value_row_whose_key_no_longer_names_its_release_is_not_joined(
     """A damaged ``release_date`` moves the row off its key, so nothing joins to it.
 
     Read by key, the release finds no row and reads by its clock, as any
-    release with no value does; the stray row is never read. (The old bulk
-    read by ``release_id`` decoded it, and raised out of the whole read.)
+    release with no value does; the stray row is never read.
     """
     with Session(engine) as sess:
         _refresh(sess)

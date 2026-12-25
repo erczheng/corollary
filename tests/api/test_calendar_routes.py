@@ -1,29 +1,8 @@
-"""``GET /api/calendar`` and the manual routes (Phase 3 step 7, unit 7.3).
+"""``GET /api/calendar`` and the manual routes.
 
-What is pinned, from the spec's *API* section, decisions 7, 8, 9 and 20, Q3
-and Q15:
-
-* the range is validated server-side -- both bounds, ``from <= to``, and at
-  most ``CALENDAR_MAX_SPAN_DAYS`` dates, permitted at the boundary and
-  refused one past it;
-* events group by ``date``, never by ``at``'s UTC day;
-* Decimal figures are exact JSON strings; earnings carry a session, IPOs
-  their five fields, economic rows ``consensus: "unavailable"``;
-* an economic row's first print (U6f; spec R6, R7, R8): ``prior``/``actual``
-  from the stored first print, never from ``calendar_event``, rounded
-  ``ROUND_HALF_UP`` to the seed's ``decimals``; the seed's unit; and all four
-  display states with their notes, derived at the request's ``now``. Every
-  other kind carries ``valueState``/``valueNote`` null;
-* every notice: central-bank seed gaps (no file, unpublished, partial,
-  unreadable), and each job's state including a premium
-  ``CalendarAccessDenied`` told apart from an outage. The release-figures
-  notice is gone;
-* manual rows round-trip; vendor and seed rows are refused with a 409, an
-  unknown id with a 404; nothing reaches ``audit_log`` (decision 9);
-* one ``calendar_changed`` notice per change, Discord only, none for a
-  no-op or a refusal (decision 20);
-* no route depends on a broker or a provider, and no error body carries
-  vendor detail.
+See ``corollary/api/routes/calendar.py``'s module docstring,
+``schemas.CalendarRange``, and ``corollary/data/econ_store.py`` for the
+contract these tests pin.
 """
 
 import logging
@@ -94,7 +73,7 @@ from corollary.db.models import (
 from corollary.engine.runtime import DISCORD_WEBHOOK_ENV
 from corollary.engine.scheduler import EveryInterval, JobStatus, _calendar_jobs
 
-#: The app-wide request-validation handler's logger (finding 3).
+#: The app-wide request-validation handler's logger.
 APP_LOGGER = "corollary.api.app"
 
 UTC = timezone.utc
@@ -182,10 +161,7 @@ def release(
 ) -> CalendarEventInput:
     """An economic row. ``vendor_id`` defaults to CPI's (release 10) on ``day``.
 
-    It used to default to ``10:2026-10-13`` whatever ``day`` was. The read
-    now joins on it (``econ_store.read_economic_releases``), which refuses a
-    ``vendor_id`` naming another date than its row -- and
-    ``calendar_releases.release_vendor_id`` never writes one.
+    The read refuses a ``vendor_id`` naming another date than its row.
     """
     fields: dict[str, Any] = {
         "kind": CalendarKind.ECONOMIC,
@@ -665,11 +641,9 @@ def test_one_unreadable_first_print_row_costs_its_release_and_never_the_calendar
     raw: str,
     error_type: str,
 ) -> None:
-    """A single damaged first-print row used to 500 the whole range (handoff item A).
-
-    Now that release reads ``unavailable`` with the reason, the rule and its
-    inputs are logged (rule 8), every other row -- economic or not -- is
-    served exactly as before, and the stored row is left as it is (Q23c).
+    """A single damaged first-print row reads ``unavailable`` with the reason;
+    the rule and its inputs are logged (rule 8), every other row is served as
+    usual, and the stored row is left as it is (Q23c).
     """
     add_events(
         db_engine,
@@ -737,7 +711,7 @@ def test_one_unreadable_first_print_row_costs_its_release_and_never_the_calendar
 def test_an_economic_calendar_row_that_cannot_be_joined_is_unavailable_and_never_the_range(
     calendar: TestClient, db_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A malformed ``vendor_id`` used to raise out of the join and 500 the range."""
+    """A malformed ``vendor_id`` reads ``unavailable`` instead of failing the range."""
     add_events(
         db_engine,
         econ_row(10, CPI_AT),
@@ -1147,7 +1121,7 @@ def test_a_fully_covered_empty_range_says_none(app: FastAPI, calendar: TestClien
 def test_a_range_wholly_past_the_horizon_never_says_none(
     app: FastAPI, calendar: TestClient
 ) -> None:
-    """The auditor's case: Finnhub was never asked about these dates."""
+    """Finnhub was never asked about these dates."""
     _succeeded(app, "calendar_earnings")
 
     notice = _notice(calendar, "calendar_earnings", "2026-11-15", "2026-12-15")
@@ -1277,8 +1251,8 @@ def test_coverage_is_dated_from_the_runs_start_not_its_finish(
 def test_a_later_runs_start_does_not_redate_a_success_that_straddled_midnight(
     app: FastAPI, calendar: TestClient, slot_run: str
 ) -> None:
-    """Audit finding 2. A catch-up began 23:59 ET on the 13th and finished at
-    00:00:20 on the 14th; the 07:00 slot run on the 14th has started since.
+    """A catch-up began 23:59 ET on the 13th and finished at 00:00:20 on the
+    14th; the 07:00 slot run on the 14th has started since.
 
     ``last_started`` now belongs to the slot run, so the success has to be
     dated from its *own* recorded start. Dated from its finish, the fetch
@@ -1356,10 +1330,10 @@ WOKEN_EDT = SEVEN_EDT + timedelta(hours=7)
 def test_a_woken_failure_beside_a_good_sweep_says_the_early_run_failed_and_the_rows_stand(
     app: FastAPI, calendar: TestClient
 ) -> None:
-    """Unit 2b audit, finding 3. The 07:00 sweep succeeded; the 14:00 early
-    run for the Cash holdings failed. The notice still reads failing -- the
-    failure is not hidden -- but it names the early run, and says the
-    sweep's rows stand rather than calling the whole job stale."""
+    """The 07:00 sweep succeeded; the 14:00 early run for the Cash holdings
+    failed. The notice still reads failing -- the failure is not hidden --
+    but it names the early run, and says the sweep's rows stand rather than
+    calling the whole job stale."""
     app.state.scheduler = FakeScheduler(
         {
             "calendar_earnings": job(
@@ -1423,9 +1397,9 @@ def test_a_woken_failure_after_a_failed_sweep_says_both(
 def test_a_woken_failure_after_a_restart_that_skipped_fresh_says_the_stored_rows_stand(
     app: FastAPI, calendar: TestClient
 ) -> None:
-    """Re-audit LOW: Cash never survives a restart, so the usual mid-day path
-    is a restart whose catch-up skipped as fresh, then a re-confirm whose early
-    run failed. No full run has failed, so the stored rows stand."""
+    """Cash never survives a restart, so the usual mid-day path is a restart
+    whose catch-up skipped as fresh, then a re-confirm whose early run failed.
+    No full run has failed, so the stored rows stand."""
     app.state.scheduler = FakeScheduler(
         {
             "calendar_earnings": job(
@@ -1729,7 +1703,7 @@ def test_an_edit_that_changes_nothing_notifies_nothing(
 
 # --------------------------------------------------------------------------
 # Every 422 is logged: the rule, the field locations and types, the time --
-# never a value (finding 3)
+# never a value
 # --------------------------------------------------------------------------
 
 SECRET_TITLE = "Summit at the Hotel Zebra -- do not leak"
@@ -1838,7 +1812,7 @@ def test_every_request_validation_refusal_is_logged_without_its_values(
         assert value not in logged, value
 
 
-#: The auditor's probe: a client-chosen key *name* shaped like a credential.
+#: A client-chosen key *name* shaped like a credential.
 #: Assembled at runtime so this file's text does not itself trip the
 #: repository-wide key-id scan in ``tests/fixtures/test_record_alpaca.py``.
 PROBE_KEY = "PK" + "SECRETKEYVALUE1234567890"
@@ -1863,8 +1837,8 @@ def _logged_text(caplog: pytest.LogCaptureFixture) -> str:
 def test_an_undeclared_key_name_never_reaches_the_log(
     calendar: TestClient, caplog: pytest.LogCaptureFixture, method: str, url: str
 ) -> None:
-    """Audit finding 1 (rule 6). ``extra="forbid"`` puts an unknown key into
-    ``loc`` exactly as sent; the log counts it and never names it."""
+    """Rule 6: ``extra="forbid"`` puts an unknown key into ``loc`` exactly as
+    sent; the log counts it and never names it."""
     with caplog.at_level(logging.WARNING, logger=APP_LOGGER):
         response = calendar.request(
             method, url, json={"title": "t", "date": "2026-10-16", PROBE_KEY: "v"}

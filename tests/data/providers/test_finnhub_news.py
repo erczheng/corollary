@@ -597,15 +597,10 @@ async def test_a_skipped_row_is_logged_scrubbed_and_bounded(
 
 
 # --------------------------------------------------------------------------
-# Benzinga's clock: Finnhub stamps it four hours early, winter and summer
+# Benzinga's clock (see ``correct_publisher_clock``)
 # --------------------------------------------------------------------------
 #
-# Measured 2026-09-25 -> 2026-10-09 across all three vendors: 1390 of 1398
-# true twins of an Alpaca (Benzinga's own feed) story sat exactly 240 minutes
-# early on Finnhub when Finnhub's ``source`` was "Benzinga"; "Yahoo" rows
-# matched at 0. Re-measured in EST, 2026-11-09 -> 2026-12-24: still 240 minutes
-# early, so the skew is a constant and not New York's offset. Every instant
-# below is SYNTHETIC.
+# Every instant below is SYNTHETIC.
 
 
 def _utc(*fields: int) -> datetime:
@@ -620,9 +615,7 @@ def test_a_benzinga_stamp_in_edt_is_moved_four_hours_later() -> None:
 
 
 def test_a_benzinga_stamp_in_est_is_also_moved_four_hours_later() -> None:
-    """MEASURED in EST, where New York is five hours behind UTC and Finnhub's
-    Benzinga stamps are still four. Read as Eastern wall time this came out an
-    hour late: 404 of 405 stored twins of an Alpaca story sat exactly +60 min."""
+    """SYNTHETIC: see ``correct_publisher_clock`` for the EST measurements."""
     assert correct_publisher_clock(_utc(2026, 12, 1, 9, 30), "Benzinga") == _utc(
         2026, 12, 1, 13, 30
     )
@@ -690,10 +683,7 @@ def test_a_naive_input_is_refused_for_every_publisher(publisher: str | None) -> 
 async def test_a_benzinga_row_on_the_general_feed_is_not_corrected(
     make_provider: ProviderFactory,
 ) -> None:
-    """SYNTHETIC body. The skew was measured on ``/company-news`` only; the
-    general feed is excluded until it is measured, so its Benzinga row keeps the
-    epoch exactly as served -- a correctly stamped row pushed 4h forward would
-    sort above newer stories and break its link to the Alpaca twin."""
+    """SYNTHETIC: see ``correct_publisher_clock`` for why the general feed is exempt."""
     raw = int(_utc(2026, 9, 24, 9, 30).timestamp())
     rows = json.loads(synthetic_market_rows(1))
     rows[0].update({"source": "Benzinga", "datetime": raw})
@@ -716,10 +706,7 @@ def _benzinga_company_body(raw: datetime, *, vendor_id: int = 4242) -> str:
 async def test_a_correction_landing_past_now_keeps_the_raw_stamp_and_warns(
     make_provider: ProviderFactory, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """SYNTHETIC. The day Finnhub fixes the bug upstream, a true-UTC stamp is
-    pushed 4h into the future. A corrected stamp later than now plus the
-    tolerance is impossible for a published story, so that row keeps its raw
-    stamp and the event says which way the evidence points."""
+    """SYNTHETIC: see ``_disbelieve_future_correction``."""
     raw = _utc(2026, 9, 24, 13, 30)  # already true UTC: Finnhub has fixed it
     now = _utc(2026, 9, 24, 13, 35)
     provider, _ = make_provider(

@@ -687,9 +687,7 @@ async def test_finnhub_unavailable_skips_and_error_raises(store: NewsStore) -> N
 async def test_a_future_stored_massive_row_is_clamped_to_now_and_logged(
     store: NewsStore, sessions: Callable[[], Session], caplog: pytest.LogCaptureFixture
 ) -> None:
-    # Inverted from the first cut, which adopted ``stored - 2h`` here: a row
-    # stamped six hours ahead would have made the first call ask from T+4h and
-    # never request (T, T+4h] at all.
+    # Unclamped, the next call asks from T+4h and never requests (T, T+4h].
     stamp = NOW + timedelta(hours=6)
     seed_rows(sessions, article(NewsFeed.MASSIVE_NEWS, "ahead", published_at=stamp))
     provider = FakeMassive()
@@ -707,8 +705,7 @@ async def test_a_future_stored_massive_row_is_clamped_to_now_and_logged(
 async def test_a_future_returned_massive_cursor_is_clamped_to_now_and_logged(
     store: NewsStore, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # The audit's case: one article at T+6h. Unclamped, the next call asks
-    # ``published_utc.gt = T+4h`` and every article in (T, T+4h] is skipped.
+    # Unclamped, the next call asks from T+4h and never requests (T, T+4h].
     ahead = NOW + timedelta(hours=6)
     provider = FakeMassive(
         answers=[

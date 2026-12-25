@@ -1,10 +1,10 @@
 """The context scheduler in the lifespan (Phase 3 decision 1, order-of-work step 2).
 
 Done when: *a calendar-clocked no-op job runs in the lifespan across a
-holiday fixture.* The shipped job set -- today one no-op, ``calendar_probe``
--- runs under ``create_app``'s lifespan on a wound clock from the afternoon
-before Thanksgiving 2026 to the afternoon of the half-day after it. No vendor
-socket is opened: every app here is built with the default
+holiday fixture.* The shipped job set runs under ``create_app``'s lifespan on a
+wound clock from the afternoon before Thanksgiving 2026 to the afternoon of the
+half-day after it, with ``calendar_probe`` as the job whose runs are counted.
+No vendor socket is opened: every app here is built with the default
 ``streams=no_socket_supervisor``.
 """
 

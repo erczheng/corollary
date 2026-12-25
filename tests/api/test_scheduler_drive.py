@@ -1,11 +1,7 @@
 """``tests/api/scheduler_drive.py``: a stuck job fails loudly and by name; a slow run does not fail.
 
-The API tests that drive a lifespan's scheduler used to give the whole drive
-10 to 30 s of wall time and race ``clock.parked`` against it, cancelling the
-driver afterwards. On a loaded machine that timed out with no assertion
-failing, and when a job really was stuck it said so as an anonymous
-``TimeoutError``. These pin the replacement's two halves, as
-``tests/engine/test_scheduler.py`` pins its driver's.
+See ``tests/engine/test_scheduler.py`` (and ``tests/api/scheduler_drive.py``)
+for the reasons.
 """
 
 import asyncio

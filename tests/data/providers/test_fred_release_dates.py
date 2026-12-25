@@ -6,12 +6,6 @@ Unit 7.2b-R. The fixture ``p3_release_dates_forward.json`` was recorded by
 window that crosses the 2026-11-01 end of daylight time, so the mapping tests
 in ``tests/data/test_calendar_releases.py`` see an EDT and an EST date of the
 same release from real data.
-
-Documented at https://fred.stlouisfed.org/docs/api/fred/releases_dates.html:
-``include_release_dates_with_no_data`` defaults to ``false``, which "excludes
-release dates that do not have data" -- that is, every *future* date. ``true``
-is the whole point of the call. ``limit`` is 1..1000, so a long window pages
-by ``offset``.
 """
 
 import json

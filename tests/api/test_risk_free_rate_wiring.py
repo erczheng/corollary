@@ -236,11 +236,7 @@ def test_a_missing_fred_key_does_not_stop_the_shipped_scheduler_app_booting(
     the point -- so its clients are the real Alpaca ones, and the shipped
     jobs and the paper-positions refresher call them at start. Every one of
     those lookups is refused (``no_vendor_network``), so each call fails at
-    once with a connect error the app catches. Until 2026-11-16 they went to
-    the real ``paper-api`` and ``data`` hosts with the dummy keys, and the
-    test hung the gate twice with sockets left in CloseWait to both. Whatever
-    stalled it, a boot whose shutdown races real TLS handshakes to a vendor
-    is nothing this test is about.
+    once with a connect error the app catches.
     """
     no_vendor_network.expect_refused()
     monkeypatch.delenv(FRED_API_KEY_ENV, raising=False)

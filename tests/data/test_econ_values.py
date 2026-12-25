@@ -594,12 +594,7 @@ _OLD_MONTH_REVISED_ONLY: Final = [
 async def test_a_revision_to_an_old_month_alone_is_not_posted(
     transform: EconTransform,
 ) -> None:
-    """Before the fix, ``level`` gave ``Figure(period=2026-06-01, actual=105,
-    prior=100)``: a five-month-old period printed as the release's first
-    print. ``change`` and ``pct_change`` gave ``NoValue`` naming x(t-2),
-    because April is outside the six-month lookback -- also wrong, since it
-    reads as "posted, cannot be computed". x(t) must also be the newest-dated
-    observation in the D vintage, or it is not posted."""
+    """x(t) must also be the newest-dated observation in the D vintage, or the release is not posted."""
     series = _series(transform)
     answer = await _fetch(
         series, PAYEMS_DAY, _fred_honouring_observation_start(_OLD_MONTH_REVISED_ONLY)

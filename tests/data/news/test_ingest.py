@@ -1,9 +1,7 @@
 """The article store: normalise, dedupe, upsert (Phase 3 decision 3, decision 21).
 
 Inputs are **SYNTHETIC** unless a test says otherwise: built here, with
-example.com-style URLs and invented headlines. Two tests replay recorded
-vendor bodies through the provider's own row decoder --
-``tests/fixtures/alpaca/p4_news_untickered_page2.json`` -- and say so.
+example.com-style URLs and invented headlines.
 
 The database is a file-backed SQLite under ``tmp_path`` built from the ORM
 metadata, following ``tests/db/conftest.py``: ``create_db_engine`` sets
@@ -557,12 +555,6 @@ def test_a_reseen_article_keeps_its_canonical_link(session: Session) -> None:
 
 
 # ---------------------------------------------------------------- when a URL identifies a story
-#
-# Decision 3 links by "normalised URL". A URL identifies a story only when it
-# is specific (not a bare host, not a /quote/<SYMBOL> page), not already
-# shared by two groups or by two ids of one vendor, and within
-# URL_MATCH_WINDOW. Otherwise the headline check decides -- a missed link,
-# never a wrong one.
 
 GENERIC = "https://example.com/markets/briefs"
 
@@ -920,12 +912,7 @@ def test_a_finnhub_benzinga_twin_four_hours_early_on_the_wire_now_links(
 
 # ------------------------------------------- syndication clock skew (Fool via Yahoo)
 #
-# Measured 2026-09-25 -> 2026-10-09: 575 headline twins of Finnhub ``source``
-# "Yahoo" (finnhub_company) and Massive publisher "The Motley Fool" sat exactly
-# 1200 s apart, Finnhub later; fool.com's own published_time matched Massive on
-# 12 of 12 sampled pages. Finnhub's payload cannot tell those Yahoo rows from
-# its 0-offset Zacks/GlobeNewswire Yahoo rows, so the allowance lives in the
-# headline match, scoped to that exact publisher pair. All rows SYNTHETIC.
+# Evidence and scope live on ``SYNDICATION_SKEWS`` in ``corollary/data/news/ingest.py``.
 
 FOOL_AT = T0
 
@@ -1115,13 +1102,6 @@ def test_a_finnhub_yahoo_row_through_the_decoder_links_to_its_massive_fool_twin(
 
 
 # ------------------------------------------- re-linking stored articles (R2)
-#
-# A Fool pair stored before SYNDICATION_SKEWS existed stayed unlinked, and
-# ingest links once, at insert. relink_stored runs the same matcher over the
-# stored unlinked rows, each bounded to the rows stored before it, so the
-# earlier-stored copy stays canonical: what ingest would have produced had the
-# allowance been live when the row arrived. "Before the fix" is the matcher
-# with SYNDICATION_SKEWS emptied, which is exactly what it was.
 
 
 def store_before_the_fix(
@@ -1342,9 +1322,7 @@ def test_relink_matches_each_row_only_against_rows_stored_before_it(
     copy. Matched only against the rows stored before it, the Finnhub copy finds
     nothing, and the Massive copy then joins it: the link ingest makes in that
     arrival order. Matched against every row, the Finnhub copy would join the
-    Massive copy stored after it, making the copy stored second canonical.
-    Mutation-checked 2026-11-09: with ``_stored_before`` stubbed to identity
-    this fails with ``[(f-1, m-1)]``."""
+    Massive copy stored after it, making the copy stored second canonical."""
     headline = "3 Top Stocks to Buy Right Now"
     store_before_the_fix(
         monkeypatch,

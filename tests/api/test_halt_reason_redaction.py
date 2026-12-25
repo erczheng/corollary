@@ -217,14 +217,7 @@ def test_a_whitespace_only_reason_is_refused_and_does_not_halt(
 
 
 # --------------------------------------------------------------------------
-# The read side: a *stored* reason is scrubbed where the route reads it back
-# --------------------------------------------------------------------------
-#
-# ``engine_state.halted_reason`` can hold text the entry scrub never saw -- a
-# row written before it existed, or by the runtime's own halt. The route reads
-# it back as ``previous_reason`` and echoes it into the notice and the log
-# lines, so it is scrubbed there, once, with the same secrets. The stored row
-# itself is left exactly as found: this is display and log scrubbing only.
+# The read side: see ``_scrubbed_stored_reason`` in ``corollary/api/routes/engine.py``.
 
 #: Unscrubbed, as a pre-scrub row would hold it. Fits the 256-wide column.
 STORED_UNSCRUBBED = (
