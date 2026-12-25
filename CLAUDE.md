@@ -740,7 +740,7 @@ lock.
 **Every check that signs off on a tree goes through `scripts/gate.py`.**
 Its checks depend on the paths:
 
-- **every part:** `scripts/rules_lint.py` over the whole tree, the
+- **backend and web:** `scripts/rules_lint.py` over the whole tree, the
   mechanical rules from the auditor's checklist (Python rules for backend,
   web rules for web). A hit turns that part red. Its allowlist holds
   pre-existing hits only, and adding to it is the owner's call;
@@ -752,6 +752,10 @@ Its checks depend on the paths:
   `settings.ts`, `web/scripts/` and `web/package-lock.json` also bring in the
   backend part, because backend tests check the API against the first two and
   run the scripts.
+- **anything else** (`docs/`, `.claude/`, top-level Markdown): the tests
+  marked `whole_tree`, among them the leaked-credential sweep, in 20 to 40
+  seconds. The backend part runs them too, so when it is in scope, or already
+  green on this tree, they aren't run again.
 
 Paths may be absolute or relative to the current directory. A path that is
 not in the repo is a usage error (exit 4) rather than "nothing in scope",
@@ -781,7 +785,8 @@ marker, directly or through a shared fixture. It can't see a bare `exists()`
 check, a listing of the repo root, a file a child process or DuckDB reads, or
 a value an earlier test cached (`functools.cache`, a module global), so mark
 those by hand; its docstring has the full list. Keeping a pass takes about
-20 seconds and, on its own, doesn't wait for the suite lock.
+20 seconds and, like a docs-only gate, doesn't wait for the suite lock on its
+own.
 
 ---
 

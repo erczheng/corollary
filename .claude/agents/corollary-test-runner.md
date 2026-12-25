@@ -30,6 +30,9 @@ paths:
 - **web**, for `web/`: `npm run typecheck` and `npm run test`.
   `web/src/lib/types.ts` and `settings.ts` also put the backend part in
   scope, because backend tests check the API against them.
+- **docs**, for anything else (`docs/`, `.claude/`, top-level Markdown): the
+  `whole_tree` tests, the leaked-credential sweep among them, in 20-40 s. The
+  backend part covers these, so the two never run together.
 
 The backend part takes ~3 min. The full suite already runs every risk test,
 so the gate does not run `-m risk` a second time. It checks that the marker
@@ -59,7 +62,7 @@ Report what the script printed:
 
 Exit codes:
 
-- **0**: green, or nothing in scope.
+- **0**: green, or nothing pending.
 - **1**: a check failed.
 - **7**: `BUSY`. Another full run has the machine and nothing ran, so it is
   not a result. Run the same command again, up to five times, then report it
