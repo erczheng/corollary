@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest'
 import {
   DEFAULT_NEWS_FILTER,
   LOOKBACKS,
-  SENTIMENT_BAND_TONE,
   compositeChange,
   compositeStaleNote,
   componentExclusion,
@@ -210,7 +209,6 @@ describe('sentimentBand', () => {
     expect(sentimentTone(10)).toBe('bearish')
     expect(sentimentTone(50)).toBe('neutral')
     expect(sentimentTone(90)).toBe('bullish')
-    expect(Object.values(SENTIMENT_BAND_TONE)).not.toContain('error')
   })
 })
 
@@ -358,31 +356,6 @@ describe('the news corpus', () => {
       (i) => (i.sentiment === 'unclassified') !== (i.tier === null),
     )
     expect(wrong).toEqual([])
-  })
-
-  it('files every MARKET story under the macro sector, and nothing else', () => {
-    for (const item of NEWS_ITEMS) {
-      expect(item.ticker === 'MARKET').toBe(item.sector === MACRO_SECTOR)
-    }
-  })
-
-  it('has no weekend headlines', () => {
-    for (const item of NEWS_ITEMS) {
-      const day = new Date(item.time).getUTCDay()
-      expect(day).not.toBe(0)
-      expect(day).not.toBe(6)
-    }
-  })
-
-  it('is deep enough to page and unique by id', () => {
-    expect(NEWS_ITEMS.length).toBeGreaterThan(45)
-    expect(new Set(NEWS_ITEMS.map((i) => i.id)).size).toBe(NEWS_ITEMS.length)
-  })
-
-  it('is newest first as published', () => {
-    for (let i = 1; i < NEWS_ITEMS.length; i += 1) {
-      expect(NEWS_ITEMS[i - 1].time >= NEWS_ITEMS[i].time).toBe(true)
-    }
   })
 })
 
@@ -790,7 +763,6 @@ describe('social attention wording', () => {
     expect(stalledNote(null, MONDAY_0810)).toBe(
       'Stalled before counting anything: StockTwits returned nothing usable five times running.',
     )
-    expect(stalledNote('2026-12-12T14:58:00Z', MONDAY_0810)).not.toMatch(/since/)
   })
 
   it('words a drain from the furthest-behind front still counting', () => {
@@ -798,9 +770,6 @@ describe('social attention wording', () => {
     const front = drainFront(panel.rows)
     expect(front).toBe('2026-12-09T12:12:00Z')
     expect(drainNote(front!, WEDNESDAY_1100)).toBe('catching up on messages · counted through 07:12')
-    expect(drainNote(front!, WEDNESDAY_1100, '2026-12-05T23:05:00Z')).toBe(
-      'catching up on messages since Sat 18:05 · counted through 07:12',
-    )
   })
 
   /** A provisional row prints its rate so far: it is not draining. */

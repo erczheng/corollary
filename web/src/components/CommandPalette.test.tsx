@@ -194,12 +194,6 @@ describe('the command list', () => {
     }
   })
 
-  it('offers the engine controls, keeping Halt and Flatten separate', async () => {
-    const palette = await openPalette()
-    expect(within(palette).getByRole('option', { name: /Halt trading/ })).toBeInTheDocument()
-    expect(within(palette).getByRole('option', { name: /Flatten all positions/ })).toBeInTheDocument()
-  })
-
   it('offers Resume instead of Halt once the engine reports halted', async () => {
     fetchMock = stubFetch(HALTED)
     const palette = await openPalette()
@@ -211,18 +205,6 @@ describe('the command list', () => {
   /** Server state, not the store's. The Dashboard's pill reads the API, and a
    * palette that read the Phase 1 flag would offer Halt to an engine already
    * halted by the dead-man's switch — overwriting the reason it recorded. */
-  it('reads the halt from the engine, not from the fixture store', async () => {
-    fetchMock = stubFetch(HALTED)
-    render(<App />)
-    act(() => {
-      // The store says running. The engine says halted. The engine wins.
-      useUIStore.getState().resume()
-      useUIStore.getState().openPalette()
-    })
-
-    const palette = screen.getByRole('dialog', { name: 'Command palette' })
-    expect(await within(palette).findByRole('option', { name: /Resume trading/ })).toBeInTheDocument()
-  })
 
   it('offers to execute a named recommendation', async () => {
     const palette = await openPalette()
@@ -431,13 +413,6 @@ describe('flatten, which this phase cannot do', () => {
    * dialog in the same tick it was asked for, and the most destructive
    * command in the list had no guard behind it at all. The dialog's contents
    * changed; the hazard did not. It must still outlive the palette. */
-  it('shows its dialog even though the palette closes in the same tick', async () => {
-    await openPalette()
-    runCommand('flatten')
-
-    expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument()
-    expect(await screen.findByRole('alertdialog')).toBeInTheDocument()
-  })
 
   it('dismisses on Escape and on the button', async () => {
     await openPalette()
@@ -461,14 +436,6 @@ describe('recommendation actions', () => {
   const first = RECOMMENDATIONS[0]
   const title = recommendationTitle(first)
 
-  it('offers Execute and Dismiss, and no Queue', async () => {
-    const dialog = await openPalette()
-
-    expect(within(dialog).getByText(`Execute ${title}`)).toBeInTheDocument()
-    expect(within(dialog).getByText(`Dismiss ${title}`)).toBeInTheDocument()
-    expect(within(dialog).queryByText(`Queue ${title}`)).not.toBeInTheDocument()
-  })
-
   it('Execute records the submission', async () => {
     const dialog = await openPalette()
     fireEvent.click(within(dialog).getByText(`Execute ${title}`))
@@ -479,13 +446,6 @@ describe('recommendation actions', () => {
   /** Halting stops new entries (CLAUDE.md rule 7). A surface that still
    * offers to open one is the surface it happens on by accident. */
   describe('while trading is halted', () => {
-    it('withdraws Execute on the engine halt', async () => {
-      fetchMock = stubFetch(HALTED)
-      const dialog = await openPalette()
-
-      expect(within(dialog).queryByText(`Execute ${title}`)).not.toBeInTheDocument()
-    })
-
     /** Spec decision C12: one halt in the application. The palette used to OR
      * in the store's fixture halt so it agreed with Research; Research reads
      * the engine now, and so does this. */

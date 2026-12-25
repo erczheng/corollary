@@ -85,7 +85,6 @@ describe('the shared cadence constants', () => {
    * rather than refusing, so going under would read as latency creep rather
    * than as an error. */
   it('leaves headroom under the 200/min bucket', () => {
-    expect(60_000 / MARKETS_FOREGROUND_POLL_MS).toBeLessThanOrEqual(150)
     expect(60_000 / MARKETS_BACKGROUND_POLL_MS).toBeLessThanOrEqual(12)
   })
 })

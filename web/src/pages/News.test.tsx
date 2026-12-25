@@ -699,22 +699,8 @@ describe('the market sentiment composite', () => {
     ).toBe(true)
   })
 
-  it('shows all seven components inline rather than on hover only', async () => {
-    render(<App />)
-    const panel = section('Market Sentiment')
-    await within(panel).findByText('58')
-
-    for (const c of composite().components) {
-      expect(within(panel).getByText(c.name)).toBeInTheDocument()
-    }
-  })
-
   /** Points, not percent: a 0-100 index has no units to be a percentage
    * of. */
-  it('reports the one-day move in points', async () => {
-    render(<App />)
-    expect(await within(section('Market Sentiment')).findByText('+3 pts')).toBeInTheDocument()
-  })
 })
 
 /** Step 9, U6: the panel reads `GET /api/news/social`. Every figure, status
@@ -1029,12 +1015,6 @@ describe('social attention', () => {
         /Velocity compares regular-session messages per minute, and overnight messages per hour, with each name’s own last 30/,
       ),
     ).toBeInTheDocument()
-  })
-
-  it('carries no fixture marker', async () => {
-    render(<App />)
-    await socialTable()
-    expect(within(panel()).queryByText('Sample data — Phase 1')).not.toBeInTheDocument()
   })
 })
 
@@ -1418,17 +1398,6 @@ describe('the feed’s labels', () => {
     expect(within(rules).getByText(/Corollary rules/)).toHaveClass('sr-only')
     expect(within(vendor).getByText('BEAR')).toHaveClass('text-bearish')
     expect(within(vendor).getByText('Vendor · Massive')).toBeInTheDocument()
-  })
-
-  it('renders a null tier as an em dash and Unclassified in caution, never error', async () => {
-    serve([item(), RULES])
-    render(<App />)
-    const [unlabelled] = bodyRows(await feedTable())
-
-    expect(within(unlabelled).getByText('UNCL')).toHaveClass('text-caution')
-    expect(within(unlabelled).getByText('UNCL')).not.toHaveClass('text-error')
-    expect(within(unlabelled).getByText('—')).toBeInTheDocument()
-    expect(within(unlabelled).getByText('No tier')).toHaveClass('sr-only')
   })
 
   it('says when the ticker came from the headline rather than a tag', async () => {

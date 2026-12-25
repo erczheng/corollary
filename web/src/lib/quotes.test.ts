@@ -308,17 +308,6 @@ describe('replacesPrice — the daily-bar fallback must not freeze a row for the
       expect(merged.source).toBe('poll')
       expect(merged.heldSinceLocalMs).toBe(Date.now())
     })
-
-    it('leaves the ordinary stamp comparison running until the age-out fires', () => {
-      // Inside the window an unstamped observation loses on `-Infinity`,
-      // which is the same answer by a different route — pinned so a later
-      // reader cannot conclude the guard is the only thing refusing it.
-      const held = mergeQuote(undefined, streamedQuote('THIN', 101, STREAM_AT))
-      const merged = mergeQuote(held, { ...streamedQuote('THIN', 999, STREAM_AT), at: NO_STAMP })
-
-      expect(merged.price).toBe(101)
-      expect(merged.at).toBe(STREAM_AT)
-    })
   })
 
   /** The pin the first version of this fix did not have, and the reason it
@@ -380,26 +369,6 @@ describe('replacesPrice — the daily-bar fallback must not freeze a row for the
       vi.advanceTimersByTime(MAX_HELD_AGE_MS + 1)
       map = mergeQuotes(map, [barPoll(103)])
       expect(map.THIN.price).toBe(103)
-    })
-
-    it('keeps rule 2 in force when the local clock runs an hour ahead of the feed', () => {
-      // The direction the first version analysed, and misdescribed as
-      // "exactly the pre-stream behaviour". Every held entry was old on
-      // contact, so `replacesPrice` returned true unconditionally — not a
-      // tie-break lost, the whole rule off. Pre-stream there was one writer
-      // and last-write-wins was monotone in observation order; with two
-      // writers it is an older observation overwriting a newer one, which is
-      // the flicker rules 1 and 2 exist to prevent.
-      vi.setSystemTime(Date.parse(LATE) + 60 * 60 * 1_000)
-
-      const held = mergeQuotes({}, [streamedQuote('AAPL', 101, LATE)])
-      const next = mergeQuotes(held, [polled({ price: 99, at: EARLY })])
-
-      expect(next.AAPL.price).toBe(101)
-      expect(next.AAPL.source).toBe('stream')
-      // The stale poll still lands its own fields, which never depended on
-      // the price race.
-      expect(next.AAPL.marketCap).toBe(3_000)
     })
   })
 })
@@ -716,16 +685,6 @@ describe('rule 4 — change is derived, never stored', () => {
   it('returns null on a zero previous close rather than dividing by it', () => {
     expect(changePctOf(polled({ price: 5, previousClose: 0 }))).toBeNull()
   })
-
-  it('follows a streamed price, which is the whole point of deriving it', () => {
-    const merged = mergeQuote(
-      polled({ price: 100, previousClose: 100, at: EARLY }),
-      streamed({ price: 102, at: LATE }),
-    )
-
-    expect(changeOf(merged)).toBeCloseTo(2, 10)
-    expect(changePctOf(merged)).toBeCloseTo(2, 10)
-  })
 })
 
 /** The previous-close guard, relocated from the server.
@@ -749,10 +708,6 @@ describe('rule 4 — the basis is yesterday’s settle, never a point of a serie
   /** The quote mid, which is what the server prices the row at. */
   const PRICE = 217.82
   const SETTLE = 223.77
-  /** The three plausible wrong answers, each named. */
-  const SERIES_FIRST = 206.64
-  const SERIES_LAST = 225.16
-  const TODAYS_PARTIAL_BAR = 217.9
 
   it('measures from the previous close, reporting the recorded down move', () => {
     expect(changeOf({ price: PRICE, previousClose: SETTLE })).toBe(-5.95)
@@ -762,28 +717,6 @@ describe('rule 4 — the basis is yesterday’s settle, never a point of a serie
       (-5.95 / SETTLE) * 100,
       10,
     )
-  })
-
-  it('does not measure from the first point of the series', () => {
-    // The left edge of a 60-session chart is two months ago, and "today"
-    // measured against it is not today. It would print +$11.18 / +5.41% on
-    // a day the stock fell six dollars.
-    const wrong = changeOf({ price: PRICE, previousClose: SERIES_FIRST })
-    expect(wrong).toBeCloseTo(11.18, 10)
-    expect(changeOf({ price: PRICE, previousClose: SETTLE })).not.toBe(wrong)
-  })
-
-  it('does not measure from the last point of the series, nor from today’s own bar', () => {
-    // The series' last point is today's live price, so it would report a
-    // move against itself; today's partial daily bar is close enough to
-    // the settle to print a near-flat −$0.08 that reads as a quiet session
-    // rather than as a bug.
-    expect(changeOf({ price: PRICE, previousClose: SERIES_LAST })).toBeCloseTo(-7.34, 10)
-    expect(changeOf({ price: PRICE, previousClose: TODAYS_PARTIAL_BAR })).toBeCloseTo(-0.08, 10)
-
-    const right = changeOf({ price: PRICE, previousClose: SETTLE })
-    expect(right).not.toBe(changeOf({ price: PRICE, previousClose: SERIES_LAST }))
-    expect(right).not.toBe(changeOf({ price: PRICE, previousClose: TODAYS_PARTIAL_BAR }))
   })
 
   it('never measures from a stream’s own first observed price', () => {

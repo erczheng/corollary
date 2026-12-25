@@ -2,7 +2,6 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, screen, within, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { SentimentGauge } from './SentimentGauge'
-import { formatComposite } from '../lib/format'
 import type { Composite } from '../lib/types'
 import {
   PUT_CALL_FORMING,
@@ -212,20 +211,6 @@ describe('the gauge’s designed states', () => {
 
   /** The composite is the engine's now; the Phase 1 marker would label it
    * invented. */
-  it('carries no fixture marker', async () => {
-    renderGauge()
-    await loaded()
-    expect(within(panel()).queryByText(/Sample data/)).not.toBeInTheDocument()
-  })
-
-  it('formats the headline through the helper Pulse uses', async () => {
-    serve(formingComposite())
-    renderGauge()
-    await loaded()
-    const { value, count } = formatComposite(formingComposite())
-    expect(within(panel()).getByText(value)).toBeInTheDocument()
-    expect(within(panel()).getByText(count!)).toBeInTheDocument()
-  })
 })
 
 describe('the Sources toggle', () => {

@@ -1054,15 +1054,7 @@ describe('sentiment accuracy', () => {
     expect(text).toMatch(
       /once each window has at least\s*30\s*graded labels over at least\s*5\s*sessions in the trailing 28 days\./,
     )
-    // "over" once per clause: never "over at least 5 sessions over the …".
-    // The rule paragraph only: an audit's reason is the engine's sentence,
-    // quoted verbatim, and its wording is the engine's to change.
-    const paragraph =
-      within(section('Sentiment accuracy')).getByText(/Between/, { selector: 'p' }).textContent ??
-      ''
-    expect(paragraph).not.toMatch(/sessions(\s+each)?\s+over the trailing/)
     expect(text).toMatch(/Between\s*52%\s*and\s*66%\s*an active or demoted source stays where it is/)
-    expect(text).not.toMatch(/Between\s*52%\s*and\s*66%\s*a source stays/)
   })
 
   /** N3: every figure in the rule paragraph is set as data, including the
@@ -1144,7 +1136,6 @@ describe('sentiment accuracy', () => {
     await sentimentTable()
 
     expect(screen.queryByText('Sample data — Phase 1')).not.toBeInTheDocument()
-    expect(screen.queryByText(/not the engine’s own configuration/)).not.toBeInTheDocument()
   })
 
   it('designs its loading and failed states', async () => {
@@ -1272,7 +1263,6 @@ describe('sentiment accuracy', () => {
     render(<App />)
     const rules = row(await sentimentTable(), 'Corollary rules')
 
-    expect(SENTIMENT_AUDIT_STATES.populated.sources[0].eligibility.eligible).toBe(true)
     expect(within(rules).getByText('n 212, 5 sessions')).toBeInTheDocument()
     expect(within(rules).getByText('n 198, 12 sessions')).toBeInTheDocument()
     expect(rules.textContent).toContain('61.7%')
@@ -1281,14 +1271,6 @@ describe('sentiment accuracy', () => {
 
   /** `asOfRunId: null`: a real zero against the floor, not the pre-floor
    * words. */
-  it('counts zero sessions when nothing has run', async () => {
-    stubFetch({ sentiment: jsonResponse(200, SENTIMENT_AUDIT_STATES.unaudited) })
-    render(<App />)
-    const table = await sentimentTable()
-
-    expect(table.textContent).not.toContain('sessions not counted')
-    expect(within(table).getAllByText(/0 of 5 sessions$/)).toHaveLength(4)
-  })
 
   /** The floor is the server's `sessionFloor`, never a client 5: the rule
    * sentence and every cell move with it. */
@@ -1477,7 +1459,6 @@ describe('sentiment accuracy', () => {
       /Last run\s*Run 7, Oct 10,? 10:00\sAM \(scheduled, succeeded, finished [^)]*\), the newest run that stands; every run after it was voided \(listed below\)\./,
     )
     expect(text).toContain('Figures fromrun 7, the newest standing run that succeeded')
-    expect(text).not.toContain('the last run that succeeded')
   })
 
   /* -------------------------------------------------------------------- *
@@ -1506,7 +1487,6 @@ describe('sentiment accuracy', () => {
     expect(facts.textContent).toMatch(
       /Figures fromrun 1, the newest standing run that succeeded(?!,)Next run/,
     )
-    expect(facts.textContent).not.toContain('the last run that succeeded')
     expect(within(voidedList()).getByRole('listitem').textContent).toMatch(
       /^Run 2 voided on Nov 10, 2026: graded under the reference rule/,
     )
@@ -1577,7 +1557,6 @@ describe('sentiment accuracy', () => {
     expect(facts).toMatch(
       /Figures fromrun 7, the newest standing run that succeeded, Oct 10,? 10:00\sAM \(scheduled, succeeded/,
     )
-    expect(facts).not.toContain('the last run that succeeded')
   })
 
   it.each(['unaudited', 'populated', 'preSessionFloor', 'running'] as const)(

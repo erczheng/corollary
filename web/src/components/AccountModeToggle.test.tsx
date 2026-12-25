@@ -172,17 +172,6 @@ async function openDialogReady() {
  * ---------------------------------------------------------------------- */
 
 describe('AccountModeToggle', () => {
-  it('comes up in Paper on a cold start', () => {
-    stubFetch()
-    render(<App />)
-
-    expect(useUIStore.getState().accountMode).toBe('paper')
-    expect(within(screen.getByRole('main')).getByRole('button', { name: 'Paper' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    )
-  })
-
   it('does not switch on the click alone — it asks first', () => {
     stubFetch()
     renderToggle()

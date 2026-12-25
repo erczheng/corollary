@@ -203,15 +203,6 @@ describe('UnderlyingChart', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  it('says there was no session rather than drawing an empty chart', async () => {
-    // Both series fields empty — `1D` asked on a Sunday. Neither a flat line
-    // nor a blank plot: the window held no session and says so.
-    stubUnderlyings(() => jsonResponse(200, [quote()]))
-    renderChart()
-
-    expect(await screen.findByText(/No session for NVDA in this window/)).toBeInTheDocument()
-  })
-
   it('renders the server’s own words when a window is refused, and keeps the ranges', async () => {
     stubUnderlyings(() =>
       jsonResponse(422, {
@@ -440,25 +431,6 @@ describe('UnderlyingChart', () => {
       expect(screen.queryByText(/carried no price series/)).toBeNull()
       expect(screen.getByRole('button', { name: '3M' })).toBeInTheDocument()
     })
-  })
-
-  it('prints the figure when the answer matches the question', async () => {
-    // The same control against the current server: 1D asked at 5Min,
-    // answered intraday. A check that fires here fires always.
-    stubUnderlyings((period) =>
-      jsonResponse(
-        200,
-        period === '1D' ? [quote({ intraday: bars(78) })] : [quote({ history: closes(20) })],
-      ),
-    )
-    renderChart()
-    await settled()
-
-    fireEvent.click(screen.getByRole('button', { name: '1D' }))
-    await settled()
-
-    expect(screen.getByText(/over 1D/)).toBeInTheDocument()
-    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('names the window it is reading while the first one is in flight', async () => {

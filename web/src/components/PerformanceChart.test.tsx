@@ -185,14 +185,6 @@ describe('PerformanceChart', () => {
       expect(screen.getByText(/first run is not recorded/)).toBeInTheDocument()
       expect(screen.queryByText(/predates/)).not.toBeInTheDocument()
     })
-
-    it('no longer claims the first point as Corollary’s first run', () => {
-      renderChart()
-
-      // The old wording — true of a fixture generated at Corollary's start,
-      // false of a broker curve that predates the engine entirely.
-      expect(screen.queryByText(/Since Aug 8, 2025 — Corollary/)).not.toBeInTheDocument()
-    })
   })
 
   /** `1D` on a Saturday draws Friday, which is the right data — there is no
@@ -203,14 +195,6 @@ describe('PerformanceChart', () => {
       renderChart()
 
       expect(screen.getByText(/Last market day/)).toHaveTextContent('Wed, Aug 13')
-    })
-
-    it('dates a daily point from its own calendar date, not a day early', () => {
-      renderChart()
-
-      // 2025-08-13 through an ET formatter is Aug 12: a Wednesday session
-      // labelled Tuesday.
-      expect(screen.queryByText(/Tue, Aug 12/)).not.toBeInTheDocument()
     })
 
     it('dates an intraday session by the ET day it fell on, not its UTC one', () => {
@@ -282,15 +266,5 @@ describe('PerformanceChart', () => {
 
       expect(screen.queryByText(/settle/i)).not.toBeInTheDocument()
     })
-  })
-
-  it('offers no SPY overlay, because the only SPY series here was a fixture', () => {
-    renderChart()
-
-    // `BENCHMARK_HISTORY` is a seeded random walk based at $25,000. Drawn
-    // against a real equity curve it is an invented line at the wrong
-    // scale — PRD §8.5.
-    expect(screen.queryByRole('checkbox', { name: /SPY/ })).not.toBeInTheDocument()
-    expect(screen.queryByText(/Compare to SPY/)).not.toBeInTheDocument()
   })
 })

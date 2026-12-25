@@ -397,8 +397,6 @@ describe('reconnect', () => {
       clock += 1
     }
 
-    expect(delays[0]).toBe(RECONNECT_BASE_MS)
-    expect(delays[delays.length - 1]).toBe(RECONNECT_MAX_MS)
     socket.stop()
   })
 

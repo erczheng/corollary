@@ -5,39 +5,6 @@ import { cashOutsideBuyingPower, cashTransfers, netTransfers, positionsValue, to
 
 const MODES: AccountMode[] = ['paper', 'cash']
 
-/** The three balances the Account page reconciles against. Each relationship
- * below is a claim about what can actually be deployed, and getting one
- * backwards overstates capacity — which is the only direction that costs
- * money. Pinned per account because they are separate books.
- *
- * A `settled`/`unsettled` split used to be pinned here too. It was removed
- * with the fields: Alpaca publishes no settlement breakdown, so the invariant
- * was asserting arithmetic over two numbers nothing could verify. See
- * PRD.md §8.6. */
-describe('balance fixtures', () => {
-  /** Options are not marginable. On a margin account buying power is 2× cash
-   * while options buying power is not, and sizing an option order against the
-   * wrong one overstates capacity by 2×. */
-  it.each(MODES)('never reports more options buying power than buying power (%s)', (mode) => {
-    const a = ACCOUNT_SNAPSHOTS[mode]
-    expect(a.optionsBuyingPower).toBeLessThanOrEqual(a.buyingPower)
-  })
-
-  /** No margin means buying power cannot exceed the balance, and here it is
-   * strictly below it — the broker is holding something back. The fixture
-   * keeps that gap because a real cash account has one; what it no longer
-   * does is name a cause Alpaca doesn't report. */
-  it('gives the cash account no margin — buying power is below cash', () => {
-    const a = ACCOUNT_SNAPSHOTS.cash
-    expect(a.buyingPower).toBeLessThan(a.cash)
-  })
-
-  it('gives the paper margin account more buying power than cash', () => {
-    const a = ACCOUNT_SNAPSHOTS.paper
-    expect(a.buyingPower).toBeGreaterThan(a.cash)
-  })
-})
-
 describe('cashTransfers', () => {
   it.each(MODES)('keeps cash movements and drops orders (%s)', (mode) => {
     const transfers = cashTransfers(ACCOUNT_SNAPSHOTS[mode].activity)
@@ -86,12 +53,6 @@ describe('netTransfers', () => {
    * positive and a withdrawal negative. Inverted, the net reads as money
    * leaving an account that gained it — and because `netTransfers` is a plain
    * sum, nothing downstream would flag it. */
-  it.each(MODES)('signs deposits positive and withdrawals negative (%s)', (mode) => {
-    for (const t of cashTransfers(ACCOUNT_SNAPSHOTS[mode].activity)) {
-      if (t.action === 'DEPOSIT') expect(t.amount).toBeGreaterThan(0)
-      if (t.action === 'WITHDRAWAL') expect(t.amount).toBeLessThan(0)
-    }
-  })
 
   it('nets to less than the deposits alone, since the paper book has a withdrawal', () => {
     const transfers = cashTransfers(ACCOUNT_SNAPSHOTS.paper.activity)

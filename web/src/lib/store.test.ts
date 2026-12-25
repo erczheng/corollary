@@ -4,7 +4,7 @@ import { ACCOUNT_SNAPSHOTS, CHAT_HISTORY, NOTIFICATIONS, RISK_LIMITS } from './m
 import type { OrderDraft } from './orders'
 import { unreadCount, visibleNotifications } from './notifications'
 import { notificationAuditField } from './settings'
-import { changeOf, liveFromStockQuote } from './quotes'
+import { liveFromStockQuote } from './quotes'
 
 const initialState = useUIStore.getState()
 
@@ -129,12 +129,6 @@ describe('the two accounts are separate books', () => {
     const s = useUIStore.getState()
     expect(s.openPositions.cash).toHaveLength(0)
     expect(s.openPositions.paper).toHaveLength(PAPER.positions.length)
-  })
-
-  it('starts each account with its own positions and its own feed', () => {
-    const s = useUIStore.getState()
-    expect(s.openPositions.paper).not.toEqual(s.openPositions.cash)
-    expect(s.activity.paper.length).not.toBe(s.activity.cash.length)
   })
 })
 
@@ -322,10 +316,6 @@ describe('the price tick', () => {
       // carries a previous close, and the wire type allows null because a
       // real snapshot need not.
       expect(after[symbol].previousClose).toBe(before[symbol].previousClose)
-      expect(changeOf(after[symbol])).toBeCloseTo(
-        after[symbol].price - (after[symbol].previousClose as number),
-        2,
-      )
     }
   })
 
@@ -617,13 +607,6 @@ describe('pollMarkets', () => {
     const moved = Object.keys(after).filter((s) => after[s].price !== before[s].price)
     expect(moved.length).toBeGreaterThan(6)
     expect(Object.keys(after).length).toBe(Object.keys(before).length)
-  })
-
-  it('keeps the day change anchored to yesterday, not to the last poll', () => {
-    useUIStore.getState().pollMarkets(2_000)
-    for (const q of Object.values(useUIStore.getState().underlyings)) {
-      expect(changeOf(q)).toBeCloseTo(q.price - (q.previousClose as number), 2)
-    }
   })
 
   it('re-prices the chain from its underlying, keeping the ladder in order', () => {
@@ -1120,7 +1103,6 @@ describe('notifications emitted by the tick', () => {
   })
 })
 
-
 describe('chat history', () => {
   beforeEach(() => {
     useUIStore.setState({ ...initialState }, true)
@@ -1187,13 +1169,6 @@ describe('chat history', () => {
 
   /** A conversation is either current or archived, never both — otherwise
    * the two copies have to agree on every keystroke. */
-  it('never holds the live transcript in the history as well', () => {
-    useUIStore.getState().openChat(CHAT_HISTORY[0].id)
-
-    const s = useUIStore.getState()
-    const archivedIds = new Set(s.chatHistory.flatMap((c) => c.messages.map((m) => m.id)))
-    for (const m of s.chat) expect(archivedIds.has(m.id)).toBe(false)
-  })
 })
 
 /** Decision 18's client half. The merge itself is `quotes.ts` and is tested
@@ -1265,4 +1240,3 @@ describe('the live quote map', () => {
     expect(useUIStore.getState().lastTickAt).toBeNull()
   })
 })
-

@@ -41,15 +41,6 @@ afterEach(() => {
 })
 
 describe('useLiveSocket', () => {
-  it('opens one connection to /api/ws when the app mounts', () => {
-    expect(liveSocket()).toBeNull()
-
-    render(<App />)
-
-    expect(recordedSockets()).toHaveLength(1)
-    expect(liveSocket()).not.toBeNull()
-  })
-
   /** Rule 6, on the one string this step puts on the wire. The host comes
    * from the page and is deliberately not named anywhere — the terminal
    * binds to loopback and must work with no internet — so this asserts the

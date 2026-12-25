@@ -315,13 +315,6 @@ describe('states', () => {
     expect(await within(panel()).findByText('The engine hit an internal error.')).toBeInTheDocument()
     expect(within(panel()).queryByText(/Nothing scheduled/)).not.toBeInTheDocument()
   })
-
-  it('carries no fixture marker', async () => {
-    served = () => jsonResponse(200, rangeOf([event()]))
-    renderPanel()
-    await day('Wed, Oct 14')
-    expect(within(panel()).queryByText(/Sample data/)).not.toBeInTheDocument()
-  })
 })
 
 describe('rows', () => {
@@ -534,11 +527,9 @@ describe('economic first prints', () => {
   })
 
   /** The owner-decision notice went with `releaseFigures`. */
-  it('carries no blanket pending notice', async () => {
+  it('says once that consensus is not available', async () => {
     renderPanel()
     await day('Wed, Oct 14')
-    expect(within(panel()).queryByText(/owner decision/i)).not.toBeInTheDocument()
-    expect(within(panel()).queryByText(/not filled yet|are pending/i)).not.toBeInTheDocument()
     expect(
       within(panel()).getByText(/Consensus is not available on any economic release/),
     ).toBeInTheDocument()

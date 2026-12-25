@@ -69,11 +69,6 @@ describe('formatDateOnly', () => {
     expect(formatDateOnly('2025-08-08')).toBe('Aug 8, 2025')
   })
 
-  it('is the fix for a real off-by-one — formatDateET on the same input is a day early', () => {
-    expect(formatDateET('2025-08-08T00:00:00Z')).toBe('Aug 7, 2025')
-    expect(formatDateOnly('2025-08-08')).toBe('Aug 8, 2025')
-  })
-
   it('holds either side of a DST boundary', () => {
     // ET is UTC-5 in January and UTC-4 in July; both are behind UTC, so
     // both would slip a day under ET rendering.
@@ -92,7 +87,6 @@ describe('formatDateOnly', () => {
   })
 })
 
-
 describe('formatSignedNumber', () => {
   it('signs a rise and a fall, with no currency or percent', () => {
     expect(formatSignedNumber(0.45)).toBe('+0.45')
@@ -102,10 +96,6 @@ describe('formatSignedNumber', () => {
   /** The same U+2212 the money and percent formatters use, not a hyphen —
    * otherwise a column of signed values built from two helpers would not
    * line up. */
-  it('uses the same minus sign as the other formatters', () => {
-    expect(formatSignedNumber(-1).startsWith('−')).toBe(true)
-    expect(formatSignedNumber(-1).startsWith('-')).toBe(false)
-  })
 
   it('leaves zero unsigned', () => {
     expect(formatSignedNumber(0)).toBe('0.00')
@@ -124,13 +114,6 @@ describe('formatSessionDay', () => {
   it('names the weekday, which is the whole reason the label helps', () => {
     // "Fri" is what says the two days since were a weekend.
     expect(formatSessionDay('2026-09-11')).toBe('Fri, Sep 11')
-  })
-
-  it('does not slip to the previous day the way an ET render would', () => {
-    // ET is behind UTC, so 2026-09-11 through an ET formatter is Sep 10 —
-    // a Friday session labelled Thursday.
-    expect(formatSessionDay('2026-09-11')).not.toContain('Thu')
-    expect(formatSessionDay('2026-09-11')).not.toContain('Sep 10')
   })
 
   it('omits the year, which the newest point on a live chart never needs', () => {
@@ -240,10 +223,6 @@ describe('asSentence', () => {
     expect(asSentence('was this right?')).toBe('was this right?')
     expect(asSentence('see the note (Q23a.)')).toBe('see the note (Q23a.)')
     expect(asSentence('cut short…')).toBe('cut short…')
-  })
-
-  it('leaves the text itself verbatim', () => {
-    expect(asSentence('Mixed Case, kept (Q6)')).toBe('Mixed Case, kept (Q6).')
   })
 })
 

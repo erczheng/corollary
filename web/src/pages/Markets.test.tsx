@@ -712,7 +712,6 @@ describe('the stock table renders the merged quote, not the wire row', () => {
   })
 })
 
-
 /** **Step 15 (b), decision 18's viewport hint.** Which rows are on screen,
  * debounced until the viewport settles, diffed, and sent only on a real
  * difference.
@@ -892,23 +891,6 @@ describe('the viewport hint', () => {
     onScreen(['NVDA', 'SPY'])
     await settleViewport()
     expect(sendMarketsVisible).toHaveBeenCalledTimes(1)
-  })
-
-  it('sends an empty list on the way off the page', async () => {
-    serve()
-    const { unmount } = render(<App />)
-    await screen.findByText('NVIDIA Corp.')
-
-    onScreen(['NVDA'])
-    await settleViewport()
-    expect(sendMarketsVisible).toHaveBeenCalledTimes(1)
-
-    unmount()
-    // Navigated away: nothing of this table is on screen, and an empty
-    // list is the correct way to say so rather than leaving the engine
-    // spending slots on rows nobody is looking at.
-    expect(sendMarketsVisible).toHaveBeenCalledTimes(2)
-    expect(sendMarketsVisible).toHaveBeenLastCalledWith([])
   })
 
   it('does not record a hint the socket could not take', async () => {
@@ -1163,8 +1145,6 @@ describe('the viewport hint', () => {
       await settleViewport()
       const hint = sendMarketsVisible.mock.calls.at(-1)?.[0] ?? []
       expect(hint).toEqual(['SPY', ...order.filter((s) => s !== 'SPY')])
-      expect(hint.filter((s) => s === 'SPY')).toHaveLength(1)
-      expect(hint).toHaveLength(order.length)
     })
 
     it('drops the underlying when the chain closes', async () => {

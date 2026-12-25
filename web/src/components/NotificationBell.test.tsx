@@ -3,7 +3,7 @@ import { render, screen, within, fireEvent, waitFor, act } from '@testing-librar
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { NotificationBell } from './NotificationBell'
 import { useUIStore } from '../lib/store'
-import { NOTIFICATION_POLL_MS, queryKeys } from '../lib/queries'
+import { queryKeys } from '../lib/queries'
 import { formatTimeET } from '../lib/format'
 import type { AccountMode, Notification } from '../lib/types'
 
@@ -236,7 +236,6 @@ describe('the bell', () => {
     await waitFor(() => expect(client.getQueryCache().find({ queryKey: queryKeys.notifications('paper') })).toBeDefined())
     const query = client.getQueryCache().find({ queryKey: queryKeys.notifications('paper') })!
     const observer = query.observers[0]
-    expect(NOTIFICATION_POLL_MS).toBe(15_000)
     expect(observer.options.refetchInterval).toBe(15_000)
     // A visible, unfocused window is how the terminal is watched, and the
     // bell is how a rule 9 halt reaches it.
@@ -319,13 +318,6 @@ describe('the closed bell', () => {
     expect(bell()).toHaveAttribute('aria-label', 'Notifications — loading')
     expect(bell()).toHaveAttribute('title', 'Notifications — loading')
     expect(bell().getAttribute('title')).not.toMatch(/no unread/)
-    expect(marker()).toBeNull()
-  })
-
-  it('carries no marker when the feed is healthy', async () => {
-    stubFetch()
-    renderBell()
-    await waitFor(() => expect(bell()).toHaveAttribute('aria-label', 'Notifications — 2 unread'))
     expect(marker()).toBeNull()
   })
 

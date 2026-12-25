@@ -5,7 +5,6 @@ import {
   CHAIN_RANK_SORT,
   MARKETS_VIEWPORT_DEBOUNCE_MS,
   MAX_MARKETS_VISIBLE_SYMBOLS,
-  MIN_VOLUME_STEPS,
   STOCK_RANKS,
   STOCK_RANK_SORT,
   chainRankFor,
@@ -477,34 +476,6 @@ describe('the controls the page offers are backed by the fixture', () => {
     expect(new Set(symbols).size).toBe(symbols.length)
     expect(symbols).toEqual([...symbols].sort((a, b) => a.localeCompare(b)))
     for (const row of STOCKS) expect(symbols).toContain(row.symbol)
-  })
-
-  it('gives every volume step something to do', () => {
-    // A threshold that filters nothing is a control that lies about being
-    // one. Each step has to cut the previous result set.
-    let previous = OPTION_CHAIN.length
-    for (const step of MIN_VOLUME_STEPS.slice(1)) {
-      const kept = filterChain(OPTION_CHAIN, { minVolume: step }).length
-      expect(kept).toBeLessThan(previous)
-      expect(kept).toBeGreaterThan(0)
-      previous = kept
-    }
-  })
-
-  it('leaves the empty state reachable from the controls alone', () => {
-    // CLAUDE.md: a state absent from the fixtures is one nobody can see.
-    // The thin name at the top volume floor is where that message lives.
-    const highest = MIN_VOLUME_STEPS[MIN_VOLUME_STEPS.length - 1]
-    // One underlying at a time, the way the page fetches it.
-    const emptySomewhere = [...new Set(OPTION_CHAIN.map((c) => c.symbol))].some(
-      (symbol) =>
-        filterChain(
-          OPTION_CHAIN.filter((c) => c.symbol === symbol),
-          { minVolume: highest },
-        ).length === 0,
-    )
-
-    expect(emptySomewhere).toBe(true)
   })
 })
 

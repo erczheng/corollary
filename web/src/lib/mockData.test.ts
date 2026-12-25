@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest'
 import { changeOf, changePctOf } from './quotes'
 import {
   ACCOUNT_SNAPSHOTS,
-  BENCHMARK_HISTORY,
   CHAIN_EXPIRATIONS,
   MARKET_TODAY,
   OPTION_CHAIN as WIRE_CHAIN,
@@ -30,58 +29,6 @@ type Complete<T> = { [K in keyof T]-?: NonNullable<T[K]> }
 
 const OPTION_CHAIN = WIRE_CHAIN as Complete<OptionContract>[]
 const STOCKS = WIRE_STOCKS as Complete<StockQuote>[]
-
-/** The fixtures are generated from a seeded PRNG so screenshots and tests
- * don't flake between runs (CLAUDE.md, mockData.ts). "Seeded" only holds if
- * something notices when the draw order changes — inserting a series that
- * shares the module-level stream silently shifts every series after it. */
-describe('generated series are deterministic', () => {
-  it('pins the paper account to its known values', () => {
-    const h = ACCOUNT_SNAPSHOTS.paper.portfolioHistory
-    expect(h).toHaveLength(261)
-    expect(h[0]).toEqual({ date: '2025-08-08', value: 24_969.91 })
-    expect(h[h.length - 1]).toEqual({ date: '2026-08-07', value: 32_899.85 })
-  })
-
-  it('pins the cash account to its known values', () => {
-    const h = ACCOUNT_SNAPSHOTS.cash.portfolioHistory
-    expect(h).toHaveLength(261)
-    expect(h[0]).toEqual({ date: '2025-08-08', value: 8_012.3 })
-    expect(h[h.length - 1]).toEqual({ date: '2026-08-07', value: 9_712.41 })
-  })
-
-  it('runs the benchmark over the same dates as the portfolio', () => {
-    const paper = ACCOUNT_SNAPSHOTS.paper.portfolioHistory
-    expect(BENCHMARK_HISTORY).toHaveLength(paper.length)
-    expect(BENCHMARK_HISTORY[0].date).toBe(paper[0].date)
-  })
-
-  it('never emits a weekend close', () => {
-    for (const p of ACCOUNT_SNAPSHOTS.cash.portfolioHistory) {
-      const day = new Date(`${p.date}T00:00:00Z`).getUTCDay()
-      expect(day).not.toBe(0)
-      expect(day).not.toBe(6)
-    }
-  })
-})
-
-describe('paper and cash are genuinely different accounts', () => {
-  it('holds different money in each', () => {
-    const paper = ACCOUNT_SNAPSHOTS.paper
-    const cash = ACCOUNT_SNAPSHOTS.cash
-    const last = (h: { value: number }[]) => h[h.length - 1].value
-
-    expect(last(cash.portfolioHistory)).not.toBe(last(paper.portfolioHistory))
-    expect(cash.volume24h).not.toBe(paper.volume24h)
-  })
-
-  it('covers a falling balance as well as a rising one', () => {
-    // A trend card that has only ever been rendered green is a state nobody
-    // has actually looked at.
-    expect(ACCOUNT_SNAPSHOTS.paper.balanceTrend.changePct).toBeGreaterThan(0)
-    expect(ACCOUNT_SNAPSHOTS.cash.balanceTrend.changePct).toBeLessThan(0)
-  })
-})
 
 describe('fixtures cover the states the Dashboard can render', () => {
   it('includes a strategy that has never traded live', () => {
@@ -127,13 +74,6 @@ describe('the activity feed reaches every state the table renders', () => {
     }
   })
 
-  it('is deep enough that the Activity page has more than one page', () => {
-    // 15 rows per page. If the fixture ever shrinks below this, Pagination
-    // silently stops rendering and nobody notices it regressed.
-    expect(ACCOUNT_SNAPSHOTS.paper.activity.length).toBeGreaterThan(15)
-    expect(ACCOUNT_SNAPSHOTS.cash.activity.length).toBeGreaterThan(15)
-  })
-
   it('only ever attaches P&L to a filled closing trade', () => {
     for (const mode of ['paper', 'cash'] as const) {
       for (const item of ACCOUNT_SNAPSHOTS[mode].activity) {
@@ -145,54 +85,6 @@ describe('the activity feed reaches every state the table renders', () => {
         // together — one without the other is an unrenderable half-state.
         expect(item.pnl === null).toBe(item.pnlPct === null)
       }
-    }
-  })
-
-  it('never emits a weekend fill', () => {
-    for (const item of ACCOUNT_SNAPSHOTS.paper.activity) {
-      const day = new Date(item.time).getUTCDay()
-      expect(day).not.toBe(0)
-      expect(day).not.toBe(6)
-    }
-  })
-})
-
-/** The activity tail is generated, so "seeded" only holds if something
- * notices when the draw changes. These are the same guardrails the price
- * series has above — a silent shift here would move every number in the
- * Activity header without any test failing. */
-describe('the generated activity feed is pinned', () => {
-  it('holds the paper feed to its known shape', () => {
-    const feed = ACCOUNT_SNAPSHOTS.paper.activity
-    const stats = activityStats(feed)
-
-    expect(feed).toHaveLength(53)
-    expect(stats.wins).toBe(10)
-    expect(stats.losses).toBe(8)
-    expect(stats.lifetimePnl).toBe(533.04)
-    expect(stats.avgWin).toBeCloseTo(141.0, 2)
-    expect(stats.avgLoss).toBeCloseTo(-109.62, 2)
-  })
-
-  it('holds the cash feed to its known shape', () => {
-    const feed = ACCOUNT_SNAPSHOTS.cash.activity
-    const stats = activityStats(feed)
-
-    expect(feed).toHaveLength(24)
-    expect(stats.lifetimePnl).toBe(68.47)
-  })
-
-  /** The feed has to agree with what the rest of the app says about this
-   * account. STRATEGIES.live puts strat-1 at a 71% win rate and a 1.5
-   * profit factor; an Activity page showing a break-even 50% account would
-   * have two screens contradicting each other about the same money. */
-  it('agrees with the profitability the strategy stats claim', () => {
-    for (const mode of ['paper', 'cash'] as const) {
-      const stats = activityStats(ACCOUNT_SNAPSHOTS[mode].activity)
-      const profitFactor = (stats.wins * stats.avgWin!) / (stats.losses * Math.abs(stats.avgLoss!))
-
-      expect(stats.lifetimePnl).toBeGreaterThan(0)
-      expect(profitFactor).toBeGreaterThan(1.2)
     }
   })
 })

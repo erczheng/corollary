@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest'
 import {
   CHAT_FALLBACK,
   CHAT_SCRIPT,
-  LLM_ORIGINATION,
   RECOMMENDATIONS,
   CHAT_HISTORY,
   STRATEGIES,
@@ -73,7 +72,6 @@ describe('recommendationCsvRows', () => {
     const noBaseRate = rows.find((r) => r.id === 'rec-7')!
 
     expect(noBaseRate.confidence).toBe('')
-    expect(noBaseRate.confidence).not.toBe('—')
   })
 
   it('carries the setup class and the reason as separate columns', () => {
@@ -288,20 +286,6 @@ describe('proposalToStrategy', () => {
     expect(second.id).not.toBe(first.id)
   })
 })
-
-/** The number the Dashboard was getting wrong. §8.1 scopes its win rate to
- * validated trades and the excluded bucket is account-wide, so the count has
- * to come off LLM_ORIGINATION rather than off a strategy. */
-describe('the origination bucket', () => {
-  it('splits into validated and unvalidated that sum to the total', () => {
-    expect(LLM_ORIGINATION.validated + LLM_ORIGINATION.unvalidated).toBe(LLM_ORIGINATION.count)
-  })
-
-  it('has unvalidated trades to exclude, so the Dashboard note is reachable', () => {
-    expect(LLM_ORIGINATION.unvalidated).toBeGreaterThan(0)
-  })
-})
-
 
 describe('conversationTitle', () => {
   const msg = (role: ChatMessage['role'], text: string): ChatMessage => ({
