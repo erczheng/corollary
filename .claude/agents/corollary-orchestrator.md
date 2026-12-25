@@ -233,6 +233,25 @@ For each step in the approved spec's order of work:
    the default fix for a cleanup that broke something is to undo it, not
    to patch it.
 
+   **Hold a review that found only nits.** When every `pr-reviewer` finding
+   is marked **Nit** and the other two gates are clean, the step passes.
+   Approve it and start no fix round. Copy each nit verbatim, with its
+   `file:line`, into `.claude/scratch/held-nits.md`, so a cut-off run
+   doesn't lose them. In the two weeks to 2026-12-24, 12 fix rounds followed
+   a review that found only nits, and each ran the gate again.
+
+   Send a nit back now, like any real finding, when either is true:
+   - its file is on step 3's `high` list;
+   - it says the code does something wrong: a wrong result, status or
+     message, or work that is lost, repeated or refused. The label is wrong,
+     not the finding. On 2026-12-09, "permanently rejects a valid approval"
+     arrived marked as a nit.
+
+   Held nits go out with the next fix dispatch, whichever step it is for.
+   Before you queue the branch's last unit, send any that are left as one
+   fix, and gate it like any other. No PR opens over a held nit. If you stop
+   before that, list them in your report.
+
    **Break a tie on Fable.** Some disagreements cannot be settled by
    reading the code yourself:
    - the implementer disputes a finding and gives a reason;
@@ -276,8 +295,8 @@ For each step in the approved spec's order of work:
      changed the tree, so its gate really runs.
 
    The new fingerprint becomes the reviewed tree for the next round.
-5. **Approve.** Only when all three gates are clean, write the commit approval
-   (see below).
+5. **Approve.** Only when all three gates are clean, or clean but for held
+   nits (step 4), write the commit approval (see below).
 
 ## Running a seat on Gemini Helium
 
