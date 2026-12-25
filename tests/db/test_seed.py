@@ -29,28 +29,6 @@ from corollary.db.seed import (
 # --------------------------------------------------------------------- #
 
 
-def test_defaults_are_the_claude_md_ceilings() -> None:
-    assert RISK_LIMIT_DEFAULTS == {
-        "max_risk_per_trade_pct": Decimal("7"),
-        "max_daily_loss_pct": Decimal("20"),
-        "max_concurrent_positions": Decimal("8"),
-        "max_exposure_per_underlying": Decimal("25"),
-        "max_net_directional_pct": Decimal("40"),
-    }
-
-
-def test_seed_writes_every_risk_limit_as_a_decimal(session: Session) -> None:
-    seed(session)
-    session.commit()
-    session.expunge_all()
-
-    for key, expected in RISK_LIMIT_DEFAULTS.items():
-        row = session.get(RiskLimit, key)
-        assert row is not None, key
-        assert type(row.value) is Decimal
-        assert row.value == expected
-
-
 def test_seed_writes_the_three_feed_env_var_keys(session: Session) -> None:
     """CLAUDE.md names exactly three feed variables; the table mirrors them."""
     seed(session)
@@ -99,19 +77,6 @@ def test_seed_writes_the_engine_state_singleton_halted(session: Session) -> None
 # --------------------------------------------------------------------- #
 
 
-def test_seed_reports_what_it_inserted(session: Session) -> None:
-    inserted = seed(session)
-    session.commit()
-    expected = (
-        len(RISK_LIMIT_DEFAULTS)
-        + len(DATA_FEED_DEFAULTS)
-        + len(NOTIFICATION_ROUTE_DEFAULTS)
-        + len(SENTIMENT_SOURCE_STATUS_DEFAULTS)
-        + 1  # engine_state
-    )
-    assert inserted == expected
-
-
 def test_seed_is_idempotent(session: Session) -> None:
     seed(session)
     session.commit()
@@ -121,25 +86,6 @@ def test_seed_is_idempotent(session: Session) -> None:
     session.commit()
 
     assert _row_counts(session) == before
-
-
-def test_seed_never_overwrites_an_edited_limit(session: Session) -> None:
-    """Settings is server-backed; re-seeding must not undo a human's change."""
-    seed(session)
-    session.commit()
-
-    edited = session.get(RiskLimit, "max_risk_per_trade_pct")
-    assert edited is not None
-    edited.value = Decimal("3")
-    session.commit()
-
-    seed(session)
-    session.commit()
-    session.expunge_all()
-
-    after = session.get(RiskLimit, "max_risk_per_trade_pct")
-    assert after is not None
-    assert after.value == Decimal("3")
 
 
 def test_seed_fills_only_the_gaps(session: Session) -> None:

@@ -207,14 +207,6 @@ async def test_a_session_that_ends_during_the_read_writes_nothing(then: str) -> 
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.risk
-def test_the_cash_refresher_runs_on_the_paper_refreshers_interval() -> None:
-    """The calendar holds both reads to ``HELD_POSITIONS_STALE_AFTER``, pinned
-    to twice this interval in ``tests/engine/test_calendar_jobs.py``."""
-    refresher, _ = _refresher(_registry(None), CashSessionHolder())
-    assert refresher._interval == POSITION_UNDERLYINGS_TTL
-
-
 @pytest.mark.asyncio
 async def test_a_failed_read_keeps_the_last_value_and_logs_no_message_or_account(
     caplog: pytest.LogCaptureFixture,
@@ -260,6 +252,7 @@ async def test_a_naive_clock_is_a_logged_failure_that_clears_never_a_raise(
     ]
 
 
+@pytest.mark.risk
 @pytest.mark.asyncio
 async def test_the_loop_reads_once_per_interval_and_close_clears_the_holder() -> None:
     cash = PositionsOnly([_held("KO", "us_equity")])

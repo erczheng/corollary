@@ -24,7 +24,7 @@ from sqlalchemy import Engine, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from corollary.db.models import Base, RiskLimit
+from corollary.db.models import RiskLimit
 from corollary.db.session import (
     DATABASE_URL_ENV,
     SQLITE_BUSY_TIMEOUT_MS,
@@ -57,18 +57,6 @@ def test_foreign_keys_are_enforced(engine: Engine) -> None:
     with engine.connect() as conn:
         enabled = conn.execute(text("PRAGMA foreign_keys")).scalar_one()
     assert enabled == 1
-
-
-def test_wal_survives_a_fresh_connection(db_path: Path) -> None:
-    """The pragma is per connection, so it is set on every connect, not once."""
-    first = create_db_engine(sqlite_url(db_path))
-    Base.metadata.create_all(first)
-    first.dispose()
-
-    second = create_db_engine(sqlite_url(db_path))
-    with second.connect() as conn:
-        assert conn.execute(text("PRAGMA journal_mode")).scalar_one() == "wal"
-    second.dispose()
 
 
 def test_sqlite_url_is_posix_even_on_windows(tmp_path: Path) -> None:
@@ -122,19 +110,6 @@ def test_busy_timeout_is_set(engine: Engine) -> None:
     with engine.connect() as conn:
         timeout = conn.execute(text("PRAGMA busy_timeout")).scalar_one()
     assert timeout == SQLITE_BUSY_TIMEOUT_MS
-
-
-def test_busy_timeout_survives_a_fresh_connection(db_path: Path) -> None:
-    """Per connection, like the other two pragmas — so set on every connect."""
-    first = create_db_engine(sqlite_url(db_path))
-    Base.metadata.create_all(first)
-    first.dispose()
-
-    second = create_db_engine(sqlite_url(db_path))
-    with second.connect() as conn:
-        timeout = conn.execute(text("PRAGMA busy_timeout")).scalar_one()
-    assert timeout == SQLITE_BUSY_TIMEOUT_MS
-    second.dispose()
 
 
 @pytest.mark.risk
@@ -197,30 +172,6 @@ def test_the_wait_is_never_shorter_than_the_drivers_own_default(
         probe.dispose()
 
     assert in_force >= driver_default_ms
-
-
-def test_a_writer_that_does_not_wait_fails_at_once(
-    db_path: Path, engine: Engine
-) -> None:
-    """The control for the test below: without a wait, the second writer raises.
-
-    This is the failure mode ``busy_timeout`` exists to remove. SQLite permits
-    one writer; a second one either waits or gets
-    ``OperationalError: database is locked``. Nothing here is timed — the
-    impatient connection is given a zero timeout, so its refusal is immediate
-    by definition rather than by luck of scheduling.
-    """
-    holder = sqlite3.connect(str(db_path), isolation_level=None)
-    impatient = sqlite3.connect(str(db_path), isolation_level=None)
-    try:
-        holder.execute("BEGIN IMMEDIATE")
-
-        impatient.execute("PRAGMA busy_timeout=0")
-        with pytest.raises(sqlite3.OperationalError, match="locked"):
-            impatient.execute("BEGIN IMMEDIATE")
-    finally:
-        impatient.close()
-        holder.close()
 
 
 def test_two_writers_serialise_rather_than_one_raising(

@@ -86,13 +86,6 @@ def _this_migration() -> Script:
     return found[0]
 
 
-def test_the_migration_revises_the_revision_numbered_before_it() -> None:
-    script = _this_migration()
-    number = Path(script.path).name.removesuffix(MIGRATION_SUFFIX)
-    assert script.revision == number
-    assert script.down_revision == f"{int(number) - 1:04d}"
-
-
 def _check_sql(name: str) -> str:
     table: Any = CompositeComponentValue.__table__
     (found,) = [

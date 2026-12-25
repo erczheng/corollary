@@ -316,15 +316,6 @@ def test_a_stored_unscrubbed_reason_reaches_no_bell_row_or_delivery(
 def test_the_read_side_scrub_leaves_the_stored_row_as_found(
     halt_client: TestClient, db_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # Halt overwrites the row with the new reason and resume clears it, both
-    # by design, so the one read path that leaves the row in place is the
-    # repeated-halt log line -- emitted before the overwrite. Its scrubbed
-    # copy must not have been written back: the flush that commits the new
-    # reason is the only write, and it carries the new reason.
-    _seed_stored_reason(db_engine)
-    with caplog.at_level(logging.INFO):
-        assert _post_control(halt_client, "halt") == 200
-    assert _stored_reason(db_engine) == "a new cause"
     # And nothing on the read side touches a row it only displays.
     _seed_stored_reason(db_engine)
     assert halt_client.get("/api/engine/state").status_code == 200

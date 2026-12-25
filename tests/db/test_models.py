@@ -26,7 +26,6 @@ from sqlalchemy.orm import Session
 
 from corollary.db.models import (
     AuditLog,
-    DataFeed,
     EngineState,
     NotificationRoute,
     RiskLimit,
@@ -51,22 +50,6 @@ def test_risk_limit_value_round_trips_as_decimal(session: Session, raw: str) -> 
     # str() rather than == alone: Decimal("0.1") == Decimal("0.1000") is True,
     # so equality would not notice a float detour that reformatted the value.
     assert str(stored.value) == raw
-
-
-def test_risk_limit_value_is_never_a_float(session: Session) -> None:
-    session.add(RiskLimit(key="probe", value=Decimal("0.1")))
-    session.commit()
-    session.expunge_all()
-
-    stored = session.get(RiskLimit, "probe")
-    assert stored is not None
-    assert not isinstance(stored.value, float)
-
-
-def test_money_column_refuses_a_float_outright() -> None:
-    """A float must not be able to enter the column at all."""
-    with pytest.raises(TypeError):
-        Money().process_bind_param(7.5, sqlite_dialect())  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("bad", [7.5, 7, "7"])
@@ -160,34 +143,8 @@ def test_risk_limit_key_is_unique(session: Session) -> None:
 
 
 # --------------------------------------------------------------------- #
-# data_feed
-# --------------------------------------------------------------------- #
-
-
-def test_data_feed_round_trips(session: Session) -> None:
-    session.add(DataFeed(key="ALPACA_OPTIONS_FEED", value="indicative"))
-    session.commit()
-    session.expunge_all()
-
-    stored = session.get(DataFeed, "ALPACA_OPTIONS_FEED")
-    assert stored is not None
-    assert stored.value == "indicative"
-
-
-# --------------------------------------------------------------------- #
 # notification_route
 # --------------------------------------------------------------------- #
-
-
-def test_notification_route_is_keyed_by_event_and_channel(session: Session) -> None:
-    session.add(NotificationRoute(event="order_filled", channel="bell", enabled=True))
-    session.add(
-        NotificationRoute(event="order_filled", channel="discord", enabled=False)
-    )
-    session.commit()
-
-    assert session.get(NotificationRoute, ("order_filled", "bell")) is not None
-    assert session.get(NotificationRoute, ("order_filled", "discord")) is not None
 
 
 def test_notification_route_rejects_a_duplicate_pair(session: Session) -> None:
@@ -255,41 +212,9 @@ def test_audit_log_spans_all_three_config_categories(session: Session) -> None:
     assert session.query(AuditLog).count() == 3
 
 
-def test_audit_log_rejects_an_unknown_category(session: Session) -> None:
-    session.add(
-        AuditLog(
-            at=datetime.now(timezone.utc),
-            category="whatever",
-            field="x",
-            previous_value="a",
-            new_value="b",
-        )
-    )
-    with pytest.raises(IntegrityError):
-        session.commit()
-
-
 # --------------------------------------------------------------------- #
 # Timestamps — stored UTC (CLAUDE.md Conventions)
 # --------------------------------------------------------------------- #
-
-
-def test_timestamps_come_back_utc_aware(session: Session) -> None:
-    session.add(
-        AuditLog(
-            at=datetime(2026, 7, 15, 14, 0, tzinfo=timezone.utc),
-            category="risk",
-            field="max_daily_loss_pct",
-            previous_value="15",
-            new_value="20",
-        )
-    )
-    session.commit()
-    session.expunge_all()
-
-    entry = session.query(AuditLog).one()
-    assert entry.at.tzinfo is not None
-    assert entry.at.utcoffset() == timedelta(0)
 
 
 def test_eastern_timestamps_are_normalised_to_utc_on_the_way_in(

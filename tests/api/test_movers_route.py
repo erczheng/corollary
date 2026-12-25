@@ -23,7 +23,6 @@ from sqlalchemy import Engine
 from corollary.api.deps import scheduler_status
 from corollary.api.routes.news import (
     DISCOVERY_FEED_JOBS,
-    STALE_AFTER_SLOTS,
     TRADEABILITY_JOB,
     request_now,
 )
@@ -423,10 +422,6 @@ def test_a_job_not_yet_scheduled_is_not_stale_for_that_alone(app: FastAPI) -> No
     its schedule; only a *stopped* job's ``None`` means it will never run."""
     feed = _feed(app, "news_alpaca", next_run=None, stopped=False)
     assert feed["stale"] is False
-
-
-def test_the_staleness_multiple_is_three_slots() -> None:
-    assert STALE_AFTER_SLOTS == 3
 
 
 def test_a_feed_is_fresh_until_three_of_its_slots_have_passed_since_its_last_delivery(

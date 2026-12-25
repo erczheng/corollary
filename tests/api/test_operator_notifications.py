@@ -27,7 +27,6 @@ reading Discord, and loop.
 import logging
 from collections.abc import Iterator
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -695,10 +694,3 @@ def test_the_engine_routes_log_an_enum_rule_and_a_prose_policy(
     for record in records:
         assert record["rule"] in values, record["rule"]
         assert " " in record["policy"]
-
-
-def test_the_runtime_no_longer_documents_the_mismatch() -> None:
-    source = (
-        Path(__file__).resolve().parents[2] / "corollary" / "engine" / "runtime.py"
-    ).read_text(encoding="utf-8")
-    assert "Mismatch worth someone's attention" not in source

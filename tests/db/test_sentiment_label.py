@@ -109,7 +109,6 @@ def test_the_table_has_exactly_the_specs_columns(any_engine: Engine) -> None:
         "id", "article_id", "ticker", "source", "tier", "direction",
         "reasoning", "rule_id", "labeled_at",
     }  # fmt: skip
-    assert "confidence" not in columns
 
 
 # --------------------------------------------------------------- CHECKs

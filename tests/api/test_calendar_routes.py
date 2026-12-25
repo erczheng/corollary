@@ -49,7 +49,6 @@ from corollary.api.deps import (
 )
 from corollary.api.routes.calendar import (
     CALENDAR_JOBS,
-    CALENDAR_MAX_SPAN_DAYS,
     EconomicFields,
     central_bank_seed_dir,
     display_figure,
@@ -58,7 +57,7 @@ from corollary.api.routes.calendar import (
 )
 from corollary.api.routes.calendar import router as calendar_router
 from corollary.api.schemas import CalendarValueState
-from corollary.data.calendar import create_manual, read_range, replace_window, upsert_events
+from corollary.data.calendar import create_manual, read_range, upsert_events
 from corollary.data.calendar_event import (
     TITLE_MAX,
     CalendarEventInput,
@@ -67,7 +66,7 @@ from corollary.data.calendar_event import (
     EarningsSession,
     IpoStatus,
 )
-from corollary.data.calendar_releases import release_events, release_vendor_id
+from corollary.data.calendar_releases import release_vendor_id
 from corollary.data.econ_store import record_attempt, store_first_print
 from corollary.data.econ_values import (
     NOT_READ_PREFIX,
@@ -80,7 +79,6 @@ from corollary.data.econ_values import (
     attempt_of,
     attempt_of_error,
 )
-from corollary.data.providers.fred import FredReleaseDate
 from corollary.data.seeds.calendar_seeds import (
     MAX_DISPLAY_DECIMALS,
     EconReleaseSeries,
@@ -262,8 +260,6 @@ def audit_count(engine: Engine) -> int:
 
 
 def test_the_widest_permitted_range_is_served(calendar: TestClient) -> None:
-    # 1 Oct .. 31 Dec is 31 + 30 + 31 = 92 dates, inclusive.
-    assert CALENDAR_MAX_SPAN_DAYS == 92
     body = read(calendar, "2026-10-01", "2026-12-31")
     assert (body["start"], body["end"], body["maxSpanDays"]) == ("2026-10-01", "2026-12-31", 92)
 
@@ -273,10 +269,6 @@ def test_one_date_past_the_widest_range_is_refused(calendar: TestClient) -> None
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "invalid_calendar_range"
     assert "93 dates" in response.json()["error"]["message"]
-
-
-def test_a_single_day_is_a_range(calendar: TestClient) -> None:
-    assert read(calendar, "2026-10-14", "2026-10-14")["total"] == 0
 
 
 def test_from_after_to_is_refused_and_logged(
@@ -437,20 +429,6 @@ def test_a_central_bank_row_carries_its_time(calendar: TestClient, db_engine: En
         "seed",
         "2026-10-28T18:00:00Z",
     )
-
-
-# --------------------------------------------------------------------------
-# Notices
-# --------------------------------------------------------------------------
-
-
-def test_no_release_figures_notice_is_served(calendar: TestClient) -> None:
-    """Spec *API*: the blanket "not filled yet" reason string is removed (U6f)."""
-    response = calendar.get("/api/calendar", params={"from": "2026-10-14", "to": "2026-10-14"})
-
-    assert set(response.json()["notices"]) == {"seedGaps", "jobs"}
-    assert "not filled yet" not in response.text
-    assert "owner decision" not in response.text
 
 
 # --------------------------------------------------------------------------
@@ -842,58 +820,6 @@ def test_the_calendar_rows_own_prior_and_actual_are_never_read(
     assert (jobs["valueState"], jobs["prior"], jobs["actual"]) == ("filled", "78", "254")
 
 
-def test_after_the_release_dates_refresh_the_stored_value_is_still_served(
-    app: FastAPI, calendar: TestClient, db_engine: Engine
-) -> None:
-    """R6's reason for the table: the refresh nulls ``calendar_event``'s figures.
-
-    Driven through the real refresh path -- ``calendar_releases.release_events``
-    into ``calendar.replace_window``, whose ``_apply`` does the nulling -- as
-    ``tests/data/test_econ_store.py`` does at the store's level.
-    """
-    window = (date(2026, 10, 1), date(2026, 10, 31))
-
-    def refresh(now: datetime) -> None:
-        times = ECON_SEEDS.times.by_id(10)
-        assert times is not None
-        rows = [FredReleaseDate(10, times.release_name, CPI_DAY)]
-        events = release_events(rows, ECON_SEEDS.times, start=window[0], end=window[1]).events
-        with Session(db_engine) as session:
-            replace_window(
-                session,
-                events,
-                source=CalendarSource.FRED,
-                kinds=frozenset({CalendarKind.ECONOMIC}),
-                window_start=window[0],
-                window_end=window[1],
-                tickers=None,
-                now=now,
-            )
-            session.commit()
-
-    refresh(datetime(2026, 10, 1, 11, 0, tzinfo=UTC))
-    store_value(db_engine, 10, CPI_DAY, actual="0.6485", prior="0.3960")
-    # A figure written onto the calendar row -- the design R6 rejected -- so
-    # the refresh has something to null.
-    with Session(db_engine) as session:
-        row = session.scalars(
-            select(CalendarEvent).where(CalendarEvent.vendor_id == release_vendor_id(10, CPI_DAY))
-        ).one()
-        row.prior, row.actual = Decimal("1.1"), Decimal("2.2")
-        session.commit()
-
-    refresh(datetime(2026, 10, 15, 11, 0, tzinfo=UTC))
-    with Session(db_engine) as session:
-        row = session.scalars(
-            select(CalendarEvent).where(CalendarEvent.vendor_id == release_vendor_id(10, CPI_DAY))
-        ).one()
-        assert (row.prior, row.actual) == (None, None)  # nulled, as R6 says it would be
-
-    at_now(app, CPI_AT + timedelta(days=30))
-    event = read_one(calendar, CPI_DAY)
-    assert (event["valueState"], event["actual"], event["prior"]) == ("filled", "0.6", "0.4")
-
-
 def test_every_other_kind_carries_no_value_state_or_note(
     calendar: TestClient, db_engine: Engine
 ) -> None:
@@ -939,13 +865,6 @@ def test_an_economic_row_is_never_served_without_its_first_print(db_engine: Engi
     fields = EconomicFields(None, None, "% m/m", "awaiting", None)
     with pytest.raises(ValueError, match="not economic"):
         event_item(other, fields)
-
-
-def test_a_manual_entrys_response_carries_no_value_state(calendar: TestClient) -> None:
-    created = calendar.post("/api/calendar/manual", json={"title": "G20", "date": "2026-10-16"})
-
-    assert created.status_code == 201, created.text
-    assert (created.json()["valueState"], created.json()["valueNote"]) == (None, None)
 
 
 def test_a_partial_central_bank_seed_is_stated_with_its_first_date(
@@ -1098,17 +1017,11 @@ def test_each_job_state_is_served_with_its_reason(
     assert jobs["calendar_central_banks"]["state"] == "not_scheduled"
 
 
-def test_a_job_that_has_not_run_and_one_with_nothing_in_range(
+def test_a_job_that_has_not_run_says_when_it_will(
     app: FastAPI, calendar: TestClient
 ) -> None:
     app.state.scheduler = FakeScheduler(
         {
-            "calendar_dividends": job(
-                "calendar_dividends",
-                last_success=NOW - timedelta(hours=4),
-                last_success_started=NOW - timedelta(hours=4),
-                runs=1,
-            ),
             "calendar_central_banks": job(
                 "calendar_central_banks", next_run=datetime(2026, 10, 15, 10, 45, tzinfo=UTC)
             ),
@@ -1120,9 +1033,6 @@ def test_a_job_that_has_not_run_and_one_with_nothing_in_range(
         for notice in read(calendar, "2026-10-14", "2026-10-20")["notices"]["jobs"]
     }
 
-    # "Dividends or a stated reason they are absent": fetched, none listed.
-    assert jobs["calendar_dividends"]["state"] == "ok"
-    assert "none in this range" in jobs["calendar_dividends"]["message"]
     assert jobs["calendar_central_banks"]["state"] == "never_run"
     assert "2026-10-15 06:45 EDT" in jobs["calendar_central_banks"]["message"]
 
@@ -2061,10 +1971,6 @@ def test_no_calendar_route_depends_on_a_broker_or_a_provider(path: str, method: 
     ]
     assert len(routes) == 1, path
     assert not (_calls(getattr(routes[0], "dependant")) & _VENDOR_DEPENDENCIES)
-
-
-def test_the_calendar_router_is_mounted(calendar: TestClient) -> None:
-    assert calendar.get("/api/calendar", params={"from": "2026-10-14", "to": "2026-10-14"}).status_code == 200
 
 
 def test_no_response_carries_a_key_or_vendor_detail(

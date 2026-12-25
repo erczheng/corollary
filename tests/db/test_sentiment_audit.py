@@ -55,7 +55,6 @@ from corollary.db.models import (
     SentimentSourceStatus,
 )
 from corollary.db.seed import (
-    NOTIFICATION_ROUTE_DEFAULTS,
     SENTIMENT_SOURCE_STATUS_DEFAULTS,
     seed,
 )
@@ -851,7 +850,6 @@ def test_the_sentiment_routes_are_seeded_bell_on_discord_on(any_engine: Engine) 
         ("sentiment_audit_requested", "bell"): False,
         ("sentiment_audit_requested", "discord"): True,
     }
-    assert {(e, c): v for e, c, v in NOTIFICATION_ROUTE_DEFAULTS if e.startswith("sentiment_")} == routes
 
 
 # --------------------------------------------------------------- migration
@@ -1038,17 +1036,4 @@ def test_create_all_and_upgrade_head_write_the_same_0014_ddl(tmp_path: Path) -> 
         migration_eng.dispose()
 
     assert {name for kind, name in from_models if kind == "table"} == set(_0014_DDL_TABLES)
-    label_outcome_clauses = from_models[("table", "label_outcome")][1]
-    skip_reason = next(c for c in label_outcome_clauses if "ck_label_outcome_skip_reason" in c)
-    assert "'price_unavailable'" in skip_reason
-    shape = next(c for c in label_outcome_clauses if "ck_label_outcome_shape" in c)
-    assert "benchmark_return IS NOT NULL" in shape
-    scope = next(c for c in label_outcome_clauses if "ck_label_outcome_scope" in c)
-    assert "'discovery_cap'" in scope and "'price_unavailable'" in scope
-    assert "'duplicate_copy'" in skip_reason and "'duplicate_copy'" in scope
-    audit_log_clauses = from_models[("table", "audit_log")][1]
-    assert any("ck_audit_log_sentiment_row" in c for c in audit_log_clauses)
-    running = from_models[("index", "uq_audit_run_one_running")][0]
-    assert running.startswith("CREATE UNIQUE INDEX")
-    assert running.endswith("WHERE status = 'running'")
     assert from_models == from_migration

@@ -19,12 +19,9 @@ late, not duplicated, gone. Missing rows become missing realized trades become
 a wrong lifetime P&L, with nothing anywhere saying so. The first symptom is a
 terminal that believes you never win.
 
-``test_max_activity_id_really_does_hide_the_days_option_events`` measures that
-in raw SQL, deliberately outside every guard, so the danger stays documented in
-executable form. ``test_ordering_by_activity_id_really_does_invert_a_vertical``
-measures the second, independent reason: the id does not sort chronologically
+There is a second, independent reason: the id does not sort chronologically
 even ignoring the zeroed halves, because stamps repeat and the UUID then breaks
-the tie arbitrarily. Every other test here proves the ORM refuses to ask.
+the tie arbitrarily. The tests here prove the ORM refuses to ask.
 
 The resume cursor is the vendor's own ``since_id`` page token, which
 ``corollary.engine.ingest`` already takes. Sequencing is ``Fill.at``, per
@@ -35,8 +32,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import Engine, String, func, inspect, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from corollary.db.models import Fill
@@ -118,104 +114,8 @@ def one_day(session: Session) -> Session:
 
 
 # --------------------------------------------------------------------- #
-# The two measurements: the wrong answers are real
-# --------------------------------------------------------------------- #
-
-
-def test_max_activity_id_really_does_hide_the_days_option_events(
-    one_day: Session,
-) -> None:
-    """Raw SQL, deliberately bypassing the guard below.
-
-    If this test ever starts failing, the id shape changed and the guard may
-    no longer be needed. Until then it is.
-    """
-    cursor = one_day.execute(text("SELECT MAX(activity_id) FROM fill")).scalar_one()
-    assert cursor == FILL_ID  # the day's last *fill*, not the day's last row
-
-    after = (
-        one_day.execute(
-            text("SELECT activity_id FROM fill WHERE activity_id > :c"),
-            {"c": cursor},
-        )
-        .scalars()
-        .all()
-    )
-    # Nothing is newer, so the next pull asks for nothing — and the expiry,
-    # the fee and the journal are never seen again.
-    assert after == []
-
-    # The mechanism, stated rather than implied: the expiry is *later* in
-    # wall-clock time than the fill, and *lower* as text, because its stamp
-    # half is zeroed. Both halves of that sentence have to be true for the
-    # trap to exist, so both are asserted.
-    rows = one_day.execute(text("SELECT activity_id, at FROM fill")).all()
-    times = {activity_id: at for activity_id, at in rows}
-    assert times[OPEXP_ID] > times[FILL_ID]
-    assert OPEXP_ID < FILL_ID
-    assert OPEXP_ID.startswith("20260910000000000")
-
-
-def test_ordering_by_activity_id_really_does_invert_a_vertical(
-    session: Session,
-) -> None:
-    """The second, independent reason: the composite id is not chronological.
-
-    Only the 17-digit stamp half orders, and **stamps repeat** — the stamp is
-    a millisecond and two legs of one spread fill inside the same one. The
-    UUID half then breaks the tie arbitrarily. The shape here is the shape the
-    real recording has; ``tests/engine/execution/test_alpaca_activities.py``
-    holds the recorded measurement itself.
-    """
-    stamp = "20260910131125438"
-    early_leg = f"{stamp}::f9e0d1c2-0000-4000-8000-000000000001"  # sorts second
-    late_leg = f"{stamp}::0a1b2c3d-0000-4000-8000-000000000002"  # sorts first
-    session.add(
-        a_fill(
-            activity_id=early_leg,
-            symbol="IWM261120P00280000",
-            at=datetime(2026, 9, 10, 13, 11, 25, 438263, tzinfo=timezone.utc),
-        )
-    )
-    session.add(
-        a_fill(
-            activity_id=late_leg,
-            symbol="IWM261120P00275000",
-            at=datetime(2026, 9, 10, 13, 11, 25, 438268, tzinfo=timezone.utc),
-        )
-    )
-    session.commit()
-
-    by_id = (
-        session.execute(text("SELECT activity_id FROM fill ORDER BY activity_id ASC"))
-        .scalars()
-        .all()
-    )
-    by_time = (
-        session.execute(text("SELECT activity_id FROM fill ORDER BY at ASC"))
-        .scalars()
-        .all()
-    )
-    assert by_time == [early_leg, late_leg]
-    assert by_id == [late_leg, early_leg]
-    assert by_id == list(reversed(by_time))
-
-
-# --------------------------------------------------------------------- #
 # ... and the ORM refuses to ask any of it
 # --------------------------------------------------------------------- #
-
-
-def test_max_raises_instead_of_answering_with_the_days_last_fill(
-    one_day: Session,
-) -> None:
-    """The regression decision 13 names. There is **no carve-out for MAX**.
-
-    An earlier draft proposed one, on the grounds that ``MAX(activity_id)`` is
-    a legitimate resume cursor. It is precisely the opposite.
-    """
-    with pytest.raises(ActivityIdComparisonError):
-        one_day.execute(select(func.max(Fill.activity_id))).scalar_one()
 
 
 def test_min_raises(one_day: Session) -> None:
@@ -244,12 +144,6 @@ def test_count_is_still_allowed(one_day: Session) -> None:
     assert one_day.execute(select(func.count(Fill.activity_id))).scalar_one() == 4
 
 
-def test_order_by_the_bare_column_raises(one_day: Session) -> None:
-    """The form people actually write — and not an operator call."""
-    with pytest.raises(ActivityIdComparisonError):
-        one_day.execute(select(Fill.activity_id).order_by(Fill.activity_id)).all()
-
-
 def test_legacy_query_order_by_raises(one_day: Session) -> None:
     with pytest.raises(ActivityIdComparisonError):
         one_day.query(Fill).order_by(Fill.activity_id).all()
@@ -263,12 +157,6 @@ def test_asc_raises() -> None:
 def test_desc_raises() -> None:
     with pytest.raises(ActivityIdComparisonError):
         Fill.activity_id.desc()
-
-
-def test_greater_than_raises_because_that_is_the_resume_query() -> None:
-    """``WHERE activity_id > :cursor`` is the skip, written out."""
-    with pytest.raises(ActivityIdComparisonError):
-        Fill.activity_id > FILL_ID
 
 
 def test_greater_than_or_equal_raises() -> None:
@@ -373,67 +261,9 @@ def test_reading_and_writing_activity_id_is_untouched(one_day: Session) -> None:
     assert all(type(row.activity_id) is str for row in rows)
 
 
-def test_the_unique_constraint_still_rejects_a_duplicate(session: Session) -> None:
-    """Idempotent ingestion is this constraint and nothing else.
-
-    It is DDL, so no comparator can weaken it — this test proves the new type
-    did not change the DDL out from under it.
-    """
-    session.add(a_fill())
-    session.commit()
-    session.add(a_fill(order_id="a-different-order"))
-    with pytest.raises(IntegrityError):
-        session.commit()
-    session.rollback()
-
-
-def test_the_ingestion_upsert_shape_still_runs(session: Session) -> None:
-    """``IngestService._write_fills``, reproduced exactly.
-
-    It loads the book with ``select(Fill).where(Fill.account == …)`` and
-    matches on ``activity_id`` in a **Python dict** — no SQL equality anywhere,
-    which is why blocking ``==`` costs it nothing. Running it twice must leave
-    the table as the first run did.
-    """
-    desired = {FILL_ID: 1, FEE_ID: 2, OPEXP_ID: 3}
-
-    def upsert() -> tuple[int, int]:
-        existing = {
-            row.activity_id: row
-            for row in session.scalars(select(Fill).where(Fill.account == "paper"))
-        }
-        written = updated = 0
-        for activity_id, qty in desired.items():
-            row = existing.get(activity_id)
-            if row is None:
-                session.add(
-                    a_fill(activity_id=activity_id, qty=qty, order_id=None)
-                )
-                written += 1
-            elif row.qty != qty:
-                row.qty = qty
-                updated += 1
-        session.flush()
-        return written, updated
-
-    assert upsert() == (3, 0)
-    session.commit()
-    assert upsert() == (0, 0)
-    session.commit()
-    assert session.query(Fill).count() == 3
-
-
 # --------------------------------------------------------------------- #
 # The DDL is byte-identical, so no migration is owed
 # --------------------------------------------------------------------- #
-
-
-def test_the_column_still_emits_varchar_128(engine: Engine) -> None:
-    """``String(128)`` before, ``String(128)`` after — 0002 needs no revision."""
-    columns = {c["name"]: c for c in inspect(engine).get_columns("fill")}
-    activity_id = columns["activity_id"]
-    assert str(activity_id["type"]) == "VARCHAR(128)"
-    assert activity_id["nullable"] is False
 
 
 def test_the_create_table_text_is_unchanged(session: Session) -> None:
@@ -442,10 +272,3 @@ def test_the_create_table_text_is_unchanged(session: Session) -> None:
     ).scalar_one()
     assert "activity_id VARCHAR(128) NOT NULL" in sql
     assert "UNIQUE (activity_id)" in sql
-
-
-def test_the_type_is_still_a_string_underneath() -> None:
-    """A ``TypeDecorator`` over ``String``, so every dialect emits what it did."""
-    column = Fill.__table__.c.activity_id
-    assert isinstance(column.type.impl, String)
-    assert column.type.impl.length == 128

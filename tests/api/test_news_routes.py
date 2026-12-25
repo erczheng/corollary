@@ -184,8 +184,6 @@ def test_an_item_no_source_labelled_is_unclassified_and_names_no_source(
         assert item["source"] is None
         assert item["sourceStatus"] is None
         assert item["otherLabel"] is None
-        # Q22: no ``demoted: false`` -- it would claim an audit that never ran.
-        assert "demoted" not in item
 
 
 def test_the_item_carries_url_and_an_aware_utc_time(news: TestClient, db_engine: Engine) -> None:

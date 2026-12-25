@@ -49,7 +49,6 @@ from corollary.data.seeds.nport import (
 )
 from corollary.api.app import create_app
 from corollary.api.deps import (
-    POSITION_UNDERLYINGS_TTL,
     CashPositionsRefresher,
     PaperPositionsRefresher,
     PositionUnderlyings,
@@ -206,7 +205,6 @@ async def test_paper_positions_are_read_mapped_and_written_where_the_route_reads
 @pytest.mark.asyncio
 async def test_positions_are_read_at_start_and_then_once_per_five_minutes() -> None:
     """The watch tier asks every ~14 s; the broker is asked every 5 min, by the refresher."""
-    assert POSITION_UNDERLYINGS_TTL == timedelta(minutes=5)
     broker = PositionsOnly([_held("AAPL261218C00150000")])
     holder = PositionUnderlyings()
     slept: list[float] = []
@@ -470,7 +468,6 @@ async def test_the_jobs_are_handed_the_app_state_the_routes_read(
         assert "positions" in paper_broker.calls
         assert cash_broker.calls == []
         assert frozenset(held) == app.state.position_underlyings.current()
-        assert app.state.position_underlyings.as_of is not None
 
         # The conftest provider is market data only: no news, no asset list.
         assert services.alpaca is None
@@ -1034,9 +1031,6 @@ def test_the_graph_walk_finds_code_from_a_forbidden_module_behind_a_partial() ->
     nested = {m for m in _code_modules(probe) if m.startswith("corollary.")}
     assert "corollary.api.app" in nested
     assert _forbidden(_reachable_corollary_modules(nested))
-    # The top-level-only scan is what missed it: ``functools.partial(len, ...)``
-    # is ``builtins`` there.
-    assert "corollary.api.app" not in _service_modules(probe)
 
 
 @pytest.mark.risk

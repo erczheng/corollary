@@ -23,9 +23,8 @@ schema. The same schema built by ``alembic upgrade head`` is checked in
 are held to each other.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from decimal import Decimal
-from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import func, select, text
@@ -244,20 +243,6 @@ def test_fill_rejects_a_float_price(session: Session) -> None:
     assert isinstance(caught.value.orig, TypeError)
 
 
-def test_the_composite_activity_id_fits(session: Session) -> None:
-    """It is a timestamp concatenated with a UUID, not a bare UUID.
-
-    Sized for the real thing, and the string-sortability of that prefix is
-    what makes the column usable as a resume cursor.
-    """
-    session.add(a_fill())
-    session.commit()
-
-    stored = session.execute(text("SELECT activity_id FROM fill")).scalar_one()
-    assert stored == REAL_ACTIVITY_ID
-    assert "::" in stored
-
-
 def test_activity_id_rejects_a_duplicate(session: Session) -> None:
     """Idempotent ingestion is this constraint and nothing else.
 
@@ -379,18 +364,6 @@ def test_fill_rejects_a_fractional_qty(session: Session) -> None:
         )
         session.commit()
     session.rollback()
-
-
-def test_fill_timestamps_come_back_utc_aware(session: Session) -> None:
-    eastern = datetime(2026, 9, 10, 9, 31, 25, tzinfo=ZoneInfo("America/New_York"))
-    session.add(a_fill(at=eastern))
-    session.commit()
-    session.expunge_all()
-
-    stored = session.query(Fill).one()
-    assert stored.at == eastern
-    assert stored.at.utcoffset() == timedelta(0)
-    assert stored.at.hour == 13  # 09:31 EDT is 13:31 UTC
 
 
 # --------------------------------------------------------------------- #

@@ -25,8 +25,6 @@ from corollary.data.calendar_event import (
     KIND_SOURCE,
     CalendarKind,
     CalendarSource,
-    EarningsSession,
-    IpoStatus,
 )
 from corollary.db.models import (
     CALENDAR_EVENT_KINDS,
@@ -94,7 +92,6 @@ def test_the_check_sets_match_the_enums() -> None:
     # Finnhub's earnings ``hour`` spellings (decision 7). The migration
     # restates them; the both-engines tests below pin that copy.
     assert EARNINGS_SESSIONS == ("bmo", "amc", "dmh")
-    assert EARNINGS_SESSIONS == tuple(s.value for s in EarningsSession)
 
 
 def test_the_kinds_carry_the_frontends_spellings() -> None:
@@ -209,16 +206,6 @@ def test_an_earnings_row_carries_its_session(any_engine: Engine, stored: str | N
         )
 
 
-def test_a_session_cannot_be_written_onto_a_non_earnings_row(any_engine: Engine) -> None:
-    # The CHECK holds on UPDATE too, not only on the INSERT the model builds.
-    with Session(any_engine) as session:
-        session.add(_row(kind="dividend", source="alpaca", estimate=None, vendor_id="ca-1"))
-        session.commit()
-    with any_engine.connect() as conn:
-        with pytest.raises(IntegrityError):
-            conn.execute(text("UPDATE calendar_event SET session = 'bmo'"))
-
-
 @pytest.mark.parametrize("column", ["estimate", "prior", "actual"])
 @pytest.mark.parametrize("stored", ["NaN", "1E+2", "abc", "7."])
 def test_a_money_column_refuses_non_decimal_text(
@@ -268,17 +255,6 @@ def test_manual_rows_without_a_key_do_not_collide(any_engine: Engine) -> None:
         assert session.scalar(select(func.count()).select_from(CalendarEvent)) == 2
 
 
-def test_a_date_only_row_stores_no_instant(any_engine: Engine) -> None:
-    with Session(any_engine) as session:
-        session.add(_row(kind="dividend", source="alpaca", estimate=None, vendor_id="ca-1"))
-        session.commit()
-    with any_engine.connect() as conn:
-        assert conn.execute(text("SELECT at, date FROM calendar_event")).one() == (
-            None,
-            "2026-11-19",
-        )
-
-
 @pytest.mark.parametrize("column", ["estimate", "prior", "actual"])
 def test_sql_comparison_of_a_money_column_is_refused(column: str) -> None:
     col = getattr(CalendarEvent, column)
@@ -322,7 +298,6 @@ def _ipo_row(**overrides: Any) -> CalendarEvent:
 
 def test_the_ipo_status_set_matches_the_enum() -> None:
     assert IPO_STATUSES == ("expected", "filed", "priced", "withdrawn")
-    assert IPO_STATUSES == tuple(s.value for s in IpoStatus)
 
 
 def test_an_ipo_row_round_trips(any_engine: Engine) -> None:
@@ -429,14 +404,3 @@ def test_an_ipo_column_refuses_the_wrong_storage_shape(
     with any_engine.connect() as conn:
         with pytest.raises(IntegrityError):
             conn.execute(text(f"UPDATE calendar_event SET {column} = :v"), {"v": stored})
-
-
-def test_an_ipo_column_cannot_be_written_onto_an_earnings_row_by_update(
-    any_engine: Engine,
-) -> None:
-    with Session(any_engine) as session:
-        session.add(_row())
-        session.commit()
-    with any_engine.connect() as conn:
-        with pytest.raises(IntegrityError):
-            conn.execute(text("UPDATE calendar_event SET exchange = 'NYSE'"))

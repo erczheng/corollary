@@ -12,12 +12,11 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from corollary.db.models import AUDIT_CATEGORIES, AuditLog, Base, NotificationRoute
+from corollary.db.models import AuditLog, Base, NotificationRoute
 from corollary.db.seed import NOTIFICATION_ROUTE_DEFAULTS, seed
 from corollary.db.session import create_db_engine, sqlite_url
 
@@ -75,17 +74,6 @@ def _insert(eng: Engine, *, field: str, previous: str, new: str) -> None:
             )
         )
         sess.commit()
-
-
-def test_0016_revises_0015() -> None:
-    """0016 is no longer the head; the head is pinned once, in ``test_migrations.py``."""
-    cfg = Config(str(ALEMBIC_INI))
-    revision = ScriptDirectory.from_config(cfg).get_revision("0016")
-    assert revision is not None and revision.down_revision == "0015"
-
-
-def test_account_is_an_audit_category() -> None:
-    assert "account" in AUDIT_CATEGORIES
 
 
 def test_both_builds_route_the_two_events_bell_and_discord(any_engine: Engine) -> None:

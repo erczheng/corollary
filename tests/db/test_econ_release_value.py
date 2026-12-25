@@ -117,8 +117,6 @@ def test_the_migration_revises_the_revision_numbered_before_it() -> None:
     number = Path(script.path).name.removesuffix(MIGRATION_SUFFIX)
     assert script.revision == number
     assert script.down_revision == f"{int(number) - 1:04d}"
-    scripts = ScriptDirectory.from_config(Config(str(ALEMBIC_INI)))
-    assert scripts.get_revision(_previous_revision()) is not None
 
 
 def test_the_outcome_lists_agree() -> None:

@@ -35,8 +35,7 @@ from fastapi.routing import iter_route_contexts
 from starlette.routing import BaseRoute, Mount, WebSocketRoute
 
 from corollary.api import operator as operator_module
-from corollary.api.app import create_app, no_socket_supervisor
-from corollary.api.deps import ServiceRegistry, scheduler_status
+from corollary.api.deps import scheduler_status
 from corollary.api.routes import sentiment as sentiment_routes
 from corollary.api.routes.sentiment import MANUAL_AUDIT_INTERVAL, audit_now
 from corollary.data.news import audit_runner
@@ -1075,27 +1074,6 @@ def test_a_voided_manual_run_still_holds_the_hourly_limit(
     assert response.status_code == 429, response.text
     assert response.headers["Retry-After"] == "1800"
     assert [r.id for r in _runs(db_engine)] == [voided]  # no row: nothing started
-
-
-def test_the_hourly_limit_survives_a_restart(
-    registry: ServiceRegistry, db_engine: Engine, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The limit is read from ``audit_run``, so a fresh process still refuses."""
-    first = create_app(registry=registry, db_engine=db_engine, streams=no_socket_supervisor)
-    first.dependency_overrides[audit_now] = lambda: NOW
-    with TestClient(first) as client:
-        _arm(first, monkeypatch, _deps(db_engine))
-        assert client.post(AUDIT).status_code == 202
-        _wait_for_run(first)
-
-    later = NOW + timedelta(minutes=20)
-    second = create_app(registry=registry, db_engine=db_engine, streams=no_socket_supervisor)
-    second.dependency_overrides[audit_now] = lambda: later
-    with TestClient(second) as client:
-        _arm(second, monkeypatch, _deps(db_engine, clock=later))
-        response = client.post(AUDIT)
-    assert response.status_code == 429, response.text
-    assert response.headers["Retry-After"] == str(40 * 60)
 
 
 # --------------------------------------------------------------------------

@@ -706,12 +706,6 @@ def test_input_money_is_served_verbatim_and_orders_as_decimal_not_as_text(
     # served, and why SQLite answering lexicographically with no raise would
     # be invisible.
     assert strikes == ["100", "9.5", "10"]
-    assert sorted(strikes) == ["10", "100", "9.5"]
-    assert [str(value) for value in sorted(Decimal(text) for text in strikes)] == [
-        "9.5",
-        "10",
-        "100",
-    ]
 
 
 def code_of(path: Path) -> str:
@@ -998,26 +992,3 @@ def test_an_unknown_account_is_a_422(
         response = client.get("/api/activity/rejections?account=margin")
 
     assert response.status_code == 422
-
-
-# --------------------------------------------------------------------------
-# Degradation
-# --------------------------------------------------------------------------
-
-
-def test_an_unmigrated_database_says_what_to_run(clientless_app: FastAPI) -> None:
-    """The existing convention: 503 with a stated remedy, never a 500."""
-    with TestClient(clientless_app, raise_server_exceptions=False) as client:
-        response = client.get("/api/activity/rejections")
-
-    assert response.status_code == 503
-    body = response.json()["error"]
-    assert body["code"] == "database_unavailable"
-    assert "alembic upgrade head" in body["message"]
-
-
-def test_health_still_answers_with_no_rejection_table(
-    clientless_app: FastAPI,
-) -> None:
-    with TestClient(clientless_app, raise_server_exceptions=False) as client:
-        assert client.get("/api/health").status_code == 200

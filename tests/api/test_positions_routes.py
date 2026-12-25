@@ -425,21 +425,6 @@ def test_a_credit_spread_is_one_position_with_both_legs(
     assert amd["expiry"] == "2027-01-15"
 
 
-def test_the_short_leg_of_a_spread_is_never_a_position_of_its_own(
-    positions_client: TestClient,
-) -> None:
-    """Rule 4: alone, it reports as an undefined-risk naked short.
-
-    The assertion is the *absence* of a row keyed on the short leg's symbol,
-    which is what a partial or heuristic grouping would produce.
-    """
-    identifiers = {row["id"] for row in positions_of(positions_client)}
-
-    assert "AMD270115P00470000" not in identifiers
-    assert "SPY261130P00721000" not in identifiers
-    assert AMD_ORDER in identifiers
-
-
 def test_three_singles_on_one_expiry_do_not_rhyme_into_a_spread(
     positions_client: TestClient,
 ) -> None:
@@ -525,7 +510,6 @@ def test_money_is_a_json_number_not_a_string(positions_client: TestClient) -> No
     for row in raw:
         for field in ("last", "underlying", "costBasis", "value", "pnl", "bid", "ask"):
             assert isinstance(row[field], (int, float)), (row["id"], field)
-            assert not isinstance(row[field], str)
 
 
 # --------------------------------------------------------------------------

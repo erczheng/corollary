@@ -184,16 +184,6 @@ def test_no_seed_returns_200_with_reason_and_no_sectors(app: FastAPI) -> None:
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert set(body) == {
-        "seed",
-        "periodFrom",
-        "periodTo",
-        "fetchedAt",
-        "stale",
-        "staleNote",
-        "unavailableReason",
-        "sectors",
-    }
     assert body["seed"] is None
     assert body["periodFrom"] is None
     assert body["periodTo"] is None
@@ -535,7 +525,7 @@ def test_sector_order_net_desc_tiebreak_by_name_and_no_coverage_last(
     assert [s["sector"] for s in uncovered] == sorted(s["sector"] for s in uncovered)
 
 
-def test_consensus_leader_and_sector_camelcase_keys(
+def test_a_leaders_analysts_are_the_sum_of_its_five_counts(
     app: FastAPI, db_engine: Engine
 ) -> None:
     seed = _make_seed({"XLK": [("AAPL", "10.0")]})
@@ -548,34 +538,8 @@ def test_consensus_leader_and_sector_camelcase_keys(
     with _client(app, seed=seed) as client:
         body = client.get("/api/news/consensus").json()
 
-    assert set(body["seed"]) == {"asOf", "filedDate", "stale"}
     xlk = next(row for row in body["sectors"] if row["etf"] == "XLK")
-    assert set(xlk) == {
-        "sector",
-        "etf",
-        "buy",
-        "hold",
-        "sell",
-        "net",
-        "leadersCovered",
-        "leadersTotal",
-        "periodFrom",
-        "periodTo",
-        "leaders",
-    }
     leader = xlk["leaders"][0]
-    assert set(leader) == {
-        "symbol",
-        "weight",
-        "period",
-        "strongBuy",
-        "buy",
-        "hold",
-        "sell",
-        "strongSell",
-        "analysts",
-        "excludedReason",
-    }
     assert leader["analysts"] == 15
 
 

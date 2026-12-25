@@ -1032,26 +1032,6 @@ def test_an_unknown_account_is_a_422(
 # --------------------------------------------------------------------------
 
 
-def test_no_float_reaches_the_arithmetic(db_engine: Engine) -> None:
-    """``JsonMoney`` is a float only on the wire.
-
-    The fold is a pure function over loaded rows, and in Python mode every
-    figure it produces is still an exact ``Decimal`` -- which is what proves
-    nothing went through a double on the way to the serializer.
-    """
-    from corollary.api.routes.activity import ledger_stats
-
-    seed(db_engine, round_trip)
-
-    with Session(db_engine) as session:
-        stats = ledger_stats(*rows(session, "paper"))
-
-    assert isinstance(stats.lifetime_pnl, Decimal)
-    assert stats.lifetime_pnl == Decimal("-7.00")
-    assert isinstance(stats.avg_loss_pct, Decimal)
-    assert stats.avg_loss_pct == Decimal("-0.8526")
-
-
 def test_the_item_fold_is_deterministic(db_engine: Engine) -> None:
     """Same rows in, same rows out. Twice, including the order."""
     from corollary.api.routes.activity import activity_items

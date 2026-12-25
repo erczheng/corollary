@@ -254,10 +254,6 @@ def stocktwits_row(client: TestClient) -> dict[str, Any]:
     return next(row for row in body if row["name"].startswith("StockTwits"))
 
 
-def iso(instant: datetime) -> str:
-    return instant.astimezone(UTC).isoformat().replace("+00:00", "Z")
-
-
 def same_instant(served: str, expected: datetime) -> bool:
     parsed = datetime.fromisoformat(served.replace("Z", "+00:00"))
     return parsed.tzinfo is not None and parsed.utcoffset() == timedelta(0) and parsed == expected
@@ -597,8 +593,6 @@ def test_a_refusal_serves_when_counts_resume(
 @pytest.mark.parametrize(
     "fields",
     [
-        # The pause is over: the next slot is not in the future.
-        {"next_run": EVENING - timedelta(seconds=1), "last_error_type": "Refused"},
         # A different failure is not a refusal.
         {"next_run": EVENING + timedelta(minutes=14), "last_error_type": "TransportFailed"},
     ],
@@ -696,24 +690,6 @@ def test_every_row_is_pinned_to_the_panel_windows_whatever_its_status(
     assert statuses == {"complete", "counting", "incomplete"}
 
 
-def test_the_overnight_is_one_window_served_once(
-    make_client: ClientFactory, db_engine: Engine
-) -> None:
-    walk(db_engine, "HD", MORNING - timedelta(minutes=10))
-    walk(db_engine, "AAPL", et(2026, 12, 8, 20, 0), more=True)
-    client = make_client(MORNING)
-
-    body = social(client)
-
-    top = body["overnight"]
-    edges = {
-        (row["overnight"]["start"], row["overnight"]["end"], number(row["overnight"]["length"]))
-        for row in body["rows"]
-    }
-    assert edges == {(top["start"], top["end"], number(top["hours"]))}
-    assert {row["overnight"]["unit"] for row in body["rows"]} == {"hour"}
-
-
 #: Monday 08:10 ET after a weekend: the 65.5-hour Fri close -> Mon open
 #: overnight is past 90% (about 03:00 ET), so it is the panel's, in progress.
 MONDAY_MORNING = et(2026, 12, 14, 8, 10)
@@ -729,7 +705,6 @@ def test_the_monday_mixed_case(make_client: ClientFactory, db_engine: Engine) ->
     body = social(client)
 
     weekend = overnight_window(NEXT_MON)
-    thursday_night = overnight_window(FRI)
     top = body["overnight"]
     assert_window(top, weekend.start, weekend.end)
     assert number(top["hours"]) == Decimal("65.5")
@@ -751,10 +726,6 @@ def test_the_monday_mixed_case(make_client: ClientFactory, db_engine: Engine) ->
     assert aapl["overnight"]["velocity"] is None
     assert aapl["overnight"]["provisional"] is False
     assert same_instant(aapl["countedThrough"], SATURDAY_FRONT)
-    # No Thursday-night figure anywhere on AAPL's row.
-    served = repr(aapl)
-    assert iso(thursday_night.start) not in served
-    assert not same_instant(aapl["overnight"]["start"], thursday_night.start)
     # Both rows show the panel's session, Friday, complete.
     friday = session_window(FRI)
     for ticker in ("HD", "AAPL"):

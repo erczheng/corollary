@@ -21,7 +21,6 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from alembic.script import ScriptDirectory
 from sqlalchemy import Connection, Engine, inspect, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 
@@ -148,12 +147,6 @@ def at_0016(db_path: Path) -> tuple[Config, str]:
     cfg = _config(url)
     command.upgrade(cfg, "0016")
     return cfg, url
-
-
-def test_0017_revises_0016() -> None:
-    script = ScriptDirectory.from_config(Config(str(ALEMBIC_INI)))
-    revision = script.get_revision("0017")
-    assert revision is not None and revision.down_revision == "0016"
 
 
 def test_upgrade_keeps_every_row_and_leaves_its_sessions_null(

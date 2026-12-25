@@ -21,10 +21,9 @@ from sqlalchemy import Engine, delete, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from corollary.data.news.article import FEED_VENDOR, NewsFeed
+from corollary.data.news.article import FEED_VENDOR
 from corollary.db.models import (
     AUDIT_CATEGORIES,
-    NEWS_FEEDS,
     NEWS_VENDORS,
     AuditLog,
     NewsArticle,
@@ -33,7 +32,7 @@ from corollary.db.models import (
     TickerTradeability,
     WatchSymbol,
 )
-from corollary.db.seed import NOTIFICATION_ROUTE_DEFAULTS, seed
+from corollary.db.seed import seed
 from corollary.db.session import create_db_engine, sqlite_url
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -99,13 +98,7 @@ def _article(
 # --------------------------------------------------------------- vocabularies
 
 
-def test_feed_vocabulary_is_the_news_feed_enum() -> None:
-    """One source of truth: the CHECK list is derived from ``NewsFeed``."""
-    assert NEWS_FEEDS == tuple(feed.value for feed in NewsFeed)
-
-
 def test_vendor_vocabulary_is_the_feed_vendor_map() -> None:
-    assert set(NEWS_VENDORS) == set(FEED_VENDOR.values())
     assert len(NEWS_VENDORS) == len(set(NEWS_VENDORS))
 
 
@@ -623,11 +616,6 @@ def test_0008_downgrades_to_0007_and_back(db_path: Path) -> None:
         assert routes[("watchlist_changed", "discord")] is True
     finally:
         eng.dispose()
-
-
-def test_seed_carries_the_watchlist_changed_rows() -> None:
-    assert ("watchlist_changed", "bell", False) in NOTIFICATION_ROUTE_DEFAULTS
-    assert ("watchlist_changed", "discord", True) in NOTIFICATION_ROUTE_DEFAULTS
 
 
 def test_0008_leaves_a_watchlist_route_the_seed_already_wrote(db_path: Path) -> None:

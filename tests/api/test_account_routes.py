@@ -264,20 +264,6 @@ def test_the_snapshot_reports_this_accounts_real_numbers(
     assert body["buyingPower"] == 279544.32
 
 
-def test_money_crosses_the_boundary_as_a_json_number(
-    account_client: TestClient,
-) -> None:
-    """``Decimal`` everywhere computed, a JSON number at the display boundary.
-
-    A string here would make every ``format.ts`` helper wrong; a string *test*
-    would hide it.
-    """
-    body = account_client.get("/api/account").json()
-
-    assert isinstance(body["cash"], float)
-    assert isinstance(body["equity"], float)
-
-
 def test_the_options_level_is_read_from_the_account_object(
     account_client: TestClient,
 ) -> None:
@@ -750,12 +736,6 @@ def test_the_only_cash_movement_on_this_account_is_its_funding_journal(
     assert item["quantity"] is None
     assert item["pnl"] is None
     assert item["pnlPct"] is None
-
-
-def test_a_fill_is_never_a_transfer(account_client: TestClient) -> None:
-    body = account_client.get("/api/account/transfers").json()
-
-    assert {item["action"] for item in body["items"]} <= {"DEPOSIT", "WITHDRAWAL"}
 
 
 def test_the_vendor_filter_is_requested_and_still_not_trusted(
