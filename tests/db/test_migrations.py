@@ -33,6 +33,7 @@ from corollary.db.seed import (
     RISK_LIMIT_DEFAULTS,
 )
 from corollary.db.session import create_db_engine, sqlite_url
+from tests.fast_databases import create_migrated
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALEMBIC_INI = REPO_ROOT / "alembic.ini"
@@ -153,9 +154,7 @@ def _config(url: str) -> Config:
 @pytest.fixture
 def migrated(db_path: Path) -> Engine:
     """A database built by ``alembic upgrade head``, not by create_all()."""
-    url = sqlite_url(db_path)
-    command.upgrade(_config(url), "head")
-    return create_db_engine(url)
+    return create_migrated(db_path)
 
 
 def test_0005_downgrades_to_0004_and_back(db_path: Path) -> None:
@@ -540,8 +539,7 @@ def test_0012_isin_ticker_checks(
 
     url = sqlite_url(db_path)
     if built_by == "alembic":
-        command.upgrade(_config(url), "head")
-        eng = create_db_engine(url)
+        eng = create_migrated(db_path)
     else:
         eng = create_db_engine(url)
         Base.metadata.create_all(eng)
@@ -782,8 +780,7 @@ def test_0010_spdr_holding_identifier_checks(
 
     url = sqlite_url(db_path)
     if built_by == "alembic":
-        command.upgrade(_config(url), "head")
-        eng = create_db_engine(url)
+        eng = create_migrated(db_path)
     else:
         eng = create_db_engine(url)
         Base.metadata.create_all(eng)

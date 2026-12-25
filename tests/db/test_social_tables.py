@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from corollary.db.models import Base, SocialBucket, SocialCoverage, SocialCursor
 from corollary.db.session import create_db_engine, sqlite_url
+from tests.fast_databases import create_migrated
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALEMBIC_INI = REPO_ROOT / "alembic.ini"
@@ -40,8 +41,7 @@ def _config(url: str) -> Config:
 def any_engine(request: pytest.FixtureRequest, db_path: Path) -> Iterator[Engine]:
     url = sqlite_url(db_path)
     if request.param == "migration":
-        command.upgrade(_config(url), "head")
-        eng = create_db_engine(url)
+        eng = create_migrated(db_path)
     else:
         eng = create_db_engine(url)
         Base.metadata.create_all(eng)

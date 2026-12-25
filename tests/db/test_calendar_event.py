@@ -15,8 +15,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from alembic import command
-from alembic.config import Config
 from sqlalchemy import Engine, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -38,8 +36,8 @@ from corollary.db.models import (
 )
 from corollary.db.session import create_db_engine, sqlite_url
 from corollary.db.types import MoneyComparisonError
+from tests.fast_databases import create_migrated
 
-ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
 T0 = datetime(2026, 10, 10, 14, 0, tzinfo=UTC)
 
 
@@ -47,10 +45,7 @@ T0 = datetime(2026, 10, 10, 14, 0, tzinfo=UTC)
 def any_engine(request: pytest.FixtureRequest, db_path: Path) -> Iterator[Engine]:
     url = sqlite_url(db_path)
     if request.param == "migration":
-        cfg = Config(str(ALEMBIC_INI))
-        cfg.set_main_option("sqlalchemy.url", url)
-        command.upgrade(cfg, "head")
-        eng = create_db_engine(url)
+        eng = create_migrated(db_path)
     else:
         eng = create_db_engine(url)
         Base.metadata.create_all(eng)
