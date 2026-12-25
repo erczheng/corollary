@@ -871,7 +871,7 @@ class _FakePopen:
     def poll(self) -> int:
         return 0
 
-    def wait(self) -> int:
+    def wait(self, timeout: float | None = None) -> int:
         return 0
 
     def kill(self) -> None:
@@ -1094,6 +1094,52 @@ def test_stopping_a_wrapper_stops_what_it_started(gate: ModuleType, tmp_path: Pa
             except ConnectionResetError:
                 pass
     running.finish()
+
+
+#: Waits for a hung ``npm`` the way the gate does, and presses Ctrl+C on itself.
+_PRESSES_CTRL_C = """
+import ctypes, msvcrt, sys, threading, time
+sys.path.insert(0, sys.argv[1])
+import gate
+
+# npm's question goes to a real keyboard, as in a terminal. pytest's stdin would answer it.
+keyboard = open("CONIN$", "r+b", buffering=0)
+ctypes.windll.kernel32.SetStdHandle(-10, ctypes.c_void_p(msvcrt.get_osfhandle(keyboard.fileno())))
+
+def press() -> None:
+    while not gate.Path("ignored/said").exists():
+        time.sleep(0.01)
+    time.sleep(0.5)  # until the wait below has begun
+    ctypes.windll.kernel32.GenerateConsoleCtrlEvent(0, 0)
+
+ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)  # a parent may have turned Ctrl+C off
+threading.Thread(target=press, daemon=True).start()
+try:
+    with gate._beside([("npm run test", [sys.argv[2]], gate.Path.cwd())]) as (npm,):
+        npm.wait()
+except KeyboardInterrupt:
+    print("stopped", flush=True)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows waits through Ctrl+C")
+def test_ctrl_c_stops_a_gate_that_is_waiting_for_npm(gate: ModuleType, tmp_path: Path) -> None:
+    (tmp_path / "hangs.py").write_text(_HANGS, encoding="utf-8")
+    (tmp_path / "press.py").write_text(_PRESSES_CTRL_C, encoding="utf-8")
+    wrapper = tmp_path / "npm.cmd"
+    wrapper.write_text(f'@"{sys.executable}" hangs.py\n', encoding="utf-8")
+    waiting = subprocess.Popen(
+        [sys.executable, "press.py", str(SCRIPTS), str(wrapper)],
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        creationflags=subprocess.CREATE_NO_WINDOW,  # a console of its own, so only it hears Ctrl+C
+    )
+    try:
+        said = waiting.communicate(timeout=45)[0].decode("utf-8")
+    finally:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(waiting.pid)], capture_output=True, check=False)
+    assert "RUN  hangs.test.ts" in said and "stopped" in said
 
 
 _WAITS_TO_BE_NAMED = """

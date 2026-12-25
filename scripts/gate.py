@@ -655,7 +655,13 @@ class _Running:
         self._out = tempfile.TemporaryFile()  # not a pipe, which would stall it once full
         self._proc: subprocess.Popen[bytes] | None = None
         try:
-            self._proc = subprocess.Popen(self.argv, cwd=cwd, stdout=self._out, stderr=subprocess.STDOUT)
+            self._proc = subprocess.Popen(
+                self.argv,
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,  # or npm answers Ctrl+C with a question nobody sees
+                stdout=self._out,
+                stderr=subprocess.STDOUT,
+            )
         except OSError as exc:
             self._out.write(f"could not start {self.argv[0]}: {exc}\n".encode())
 
@@ -664,7 +670,11 @@ class _Running:
             return 127
         if self._proc.poll() is None:
             _banner(f"waiting for {self.name}")
-        return self._proc.wait()
+        while True:
+            try:
+                return self._proc.wait(timeout=0.5)  # with no timeout, Windows ignores Ctrl+C
+            except subprocess.TimeoutExpired:
+                continue
 
     def kill(self) -> None:
         """End it and everything it started: ``npm`` is only a wrapper on Windows."""
