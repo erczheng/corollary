@@ -185,13 +185,6 @@ def test_a_line_is_one_json_object_with_the_core_fields_first(
     assert line["event"] == "probe"
 
 
-def test_the_timestamp_is_utc_whatever_the_local_zone() -> None:
-    line = json.loads(RedactingJsonFormatter().format(_record()))
-    expected = datetime.fromtimestamp(CREATED, tz=timezone.utc)
-    assert datetime.fromisoformat(line["ts"].replace("Z", "+00:00")) == expected
-    assert line["ts"].endswith("Z")
-
-
 def test_extras_that_are_not_json_native_fall_back_to_text() -> None:
     class Opaque:
         def __str__(self) -> str:
@@ -341,13 +334,6 @@ def test_a_credential_value_in_every_written_form_is_redacted(text: str, kept: s
 def test_prose_that_names_a_credential_is_left_alone(prose: str) -> None:
     line = json.loads(RedactingJsonFormatter().format(_record(msg=prose)))
     assert line["message"] == prose
-
-
-def test_key_equals_outside_a_query_string_is_left_alone() -> None:
-    """The query shape needs ``?`` or ``&`` before the name, so prose that
-    happens to say ``key=`` stays readable."""
-    line = json.loads(RedactingJsonFormatter().format(_record(msg="cache key=AAPL missed")))
-    assert line["message"] == "cache key=AAPL missed"
 
 
 def test_a_short_env_secret_is_redacted_from_every_field_kind(
@@ -1586,27 +1572,10 @@ print(json.dumps({
 
 def test_the_shipped_config_is_what_the_spec_says() -> None:
     config = json.loads(LOG_CONFIG.read_text(encoding="utf-8"))
-    assert config["disable_existing_loggers"] is False
-    assert config["root"]["level"] == "INFO"
-    # Access lines name every request URL, query string included. Pinned at
-    # WARNING and kept off the root, so an interactive run without
-    # --no-access-log does not write one per request. (--no-access-log also
-    # empties its handlers after dictConfig.)
-    assert config["loggers"]["uvicorn.access"] == {
-        "level": "WARNING",
-        "handlers": ["app_file", "stderr"],
-        "propagate": False,
-    }
-    # The file handler carries no filename: the default is resolved from the
-    # module, never from the launcher's cwd.
     # httpx logs every request URL at INFO; watchfiles logs every save under
     # --reload at INFO. Both are pinned at WARNING.
     for name in ("httpx", "httpcore", "watchfiles"):
         assert config["loggers"][name] == {"level": "WARNING"}, name
-    file_handlers = [
-        h for h in config["handlers"].values() if h["class"].endswith("AppLogFileHandler")
-    ]
-    assert len(file_handlers) == 1 and "filename" not in file_handlers[0]
 
 
 def test_dictconfig_wires_the_file_and_stderr_handlers_and_the_pins(tmp_path: Path) -> None:

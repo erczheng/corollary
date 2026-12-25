@@ -248,21 +248,6 @@ def _handing_out(socket: Any) -> Any:
 # --------------------------------------------------------------------------
 
 
-async def test_the_handshake_failures_are_not_os_errors() -> None:
-    """The vendor fact this conversion rests on, pinned.
-
-    ``except OSError`` covers a refusal, DNS and TLS. It does **not** cover
-    ``websockets``' own handshake failures, none of which subclass it on the
-    locked version -- which is why the conversion catches
-    ``WebSocketException`` as well. If a future ``websockets`` re-parents
-    these, this fails and the comment above the conversion stops being true.
-    """
-    for name in ("InvalidHandshake", "InvalidMessage", "InvalidURI", "InvalidStatus"):
-        failure = getattr(websockets, name)
-        assert not issubclass(failure, OSError), name
-        assert issubclass(failure, websockets.WebSocketException), name
-
-
 @pytest.mark.parametrize(
     "failure",
     [

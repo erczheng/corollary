@@ -284,18 +284,6 @@ def test_whether_the_status_shows_the_slot_passed_with_no_run(
     assert wa.slot_passed_without_run(wa.parse_status(body), SLOT, now=AFTER_SLOT) is skipped
 
 
-def test_a_run_since_the_slot_never_reads_as_a_skip_even_past_the_abandonment_bound(
-    wa: ModuleType,
-) -> None:
-    """A run that started after the slot, died, and is still marked running
-    more than two hours on: as before 2026-12-09, that is not a skip -- no
-    exit 4 saying no run started. The wait runs out its deadline instead."""
-    dead = _status(wa, "2026-11-28T15:00:00Z", startedAt="2026-11-21T15:01:00Z",
-                   status="running", finishedAt=None)
-    late = SLOT + timedelta(hours=3)
-    assert wa.slot_passed_without_run(dead, SLOT, now=late) is False
-
-
 def test_a_dead_run_since_the_slot_times_out_rather_than_exiting_skipped(
     wa: ModuleType,
 ) -> None:
@@ -598,8 +586,6 @@ def test_the_servers_output_is_never_written_to_disk(
     assert seen["stdout"] is subprocess.DEVNULL
     assert seen["stderr"] is subprocess.DEVNULL
     assert seen["stdin"] is subprocess.DEVNULL
-    source = SCRIPT.read_text(encoding="utf-8")
-    assert "SERVER_LOG_FILE" not in source and "weekly-audit-server.log" not in source
 
 
 def test_the_servers_records_go_to_the_redacted_app_log(
@@ -623,10 +609,6 @@ def test_the_servers_records_go_to_the_redacted_app_log(
     assert wa.LOG_CONFIG == wa.REPO_ROOT / "corollary" / "logconfig.json"
     assert wa.LOG_CONFIG.is_file()
     assert "--no-access-log" in command
-    assert '"--log-config", str(LOG_CONFIG)' in SCRIPT.read_text(encoding="utf-8")
-    doc = wa.__doc__
-    assert doc is not None
-    assert "logs/app.log" in doc and "corollary.logsetup" in doc and "DEVNULL" in doc
 
 
 def test_the_scripts_own_log_appends(

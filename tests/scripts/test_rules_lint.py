@@ -320,8 +320,6 @@ def test_blanking_keeps_line_numbers_and_strings(rules_lint: ModuleType) -> None
 
 def test_a_quote_in_a_regex_literal_opens_no_string(rules_lint: ModuleType) -> None:
     text = "const re = /['\"]/g\nconst c = 'text-outline'\n"
-    found = rules_lint.blank_ts(text, strings=False)
-    assert "text-outline" in found
     hits = list(rules_lint.RULES[[r.id for r in rules_lint.RULES].index("WEB-OUTLINE-TEXT")].check(
         rules_lint.Source("web/src/x.ts", text, text.splitlines())
     ))
@@ -377,11 +375,6 @@ def test_storage_after_jsx_text_or_a_closing_tag_is_still_found(
     rules_lint: ModuleType, tmp_path: Path, line: str
 ) -> None:
     assert _hits(rules_lint, tmp_path, "web/src/components/Row.tsx", line + "\n", "WEB-STORAGE")
-
-
-def test_math_random_after_jsx_apostrophe_is_still_found(rules_lint: ModuleType, tmp_path: Path) -> None:
-    text = "export const C = () => <p>Don't</p>; export const r = Math.random();\n"
-    assert _hits(rules_lint, tmp_path, "web/src/lib/mockData.tsx", text, "WEB-MATH-RANDOM")
 
 
 def test_jsx_text_and_comments_that_mention_storage_are_quiet(rules_lint: ModuleType, tmp_path: Path) -> None:

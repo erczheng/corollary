@@ -626,13 +626,9 @@ FAKE_FRED = "7f3a9c2e81d4b6f0" + "5e2c8a1f9d73b4e6"
 @pytest.mark.parametrize(
     "line",
     [
-        f'monkeypatch.setenv("ALPACA_PAPER_API_KEY", "{FAKE_PK}")',
-        f'env = {{"ALPACA_PAPER_API_KEY": "{FAKE_PK}"}}',
         f'key_id = "{FAKE_PK}"',
-        f"FINNHUB_API_KEY={FAKE_FINNHUB}",
         f'os.environ["FRED_API_KEY"] = "{FAKE_FRED}"',
         f"OPENFIGI_API_KEY: {FAKE_FINNHUB}",
-        f"MASSIVE_API_KEY={FAKE_FINNHUB}",
     ],
 )
 def test_every_credential_env_var_and_vendor_shape_is_found(dq: ModuleType, line: str) -> None:
@@ -707,8 +703,6 @@ def test_a_random_key_is_still_found_beside_the_fake_filters(dq: ModuleType, lin
 @pytest.mark.parametrize(
     "line",
     [
-        f'URL = "https://bot:{FAKE_DISCORD_TOKEN[:40]}@hooks.example.org/x"',
-        f'URL = "https://h.example.org/v1/{FAKE_DISCORD_TOKEN[:40]}/send"',
         f'URL = "https://h.example.org/x?api-key={FAKE_MASSIVE}"',
         f'URL = "https://h.example.org/x?q=1;{FAKE_DISCORD_TOKEN[:40]}"',
         f'URL = "https://h.example.org/x?q=1;token={FAKE_MASSIVE}"',

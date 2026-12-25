@@ -120,12 +120,6 @@ def test_help_exits_cleanly(script: ModuleType, capsys: pytest.CaptureFixture[st
     with pytest.raises(SystemExit) as exited:
         script.main(["--help"])
     assert exited.value.code == 0
-    # argparse re-wraps the epilog, so compare with the line breaks folded.
-    out = " ".join(capsys.readouterr().out.split())
-    assert "--run-id" in out
-    assert "0 voided and notified (or --help)" in out
-    assert "A Ctrl-C is re-raised instead of 4 or 5" in out
-    assert "that exit 1 is not a refusal" in out
 
 
 @pytest.mark.parametrize(

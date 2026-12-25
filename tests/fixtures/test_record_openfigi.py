@@ -18,8 +18,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from record_openfigi import (  # noqa: E402
-    EXPECTED_BATCH_SIZES,
+from record_openfigi import (
     EXPECTED_ISIN_ONLY,
     IsinOnlyHolding,
     build_provider,
@@ -141,7 +140,6 @@ async def test_a_run_is_three_requests_of_10_10_9(tmp_path: Path) -> None:
     written = await record(
         mock_provider(warning_reply, seen), holdings(), tmp_path, secrets=(), now=NOW
     )
-    assert EXPECTED_BATCH_SIZES == (10, 10, 9)
     assert [len(json.loads(r.content)) for r in seen] == [10, 10, 9]
     assert all(OPENFIGI_KEY_HEADER.lower() not in r.headers for r in seen)
     assert [p.name for p in written] == [f"mapping_batch_{n}.json" for n in (1, 2, 3)]

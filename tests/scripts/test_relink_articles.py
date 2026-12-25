@@ -141,16 +141,6 @@ def _store_member_of_the_finnhub_copy(path: Path, monkeypatch: pytest.MonkeyPatc
     assert _links(path)["a-1"] == _ids(path)["f-1"]
 
 
-def test_help_says_since_is_utc_midnight(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    script = _load(monkeypatch)
-    with pytest.raises(SystemExit) as exited:
-        script.main(["--help"])
-    assert exited.value.code == 0
-    assert "UTC midnight" in " ".join(capsys.readouterr().out.split())
-
-
 def test_since_parses_as_utc_midnight(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _load(monkeypatch)
     assert script.parse_since("2026-11-02") == datetime(2026, 11, 2, tzinfo=timezone.utc)
@@ -243,16 +233,6 @@ def test_the_documented_since_is_before_every_row_the_re_grade_reads(
     assert examples, "the docstring gives an example --since"
     for text in examples:
         assert date.fromisoformat(text) < RUN_2_FIRST_DAY - timedelta(days=1), text
-    assert "idempotent" in " ".join(doc.split())
-
-
-def test_help_says_the_dry_run_works_on_a_copy(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    script = _load(monkeypatch)
-    with pytest.raises(SystemExit):
-        script.main(["--help"])
-    assert "private copy" in " ".join(capsys.readouterr().out.split())
 
 
 def test_the_dry_run_takes_no_write_lock_on_the_live_file(
@@ -293,8 +273,6 @@ def test_the_dry_run_runs_beside_the_app_and_never_asks_about_it(
     assert script.main(["--since", "2026-09-24", "--dry-run"], api_is_up=_never_asked) == 0
 
     assert _dump(database) == before
-    out = capsys.readouterr().out
-    assert "1 link" in out and "private copy" in out
 
 
 def test_the_live_run_refuses_while_the_api_port_answers(

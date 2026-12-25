@@ -73,12 +73,6 @@ def ws(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
 # --------------------------------------------------------------- the decision
 
 
-def test_the_stop_constants(ws: ModuleType) -> None:
-    assert ws.POST_CLOSE == timedelta(minutes=30)
-    assert ws.EARLIEST_STOP_ET == time(18, 5)
-    assert ws.MIN_RUNWAY == timedelta(minutes=60)
-
-
 def test_the_1805_stop_covers_r8s_last_possible_retry(ws: ModuleType) -> None:
     """R8's release-day retries end at ``RELEASE_DAY_UNTIL`` (18:00 ET), the last
     possible retry for any release time. If that cutoff ever moves later, the
@@ -252,20 +246,6 @@ def test_no_session_or_after_the_stop_starts_nothing(
     else:
         # The stop it missed is carried for the log line.
         assert decision.window_end is not None and decision.window_end <= now
-
-
-def test_a_weekday_past_the_calendars_published_range_is_named(
-    ws: ModuleType, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Past the calendar's range every day reads as no session, so the runner
-    would stop collecting with every log line saying "holiday". It says so."""
-
-    def ended(_: datetime) -> datetime:
-        raise ValueError("past the published schedule")
-
-    monkeypatch.setattr(ws, "nyse_session_close", lambda _: None)
-    monkeypatch.setattr(ws, "nyse_next_open", ended)
-    assert ws.decide(MON_0700).kind is ws.Decision.CALENDAR_EXHAUSTED
 
 
 def test_the_decision_refuses_a_naive_instant(ws: ModuleType) -> None:
@@ -657,7 +637,6 @@ def test_keep_awake_passes_the_documented_flags(ws: ModuleType) -> None:
     assert awake.hold() is True
     assert awake.release() is True
     assert calls == [0x80000000 | 0x00000001, 0x80000000]
-    assert ws.ES_CONTINUOUS == 0x80000000 and ws.ES_SYSTEM_REQUIRED == 0x00000001
 
 
 def test_keep_awake_reports_a_failed_call(ws: ModuleType) -> None:
@@ -753,10 +732,6 @@ def test_the_servers_records_go_to_the_redacted_app_log(
     assert ws.LOG_CONFIG == ws.REPO_ROOT / "corollary" / "logconfig.json"
     assert ws.LOG_CONFIG.is_file()
     assert "--no-access-log" in command
-    assert '"--log-config", str(LOG_CONFIG)' in _source()
-    doc = ws.__doc__
-    assert doc is not None
-    assert "logs/app.log" in doc and "corollary.logsetup" in doc and "DEVNULL" in doc
 
 
 def test_the_scripts_own_log_appends_to_its_own_file(

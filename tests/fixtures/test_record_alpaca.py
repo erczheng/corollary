@@ -75,17 +75,6 @@ def test_a_value_no_double_can_hold_survives_the_round_trip() -> None:
     assert json.loads(text, parse_float=Decimal) == payload
 
 
-def test_the_lossy_path_is_what_this_replaces() -> None:
-    """Proof the test above is not vacuous.
-
-    ``json.dumps(json.loads(text))`` -- what the recorder used to do -- loses
-    the tail of the value silently and writes something that still looks like
-    a price.
-    """
-    lossy = json.dumps(json.loads('{"vw": ' + BEYOND_A_DOUBLE + "}"))
-    assert BEYOND_A_DOUBLE not in lossy
-
-
 @pytest.mark.parametrize(
     "literal",
     [

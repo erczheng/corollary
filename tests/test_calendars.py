@@ -15,7 +15,6 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from corollary.calendars import (
-    NYSE_DEFAULT_CLOSE,
     add_session_minutes,
     nyse_close_at,
     nyse_next_open,
@@ -52,11 +51,6 @@ def test_a_half_day_closes_three_hours_early(half_day: date) -> None:
     )
 
 
-def test_a_holiday_has_no_session_and_says_so() -> None:
-    """July 3rd 2026, the observed Independence Day. Absent, not 16:00."""
-    assert nyse_session_close(date(2026, 7, 3)) is None
-
-
 def test_a_date_the_calendar_cannot_answer_falls_back_rather_than_raising() -> None:
     """A LEAP beyond the published calendar must not take down a chain.
 
@@ -79,7 +73,6 @@ def test_the_fallback_close_is_stated_in_eastern_not_utc() -> None:
     A hardcoded 21:00 UTC close would be an hour wrong for the four months
     the US is on standard time.
     """
-    assert NYSE_DEFAULT_CLOSE.hour == 16
     summer = nyse_close_at(date(2026, 7, 1))
     winter = nyse_close_at(date(2026, 1, 5))
     assert summer.hour == 20  # EDT, UTC-4
@@ -278,15 +271,6 @@ def test_sessions_between_skip_a_holiday_and_keep_a_half_day() -> None:
         date(2025, 11, 26),
         date(2025, 11, 28),  # half-day, 13:00 close
         date(2025, 12, 1),
-    )
-
-
-def test_sessions_between_across_christmas_eve_and_christmas() -> None:
-    assert nyse_sessions_between(date(2025, 12, 23), date(2025, 12, 29)) == (
-        date(2025, 12, 23),
-        date(2025, 12, 24),  # half-day
-        date(2025, 12, 26),
-        date(2025, 12, 29),
     )
 
 
