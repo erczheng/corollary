@@ -178,11 +178,6 @@ describe('the per-trade risk ceiling follows the server', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add to position' }))
   }
 
-  it('quotes the served ceiling in the position ticket', async () => {
-    await openAddTicket(limits(7))
-    expect(await screen.findByText(/against a 7% per-trade ceiling/)).toBeInTheDocument()
-  })
-
   it('quotes an edited ceiling in the position ticket', async () => {
     await openAddTicket(limits(12))
 

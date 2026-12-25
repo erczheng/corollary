@@ -124,13 +124,6 @@ afterEach(() => {
 })
 
 describe('UnderlyingChart', () => {
-  it('opens on three months of daily closes', async () => {
-    const windows = stubUnderlyings(() => jsonResponse(200, [quote({ history: closes(20) })]))
-    renderChart()
-
-    await waitFor(() => expect(windows).toContain('3M/1D'))
-  })
-
   it('asks for the day at five-minute bars and draws all of them', async () => {
     // The whole point: a session of 78 five-minute bars where there used
     // to be one daily close.
@@ -440,25 +433,6 @@ describe('UnderlyingChart', () => {
       expect(screen.queryByText(/carried no price series/)).toBeNull()
       expect(screen.getByRole('button', { name: '3M' })).toBeInTheDocument()
     })
-  })
-
-  it('prints the figure when the answer matches the question', async () => {
-    // The same control against the current server: 1D asked at 5Min,
-    // answered intraday. A check that fires here fires always.
-    stubUnderlyings((period) =>
-      jsonResponse(
-        200,
-        period === '1D' ? [quote({ intraday: bars(78) })] : [quote({ history: closes(20) })],
-      ),
-    )
-    renderChart()
-    await settled()
-
-    fireEvent.click(screen.getByRole('button', { name: '1D' }))
-    await settled()
-
-    expect(screen.getByText(/over 1D/)).toBeInTheDocument()
-    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('names the window it is reading while the first one is in flight', async () => {

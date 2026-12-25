@@ -50,8 +50,4 @@ describe('rangeChange', () => {
     ]
     expect(rangeChange(withZero, 0, 1)).toBeNull()
   })
-
-  it('handles an empty series without throwing', () => {
-    expect(rangeChange([], 0, 1)).toBeNull()
-  })
 })

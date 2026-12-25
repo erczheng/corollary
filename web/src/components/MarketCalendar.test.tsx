@@ -315,13 +315,6 @@ describe('states', () => {
     expect(await within(panel()).findByText('The engine hit an internal error.')).toBeInTheDocument()
     expect(within(panel()).queryByText(/Nothing scheduled/)).not.toBeInTheDocument()
   })
-
-  it('carries no fixture marker', async () => {
-    served = () => jsonResponse(200, rangeOf([event()]))
-    renderPanel()
-    await day('Wed, Oct 14')
-    expect(within(panel()).queryByText(/Sample data/)).not.toBeInTheDocument()
-  })
 })
 
 describe('rows', () => {

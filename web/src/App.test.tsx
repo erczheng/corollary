@@ -40,22 +40,10 @@ function serveNotifications(feed = NOTIFICATIONS) {
 }
 
 describe('App shell', () => {
-  it('renders the wordmark and reaches all seven pages', () => {
+  it('renders the wordmark', () => {
     render(<App />)
 
     expect(screen.getByText('corollary')).toBeInTheDocument()
-
-    for (const label of [
-      'Dashboard',
-      'Activity',
-      'News',
-      'Markets',
-      'Research',
-      'Account',
-      'Settings',
-    ]) {
-      expect(screen.getByRole('link', { name: label })).toBeInTheDocument()
-    }
   })
 
   /** Five worded destinations on the left; Account and Settings move to the

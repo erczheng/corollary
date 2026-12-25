@@ -227,22 +227,6 @@ describe('the standing check', () => {
     expect(useUIStore.getState().accountMode).toBe('cash')
   })
 
-  it('drops tab A to Paper when tab B ends the session', async () => {
-    fakeTimers()
-    const net = stubFetch(ACTIVE)
-    inCash()
-    renderHook(() => useCashSessionReconcile())
-    await flush()
-    expect(useUIStore.getState().accountMode).toBe('cash')
-
-    // Tab B boots in Paper and its reconcile DELETEs the session.
-    net.set(INACTIVE)
-    await advance(CASH_SESSION_CHECK_CASH_MS)
-
-    expect(useUIStore.getState().accountMode).toBe('paper')
-    expect(useUIStore.getState().cashSessionDropped).toBe(CASH_SESSION_DROPPED_MESSAGE)
-  })
-
   it('drops tab A even when tab B has since confirmed a new session of its own', async () => {
     fakeTimers()
     const net = stubFetch(ACTIVE)

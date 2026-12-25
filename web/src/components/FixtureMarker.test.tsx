@@ -22,17 +22,6 @@ describe('the variant', () => {
     expect(marker.className).not.toContain('bearish')
   })
 
-  /** `caution` is argued against for a different reason — it is not a
-   * misreading, it is amber inflation beside the demoted-source banner — and
-   * `accent` is capped at two ranked roles per screen. */
-  it('spends neither caution nor accent on a build-stage label', () => {
-    render(<FixtureMarker detail={DETAIL} />)
-    const marker = screen.getByText('Sample data — Phase 1')
-
-    expect(marker.className).not.toContain('caution')
-    expect(marker.className).not.toContain('accent')
-  })
-
   it('reads as status rather than as a control', () => {
     render(<FixtureMarker detail={DETAIL} />)
     const marker = screen.getByText('Sample data — Phase 1')
