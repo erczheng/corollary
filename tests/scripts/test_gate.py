@@ -465,8 +465,9 @@ def test_a_red_recheck_is_a_red_gate(
     assert gate.main(["corollary/engine.py"]) == gate.FAILED
 
 
-def test_a_red_full_run_that_lands_during_the_recheck_is_not_overwritten(
-    gate: ModuleType, repo: Path, runs: list[str], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("lands", ["during the recheck", "while the tree is hashed after it"])
+def test_a_red_full_run_that_lands_beside_a_recheck_is_not_overwritten(
+    gate: ModuleType, repo: Path, runs: list[str], monkeypatch: pytest.MonkeyPatch, lands: str
 ) -> None:
     # The recheck takes no lock, so a --force run in another shell can finish
     # while it is going.
@@ -474,9 +475,23 @@ def test_a_red_full_run_that_lands_during_the_recheck_is_not_overwritten(
     _edit(repo, "docs/spec.md")
     tree = gate.fingerprint(repo)
 
-    def recheck_beside_a_forced_run(root: Path, earlier: str) -> dict[str, Any]:
-        red = {**_red(), "finished_at": "2027-01-01T00:00:00Z", "scope": gate.backend_scope(repo, tree)}
+    scope = gate.backend_scope(repo, tree)
+    fingerprint = gate.fingerprint
+
+    def forced_run_ends() -> None:
+        red = {**_red(), "finished_at": "2027-01-01T00:00:00Z", "scope": scope}
         gate.write_receipt(repo, tree, {"backend": red})
+
+    def hash_beside_a_forced_run(root: Path) -> str:
+        monkeypatch.setattr(gate, "fingerprint", fingerprint)
+        forced_run_ends()
+        return tree
+
+    def recheck_beside_a_forced_run(root: Path, earlier: str) -> dict[str, Any]:
+        if lands == "during the recheck":
+            forced_run_ends()
+        else:
+            monkeypatch.setattr(gate, "fingerprint", hash_beside_a_forced_run)
         return {**_green("recheck"), "carried_from": earlier}
 
     monkeypatch.setattr(gate, "recheck_backend", recheck_beside_a_forced_run)

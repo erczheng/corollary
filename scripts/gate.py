@@ -924,13 +924,14 @@ def main(argv: Sequence[str]) -> int:
                 # edited since, or covered by the run this one waited for.
                 return main(argv)
             results = {part: runners[part](root) for part in to_run}
+            after = fingerprint(root)  # before the look below, because hashing takes a while
             if earlier is not None and standing_backend_run(root, scope) != earlier:
                 # A recheck may run beside a full run. That one has finished
                 # since, and its answer replaces the pass this one kept.
                 return main(argv)
             if BACKEND in results:
                 results[BACKEND]["scope"] = scope
-            return _report(root, tree, parts, results)
+            return _report(root, tree, after, parts, results)
     except suite_lock.SuiteBusy as exc:
         _banner(f"BUSY: {exc}. Nothing ran; run the same command again -> exit {BUSY}")
         return BUSY
@@ -939,9 +940,10 @@ def main(argv: Sequence[str]) -> int:
         return run_tests.INTERRUPTED
 
 
-def _report(root: Path, tree: str, parts: Sequence[str], results: dict[str, dict[str, Any]]) -> int:
-    """Print these results, write ``tree``'s receipt if it is still the tree, and return the exit code."""
-    after = fingerprint(root)
+def _report(
+    root: Path, tree: str, after: str, parts: Sequence[str], results: dict[str, dict[str, Any]]
+) -> int:
+    """Print these results, write ``tree``'s receipt if it is the tree ``after`` them too, return the exit code."""
     green = all(entry["ok"] for entry in results.values())
     for part, entry in results.items():
         _banner(f"{part}: {'green' if entry['ok'] else 'RED'}")

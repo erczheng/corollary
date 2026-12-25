@@ -780,8 +780,8 @@ it. `tests/scope_guard.py` fails a test that opens or lists one without the
 marker, directly or through a shared fixture. It can't see a bare `exists()`
 check, a listing of the repo root, a file a child process or DuckDB reads, or
 a value an earlier test cached (`functools.cache`, a module global), so mark
-those by hand. Keeping a pass takes about 20 seconds and, on its own, doesn't
-wait for the suite lock.
+those by hand; its docstring has the full list. Keeping a pass takes about
+20 seconds and, on its own, doesn't wait for the suite lock.
 
 ---
 

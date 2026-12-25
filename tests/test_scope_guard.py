@@ -81,6 +81,27 @@ def test_reuses_it_through_another_fixture(from_doc):
 def test_uses_no_such_fixture():
     pass
 
+class TestOverride:
+    @pytest.fixture(scope="class")
+    def doc(self, doc):
+        return len(doc)
+
+    @pytest.mark.whole_tree
+    def test_extends_the_module_fixture_and_says_so(self, doc):
+        pass
+
+    def test_extends_the_module_fixture(self, doc):
+        pass
+
+SPEC = pytest.param("docs/spec.md", marks=pytest.mark.whole_tree)
+
+@pytest.fixture(scope="module", params=[SPEC, "corollary/engine.py"])
+def one_file(request):
+    return (ROOT / request.param).read_text()
+
+def test_answers_for_its_own_parameter_only(one_file):
+    pass
+
 def test_copies_a_doc(tmp_path):
     shutil.copy2(ROOT / "docs" / "spec.md", tmp_path / "copy.md")
 
@@ -140,7 +161,7 @@ def _pytest(project: Path) -> str:
 
 def test_an_unmarked_read_outside_the_backends_files_fails_the_test(project: Path) -> None:
     out = _pytest(project)
-    failed = set(re.findall(r"^ERROR tests/test_reads\.py::(\w+)", out, re.MULTILINE))
+    failed = set(re.findall(r"^ERROR tests/test_reads\.py::(?:\w+::)?(\w+)", out, re.MULTILINE))
     windows = {"test_spells_the_path_another_way", "test_uses_an_extended_path"}
     assert failed == {
         "test_reads_a_doc",
@@ -149,6 +170,7 @@ def test_an_unmarked_read_outside_the_backends_files_fails_the_test(project: Pat
         "test_reads_a_relative_path",
         "test_reuses_what_the_module_fixture_read",
         "test_reuses_it_through_another_fixture",
+        "test_extends_the_module_fixture",
         "test_copies_a_doc",
         "test_lists_the_current_directory",
         "test_whose_teardown_fails",  # for its own error, not the guard's
