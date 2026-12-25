@@ -77,7 +77,7 @@ DEFAULT_DATABASE_PATH = Path("corollary.db")
 #: asserted against a floor read from the driver at runtime --
 #: ``test_the_wait_is_never_shorter_than_the_drivers_own_default`` goes red
 #: both if this is lowered and if the pragma statement below is deleted, which
-#: the two equality tests beside it do not.
+#: the equality test beside it does not.
 #:
 #: **It overrides the URL, and silently.** The pragma runs *after*
 #: ``sqlite3.connect``, so it replaces whatever the connection already

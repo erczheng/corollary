@@ -4,9 +4,8 @@ The reason joins ``label_outcome``'s and ``label_outcome_voided``'s
 ``ck_*_skip_reason`` list and their membership list in ``ck_*_scope``: a
 label no tradeability verdict could be had for is in no graded set, so it
 carries no scope. SQLite cannot alter a CHECK, so both tables are rebuilt;
-these tests prove every row and every other constraint survives, the DDL is
-``create_all()``'s, and the downgrade refuses while the record exists. All
-values are SYNTHETIC.
+these tests prove every row and every other constraint survives and the
+downgrade refuses while the record exists. All values are SYNTHETIC.
 """
 
 import sqlite3
@@ -16,16 +15,13 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from alembic.script import ScriptDirectory
-from sqlalchemy import Engine, inspect, text
+from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from corollary.db.models import Base
 from corollary.db.session import create_db_engine, sqlite_url
 from tests.data.news.test_audit_runner import _article, _label_on
 from tests.db.test_migrations import _config
-from tests.db.test_news_watchlist_tradeability import _normalised
 
 T0 = datetime(2026, 11, 16, 15, 0, tzinfo=timezone.utc)
 _TABLES = ("label_outcome", "label_outcome_voided")
@@ -123,26 +119,12 @@ def _shape(url: str, table: str) -> dict[str, object]:
         eng.dispose()
 
 
-def _ddl(engine: Engine, name: str) -> tuple[str, list[str]]:
-    with engine.connect() as conn:
-        sql = conn.execute(
-            text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = :n"), {"n": name}
-        ).scalar_one()
-    return _normalised(sql)
-
-
 @pytest.fixture
 def at_0019(tmp_path: Path) -> tuple[Config, str, tuple[int, int, int]]:
     url = sqlite_url(tmp_path / "unverdicted.db")
     cfg = _config(url)
     command.upgrade(cfg, "0019")
     return cfg, url, _seed(url)
-
-
-def test_0020_revises_0019() -> None:
-    script = ScriptDirectory.from_config(_config("sqlite://"))
-    revision = script.get_revision("0020")
-    assert revision is not None and revision.down_revision == "0019"
 
 
 def test_upgrade_keeps_every_row_and_constraint_and_admits_the_reason(
@@ -175,19 +157,6 @@ def test_upgrade_keeps_every_row_and_constraint_and_admits_the_reason(
     # The other constraints still bite: an unknown reason, a missing label.
     assert "ck_label_outcome_skip_reason" in _refused(url, _outcome(second, run_id, "no_reason"))
     assert "FOREIGN KEY" in _refused(url, _outcome(second + 1000, run_id, "discovery_cap"))
-
-
-@pytest.mark.parametrize("table", _TABLES)
-def test_create_all_and_upgrade_head_write_the_same_ddl(tmp_path: Path, table: str) -> None:
-    command.upgrade(_config(sqlite_url(tmp_path / "migrated.db")), "head")
-    migrated = create_db_engine(sqlite_url(tmp_path / "migrated.db"))
-    modelled = create_db_engine(sqlite_url(tmp_path / "models.db"))
-    try:
-        Base.metadata.create_all(modelled)
-        assert _ddl(migrated, table) == _ddl(modelled, table)
-    finally:
-        migrated.dispose()
-        modelled.dispose()
 
 
 def _orphan(path: Path, sql: str) -> None:

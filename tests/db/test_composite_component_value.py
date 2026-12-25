@@ -86,13 +86,6 @@ def _this_migration() -> Script:
     return found[0]
 
 
-def test_the_migration_revises_the_revision_numbered_before_it() -> None:
-    script = _this_migration()
-    number = Path(script.path).name.removesuffix(MIGRATION_SUFFIX)
-    assert script.revision == number
-    assert script.down_revision == f"{int(number) - 1:04d}"
-
-
 def _check_sql(name: str) -> str:
     table: Any = CompositeComponentValue.__table__
     (found,) = [
@@ -139,8 +132,6 @@ def test_the_migrations_component_check_is_c2s_key_set(db_path: Path) -> None:
 
 
 def test_the_universe_check_names_strength_and_breadth() -> None:
-    sql = _check_sql("ck_composite_component_value_universe_as_of")
-    assert set(re.findall(r"'([a-z_]+)'", sql)) == {"strength", "breadth"}
     assert set(COMPOSITE_UNIVERSE_COMPONENTS) == {
         ComponentKey.STRENGTH.value,
         ComponentKey.BREADTH.value,

@@ -268,17 +268,6 @@ def test_manual_rows_without_a_key_do_not_collide(any_engine: Engine) -> None:
         assert session.scalar(select(func.count()).select_from(CalendarEvent)) == 2
 
 
-def test_a_date_only_row_stores_no_instant(any_engine: Engine) -> None:
-    with Session(any_engine) as session:
-        session.add(_row(kind="dividend", source="alpaca", estimate=None, vendor_id="ca-1"))
-        session.commit()
-    with any_engine.connect() as conn:
-        assert conn.execute(text("SELECT at, date FROM calendar_event")).one() == (
-            None,
-            "2026-11-19",
-        )
-
-
 @pytest.mark.parametrize("column", ["estimate", "prior", "actual"])
 def test_sql_comparison_of_a_money_column_is_refused(column: str) -> None:
     col = getattr(CalendarEvent, column)

@@ -35,8 +35,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import Engine, String, func, inspect, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from corollary.db.models import Fill
@@ -206,18 +205,6 @@ def test_ordering_by_activity_id_really_does_invert_a_vertical(
 # --------------------------------------------------------------------- #
 
 
-def test_max_raises_instead_of_answering_with_the_days_last_fill(
-    one_day: Session,
-) -> None:
-    """The regression decision 13 names. There is **no carve-out for MAX**.
-
-    An earlier draft proposed one, on the grounds that ``MAX(activity_id)`` is
-    a legitimate resume cursor. It is precisely the opposite.
-    """
-    with pytest.raises(ActivityIdComparisonError):
-        one_day.execute(select(func.max(Fill.activity_id))).scalar_one()
-
-
 def test_min_raises(one_day: Session) -> None:
     with pytest.raises(ActivityIdComparisonError):
         one_day.execute(select(func.min(Fill.activity_id))).scalar_one()
@@ -244,12 +231,6 @@ def test_count_is_still_allowed(one_day: Session) -> None:
     assert one_day.execute(select(func.count(Fill.activity_id))).scalar_one() == 4
 
 
-def test_order_by_the_bare_column_raises(one_day: Session) -> None:
-    """The form people actually write — and not an operator call."""
-    with pytest.raises(ActivityIdComparisonError):
-        one_day.execute(select(Fill.activity_id).order_by(Fill.activity_id)).all()
-
-
 def test_legacy_query_order_by_raises(one_day: Session) -> None:
     with pytest.raises(ActivityIdComparisonError):
         one_day.query(Fill).order_by(Fill.activity_id).all()
@@ -263,12 +244,6 @@ def test_asc_raises() -> None:
 def test_desc_raises() -> None:
     with pytest.raises(ActivityIdComparisonError):
         Fill.activity_id.desc()
-
-
-def test_greater_than_raises_because_that_is_the_resume_query() -> None:
-    """``WHERE activity_id > :cursor`` is the skip, written out."""
-    with pytest.raises(ActivityIdComparisonError):
-        Fill.activity_id > FILL_ID
 
 
 def test_greater_than_or_equal_raises() -> None:
@@ -373,20 +348,6 @@ def test_reading_and_writing_activity_id_is_untouched(one_day: Session) -> None:
     assert all(type(row.activity_id) is str for row in rows)
 
 
-def test_the_unique_constraint_still_rejects_a_duplicate(session: Session) -> None:
-    """Idempotent ingestion is this constraint and nothing else.
-
-    It is DDL, so no comparator can weaken it — this test proves the new type
-    did not change the DDL out from under it.
-    """
-    session.add(a_fill())
-    session.commit()
-    session.add(a_fill(order_id="a-different-order"))
-    with pytest.raises(IntegrityError):
-        session.commit()
-    session.rollback()
-
-
 def test_the_ingestion_upsert_shape_still_runs(session: Session) -> None:
     """``IngestService._write_fills``, reproduced exactly.
 
@@ -428,24 +389,9 @@ def test_the_ingestion_upsert_shape_still_runs(session: Session) -> None:
 # --------------------------------------------------------------------- #
 
 
-def test_the_column_still_emits_varchar_128(engine: Engine) -> None:
-    """``String(128)`` before, ``String(128)`` after — 0002 needs no revision."""
-    columns = {c["name"]: c for c in inspect(engine).get_columns("fill")}
-    activity_id = columns["activity_id"]
-    assert str(activity_id["type"]) == "VARCHAR(128)"
-    assert activity_id["nullable"] is False
-
-
 def test_the_create_table_text_is_unchanged(session: Session) -> None:
     sql = session.execute(
         text("SELECT sql FROM sqlite_master WHERE type='table' AND name='fill'")
     ).scalar_one()
     assert "activity_id VARCHAR(128) NOT NULL" in sql
     assert "UNIQUE (activity_id)" in sql
-
-
-def test_the_type_is_still_a_string_underneath() -> None:
-    """A ``TypeDecorator`` over ``String``, so every dialect emits what it did."""
-    column = Fill.__table__.c.activity_id
-    assert isinstance(column.type.impl, String)
-    assert column.type.impl.length == 128

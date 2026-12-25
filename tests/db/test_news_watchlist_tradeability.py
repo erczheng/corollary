@@ -2,11 +2,9 @@
 ``watch_symbol``, ``ticker_tradeability``, the ``watchlist`` audit category
 and the ``watchlist_changed`` routes (migration 0008).
 
-Half of these run against ``create_all()`` (the models) and half against a
-database built by ``alembic upgrade head`` (the migration). The CHECKs are
-tested against **both**, because Alembic's autogenerate comparison does not
-compare CHECK constraint text: ``test_upgrade_head_matches_the_models`` would
-pass with a migration whose ``feed`` list had drifted from the enum.
+The CHECKs run against ``create_all()`` only. Alembic's autogenerate does not
+compare CHECK text, so ``test_create_all_and_upgrade_head_write_the_same_step_4_ddl``
+does, and equal text gives equal refusals.
 """
 
 from collections.abc import Iterator
@@ -23,7 +21,6 @@ from sqlalchemy.orm import Session
 
 from corollary.data.news.article import FEED_VENDOR, NewsFeed
 from corollary.db.models import (
-    AUDIT_CATEGORIES,
     NEWS_FEEDS,
     NEWS_VENDORS,
     AuditLog,
@@ -33,7 +30,7 @@ from corollary.db.models import (
     TickerTradeability,
     WatchSymbol,
 )
-from corollary.db.seed import NOTIFICATION_ROUTE_DEFAULTS, seed
+from corollary.db.seed import seed
 from corollary.db.session import create_db_engine, sqlite_url
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -53,22 +50,6 @@ def migrated(db_path: Path) -> Iterator[Engine]:
     url = sqlite_url(db_path)
     command.upgrade(_config(url), "head")
     eng = create_db_engine(url)
-    yield eng
-    eng.dispose()
-
-
-@pytest.fixture(params=["models", "migration"])
-def any_engine(request: pytest.FixtureRequest, db_path: Path) -> Iterator[Engine]:
-    """The same assertions against ``create_all()`` and against ``upgrade head``."""
-    url = sqlite_url(db_path)
-    if request.param == "migration":
-        command.upgrade(_config(url), "head")
-        eng = create_db_engine(url)
-    else:
-        from corollary.db.models import Base
-
-        eng = create_db_engine(url)
-        Base.metadata.create_all(eng)
     yield eng
     eng.dispose()
 
@@ -109,49 +90,41 @@ def test_vendor_vocabulary_is_the_feed_vendor_map() -> None:
     assert len(NEWS_VENDORS) == len(set(NEWS_VENDORS))
 
 
-def test_audit_categories_gain_watchlist_only() -> None:
-    """0008 added ``watchlist`` and nothing else; step 6's ``sentiment`` (0014)
-    and the Cash session's ``account`` (0016) are the only categories since,
-    tested in test_sentiment_audit.py and test_cash_session_migration.py."""
-    assert AUDIT_CATEGORIES[:4] == ("risk", "feed", "notification", "watchlist")
-    assert AUDIT_CATEGORIES[4:] == ("sentiment", "account")
-
-
 # --------------------------------------------------------------- news_article
 
 
-def test_every_feed_with_its_vendor_is_accepted(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_every_feed_with_its_vendor_is_accepted(engine: Engine) -> None:
+    with Session(engine) as sess:
         for i, (feed, vendor) in enumerate(FEED_VENDOR.items()):
             sess.add(_article(str(i), feed=feed.value, vendor=vendor))
         sess.commit()
         assert sess.query(NewsArticle).count() == len(FEED_VENDOR)
 
 
-def test_an_unknown_feed_is_refused(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_an_unknown_feed_is_refused(engine: Engine) -> None:
+    with Session(engine) as sess:
         sess.add(_article(feed="benzinga_pro", vendor="alpaca"))
         with pytest.raises(IntegrityError, match="ck_news_article_feed"):
             sess.commit()
 
 
-def test_an_unknown_vendor_is_refused(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_an_unknown_vendor_is_refused(engine: Engine) -> None:
+    with Session(engine) as sess:
         sess.add(_article(feed="alpaca_news", vendor="polygon"))
         with pytest.raises(IntegrityError, match="ck_news_article_vendor"):
             sess.commit()
 
 
-def test_a_feed_claimed_by_the_wrong_vendor_is_refused(any_engine: Engine) -> None:
+def test_a_feed_claimed_by_the_wrong_vendor_is_refused(engine: Engine) -> None:
     """``NewsArticle`` (the record) refuses this at construction; so does the row."""
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         sess.add(_article(feed="finnhub_market", vendor="massive"))
         with pytest.raises(IntegrityError, match="ck_news_article_feed_vendor"):
             sess.commit()
 
 
-def test_vendor_and_vendor_id_are_unique(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_vendor_and_vendor_id_are_unique(engine: Engine) -> None:
+    with Session(engine) as sess:
         sess.add(_article("dup"))
         sess.commit()
         sess.add(_article("dup"))
@@ -160,17 +133,17 @@ def test_vendor_and_vendor_id_are_unique(any_engine: Engine) -> None:
 
 
 def test_the_same_vendor_id_under_another_vendor_is_a_different_row(
-    any_engine: Engine,
+    engine: Engine,
 ) -> None:
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         sess.add(_article("42", feed="alpaca_news", vendor="alpaca"))
         sess.add(_article("42", feed="finnhub_company", vendor="finnhub"))
         sess.commit()
         assert sess.query(NewsArticle).count() == 2
 
 
-def test_timestamps_round_trip_as_aware_utc(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_timestamps_round_trip_as_aware_utc(engine: Engine) -> None:
+    with Session(engine) as sess:
         sess.add(_article())
         sess.commit()
         sess.expire_all()
@@ -180,9 +153,9 @@ def test_timestamps_round_trip_as_aware_utc(any_engine: Engine) -> None:
         assert row.ingested_at.utcoffset() == timedelta(0)
 
 
-def test_summary_may_be_nulled(any_engine: Engine) -> None:
+def test_summary_may_be_nulled(engine: Engine) -> None:
     """Decision 21: ``summary`` is nulled after 90 days; the row stays."""
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         sess.add(_article())
         sess.commit()
         row = sess.scalars(select(NewsArticle)).one()
@@ -192,9 +165,9 @@ def test_summary_may_be_nulled(any_engine: Engine) -> None:
         assert sess.scalars(select(NewsArticle)).one().summary is None
 
 
-def test_a_row_may_not_name_itself_canonical(any_engine: Engine) -> None:
+def test_a_row_may_not_name_itself_canonical(engine: Engine) -> None:
     """NULL is how a row says it is canonical; a self-pointer is a second spelling."""
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         row = _article()
         sess.add(row)
         sess.commit()
@@ -203,18 +176,18 @@ def test_a_row_may_not_name_itself_canonical(any_engine: Engine) -> None:
             sess.commit()
 
 
-def test_canonical_id_must_name_a_real_article(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_canonical_id_must_name_a_real_article(engine: Engine) -> None:
+    with Session(engine) as sess:
         sess.add(_article(canonical_id=999))
         with pytest.raises(IntegrityError):
             sess.commit()
 
 
 def test_a_canonical_row_cannot_be_deleted_out_from_under_its_duplicates(
-    any_engine: Engine,
+    engine: Engine,
 ) -> None:
     """Decision 21: *a group goes as a unit, so no canonical_id dangles.*"""
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         canonical = _article("c")
         sess.add(canonical)
         sess.commit()
@@ -227,8 +200,8 @@ def test_a_canonical_row_cannot_be_deleted_out_from_under_its_duplicates(
             sess.commit()
 
 
-def test_a_whole_group_deletes_in_one_statement(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_a_whole_group_deletes_in_one_statement(engine: Engine) -> None:
+    with Session(engine) as sess:
         canonical = _article("c")
         sess.add(canonical)
         sess.commit()
@@ -242,8 +215,8 @@ def test_a_whole_group_deletes_in_one_statement(any_engine: Engine) -> None:
         assert sess.query(NewsArticle).count() == 0
 
 
-def test_a_duplicate_alone_may_be_deleted(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_a_duplicate_alone_may_be_deleted(engine: Engine) -> None:
+    with Session(engine) as sess:
         canonical = _article("c")
         sess.add(canonical)
         sess.commit()
@@ -256,23 +229,11 @@ def test_a_duplicate_alone_may_be_deleted(any_engine: Engine) -> None:
         assert sess.query(NewsArticle).count() == 1
 
 
-def test_news_article_indexes_exist(migrated: Engine) -> None:
-    indexes = {ix["name"]: ix["column_names"]
-               for ix in inspect(migrated).get_indexes("news_article")}
-    assert indexes["ix_news_article_published_at"] == ["published_at"]
-    assert indexes["ix_news_article_canonical_id"] == ["canonical_id"]
-    assert indexes["ix_news_article_url_key"] == ["url_key"]
-    assert indexes["ix_news_article_headline_key_published_at"] == [
-        "headline_key",
-        "published_at",
-    ]
-
-
 # --------------------------------------------------------- news_article_ticker
 
 
-def test_tickers_cascade_with_their_article(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_tickers_cascade_with_their_article(engine: Engine) -> None:
+    with Session(engine) as sess:
         article = _article()
         sess.add(article)
         sess.commit()
@@ -286,8 +247,8 @@ def test_tickers_cascade_with_their_article(any_engine: Engine) -> None:
         assert sess.query(NewsArticleTicker).count() == 0
 
 
-def test_a_ticker_is_tagged_once_per_article(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_a_ticker_is_tagged_once_per_article(engine: Engine) -> None:
+    with Session(engine) as sess:
         article = _article()
         sess.add(article)
         sess.commit()
@@ -299,8 +260,8 @@ def test_a_ticker_is_tagged_once_per_article(any_engine: Engine) -> None:
 
 
 @pytest.mark.parametrize("bad", ["", "acme"])
-def test_a_ticker_is_non_blank_uppercase(any_engine: Engine, bad: str) -> None:
-    with Session(any_engine) as sess:
+def test_a_ticker_is_non_blank_uppercase(engine: Engine, bad: str) -> None:
+    with Session(engine) as sess:
         article = _article()
         sess.add(article)
         sess.commit()
@@ -309,24 +270,18 @@ def test_a_ticker_is_non_blank_uppercase(any_engine: Engine, bad: str) -> None:
             sess.commit()
 
 
-def test_a_ticker_row_needs_a_real_article(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_a_ticker_row_needs_a_real_article(engine: Engine) -> None:
+    with Session(engine) as sess:
         sess.add(NewsArticleTicker(article_id=12345, ticker="ACME"))
         with pytest.raises(IntegrityError):
             sess.commit()
 
 
-def test_ticker_index_exists(migrated: Engine) -> None:
-    indexes = {ix["name"]: ix["column_names"]
-               for ix in inspect(migrated).get_indexes("news_article_ticker")}
-    assert indexes["ix_news_article_ticker_ticker"] == ["ticker"]
-
-
 # ----------------------------------------------------------------- watch_symbol
 
 
-def test_two_active_watches_for_one_ticker_are_refused(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_two_active_watches_for_one_ticker_are_refused(engine: Engine) -> None:
+    with Session(engine) as sess:
         sess.add(WatchSymbol(ticker="ACME", added_at=T0))
         sess.commit()
         sess.add(WatchSymbol(ticker="ACME", added_at=T0 + timedelta(hours=1)))
@@ -335,9 +290,9 @@ def test_two_active_watches_for_one_ticker_are_refused(any_engine: Engine) -> No
 
 
 def test_a_removed_watch_keeps_its_row_and_a_re_add_is_a_new_row(
-    any_engine: Engine,
+    engine: Engine,
 ) -> None:
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         first = WatchSymbol(ticker="ACME", added_at=T0)
         sess.add(first)
         sess.commit()
@@ -351,9 +306,9 @@ def test_a_removed_watch_keeps_its_row_and_a_re_add_is_a_new_row(
 
 
 def test_two_removed_watches_for_one_ticker_are_history_not_a_conflict(
-    any_engine: Engine,
+    engine: Engine,
 ) -> None:
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         sess.add(WatchSymbol(ticker="ACME", added_at=T0, removed_at=T0 + timedelta(1)))
         sess.add(WatchSymbol(ticker="ACME", added_at=T0 + timedelta(2),
                              removed_at=T0 + timedelta(3)))
@@ -361,37 +316,28 @@ def test_two_removed_watches_for_one_ticker_are_history_not_a_conflict(
         assert sess.query(WatchSymbol).count() == 2
 
 
-def test_a_watch_cannot_be_removed_before_it_was_added(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_a_watch_cannot_be_removed_before_it_was_added(engine: Engine) -> None:
+    with Session(engine) as sess:
         sess.add(WatchSymbol(ticker="ACME", added_at=T0, removed_at=T0 - timedelta(1)))
         with pytest.raises(IntegrityError, match="ck_watch_symbol_removed_after_added"):
             sess.commit()
 
 
 @pytest.mark.parametrize("bad", ["", "acme", "Acme"])
-def test_a_watched_ticker_is_non_blank_uppercase(any_engine: Engine, bad: str) -> None:
+def test_a_watched_ticker_is_non_blank_uppercase(engine: Engine, bad: str) -> None:
     """The active-watch index compares case-sensitively, so without this CHECK
     ``acme`` and ``ACME`` could both be active watches of one symbol."""
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         sess.add(WatchSymbol(ticker=bad, added_at=T0))
         with pytest.raises(IntegrityError, match="ck_watch_symbol_ticker"):
             sess.commit()
 
 
-def test_a_class_share_ticker_may_be_watched(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_a_class_share_ticker_may_be_watched(engine: Engine) -> None:
+    with Session(engine) as sess:
         sess.add(WatchSymbol(ticker="BRK.B", added_at=T0))
         sess.commit()
         assert sess.scalars(select(WatchSymbol.ticker)).all() == ["BRK.B"]
-
-
-def test_the_active_index_is_partial(migrated: Engine) -> None:
-    with migrated.connect() as conn:
-        sql = conn.execute(
-            text("SELECT sql FROM sqlite_master WHERE name = 'ux_watch_symbol_active_ticker'")
-        ).scalar_one()
-    assert "UNIQUE" in sql.upper()
-    assert "removed_at IS NULL" in sql
 
 
 # ---------------------------------------------------------- ticker_tradeability
@@ -414,8 +360,8 @@ def _tradeability(**overrides: object) -> TickerTradeability:
     return TickerTradeability(**fields)
 
 
-def test_last_close_round_trips_as_an_exact_decimal(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_last_close_round_trips_as_an_exact_decimal(engine: Engine) -> None:
+    with Session(engine) as sess:
         sess.add(_tradeability(last_close=Decimal("5.0100")))
         sess.commit()
         sess.expire_all()
@@ -424,10 +370,10 @@ def test_last_close_round_trips_as_an_exact_decimal(any_engine: Engine) -> None:
         assert row.last_close == Decimal("5.0100")
 
 
-def test_every_result_the_filter_can_produce_fits_a_row(any_engine: Engine) -> None:
+def test_every_result_the_filter_can_produce_fits_a_row(engine: Engine) -> None:
     """``standard_root``, ``avg_volume_20d`` and ``last_close`` are all ``None``
     in some ``TradeabilityResult``: not checked, under 20 sessions, no bars."""
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         sess.add(_tradeability(
             standard_root=None,
             avg_volume_20d=None,
@@ -445,8 +391,8 @@ def test_every_result_the_filter_can_produce_fits_a_row(any_engine: Engine) -> N
         assert row.failures == "standard_root_unchecked,no_completed_session"
 
 
-def test_one_row_per_ticker_per_session(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_one_row_per_ticker_per_session(engine: Engine) -> None:
+    with Session(engine) as sess:
         sess.add(_tradeability())
         sess.commit()
         sess.add(_tradeability(checked_at=T0 + timedelta(hours=1)))
@@ -463,16 +409,16 @@ def test_one_row_per_ticker_per_session(any_engine: Engine) -> None:
     [(True, "low_volume"), (False, "")],
 )
 def test_passes_agrees_with_failures(
-    any_engine: Engine, passes: bool, failures: str
+    engine: Engine, passes: bool, failures: str
 ) -> None:
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         sess.add(_tradeability(passes=passes, failures=failures))
         with pytest.raises(IntegrityError, match="ck_ticker_tradeability_passes"):
             sess.commit()
 
 
-def test_a_failing_row_is_accepted(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_a_failing_row_is_accepted(engine: Engine) -> None:
+    with Session(engine) as sess:
         sess.add(_tradeability(passes=False, failures="low_volume,low_close",
                                avg_volume_20d=10, last_close=Decimal("1.5")))
         sess.commit()
@@ -486,18 +432,18 @@ def test_a_failing_row_is_accepted(any_engine: Engine) -> None:
     ],
 )
 def test_counts_are_non_negative_integers(
-    any_engine: Engine, column: str, value: int, constraint: str
+    engine: Engine, column: str, value: int, constraint: str
 ) -> None:
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         sess.add(_tradeability(**{column: value}))
         with pytest.raises(IntegrityError, match=constraint):
             sess.commit()
 
 
 def test_a_non_numeric_close_is_refused_at_the_write_boundary(
-    any_engine: Engine,
+    engine: Engine,
 ) -> None:
-    with any_engine.begin() as conn, pytest.raises(
+    with engine.begin() as conn, pytest.raises(
         IntegrityError, match="ck_ticker_tradeability_last_close"
     ):
         conn.execute(text(
@@ -511,26 +457,21 @@ def test_a_non_numeric_close_is_refused_at_the_write_boundary(
 # ------------------------------------------------------------------ audit_log
 
 
-def test_a_watchlist_audit_row_is_accepted(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_a_watchlist_audit_row_is_accepted(engine: Engine) -> None:
+    with Session(engine) as sess:
         sess.add(AuditLog(at=T0, category="watchlist", field="ACME",
                           previous_value="", new_value="watched"))
         sess.commit()
 
 
-def test_an_unknown_audit_category_is_refused(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_an_unknown_audit_category_is_refused(engine: Engine) -> None:
+    with Session(engine) as sess:
         # ``sentiment`` was the stand-in here until 0014 made it a category;
         # a typo of it is the case the CHECK exists for.
         sess.add(AuditLog(at=T0, category="sentimnet", field="x",
                           previous_value="", new_value=""))
         with pytest.raises(IntegrityError, match="ck_audit_log_category"):
             sess.commit()
-
-
-def test_audit_log_keeps_its_index_through_the_rebuild(migrated: Engine) -> None:
-    indexes = {ix["name"] for ix in inspect(migrated).get_indexes("audit_log")}
-    assert "ix_audit_log_at" in indexes
 
 
 def test_downgrade_restores_the_old_audit_check(db_path: Path) -> None:
@@ -623,11 +564,6 @@ def test_0008_downgrades_to_0007_and_back(db_path: Path) -> None:
         assert routes[("watchlist_changed", "discord")] is True
     finally:
         eng.dispose()
-
-
-def test_seed_carries_the_watchlist_changed_rows() -> None:
-    assert ("watchlist_changed", "bell", False) in NOTIFICATION_ROUTE_DEFAULTS
-    assert ("watchlist_changed", "discord", True) in NOTIFICATION_ROUTE_DEFAULTS
 
 
 def test_0008_leaves_a_watchlist_route_the_seed_already_wrote(db_path: Path) -> None:

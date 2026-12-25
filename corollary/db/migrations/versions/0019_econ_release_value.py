@@ -9,9 +9,7 @@ assigned at merge, after head ``0016``) it was numbered 0019 when that
 branch reached ``master``. The renumber is done:
 
 * this file's name, ``revision`` and ``down_revision``;
-* ``tests/db/test_migrations.py`` -- the head assertion
-  (``test_there_is_exactly_one_head``) and ``_0019_TABLES`` beside it.
-  ``tests/db/test_cash_session_migration.py`` holds no head assertion;
+* ``_0019_TABLES`` in ``tests/db/test_migrations.py``;
 * ``tests/db/test_econ_release_value.py`` finds this revision by its file
   name's ``_econ_release_value.py`` suffix, never a literal id, and asserts
   it revises the revision numbered one before it, so its pin followed the

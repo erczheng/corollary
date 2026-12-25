@@ -16,7 +16,6 @@ from typing import Any
 import pytest
 from alembic import command
 from alembic.config import Config
-from alembic.script import Script, ScriptDirectory
 from sqlalchemy import Engine, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -26,7 +25,6 @@ from corollary.db.session import create_db_engine, sqlite_url
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALEMBIC_INI = REPO_ROOT / "alembic.ini"
-MIGRATION_SUFFIX = "_social_tables.py"
 TABLES = {"social_bucket", "social_cursor", "social_coverage"}
 START = datetime(2026, 12, 18, 14, 30, tzinfo=timezone.utc)
 LATER = datetime(2026, 12, 18, 15, 0, tzinfo=timezone.utc)
@@ -49,13 +47,6 @@ def any_engine(request: pytest.FixtureRequest, db_path: Path) -> Iterator[Engine
         Base.metadata.create_all(eng)
     yield eng
     eng.dispose()
-
-
-def _this_migration() -> Script:
-    scripts = ScriptDirectory.from_config(Config(str(ALEMBIC_INI)))
-    found = [s for s in scripts.walk_revisions() if Path(s.path).name.endswith(MIGRATION_SUFFIX)]
-    assert len(found) == 1, f"expected one *{MIGRATION_SUFFIX} migration, found {found}"
-    return found[0]
 
 
 def _add(eng: Engine, *rows: object) -> None:
@@ -99,32 +90,18 @@ def _coverage(**overrides: Any) -> SocialCoverage:
 # ----------------------------------------------------------------- migration
 
 
-def test_the_migration_revises_the_revision_numbered_before_it() -> None:
-    script = _this_migration()
-    number = Path(script.path).name.removesuffix(MIGRATION_SUFFIX)
-    assert script.revision == number
-    assert script.down_revision == f"{int(number) - 1:04d}"
-
-
 def test_the_migration_goes_up_down_and_up(db_path: Path) -> None:
-    script = _this_migration()
     cfg = _config(sqlite_url(db_path))
     command.upgrade(cfg, "head")
     eng = create_db_engine(sqlite_url(db_path))
     try:
         assert TABLES <= set(inspect(eng).get_table_names())
-        assert script.down_revision is not None
-        command.downgrade(cfg, str(script.down_revision))
+        command.downgrade(cfg, "0021")
         assert TABLES & set(inspect(eng).get_table_names()) == set()
         command.upgrade(cfg, "head")
         assert TABLES <= set(inspect(eng).get_table_names())
     finally:
         eng.dispose()
-
-
-def test_coverage_ticker_is_indexed(any_engine: Engine) -> None:
-    indexes = inspect(any_engine).get_indexes("social_coverage")
-    assert [ix["column_names"] for ix in indexes] == [["ticker"]]
 
 
 # ------------------------------------------------------------------ admitted

@@ -23,7 +23,6 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
-from alembic.script import ScriptDirectory
 from sqlalchemy import CheckConstraint, Engine, inspect
 from sqlalchemy.orm import Session
 
@@ -159,17 +158,6 @@ def migrated(db_path: Path) -> Engine:
     return create_db_engine(url)
 
 
-def test_alembic_ini_exists() -> None:
-    assert ALEMBIC_INI.is_file()
-
-
-def test_upgrade_head_creates_every_table_the_models_declare(
-    migrated: Engine,
-) -> None:
-    tables = set(inspect(migrated).get_table_names())
-    assert EXPECTED_TABLES <= tables
-
-
 def test_0005_downgrades_to_0004_and_back(db_path: Path) -> None:
     """The notification tables come and go alone; nothing earlier is touched."""
     url = sqlite_url(db_path)
@@ -194,32 +182,6 @@ def test_0005_downgrades_to_0004_and_back(db_path: Path) -> None:
     tables = set(inspect(eng).get_table_names())
     eng.dispose()
     assert EXPECTED_TABLES <= tables
-
-
-def test_there_is_exactly_one_head(db_path: Path) -> None:
-    """Two revisions revising 0001 breaks ``alembic upgrade head`` outright.
-
-    Steps 5 and 6 both want new tables and both run against ``0002``, in
-    parallel. Either one adding its own revision on top of ``0001`` gives
-    Alembic two heads and an ambiguous target — which is why the ledger
-    schema is one revision written ahead of both, and why this test exists
-    rather than the convention being left to memory.
-
-    ``0009`` is the head now: owner decision Q12's ``ticker_ipo_date``, the
-    vendor's IPO date cached per ticker. ``0008`` before it: step 4's article store, manual watches, the
-    tradeability cache, the ``watchlist`` audit category and the
-    ``watchlist_changed`` routes. ``0007`` before it added
-    ``fred_observation``, the risk-free rate's source. ``0006`` before it seeded the routing for the owner's own actions,
-    ``0005`` added ``notification`` and ``notification_delivery``,
-    the tables rule 9's halt alert lands in, and ``0004`` ``ledger_rejection``.
-    """
-    script = ScriptDirectory.from_config(_config(sqlite_url(db_path)))
-    # 0023 (step 9 U8's analyst consensus) revises 0022 (step 9 U3's social
-    # tables), which revises 0021 (step 8 U3's
-    # composite_component_value), which revises 0020 (Q24a's
-    # off_watch_unverdicted), which revises 0019 (U6d's econ tables), which
-    # revises 0018 (R4's void tool): Q22 numbers a revision at merge.
-    assert script.get_heads() == ["0023"]
 
 
 VERSIONS_DIR = REPO_ROOT / "corollary" / "db" / "migrations" / "versions"
@@ -267,7 +229,8 @@ def _revision_chain_problems(versions: Path) -> list[str]:
 
     Each file must declare a ``revision`` no other file declares, and walking
     ``down_revision`` from the head to ``None`` must visit every file exactly
-    once. A merge revision (a tuple ``down_revision``) is reported too: the
+    once. Each file's name must start with the revision it declares. A merge
+    revision (a tuple ``down_revision``) is reported too: the
     history is linear, and a merge would be a deliberate change to this test.
     """
     files = sorted(p for p in versions.glob("*.py") if p.name != "__init__.py")
@@ -277,6 +240,8 @@ def _revision_chain_problems(versions: Path) -> list[str]:
     for path in files:
         revision = _declared(path, "revision")
         by_revision.setdefault(revision, []).append(path.name)
+        if path.name.split("_", 1)[0] != revision:
+            problems.append(f"{path.name} declares revision {revision!r}")
         down[revision] = _declared(path, "down_revision")
     for revision, names in sorted(by_revision.items(), key=lambda item: str(item[0])):
         if len(names) > 1:
@@ -310,7 +275,7 @@ def test_every_revision_file_is_one_link_in_one_chain() -> None:
     """Two branches each adding ``0019`` under different file names merge
     cleanly in git, and Alembic then only *warns* "Revision 0019 is present
     more than once" and keeps one of the two -- so the other's DDL never runs,
-    and ``test_there_is_exactly_one_head`` still passes. This reads the files
+    and Alembic still reports one head. This reads the files
     themselves rather than Alembic's deduplicated map."""
     assert _revision_chain_problems(VERSIONS_DIR) == []
 
@@ -373,7 +338,6 @@ def test_0009_downgrades_to_0008_and_back(db_path: Path) -> None:
     tables = set(inspect(eng).get_table_names())
     eng.dispose()
     assert EXPECTED_TABLES <= tables
-
 
 
 def test_0014_seeds_the_sentiment_audit_requested_routes_and_downgrades_to_0013(

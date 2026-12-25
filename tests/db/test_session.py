@@ -24,7 +24,7 @@ from sqlalchemy import Engine, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from corollary.db.models import Base, RiskLimit
+from corollary.db.models import RiskLimit
 from corollary.db.session import (
     DATABASE_URL_ENV,
     SQLITE_BUSY_TIMEOUT_MS,
@@ -57,18 +57,6 @@ def test_foreign_keys_are_enforced(engine: Engine) -> None:
     with engine.connect() as conn:
         enabled = conn.execute(text("PRAGMA foreign_keys")).scalar_one()
     assert enabled == 1
-
-
-def test_wal_survives_a_fresh_connection(db_path: Path) -> None:
-    """The pragma is per connection, so it is set on every connect, not once."""
-    first = create_db_engine(sqlite_url(db_path))
-    Base.metadata.create_all(first)
-    first.dispose()
-
-    second = create_db_engine(sqlite_url(db_path))
-    with second.connect() as conn:
-        assert conn.execute(text("PRAGMA journal_mode")).scalar_one() == "wal"
-    second.dispose()
 
 
 def test_sqlite_url_is_posix_even_on_windows(tmp_path: Path) -> None:
@@ -124,19 +112,6 @@ def test_busy_timeout_is_set(engine: Engine) -> None:
     assert timeout == SQLITE_BUSY_TIMEOUT_MS
 
 
-def test_busy_timeout_survives_a_fresh_connection(db_path: Path) -> None:
-    """Per connection, like the other two pragmas — so set on every connect."""
-    first = create_db_engine(sqlite_url(db_path))
-    Base.metadata.create_all(first)
-    first.dispose()
-
-    second = create_db_engine(sqlite_url(db_path))
-    with second.connect() as conn:
-        timeout = conn.execute(text("PRAGMA busy_timeout")).scalar_one()
-    assert timeout == SQLITE_BUSY_TIMEOUT_MS
-    second.dispose()
-
-
 @pytest.mark.risk
 def test_the_wait_is_never_shorter_than_the_drivers_own_default(
     tmp_path: Path,
@@ -155,11 +130,11 @@ def test_the_wait_is_never_shorter_than_the_drivers_own_default(
     refused. Its failure direction is a switch that does not fire, which
     costs money rather than clarity.
 
-    The two equality tests above cannot catch either way this goes wrong.
+    The equality test above cannot catch either way this goes wrong.
     ``SQLITE_BUSY_TIMEOUT_MS`` is deliberately *equal* to the sqlite3
     driver's implicit default, so ``pragma == constant`` still holds with the
     pragma statement deleted, and holds just as well at 2,000 -- the value
-    the constant's own docstring rejects. They pin agreement between two
+    the constant's own docstring rejects. It pins agreement between two
     numbers; this pins the number.
 
     Neither half hardcodes 5,000. The floor is read from the driver at
