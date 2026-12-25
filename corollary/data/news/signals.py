@@ -4,10 +4,7 @@ Two readers ask the same question of ``sentiment_label`` and must get the same
 answer: ``GET /api/news/movers``, which ranks discovery candidates, and the
 tradeability refresh, which decides which tickers to spend a check on
 (decision 21: *"filled lazily, only for off-watch tickers that already carry a
-qualifying signal"*). Two copies of that question drift -- the refresh once
-read the *tag* table while the labeller attaches labels to any company a
-headline names, so a rules signal on an untagged ticker was never checked and
-sat in Movers' ``awaitingCheck`` for good. So both read through here.
+qualifying signal"*). Both read through here, so the two answers cannot drift.
 
 Decisions this module makes
 ---------------------------
@@ -257,13 +254,7 @@ def _cached_verdict(row: TickerTradeability) -> CachedVerdict:
 
 
 def _verdict(row: TickerTradeability, correlation_id: str) -> CachedVerdict:
-    """A cache row as Movers' read path needs it. An unreadable row fails closed, logged.
-
-    Failing closed is right for Movers -- decision 21 admits a candidate only
-    on a verdict that passes -- and wrong for the sentiment audit, where a
-    failing verdict is what ``off_watch_untradeable`` asserts; that path reads
-    through :func:`verdict_histories`, which reports the row as no verdict.
-    """
+    """A cache row as Movers' read path needs it. An unreadable row fails closed, logged."""
     try:
         return _cached_verdict(row)
     except ValueError as exc:
@@ -299,12 +290,6 @@ def latest_verdicts(
     is chosen in Python, by ``session_date``, which is a real ``Date``
     column; nothing here compares ``Money``. A ticker with no row is absent
     (no verdict), never a failing one.
-
-    **This is Movers' reader, and it fails closed**: an unreadable row is a
-    failing verdict (:func:`_verdict`, decision 21). The sentiment audit
-    must **not** read through here -- it reads :func:`verdict_histories`,
-    where an unreadable row is ``None``, no verdict (``audit.py``'s decision
-    27), because a failing verdict is what ``off_watch_untradeable`` asserts.
     """
     wanted = sorted(set(tickers))
     newest: dict[str, TickerTradeability] = {}

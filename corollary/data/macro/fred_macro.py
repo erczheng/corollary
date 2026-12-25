@@ -316,12 +316,9 @@ def _depth_inputs(
 
 
 def _fetch_limit(stored_values: int, newest_row: date | None, latest: date) -> int:
-    """The ``limit`` to ask FRED for one series: C5's depth, and the reach-back.
+    """The ``limit`` to ask FRED for one series (C5's depth, and reach-back).
 
-    :data:`FRED_MACRO_HISTORY_LIMIT` when the series holds fewer than
-    :data:`FRED_MACRO_HISTORY_THRESHOLD` stored values (C5).
-
-    Also :data:`FRED_MACRO_HISTORY_LIMIT` when the NYSE sessions after the
+    Returns :data:`FRED_MACRO_HISTORY_LIMIT` when the NYSE sessions after the
     newest stored row (any row, ``"."`` gaps included) through *L*, plus
     :data:`~corollary.data.macro.store.RECHECK_SESSIONS`, exceed
     :data:`FRED_MACRO_RECENT_LIMIT`. C5's count alone says ten for any full
@@ -332,8 +329,6 @@ def _fetch_limit(stored_values: int, newest_row: date | None, latest: date) -> i
     the store refuses a write older than that floor. The recheck window is
     the margin: it also absorbs observations FRED dates on days the NYSE did
     not trade, which take a slot without covering a session.
-
-    Otherwise :data:`FRED_MACRO_RECENT_LIMIT`.
     """
     if stored_values < FRED_MACRO_HISTORY_THRESHOLD or newest_row is None:
         return FRED_MACRO_HISTORY_LIMIT
@@ -378,14 +373,8 @@ def _stored_component_dates(
 # --------------------------------------------------------------------------
 
 
-#: The ``NoValue`` rules that mean "FRED has not published this yet": no
-#: observation dated the session, or a ``"."`` for it. Owner decision
-#: 2026-12-07: a missing value for the latest completed session *L* is not yet
-#: due, because FRED posts a session's values the next morning, and logs at
-#: INFO. Only these two rules qualify, only on *L*, and only while no
-#: component row is stored for *L* (see :func:`_not_yet_due`). Any other rule on *L*
-#: (``INSUFFICIENT_HISTORY``, ``NON_POSITIVE_MEAN``) is not a posting delay and
-#: stays at WARNING, as does an absence for any session older than *L*.
+#: ``NoValue`` rules that mean FRED has not posted *L* yet (see the module
+#: docstring's *Absences* section).
 _NOT_YET_DUE_RULES: Final = frozenset(
     {NoValueRule.NO_OBSERVATION_ON_SESSION, NoValueRule.MISSING_OBSERVATION}
 )
@@ -399,15 +388,7 @@ _NOT_YET_PUBLISHED: Final = (
 def _not_yet_due(
     day: date, absent: NoValue, latest: date, stored_row_kept: bool
 ) -> bool:
-    """Whether ``absent`` is FRED not having posted *L* yet: see :data:`_NOT_YET_DUE_RULES`.
-
-    A session that already has a stored component row is never "not yet due",
-    even on *L* with an absence rule. That row could only have been computed
-    from a value FRED published, so "not yet published" would be false: the
-    ``"."`` (or the vanished observation) is FRED **withdrawing** a value, and
-    the kept row still carries the withdrawn figure. That is something to see,
-    so it stays at WARNING.
-    """
+    """Whether ``absent`` is FRED not having posted *L* yet (module docstring, *Absences*)."""
     if stored_row_kept:
         return False
     return day == latest and absent.rule in _NOT_YET_DUE_RULES

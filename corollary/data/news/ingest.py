@@ -52,15 +52,10 @@ and when any one of them rules the URL out the headline check decides alone:
 Each bound can only turn a URL link into a headline check, so the cost of
 being wrong is a missed link, never a wrong one.
 
-**One measured publisher pair gets a skewed headline window.** Finnhub serves
-Motley Fool stories syndicated through Yahoo 20 minutes after the time fool.com
-itself states, which Massive reproduces exactly. That puts the pair outside
-decision 3's +/-10 minutes, so every such story showed twice. Finnhub labels
-the row only ``"Yahoo"``, the same label it gives Zacks and GlobeNewswire
-copies, which it stamps correctly, so its decoder has nothing to key a
-correction on. The allowance therefore lives here: for that exact pair, the
-headline match also looks +/-10 minutes around the shifted stamp. See
-:data:`SYNDICATION_SKEWS` for the evidence. No stamp is rewritten.
+**One measured publisher pair gets a skewed headline window** (see
+:data:`SYNDICATION_SKEWS` for the evidence): for Finnhub's Yahoo copy of a
+Motley Fool story, the headline match also checks +/-10 minutes around the
+shifted stamp. No stamp is rewritten.
 
 **Link, then never re-link.** ``canonical_id`` is decided once, when a row is
 inserted. A later edit (a new headline or URL on a re-poll) updates the row's
@@ -214,10 +209,8 @@ SYNDICATION_SKEWS: Final[tuple[SyndicationSkew, ...]] = (
     ),
 )
 
-#: An implementation bound on decision 3's "normalised URL": a URL match
-#: counts only between rows published within +/-48 hours of each other,
-#: inclusive. A real cross-vendor copy is published near its original; a URL
-#: reused days later is a page (a quote page, a section front), not a story.
+#: URL match bound (+/-48 hours, inclusive): a URL reused days later is a page,
+#: not a story.
 URL_MATCH_WINDOW: Final = timedelta(hours=48)
 
 #: Query parameters that identify a click, not a story. Compared casefolded.
@@ -903,11 +896,7 @@ _Statement = TypeVar("_Statement", bound=Select[Any])
 
 
 def _stored_before(statement: _Statement, before_id: int | None) -> _Statement:
-    """``statement`` limited to rows with ``id < before_id``; unchanged when ``None``.
-
-    Unchanged means unchanged: no clause is added, so the matching queries
-    ingest runs are exactly what they were before :func:`relink_stored` existed.
-    """
+    """``statement`` limited to rows with ``id < before_id``; unchanged when ``None``."""
     if before_id is None:
         return statement
     return statement.where(ArticleRow.id < before_id)

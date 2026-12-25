@@ -17,22 +17,15 @@ What :func:`void_audit_run` does, in **one transaction**:
    exclude voided runs);
 4. restores each source run N moved, from run N's own ``audit_log`` row for
    it (``previous_value``): to ``unaudited`` with NULLs, or to ``active`` /
-   ``demoted`` exactly as it stood before run N (owner decision Q24c,
-   amending R4): ``changed_at`` = the ``started_at`` of the **non-voided**
-   run whose ``audit_log`` row made that earlier transition -- the value
-   the runner wrote then -- ``audit_run_id`` = that run, and ``reason`` =
-   :func:`restored_reason` (``audit_log`` never stored the original reason,
-   and this does not invent one). **Never** that row's ``at``: the runner
-   writes it at the run's ``finished_at``, later than ``changed_at``, and
-   a demoted source's ``since_demotion`` basis counts from ``changed_at``
-   (:func:`_restoration_to`). A source run N did not move is not touched;
+   ``demoted`` as it stood before run N (Q24c; :func:`_restoration_to`). A
+   source run N did not move is not touched;
 5. writes one ``audit_log`` row per restored source, ``at`` = the void
    instant: ``previous_value`` run N's status, ``new_value`` the restored one.
 
 Notifying is the caller's, **after** the commit (``scripts/void_audit_run.py``
 emits ``sentiment_audit_voided``): this module never emits, so a refusal
 cannot. So is the success log line (:func:`log_voided`): :func:`void_audit_run`
-returns **straight after its COMMIT** (finding F1), so that nothing of its own
+returns **straight after its COMMIT**, so that nothing of its own
 runs between the commit and the caller holding the result. A caller whose
 void raised anyway (a Ctrl-C landing in the session's close, say) reads it
 back with :func:`read_back_void` rather than assuming either outcome.
@@ -42,12 +35,12 @@ the inputs and the instant -- :class:`VoidRule` names every one. They are
 decided by pure functions (:func:`check_reason`, :func:`check_run`,
 :func:`plan_restorations`) over rows read inside the void's own transaction,
 before its first write, and **logged only once that transaction has rolled
-back** (finding F2): a log handler that blocks (a stderr under a conhost
+back**: a log handler that blocks (a stderr under a conhost
 QuickEdit selection, an unread pipe) must not hold SQLite's write lock while
 it does, because every other writer in the app waits on that lock and the
 watchdog's write is on the event loop.
 
-**A failed run is voided like any other** (U4a-fix, ruling M3). A run's
+**A failed run is voided like any other.** A run's
 transitions commit only in the transaction that closes it ``succeeded``
 (``audit_runner._close_run``), so a ``failed`` run has never moved a source,
 but it may hold graded outcomes: step d commits them before a later stage
@@ -156,14 +149,14 @@ class VoidRule(StrEnum):
     ALREADY_VOIDED = "already_voided"
     #: Not the latest non-voided terminal run: voiding an older run would
     #: orphan the later runs that built on its statuses. A ``failed`` run
-    #: counts, so it is voided first (U4a-fix, ruling M3).
+    #: counts, so it is voided first.
     NOT_LATEST = "not_latest_non_voided_terminal_run"
     #: The clock reads no later than a stored run instant, so the restore
     #: rows' ``at`` could fall inside a run's span and join to it.
     CLOCK_BEHIND = "clock_behind_a_stored_run"
     #: The status to restore cannot be proven from ``audit_log``: a missing,
     #: duplicated or malformed row, or a source whose current state is not
-    #: what run N left (ruling 5). Never guessed.
+    #: what run N left. Never guessed.
     RESTORE_UNPROVABLE = "restore_unprovable"
 
 
@@ -432,7 +425,7 @@ def plan_restorations(
     """What each source run N moved goes back to, or why that cannot be proven.
 
     Only ``audit_log`` rows of run N and of earlier **non-voided** runs are
-    read (ruling 5). Run N's row gives the status to restore; for ``active``
+    read. Run N's row gives the status to restore; for ``active``
     / ``demoted``, the source's newest earlier row in a standing run must
     have produced that very status, and names the run whose ``started_at``
     and id are restored (Q24c, :func:`_restoration_to`).
@@ -523,8 +516,6 @@ def void_notice_text(result: VoidResult) -> tuple[str, str]:
         "labels afresh. Its accuracy rows are kept and no longer read.",
     ]
     if not result.restorations:
-        # A failed run never moves a source (its transitions commit only with
-        # a ``succeeded`` close); a succeeded one may simply have moved none.
         how = "failed and moved none" if result.run_status == "failed" else "moved none"
         lines.append(f"No source's status was restored: run {result.run_id} {how}.")
     for r in result.restorations:
@@ -686,9 +677,6 @@ def _write_void(
 ) -> int:
     """Every write of the void, uncommitted: the mark, the archive, each
     restoration and its ``audit_log`` row. Returns the outcomes archived."""
-    # Every read before this ran inside the write lock, so nothing has
-    # committed since. The conditional writes and row-count checks below
-    # are a second line, not the serialization.
     marked = session.execute(
         update(AuditRun)
         .where(AuditRun.id == run_id)
@@ -740,15 +728,13 @@ def void_audit_run(
 ) -> VoidResult:
     """Void run ``run_id`` in one transaction (see the module docstring).
 
-    ``clock`` is read once, **after** :func:`~corollary.db.session.take_write_lock`.
-    That makes the void's instant later than everything committed before it
-    and earlier than any run that opens after it. Raises :class:`VoidRefused`
+    See the module docstring. Raises :class:`VoidRefused`
     on every refusal, having written nothing, and logs the refusal once the
-    lock is released (F2). If releasing it raises, the refusal is still
-    logged and the release's error is what propagates (E3). Any other
+    lock is released. If releasing it raises, the refusal is still
+    logged and the release's error is what propagates. Any other
     exception rolls the whole void back.
 
-    Returns straight after the COMMIT (F1). The success line
+    Returns straight after the COMMIT. The success line
     (:func:`log_voided`) and the notification are the caller's.
     """
     clean = reason.strip()
@@ -775,7 +761,7 @@ def void_audit_run(
                 run, planned = decided
                 archived = _write_void(session, run_id, planned, at, clean)
                 # Built before the commit, so that only the session's close
-                # stands between the COMMIT and the caller holding it (F1).
+                # stands between the COMMIT and the caller holding it.
                 result = VoidResult(
                     run_id=run_id,
                     run_trigger=run.trigger,
@@ -789,17 +775,12 @@ def void_audit_run(
                 )
                 session.commit()
                 return result
-            # Refused, with nothing written. Release the write lock
-            # **before** the refusal is logged (F2): this rollback, then the
-            # ``with``'s close. The rule, the inputs and the instant were all
-            # decided above, under the lock; logging them later changes none
-            # of them.
             declined = decided
             session.rollback()
     finally:
         # In a ``finally`` so that a rollback or close that raises cannot
-        # cost rule 8's record (E3). When the release succeeds this still
-        # runs after it, so F2 holds. When it raises, the refusal is logged
+        # cost rule 8's record. When the release succeeds this still
+        # runs after it. When it raises, the refusal is logged
         # and the release's error propagates: a database fault, not a
         # refusal, and the caller reads the run back as for any other.
         if declined is not None:
@@ -810,10 +791,7 @@ def void_audit_run(
 
 
 def log_voided(result: VoidResult) -> None:
-    """The void's success line: the run, the reason, what was archived and
-    what was restored. The caller's to write, once :func:`void_audit_run` has
-    returned (F1), so a log handler that raises or blocks can never stand
-    between the commit and the caller holding the result."""
+    """Log the void's success line after :func:`void_audit_run` returns (module docstring)."""
     logger.info(
         "sentiment audit run %d voided",
         result.run_id,
@@ -849,7 +827,7 @@ def read_back_void(
     :func:`void_audit_run` returned, or ``None`` if that void did not land.
 
     For a caller whose :func:`void_audit_run` raised something other than
-    :class:`VoidRefused`, which may have come after the COMMIT (F1).
+    :class:`VoidRefused`, which may have come after the COMMIT.
     ``voided_at`` is the one reading of that call's clock. The void landed
     exactly when run ``run_id`` carries that ``voided_at`` and this
     ``reason``. That match is strict because voids serialize on the write

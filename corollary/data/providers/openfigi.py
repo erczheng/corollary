@@ -299,15 +299,7 @@ class OpenFigiProvider:
     Construct with :meth:`from_env` in production. Tests pass ``transport=``
     (an ``httpx.MockTransport``) and therefore make **no live calls at all**.
 
-    **The client is always built here, never injected** (spec Q21). Only a
-    *transport* comes in from outside, and a transport sees a request after
-    it is built; a whole client could carry a ``base_url``, default headers,
-    event hooks, auth or redirect-following that the exempt call site cannot
-    see. ``tests/test_hard_rules.py`` holds this construction to
-    ``httpx.AsyncClient(timeout=..., transport=...)``, bound once, and holds
-    every later use of the client to the exempt post and ``aclose``.
-
-    **And the transport is a plain** ``httpx.MockTransport`` **or nothing.**
+    **The transport is a plain** ``httpx.MockTransport`` **or nothing.**
     A transport is handed the finished request and sends it wherever it
     likes, so any other transport -- a real one, or a ``MockTransport``
     subclass overriding ``handle_async_request`` -- would sit between the
@@ -376,11 +368,7 @@ class OpenFigiProvider:
         return headers
 
     async def _post_jobs(self, jobs: list[dict[str, str]]) -> Any:
-        """One mapping request. **The only write verb in this module** (spec Q21).
-
-        Each failure is raised after the ``try`` has closed, so no ``httpx``
-        exception -- request and headers attached -- is chained onto it.
-        """
+        """One mapping request. **The only write verb in this module** (spec Q21)."""
         await self._limiter.acquire(OPENFIGI_HOST)
         response: httpx.Response | None = None
         failure: str | None = None

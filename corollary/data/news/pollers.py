@@ -57,22 +57,6 @@ the past. A cursor advances only after its articles were committed; a fetch or
 store failure leaves it where it was, so the next run re-reads rather than
 skipping what was never stored.
 
-**Cursors never pass now.** A cursor later than ``now`` skips rather than
-re-reads: every article between ``now`` and the stamp is never requested. The
-Alpaca provider clamps its own cursor; Massive's -- returned and recovered --
-is clamped here and logged as ``massive_news_cursor_clamped`` with the raw
-value. The recovered stored max is clamped the same way for both feeds.
-
-**Restart backfill, capped.** A first run (Alpaca, Massive) reads from
-``min(newest stored published_at of that feed, now) - 2h``, floored at
-``now - MASSIVE_BACKFILL_CAP`` (3 days) or ``now - ALPACA_BACKFILL_CAP``
-(1 day); with nothing stored, ``now - 2h``. The effective start is logged as
-``news_first_run_start`` with its reason (``stored`` / ``default`` / ``cap``).
-An outage longer than the cap leaves the older part of the gap unread by the
-discovery tier; the watch tier's previous-day window covers the watch
-universe. Finnhub's market feed recovers its ``minId`` from the stored ids and
-has only one page to give.
-
 **For the sentiment audit (step 6).** Backfilled and restart-late articles
 are ingested *after* publication -- up to the cap, hours or days late. The
 audit grades every label from ``published_at`` regardless (owner decision,
@@ -344,13 +328,7 @@ class NewsStore:
     articles** (unit 5.2, :mod:`corollary.data.news.labelling`): an article
     and its labels commit together or not at all. ``books`` supplies the
     rules tier's name book, and is required: pass ``None`` to mean "no rules
-    tier" explicitly, never by omission. Without one -- or when building this
-    cycle's book fails (``news_label_book_unavailable``, bounded error) -- the
-    rules tier is skipped, the articles and their Massive labels are stored
-    regardless, and the store's ``news_labels_written`` line says so
-    (``rules_available: false``). A failure of the labeller itself, by
-    contrast, rolls the whole store back: news stored without the labels it
-    should have carried would be silently ungraded.
+    tier" explicitly, never by omission.
     """
 
     def __init__(
@@ -399,8 +377,6 @@ class NewsStore:
 
         def write(session: Session) -> tuple[IngestResult, LabelWrite]:
             ingest = store_articles(session, batch, assets=directory, now=now)
-            # The same directory ingest filtered the tags with, so a vendor
-            # label never names a ticker ingest dropped.
             labels = label_stored(session, ingest.stored, book, assets=directory, now=now)
             return ingest, labels
 
@@ -438,7 +414,6 @@ class NewsStore:
         require_aware(now, "now")
 
         def write(session: Session) -> PruneResult:
-            # Decision 21: only groups of which no member carries a label go.
             return prune(session, now=now, labelled_article_ids=labelled_article_ids)
 
         async with self._lock:
@@ -829,8 +804,6 @@ def _backfill_start(
 class AlpacaNewsPoller:
     """Alpaca ``/v1beta1/news``, untickered. First start per :func:`_backfill_start`, then the returned cursor.
 
-    First run: ``min(newest stored alpaca_news published_at, now) - 2h``,
-    floored at ``now - ALPACA_BACKFILL_CAP``; nothing stored, ``now - 2h``.
     ``start`` is inclusive and the provider's cursor re-reads its own second,
     so there is no overlap to add here. The provider already clamps its
     returned cursor to its clock (``alpaca_news_cursor_clamped``).
@@ -900,7 +873,8 @@ class FinnhubMarketNewsPoller:
     """Finnhub ``/news?category=general`` with the ``minId`` cursor.
 
     First run: the largest stored ``general:<id>``, else ``None`` (a cold
-    start page). Then the returned ``min_id``.
+    start page). Then the returned ``min_id``. Only one page is returned per
+    call.
     """
 
     def __init__(self, *, provider: MarketNewsSource | None, store: NewsStore) -> None:
@@ -953,8 +927,7 @@ class FinnhubMarketNewsPoller:
 class MassiveNewsPoller:
     """Massive ``/v2/reference/news``, untickered, from ``cursor - MASSIVE_OVERLAP``.
 
-    First run: ``min(newest stored massive_news published_at, now) - 2h``,
-    floored at ``now - MASSIVE_BACKFILL_CAP``; nothing stored, ``now - 2h``.
+    First start per :func:`_backfill_start`.
     Every cursor -- the recovered stored max and every returned one -- is
     clamped to ``now`` first and logged as ``massive_news_cursor_clamped``
     with the raw value: one article stamped at T+6h would otherwise make the
@@ -1083,25 +1056,14 @@ async def refresh_tradeability_cache(
 ) -> RefreshResult | PollSkipped:
     """Check the off-watch tickers carrying a qualifying signal, for today's ET date.
 
-    The candidates are decision 21's: *"only for off-watch tickers that
-    already carry a qualifying signal"* --
-    :func:`~corollary.data.news.signals.signalled_tickers` over the longest
-    bounded Movers lookback
-    (:func:`~corollary.data.news.signals.signal_window_start`), the same read
-    and the same :func:`~corollary.data.news.discovery.qualifies` Movers
-    uses, less every ticker already holding a verdict for today's ET date.
-    Never every tagged ticker: the labeller attaches a rules label to any
-    company a headline names, tagged or not, and a tag with no qualifying
-    label is no signal. A signal from an earlier day whose check was deferred
-    or failed is still in the window, so it is asked again. Newest qualifying
-    signal first, so the per-run cap
-    (:data:`~corollary.data.news.tradeability.MAX_TICKERS_PER_RUN`) defers
-    the oldest.
+    Candidates come from :func:`~corollary.data.news.signals.signalled_tickers`
+    (decision 21), less every ticker holding a verdict for today's ET date,
+    newest signal first. A signal from an earlier day whose check was deferred
+    or failed is still in the window, so it is asked again.
 
     ``ipo_dates`` settles a partial ADV window (owner decision Q12) and is
     passed straight through; ``None`` fails every such ticker closed with
-    ``ipo_date_unavailable``. The scheduler wiring (the next unit) will pass
-    the Finnhub provider; until then every partial window fails closed.
+    ``ipo_date_unavailable``.
 
     Skips with a reason when there is no provider, no asset directory, or no
     ticker needing a check. A directory older than ``MAX_DIRECTORY_AGE`` is
@@ -1157,12 +1119,7 @@ async def refresh_tradeability_cache(
 
 
 async def prune_news(store: NewsStore, now: datetime) -> PruneResult:
-    """Decision 21's retention, committed, under the store lock so it never races an ingest.
-
-    Passes :func:`~corollary.data.news.labelling.labelled_article_ids`, the
-    ``sentiment_label`` predicate: a group any member of which carries a label
-    is kept (see :meth:`NewsStore.prune`).
-    """
+    """Decision 21's retention, committed under the store lock."""
     result = await store.prune(now=now)
     logger.info(
         "news retention ran: %d summaries nulled, %d groups deleted",

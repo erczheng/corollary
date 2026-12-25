@@ -85,10 +85,7 @@ __all__ = [
 #: The ticker value for an article tagged to no ticker (``types.ts``).
 MARKET_TICKER: Final = "MARKET"
 
-#: The most active manual watches there may be (Q13). Counts manual watches
-#: only -- never the seed, the Markets list or positions. Inclusive: the 34th
-#: is permitted, the 35th is refused. *(Parent-session assumption the owner
-#: can override: 100 - the 66 names measured at launch.)*
+#: Active manual watch cap (Q13), inclusive (see the module docstring).
 MANUAL_WATCH_CAP: Final = 34
 
 
@@ -126,12 +123,7 @@ class SectorLeaders:
 def leaders_from_seed(
     seed: SpdrSeed | None, per_fund: int = LEADERS_PER_FUND
 ) -> SectorLeaders:
-    """The seed's top ``per_fund`` holdings of each fund, as one set.
-
-    ``None`` -- the seed not yet built -- gives an empty set with
-    ``seed_missing`` set, never an error: the universe still works without
-    leaders, and the caller says why it is smaller.
-    """
+    """The seed's top ``per_fund`` holdings of each fund; ``None`` sets ``seed_missing``."""
     if seed is None:
         return SectorLeaders(symbols=frozenset(), seed_missing=True)
     symbols: set[str] = set()
@@ -215,13 +207,9 @@ def watch_universe(
 ) -> WatchUniverse:
     """Build the universe from its four symbol sources, plus ``MARKET``.
 
-    ``markets``, ``leaders`` and ``manual`` come from this app's own code or
-    database: a malformed symbol or ``MARKET`` in any of them is a bug to
-    surface, and raises ``ValueError``. ``positions`` come from the broker, so
-    a symbol there that cannot be a member -- a warrant deliverable such as
-    ``GME.WS``, or ``MARKET`` -- is **skipped, never raised**, and returned in
-    :attr:`WatchUniverse.skipped_positions` with the reason. The caller logs
-    each one; the rest of the universe is unaffected.
+    ``markets``, ``leaders`` and ``manual`` raise ``ValueError`` on a bad
+    symbol or ``MARKET``. A bad ``positions`` entry is skipped and returned in
+    :attr:`WatchUniverse.skipped_positions` (module docstring).
     """
     members: dict[str, set[Membership]] = {MARKET_TICKER: {Membership.MARKET}}
     skipped: list[SkippedSymbol] = []
@@ -299,11 +287,7 @@ def can_add_manual(universe: WatchUniverse, ticker: str) -> WatchChangeCheck:
 
 
 def can_remove_manual(universe: WatchUniverse, ticker: str) -> WatchChangeCheck:
-    """Whether ``ticker`` may be removed. Only a manual watch may.
-
-    ``MARKET`` is refused as :attr:`WatchRefusal.RESERVED`, exactly as the add
-    path refuses it: it is always watched, and was never a manual watch.
-    """
+    """Whether ``ticker`` may be removed. Only a manual watch may."""
     symbol = normalize_symbol(ticker)
     if symbol == MARKET_TICKER:
         return WatchChangeCheck(

@@ -3,7 +3,6 @@
 **Pure.** No I/O, no clock, no logging: :func:`first_print` takes what
 :meth:`corollary.data.providers.fred.FredProvider.vintage_window` returned and
 the release's row of ``econ_release_series.csv``, and says what the figure is.
-Storing it, scheduling the fetch, and showing it are later units.
 
 Which observation
 -----------------
@@ -74,13 +73,6 @@ and not one microsecond before. Across a daylight-saving change that is 167
 or 169 elapsed hours, not 168: "calendar days", as the spec says. Every
 release time in the seed is between 08:30 and 14:00 ET, so the result never
 lands in the hour a clock change skips or repeats.
-
-**A refusal is not lateness; an error is not FRED's silence.** A series FRED
-refuses (not in ALFRED) is ``unavailable`` from its first refused attempt,
-with the vendor's reason -- waiting seven days for a permanent answer would
-only hide it. An ``error`` attempt stays ``awaiting`` for the week, and after
-it says the fetch failed and names the error's type: a revoked key must not
-read as "not published on FRED".
 """
 
 from collections.abc import Sequence

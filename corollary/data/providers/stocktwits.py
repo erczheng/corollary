@@ -140,12 +140,10 @@ class StreamMessage:
 class StreamCursor:
     """The vendor's ``cursor``, each field exactly as served, or ``None``.
 
-    The probe found ``since`` is the page's newest id and ``max`` its oldest,
-    but nothing here relies on it: the walk's cursor is the largest message id
-    on the page, computed by the store (S2, U3), which also decides what an
-    empty page or an absent ``more`` means. A field that is null or absent --
-    or a ``cursor`` missing altogether -- is ``None``. An empty page's
-    ``since`` was not probed (*Not verified* 10), so ``0`` is kept as ``0``.
+    ``since`` was the page's newest id and ``max`` its oldest when probed;
+    nothing here relies on it. A null or absent field -- or a missing
+    ``cursor`` -- is ``None``. An empty page serves ``null`` for both
+    (recorded 2026-12-21); ``0`` is kept as ``0``.
     """
 
     more: bool | None
@@ -430,7 +428,7 @@ def _parse_cursor(raw: Any) -> StreamCursor:
     """The cursor as served; only a field of the wrong *type* is refused.
 
     No value rule: ``since`` may be ``0``, below the page's ids, or disagree
-    with them, and it parses all the same. What that means is U3's call.
+    with them, and it parses all the same.
     """
     if raw is None:
         return StreamCursor(more=None, since=None, max=None)

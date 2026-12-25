@@ -26,14 +26,9 @@ The owner's rules, as implemented
   is OpenFIGI (spec Q17): the ``spdr_holdings`` job passes
   :class:`~corollary.data.seeds.isin.OpenFigiIsinResolver`, which states and
   applies Q17's acceptance rule and caches accepted answers (migration
-  0012). With no OpenFIGI provider, or no asset directory to judge answers
-  against, the job's resolver raises :class:`IsinSourceUnavailable` and the
-  build **aborts, storing nothing** (2026-10-07): a missing precondition is
-  not a fact about the filing, and a stored refusal would suppress the
-  start-up catch-up for a week. A refusal is stored only when the source
-  answered -- with every ISIN answered and a fund still outside 90-110, the
-  whole snapshot is refused on the weight band; the band is never lowered to
-  let it through. A resolver with the optional
+  0012). Without an OpenFIGI provider or asset directory, the resolver raises
+  :class:`IsinSourceUnavailable` and the build aborts without storing
+  anything (see its docstring). A resolver with the optional
   :class:`BatchIsinResolver` ``prefetch`` hook is told every ISIN-only ISIN
   of the build first, so its lookups can be batched. Class shares are in the dot form
   (``BRK.B``) via :func:`~corollary.data.seeds.normalize_symbol`.
@@ -63,12 +58,10 @@ The owner's rules, as implemented
   names the funds whose amendment this snapshot adopted that the previous
   current one did not carry -- the ``spdr_holdings`` job notifies
   ``spdr_seed_amended`` from it, and only from an accepted outcome.
-  **Fail closed, whole:** an amendment that cannot be attributed (its
-  document cannot be fetched or read -- ``parse_nport_document`` refuses a
-  document with no usable ``seriesId`` -- or reports another date), or two
-  amendments for one fund filed the same day (no "latest" to pick), refuses
-  the snapshot under :attr:`SnapshotRule.AMENDMENT`; a rebuild that fails
-  validation is refused under its own rule. Either way the previous accepted
+  **Fail closed, whole:** an unattributable amendment refuses the snapshot
+  under :attr:`SnapshotRule.AMENDMENT` (see :func:`choose_amendments`); a
+  rebuild that fails validation is refused under its own rule. Either way the
+  previous accepted
   snapshot stays served and nothing is notified. A Premium Income fund's
   amendment is attributed away and changes nothing. A loaded quarter whose
   sector amendments are all already adopted is ``unchanged``: nothing is
@@ -88,13 +81,10 @@ CUSIPs are resolved once per build (a CUSIP two funds hold is asked once) and
 **not** cached across quarters: a CUSIP's ticker can change (a rename keeps
 the CUSIP), and 474 lookups a quarter on the trading bucket is ~2.5 minutes.
 
-A CUSIP that answers no active asset is followed through the vendor's
-``name_change`` record to its successor CUSIP, when the resolver offers one
-(:class:`CusipSuccessorResolver`, :func:`_follow_name_change`; 2026-11-02:
-Exxon and ONEOK were re-CUSIPed and their filed CUSIPs named inactive
-records, which put XLE at 73.87 and refused every build). Identity is by
-CUSIP, never by ticker; mergers are not followed, and a cash-merged holding
-(EA, WBD that quarter) stays unresolved for the weight band to judge.
+A CUSIP that answers no active asset is followed through a ``name_change``
+record to its successor (see :func:`_follow_name_change`). Mergers are not
+followed; a cash-merged holding (EA, WBD that quarter) stays unresolved for
+the weight band to judge.
 """
 
 from __future__ import annotations
@@ -148,9 +138,8 @@ MIN_EQUITIES_PER_FUND: Final = 5
 
 #: How many times one CUSIP lookup answered 429 is asked again before the
 #: build aborts (2026-11-02). A 429 is the server saying "not yet", not
-#: "no". Before this, one 429 at lookup #233 of 474 threw the whole build away
-#: on every start, so the seed was never built. Bounded, because a 429 that
-#: outlasts three full windows is a key-sharing or plan problem, not a burst.
+#: "no". Bounded, because a 429 that outlasts three full windows is a
+#: key-sharing or plan problem, not a burst.
 CUSIP_RATE_LIMIT_RETRIES: Final = 3
 
 #: How many rate-limited retries one whole build may spend, across every
@@ -183,10 +172,6 @@ RATE_LIMIT_WAIT_MAX_SECONDS: Final = 61.0
 def rate_limit_wait(reset_at: datetime | None, now: datetime) -> float:
     """Seconds to wait after a 429 before asking again. Pure.
 
-    For a ``reset_at`` after ``now``: until it, plus
-    :data:`RATE_LIMIT_WAIT_MARGIN_SECONDS`, capped at
-    :data:`RATE_LIMIT_WAIT_MAX_SECONDS` -- so never under the margin. For no
-    reset, or one at or before ``now``: :data:`RATE_LIMIT_WAIT_DEFAULT_SECONDS`.
     Alpaca's page asks clients not to retry before the reset, and this never
     does unless the header is past the cap.
     """
@@ -220,9 +205,6 @@ class SnapshotRule(StrEnum):
 
     # Refusals -- recorded, the previous snapshot stays current.
     MISSING_FUND = "missing_fund"  # no original NPORT-P for a sector fund's series
-    # The other three ways ``select_sector_documents`` refuses a quarter, each
-    # recorded under its own rule (unit 4SEC-B2; B1 filed them all as
-    # ``missing_fund``, which sent the reader looking for the wrong problem).
     FILING_NOT_INDEXED = "filing_not_indexed"  # a document's filing is not in the index
     DUPLICATE_FILING = "duplicate_filing"  # two original NPORT-P for one series
     REPORT_DATE_MISMATCH = "report_date_mismatch"  # document repPdDate != index reportDate
@@ -237,9 +219,7 @@ class SnapshotRule(StrEnum):
     SEC_UNAVAILABLE = "sec_unavailable"
     CUSIP_LOOKUP_FAILED = "cusip_lookup_failed"
     ISIN_LOOKUP_FAILED = "isin_lookup_failed"
-    # The ISIN source cannot answer at all -- none configured, or its
-    # precondition (the day's asset directory) not held yet. A fact about this
-    # process, never about the filing, so it is never stored (2026-10-07).
+    # See IsinSourceUnavailable.
     ISIN_SOURCE_UNAVAILABLE = "isin_source_unavailable"
     # Skipped lines -- logged, never guessed.
     NO_CUSIP = "no_cusip"  # no CUSIP and no well-formed ISIN: nothing to resolve by
@@ -504,7 +484,7 @@ class AmendmentChoice:
 
 @dataclass(frozen=True)
 class SnapshotAttempt:
-    """The latest recorded attempt, for the UI to say why the seed is what it is."""
+    """The latest recorded attempt, used to gate the start-up catch-up."""
 
     id: int
     report_date: date
@@ -915,17 +895,12 @@ async def _rate_limited(
     :data:`LOOKUP_NAME_CHANGE`) and is carried on the retry line and in
     every abort's ``inputs`` (rule 8), with ``window`` -- the ``[start, end]``
     a dated question asked about -- as ``window_start``/``window_end`` and
-    stated in the abort's reason. Each
-    retry also spends one of the build's ``budget``
-    (:data:`SPDR_BUILD_RATE_LIMIT_RETRIES`), so the build as a whole has a
-    ceiling and not only each CUSIP -- the name-change fallback draws on the
-    same allowance as the asset lookups. Each retry is logged at WARNING under
-    :data:`CUSIP_RATE_LIMIT_RETRY_RULE` with the CUSIP, its fund, the attempt,
-    the budget, the vendor's reset and the wait. It carries no error text, so
-    nothing a vendor echoed can reach the log through this line. Past either
-    bound, or on any other :class:`ProviderError`, raises :class:`_Abort`.
-    The build then stores nothing and the loaded seed stays. Nothing here
-    can reach the engine's halt state: this is a context job.
+    stated in the abort's reason. Each retry also spends one of ``budget``
+    (:data:`SPDR_BUILD_RATE_LIMIT_RETRIES`) and logs at WARNING under
+    :data:`CUSIP_RATE_LIMIT_RETRY_RULE`. It carries no error text, so nothing
+    a vendor echoed can reach the log through this line. Past either bound, or
+    on any other :class:`ProviderError`, raises :class:`_Abort`. See the
+    module docstring.
     """
     asked = "" if lookup == LOOKUP_ASSET else f" ({lookup} lookup"
     if window is not None:
@@ -1392,7 +1367,7 @@ def _attempt(row: SpdrHoldingsSnapshot) -> SnapshotAttempt:
 
 
 def latest_snapshot_attempt(session_factory: Callable[[], Session]) -> SnapshotAttempt | None:
-    """The most recently recorded attempt, accepted or refused -- the UI's "why"."""
+    """The most recently recorded attempt, used to gate the start-up catch-up."""
     with session_factory() as session:
         row = session.scalars(
             select(SpdrHoldingsSnapshot).order_by(SpdrHoldingsSnapshot.id.desc()).limit(1)

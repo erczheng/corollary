@@ -13,11 +13,8 @@ Phase 3 decision 19. Three pieces, each small:
   :func:`~corollary.pricing.rates.rate_from_dgs3mo` (owner decision Q16).
 * :func:`refresh_dgs3mo` / :func:`catch_up_dgs3mo` are the context job's
   bodies: fetch, store, then adopt the table's answer into the process's
-  :class:`~corollary.pricing.rates.RiskFreeRateSource`. A call that completes
-  without fault but adopts nothing -- no key, a current table, a response of
-  only gaps -- returns :class:`NotRefreshed` with the reason, never a bare
-  ``None``: the scheduler records it as *skipped*, so a feed that fetched
-  nothing is never reported fresh.
+  :class:`~corollary.pricing.rates.RiskFreeRateSource`. A call that adopts
+  nothing (no key, current table, only gaps) returns :class:`NotRefreshed`.
 
 Rule 9 does not reach here
 --------------------------
@@ -319,9 +316,7 @@ async def refresh_dgs3mo(
 ) -> RiskFreeRate | NotRefreshed:
     """Fetch recent ``DGS3MO``, store it, adopt the table's latest. Returns what was adopted.
 
-    ``fred=None`` means FRED is unavailable (no key); the lifespan said so once
-    at startup, so this returns :class:`NotRefreshed` rather than failing every
-    day -- and rather than ``None``, which read as "it worked". A fetch
+    ``fred=None`` (no key) returns :class:`NotRefreshed`. A fetch
     failure **raises** -- the scheduler states it -- and leaves the rate in use
     untouched: the last observation if there was one, never a switch back to
     the default.
@@ -375,9 +370,7 @@ async def catch_up_dgs3mo(
 ) -> RiskFreeRate | NotRefreshed:
     """At startup: refresh if nothing was ever stored, or what is stored is stale.
 
-    Decided from the rows (see :func:`_catch_up_skip_reason`), so a
-    ``--reload`` loop on a current table never re-fetches; a first run, a
-    table that never held a value, or a restart after a long downtime spends
+    Decided from the rows (see :func:`_catch_up_skip_reason`); a fetch spends
     one request before the next 10:00 ET slot.
     """
     if fred is None:

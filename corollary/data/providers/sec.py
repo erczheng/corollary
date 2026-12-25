@@ -3,10 +3,9 @@
 Owner decision (Phase 3 step 4): the eleven Select Sector SPDR funds'
 holdings come from the trust's quarterly **NPORT-P** filings, and each
 holding's CUSIP is resolved to a ticker by
-:meth:`corollary.data.providers.alpaca.AlpacaProvider.asset_by_cusip`. That
-replaces the hand-downloaded SSGA spreadsheets of decision 6. This file is
-the entire SEC surface area, the way ``fred.py`` is FRED's; storage, the
-quarterly job and the loader switch are the next unit's.
+:meth:`corollary.data.providers.alpaca.AlpacaProvider.asset_by_cusip`. This
+file is the entire SEC surface area; ``corollary/data/seeds/nport.py`` stores
+and schedules it.
 
 Three documents, three methods:
 
@@ -580,11 +579,8 @@ def _parse_xml(raw: bytes) -> ET.Element:
 def parse_nport_document(xml: bytes | str) -> NportDocument:
     """One ``primary_doc.xml``: ``genInfo`` and every readable holding.
 
-    A DTD or entity declaration is refused by the parser itself
-    (:func:`_parse_xml`), whatever the document's encoding -- N-PORT has
-    neither, and entity expansion is the one thing an XML parser does with
-    untrusted input that it should not. ``seriesId`` and ``repPdDate`` are
-    required; a holding that cannot be read is skipped with its reason.
+    A DTD is refused (see :func:`_parse_xml`). ``seriesId`` and ``repPdDate``
+    are required; a holding that cannot be read is skipped with its reason.
     """
     raw = xml.encode("utf-8") if isinstance(xml, str) else xml
     root = _parse_xml(raw)
@@ -841,10 +837,7 @@ class SecProvider:
                 headers={"User-Agent": self._user_agent, "Accept-Encoding": "gzip, deflate"},
             )
         except httpx.HTTPError as exc:
-            # Keep only the scrubbed text. The SecError is raised *outside*
-            # this block: raised in it, even ``from None``, it would still hold
-            # the httpx exception on ``__context__`` -- and that exception's
-            # ``.request.headers`` carries the User-Agent.
+            # Raised outside this block so no httpx exception chains (see module docstring).
             failure = f"GET {label} failed ({type(exc).__name__}): {self._scrub(str(exc))}"
         if response is None:
             raise SecUnavailable(failure)

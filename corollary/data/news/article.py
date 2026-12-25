@@ -8,16 +8,11 @@ into the rest of the engine. It imports nothing from
 downstream of a poll never learns which vendor's wire shape an article came
 from, only its ``vendor`` and ``feed`` as data.
 
-Four things this record is deliberate about
--------------------------------------------
+What this record is deliberate about
+------------------------------------
 
-**The feed is provenance, and it is a closed set.** Decision 3: a vendor has
-more than one feed after Q9, and *"Finnhub"* alone no longer says whether a
-story came from the watch-tier poll or the market-wide one. :class:`NewsFeed`
-carries exactly the four values the ``news_article.feed`` CHECK constraint
-will carry, and :data:`FEED_VENDOR` pins which vendor each feed belongs to --
-an article that claims ``vendor="massive"`` on the ``finnhub_market`` feed is
-refused at construction rather than stored as a contradiction.
+**The feed is provenance.** The vendor name alone does not say which poll
+found the story.
 
 **No tickers means ``MARKET``.** ``tickers`` is empty for an article the
 vendor tagged to nothing; the store writes that as the ``MARKET`` ticker
@@ -26,9 +21,6 @@ tag survives is the ingest's call: decision 21 drops tags that are not active
 US equities (crypto pairs among them) *at ingest*, and an article left with
 nothing after that is ``MARKET`` too. A provider passes every tag through
 untouched apart from case, so that decision is made once, in one place.
-
-**The timestamp is aware UTC, always.** Refused naive at construction and
-normalised to UTC otherwise -- CLAUDE.md: timestamps stored UTC.
 
 **Massive's insights ride along, unlabelled.** Each is the vendor's own
 per-ticker ``{ticker, sentiment, sentiment_reasoning}``, kept verbatim so

@@ -25,7 +25,7 @@ What this module decides, and what it leaves to others
   quantized to 0.01.
 * **Bull share (S8).** ``bullish / labeled`` as an integer percentage,
   withheld below 20 labelled messages.
-* **The panel's two windows (S7, after PR #61's review).** One session
+* **The panel's two windows (S7).** One session
   (``asOf``, the newest complete for any symbol) and one overnight (from the
   clock and the calendar) for the whole panel, with every symbol's figures
   for exactly those two, whatever their status (:func:`social_panel`). U5
@@ -658,13 +658,7 @@ def _history(
 def _figure(
     shown: Observation, base: Baseline, measured_through: datetime | None, provisional: bool
 ) -> Figure:
-    """Assemble a figure, comparing ``shown`` with ``base`` over ``measured_through``.
-
-    ``measured_through`` is ``None`` when the window is neither complete nor
-    provisional, and ``base.rate`` is ``None`` while the baseline is forming;
-    either way no number is printed. A formed baseline of zero scales to a
-    baseline per window of 0.00 but prints no velocity (module docstring).
-    """
+    """Assemble a figure, comparing ``shown`` with ``base`` over ``measured_through``."""
     velocity: Decimal | None = None
     per_window: Decimal | None = None
     if measured_through is not None and base.rate is not None:
@@ -774,14 +768,13 @@ def overnight_figure(
 
 
 # --------------------------------------------------------------------------
-# The panel's two windows (S7, settled after PR #61's review)
+# The panel's two windows (S7)
 # --------------------------------------------------------------------------
 #
 # One session and one overnight for the whole panel, and every row pinned to
 # them: a row never shows a figure for a different window from the one the
 # header names, because a 17.5-hour number under a "65.5 h" label is a wrong
-# number with a confident label. The per-row "latest complete window" this
-# module first had is the rejected design.
+# number with a confident label.
 
 def _sessions_through(now: datetime, days_back: int, calendar: SessionCalendar) -> tuple[date, ...]:
     # A session's ET date is never after the UTC date of any instant past its

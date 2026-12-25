@@ -174,8 +174,8 @@ STALL_AFTER: Final = 5
 #: close: the half hour ending 30 minutes before it, one bucket earlier than
 #: case 2's anchor. A message the refresh could step over was then created
 #: at least 30 minutes before the walk's front, so it would have to become
-#: visible to the API that late to be missed (owner, 2026-12-21, closing PR
-#: #66's edge: with case 2's bucket a thin anchor bucket left only seconds).
+#: visible to the API that late to be missed; with case 2's bucket a thin
+#: anchor bucket left only seconds of margin.
 REFRESH_ANCHOR_LEAD: Final = 2 * BUCKET_LENGTH
 
 #: Rule names logged with every refusal (rule 8).
@@ -547,19 +547,7 @@ def open_walk(
     (:data:`WALK_INCONSISTENT_RULE`; this module never writes one without
     the other).
 
-    **Re-read the cursor afterwards.** On :attr:`WalkStart.NEW` and
-    :attr:`WalkStart.RESTARTED` this call sets the cursor that
-    :func:`apply_page` and :func:`record_no_progress` check
-    ``requested_since`` against. A caller that read the cursor before it
-    (say, before the job's start-up placement) and sends that value as the
-    next request's ``since`` gets :attr:`PageResult.OUTDATED` and loses that
-    poll. Read it again with :func:`read_cursor` after the commit, before the
-    next request. (:attr:`WalkStart.CONTINUED` never moves it.)
-
-    The caller runs this alone in a transaction whose first statement is
-    :func:`~corollary.db.session.take_write_lock`, taken only after any
-    network request has finished, and held only around the store calls
-    (module docstring).
+    Transaction and re-read rules: module docstring.
     """
     _require_ticker(ticker)
     _require_aware(start_at, "start_at")
@@ -589,9 +577,6 @@ def open_walk(
         return WalkStart.NEW
 
     if start_at <= interval.end_at:
-        # The cursor is never moved here: an offered id above it was never
-        # counted, and ``since`` is exclusive, so raising to it would skip
-        # that message for good. Keeping it is lossless: the next poll drains.
         logger.info(
             "continued %s's social walk: start %s is at or before its front %s; "
             "cursor kept at %d (offered %d)",
@@ -681,14 +666,7 @@ def apply_page(
     null or absent); ``responded_at`` is the response time, which is also
     the poll's ``last_polled_at``. ``requested_since`` is the ``since`` the
     caller **sent** for this page -- the stored cursor it read before the
-    fetch -- and is required. See the module docstring for the rules.
-    The caller runs this alone in a transaction whose first statement is
-    :func:`~corollary.db.session.take_write_lock` (module docstring), so the
-    cursor read below and the writes after it cannot interleave with another
-    writer's. Fetch the page **before** taking the lock: a request in flight
-    inside the transaction would hold the lock for its whole duration, and
-    every other writer, the watchdog's halt write among them, would wait and
-    then fail.
+    fetch -- and is required. Transaction and lock rules: module docstring.
 
     Raises before writing anything: :class:`NoWalk` with no cursor or no
     coverage interval, :class:`MisalignedBucket` for a bucket off the grid,
@@ -777,9 +755,6 @@ def apply_page(
 
     largest = max(message.id for message in page)
     smallest = min(message.id for message in page)
-    # Any id at or below the cursor was counted already. ``since`` is
-    # exclusive (S0's probe), so such a page is abnormal; counting the rest
-    # of it would recount the overlap (S2), so it is refused whole.
     if smallest <= row.last_id:
         logger.warning(
             "refused a social page for %s: ids %d..%d are not all past the stored cursor %d; "
@@ -936,10 +911,7 @@ def record_no_progress(
     ``since`` (case 3's plain request) is not a poll of the walk: do not
     record it.
 
-    The caller runs this alone in a transaction whose first statement is
-    :func:`~corollary.db.session.take_write_lock`, taken only after any
-    network request has finished, and held only around the store calls
-    (module docstring).
+    Transaction rule: module docstring.
     """
     _require_ticker(ticker)
     _require_aware(polled_at, "polled_at")
@@ -996,16 +968,7 @@ def refresh_cursor(
     coverage and anchor it reads itself under the lock, so there is no answer
     that another writer's commit could have made out of date.
 
-    **Re-read the cursor afterwards** whenever this returns a cursor (it
-    moved it): :func:`apply_page` and :func:`record_no_progress` check
-    ``requested_since`` against the stored cursor, so a ``since`` read before
-    this call gets :attr:`PageResult.OUTDATED` and loses that poll. Read it
-    again with :func:`read_cursor` after the commit, before the next request.
-
-    The caller runs this alone in a transaction whose first statement is
-    :func:`~corollary.db.session.take_write_lock`, taken only after any
-    network request has finished, and held only around the store calls
-    (module docstring).
+    Transaction and re-read rules: module docstring.
     """
     _require_ticker(ticker)
     row = _cursor_row(session, ticker)

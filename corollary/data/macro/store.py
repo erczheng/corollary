@@ -26,19 +26,10 @@ two. A missing or stale ``newest_stored`` entry can only narrow the window,
 never reopen frozen rows. The floor is anchored on what was stored *before*
 the batch, so a batch carrying newer sessions does not move its own floor.
 
-Rule 8: a value outside its window is logged at WARNING, one record per
-refused value, with rule :data:`RECHECK_WINDOW_RULE` and its inputs
-(component, date, newest_stored, table newest, floor). Then the whole batch
-is refused with :class:`RecheckWindowRefused`, and **nothing** from it is
-written. Never a silent skip.
-
 Decimal
 -------
 
-``raw_value`` is a ``Money`` column: TEXT, read back as exact ``Decimal``, and
-SQL comparison, ``ORDER BY``, ``MIN``/``MAX`` and arithmetic on it raise. So
-nothing here compares or orders ``raw_value`` in SQL; windows and ordering go
-by ``date`` only. A value must already be quantized to
+A value must already be quantized to
 :data:`~corollary.data.macro.components.RAW_QUANTUM` (C1: the stored text is
 deterministic) and is stored in its quantized form, so ``0.5`` is written as
 ``0.5000000000``.
@@ -320,17 +311,10 @@ def load_window(
 ) -> list[ComponentRow]:
     """Every stored row for ``components`` dated on or after ``loaded_from``, by (date, component).
 
-    **No end cap, and no session count.** This departs from the spec's
-    original ``load_window(session, components, end_session, sessions=252)``
-    on purpose. :func:`corollary.data.macro.composite.read_composite` takes
-    ``loaded_from`` and requires every stored row dated on or after it to be
-    in its rows (its module docstring); its ``previous`` window needs 253
-    sessions (:func:`~corollary.data.macro.composite.load_start`), and
-    :class:`~corollary.data.macro.composite.IncompleteLoad` names the reload
-    by a date, ``needed_from``. A 252-session count would silently short the
-    load. U7 calls ``load_window(s, ComponentKey,
-    loaded_from=load_start(expected_as_of(now)))`` and, on
-    ``IncompleteLoad``, again from ``needed_from``.
+    **No end cap, and no session count:**
+    :func:`corollary.data.macro.composite.read_composite` needs every stored
+    row dated on or after ``loaded_from`` (253 sessions via
+    :func:`~corollary.data.macro.composite.load_start`).
 
     ``loaded_from`` need not be a session; it bounds the load without being
     in it. Ordered by ``date`` then the component's stored key -- never by

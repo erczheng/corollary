@@ -32,11 +32,9 @@ decode, a date that will not parse, a NaN figure, an outcome no attempt has
 logged at ERROR with the rule, the inputs and the time (rule 8). Every other
 release reads as usual. The row is left as stored, never repaired or
 deleted (Q23c: the value table is write-once); the release displays
-``unavailable`` with the reason. Before this, one such row raised out of the
-whole read: ``GET /api/calendar`` answered 500 for every kind of event in the
-range, and the ``econ_first_prints`` job fetched nothing for any release. An
-economic *calendar* row that cannot be joined to a release at all is the
-same: left out of the result and logged, never guessed.
+``unavailable`` with the reason. An economic *calendar* row that cannot be
+joined to a release at all is the same: left out of the result and logged,
+never guessed.
 
 Every function flushes and none commits: the caller owns the transaction, as
 in :mod:`corollary.data.calendar`. Every instant is passed in and must be
@@ -400,17 +398,10 @@ def record_attempt(
     whole and never as a raw ``(outcome, detail)`` pair (U6d audit P4).
     ``TypeError``, nothing written, for anything else. Flushes, never commits.
 
-    **The type check guarantees the shape, not the scrub.** ``Attempt``
-    refuses what the table's CHECKs refuse, but ``Attempt("error", str(exc))``
-    is still an ``Attempt`` and would be stored unscrubbed. Scrubbing is the
-    caller's duty: an ``error`` attempt must come from
-    ``econ_values.attempt_of_error``, which scrubs the provider's secrets, and
-    a fetch's result from ``attempt_of`` (U6e audit L6b). That is enforced by
-    convention and by tests, not by this function:
-    ``tests/data/test_econ_value_writers.py`` fails on any ``Attempt(...)``
-    built outside ``econ_values`` (and this module's read-back of a stored
-    row), and ``test_an_error_is_recorded_scrubbed_and_the_others_proceed``
-    shows the job's error path stores no key.
+    ``error`` attempts must come from ``econ_values.attempt_of_error`` (which
+    scrubs secrets), and fetch results from ``attempt_of``. The type check
+    guarantees only shape; ``tests/data/test_econ_value_writers.py`` enforces
+    the scrubbing rule.
     """
     if not isinstance(attempt, Attempt):
         raise TypeError(f"record_attempt takes an Attempt, got {type(attempt).__name__}")
@@ -514,14 +505,6 @@ def economic_releases_of(
     caller's clock, aware) and the caller's ``correlation_id`` (the request
     or run the read serves), and named in :attr:`EconomicRelease.unreadable`;
     see the module docstring.
-
-    A calendar row that cannot be joined honestly -- no or a malformed
-    ``vendor_id``, one naming a different date from the row's own, or no
-    release instant -- is **left out** of the result and logged the same way
-    (``econ_calendar_row_unreadable``). Guessing its release would show
-    another release's figure beside it, so it is never guessed; the caller
-    decides what an absent row means (``GET /api/calendar`` serves it
-    ``unavailable``; the ``econ_first_prints`` job never sees it).
     """
     now = _utc(now, "now")
     events = [e for e in events if e.kind is CalendarKind.ECONOMIC]

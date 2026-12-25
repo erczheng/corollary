@@ -70,25 +70,13 @@ figure's one-period-earlier check both read it, so it is the series' stated
 frequency, never inferred from the dates FRED returns. (The column extends
 spec R7's list, deliberately; U6c-fix F8.) ``scale`` is a plain
 positive decimal (``0.001``, never ``1e-3``), parsed from its text straight to
-:class:`~decimal.Decimal` -- no float exists on the path. ``decimals`` is a
-non-negative integer, the display precision, at most
-:data:`MAX_DISPLAY_DECIMALS` (4) because the figure is stored to 4 places --
-``econ_values.STORED_EXPONENT`` is derived from it. A
+:class:`~decimal.Decimal` -- no float exists on the path. ``decimals`` is the
+display precision, at most :data:`MAX_DISPLAY_DECIMALS`. A
 unit label holding a comma is CSV-quoted, and one with leading or trailing
 whitespace is refused.
 
-The two econ tables are **one seed for validation purposes**: they are parsed
-and refused together, by :func:`parse_econ_release_seeds`. Every release in
-the times table has exactly one series row and every series row has a
-release in the times table; a missing row, an extra row, a duplicate, an
-unknown transform or frequency, an unparseable scale or bad decimals refuses
-**both**. The
-loaders enforce that structurally: :func:`load_econ_release_times` -- what
-the calendar job already calls -- is :func:`load_econ_release_seeds` keeping
-only the times, so a broken series file stops the times table loading too,
-and there is no loader that returns the series without the times check.
-:func:`parse_econ_release_times` remains as the single-file structural parse
-for test fixtures; no production path calls it directly.
+The two econ tables are parsed and refused together; see
+:func:`parse_econ_release_seeds`.
 """
 
 from __future__ import annotations

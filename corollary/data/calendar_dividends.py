@@ -7,8 +7,8 @@ records a provider reads a dividend into (:class:`CashDividend`,
 those to :class:`~corollary.data.calendar_event.CalendarEventInput`. It
 imports nothing vendor-shaped; ``AlpacaProvider.cash_dividends`` in
 ``data/providers/alpaca.py`` produces the records and is the only code that
-knows the wire format. Nothing here is scheduled -- a later unit wires the
-job.
+knows the wire format. ``corollary.engine.scheduler._calendar_dividends``
+runs it daily at 07:10 ET.
 
 What the probe established, and what this module does about each
 -----------------------------------------------------------------

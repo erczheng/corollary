@@ -20,13 +20,9 @@ Given an ISIN's OpenFIGI :class:`~corollary.data.providers.openfigi.MappingResul
 take the records with ``exchCode == "US"`` (Bloomberg's US composite) **and**
 ``marketSector == "Equity"``. The ISIN resolves only if
 
-1. a directory is available -- **fail closed**: the builder only
-   shape-checks an ISIN answer when it has no directory, so this resolver
-   answers nothing without one and asks OpenFIGI nothing. It raises
-   :class:`~corollary.data.seeds.nport.IsinSourceUnavailable` rather than
-   answering ``None`` (2026-10-07): a missing directory is not a fact about
-   the ISIN, and the builder aborts on it, storing no refusal.
-   (:func:`accept_mapping`, which is pure, still reports
+1. a directory is available -- otherwise
+   :class:`~corollary.data.seeds.nport.IsinSourceUnavailable` is raised (see
+   its docstring). (:func:`accept_mapping` still reports
    :attr:`IsinRefusal.NO_DIRECTORY` for a ``None`` directory);
 2. OpenFIGI answered ``data`` (a ``warning`` or ``error`` refuses);
 3. at least one record is a US composite equity record;
@@ -49,14 +45,9 @@ only), so it cannot be used to guess.
 Batching
 --------
 
-The builder asks :meth:`OpenFigiIsinResolver.resolve` once per ISIN, but
-calls :meth:`OpenFigiIsinResolver.prefetch` first with every ISIN-only ISIN
-of the build (the optional
-:class:`~corollary.data.seeds.nport.BatchIsinResolver` hook). ``prefetch``
-maps every *uncached* ISIN in one
-:meth:`~corollary.data.providers.openfigi.OpenFigiProvider.map_isins` call,
-which batches at the provider's ``jobs_per_request`` -- 29 keyless ISINs are
-three requests. A :class:`~corollary.data.providers.interface.ProviderError`
+``prefetch`` runs before ``resolve`` (see
+:class:`~corollary.data.seeds.nport.BatchIsinResolver`). A
+:class:`~corollary.data.providers.interface.ProviderError`
 (``RateLimitedError`` included) propagates, and the builder aborts with no
 snapshot stored and no cache row written: the cache is written only by
 :meth:`resolve`, after every OpenFIGI request has succeeded. **The cache is
@@ -257,12 +248,7 @@ class _Cached:
 class OpenFigiIsinResolver:
     """An :class:`~corollary.data.seeds.nport.IsinResolver` over OpenFIGI, with a cache.
 
-    Built once per snapshot build: ``directory`` is that day's asset
-    directory (``None`` answers no ISIN: every ask raises
-    :class:`~corollary.data.seeds.nport.IsinSourceUnavailable` -- fail closed,
-    and nothing stored). Implements the
-    builder's optional ``prefetch`` hook so a build is a handful of batched
-    requests, never one per ISIN.
+    Built once per snapshot build.
     """
 
     def __init__(

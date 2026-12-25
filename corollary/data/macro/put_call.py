@@ -7,34 +7,8 @@ C13 and unit U6. Two entry points:
   after-close body: read the whole SPY chain once, sum the put and call
   ``dailyBar`` volume of the contracts dated on the session, and write one
   ``put_call`` row for it.
-* :func:`start_up_gap` -- the job's start-up check. It **never reads the
-  chain** (it is not given a source): C4 removed the pre-open catch-up
-  (U0, 2026-12-08, every contract expiring on the session was delisted by
-  07:15 the next morning, and the morning ratio differs), so a session the
-  evening run missed is a **gap**, logged as one, and nothing invents it.
-  A session still inside its own read window (:func:`readable_session`) is
-  not missed yet: the job's start-up reads it the same evening, and its
-  retry slots try again after a run that raised, until the window ends. The
-  job's closing slot at the window's end runs step 2 below, so a session
-  every read of which failed is logged a gap when its window closes, even
-  if a later session's row is written before the next start.
-
-Which session
--------------
-
-The session is C14's :func:`~corollary.data.macro.composite.expected_as_of`
-of the first clock reading: the latest NYSE session whose calendar close + 60
-minutes has passed. At the 17:00 ET slot (14:00 on a half-day) that is the
-slot's own session, and it can never be a session that has not closed, so a
-future-dated row is impossible by construction. Its **deadline** is
-:func:`read_window_end`: midnight America/New_York ending the session's
-calendar date (or the next session's calendar open,
-:func:`corollary.calendars.nyse_next_open`, if that were ever earlier -- it
-never is). A run that starts, or a snapshot that returns, at or after it is
-not the session's: by the next morning the session's expiring contracts are
-delisted (U0 item 3), so a late slot that ran after a sleep would otherwise
-write the depleted morning chain, and written-once means nothing would ever
-replace it.
+* :func:`start_up_gap` -- the job's start-up check (no source, never reads
+  the chain; logs missed sessions as gaps).
 
 What one run does, in order
 ---------------------------
@@ -64,29 +38,12 @@ What one run does, in order
    :func:`asyncio.to_thread` (rule 9).
 6. Upsert the one row through :func:`store.upsert_values`.
 
-Rule 8
-------
-
-Each of these writes nothing and logs its rule, the session, the counts and
-the time:
-
-* an empty chain -- :data:`EMPTY_CHAIN_RULE`;
-* no standard-root contract dated on the session, or zero call volume --
-  :data:`NO_VALUE_EVENT` with U1's ``NoValueRule`` as the rule;
-* a snapshot returned at or after the read window's end -- :data:`AFTER_READ_WINDOW_RULE`;
-* a session never snapshotted in time -- :data:`GAP_RULE`.
-
-The last two carry :data:`GAP_EVENT`: a gap is logged as a gap.
-
 **Interpretation, stated so it can be overridden:** a chain symbol that is
 not OCC is excluded from the ratio and logged once a run with
 :data:`UNPARSED_RULE` (a count and a bounded sample), rather than failing the
 run. Failing would turn one unreadable symbol into a gap that can never be
 filled: every retry would fail the same way, and there is no next-morning
 catch-up. U0's recordings held none.
-
-Every record a run emits carries one ``correlation_id`` (``str(uuid4())``),
-the caller's when it passes one.
 
 Rule 9
 ------
@@ -333,8 +290,9 @@ def read_window_end(session: date) -> datetime:
     and at 07:15 ET the next morning as depleted -- every contract expiring on
     the session delisted, the ratio 1.1193 against 1.2669 that evening -- and
     nothing in between, so the bound is the session's own calendar date:
-    fail-closed, the latest instant U0 can vouch for. It is the **owner's to
-    move**; this one function is the place to move it.
+    fail-closed, the latest instant U0 can vouch for. The row is written once,
+    so a depleted morning read would never be replaced. It is the **owner's
+    to move**; this one function is the place to move it.
 
     The conversion goes through :data:`NYSE_TZ`, so a DST change is the
     zone's, never a fixed offset.
