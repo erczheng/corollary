@@ -233,6 +233,28 @@ For each step in the approved spec's order of work:
    the default fix for a cleanup that broke something is to undo it, not
    to patch it.
 
+   **Hold a nit; never give it a round of its own** (the owner's decision,
+   2026-12-25). A round costs an implementer, all three gates and about
+   four minutes of tests. When `nit` findings from `pr-reviewer` are all
+   the gates found, copy each one, verbatim with its `path:line`, into
+   `.claude/scratch/held-nits.md` under the branch's name, and approve the
+   step. Each goes out with the first of these that you would dispatch
+   anyway:
+   - a fix round for a real finding, on this step or a later one;
+   - the next step that edits the same file;
+   - the branch's last step, which takes every nit still held.
+
+   A fix outside that step's own files is its own queue entry, with the
+   same reviewed tree. Take a nit off the list once the gates pass its fix.
+   The last step's own nits have no later dispatch, so they go in your
+   report, for the owner to decide.
+
+   **Nothing else is ever held.** An auditor finding, a red check and an
+   Important finding always get their round. So does a nit that could show
+   or use a wrong number, side, limit or permission, or leave a rejection
+   unlogged: it was mislabeled, so treat it as Important. When unsure, it
+   is not a nit.
+
    **Break a tie on Fable.** Some disagreements cannot be settled by
    reading the code yourself:
    - the implementer disputes a finding and gives a reason;
@@ -276,8 +298,8 @@ For each step in the approved spec's order of work:
      changed the tree, so its gate really runs.
 
    The new fingerprint becomes the reviewed tree for the next round.
-5. **Approve.** Only when all three gates are clean, write the commit approval
-   (see below).
+5. **Approve.** Only when all three gates are clean, apart from nits you have
+   written down as held, write the commit approval (see below).
 
 ## Running a seat on Gemini Helium
 
@@ -509,8 +531,10 @@ number:
    posting on 2026-12-07, and it is the instruction that authorizes it.
 3. Treat its Important findings like gate findings. Send them to the
    implementer as one batched fix dispatch, then gate and queue the fix as
-   normal. Pre-existing findings and Questions go in your report for the
-   owner, not into a fix dispatch.
+   normal. Its nits go in that same dispatch. When it found no Important
+   ones, they go in your report instead, and start no round. Pre-existing
+   findings and Questions go in your report for the owner, not into a fix
+   dispatch.
 4. Once the fix is committed and pushed, dispatch `pr-reviewer` on the
    same PR again, with the same `scope: interactions`, `risk_counted:
    true`, floor and model, and `gated` recomputed as in step 2. It sees its earlier review and reviews only the new commits.
@@ -700,5 +724,6 @@ back under a concurrent writer is its own hazard.
 
 ## Output
 
-Report what landed, what is queued for commit, what is blocked and on what.
-Name file paths. Do not paste diffs — they were reviewed already.
+Report what landed, what is queued for commit, what is blocked and on what,
+and every nit still held, with its `path:line`. Name file paths. Do not paste
+diffs — they were reviewed already.

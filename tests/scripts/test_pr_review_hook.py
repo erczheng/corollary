@@ -162,6 +162,7 @@ def test_a_top_level_session_is_told_to_run_the_review_itself() -> None:
     assert out["hookEventName"] == "PostToolUse"
     assert "PR #52" in out["additionalContext"]
     assert "dispatch pr-reviewer" in out["additionalContext"]
+    assert "nits alone don't get one" in out["additionalContext"]
     assert "PR OPENED" not in out["additionalContext"]
 
 
