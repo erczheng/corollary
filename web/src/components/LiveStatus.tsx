@@ -4,7 +4,8 @@ import { formatTimeET } from '../lib/format'
 
 /** How long without a price before the pill stops claiming to be live.
  *
- * Matches the 15s news poll cadence (`NEWS_POLL_MS` in `lib/queries.ts`). */
+ * The same number as `MAX_HELD_AGE_MS` in `lib/quotes.ts`, pinned by
+ * `quotes.test.ts`: move them together. */
 export const STALE_AFTER_MS = 15_000
 
 type StreamState = 'connecting' | 'live' | 'stale'

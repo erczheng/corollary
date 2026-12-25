@@ -24,8 +24,7 @@
  *
  * Unknown and unreadable frames are dropped and leave no trace: no counter
  * is rendered yet. This is **not** rule 8 — a rejected order's record is the
- * engine's structured log plus the 15s activity poll, and no rejection
- * reaches the unreadable branch.
+ * engine's structured log, and no rejection reaches the unreadable branch.
  *
  * ## What is deliberately *not* on this socket
  *

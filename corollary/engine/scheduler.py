@@ -5124,7 +5124,8 @@ async def _calendar_catch_up(
     step 9 spec, *Not verified* 9). The launcher starts the app at the same
     wall time every day, and a sweep stamps its rows seconds after that
     day's check, so under a one-day age the next morning's check found them
-    23 h 59 m old and skipped, so nothing fetched that day. The latest slot at
+    23 h 59 m old and skipped. When the job's slot had already passed, nothing
+    fetched that day. The latest slot at
     or before now (:meth:`AtTime.last_run`) is the run that should have
     happened most recently: a row written since was written by it or later,
     and a row written before it, however recent, cannot vouch for it. A

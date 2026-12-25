@@ -864,7 +864,8 @@ def test_an_opening_movement_with_no_price_opens_no_lot_and_says_why() -> None:
 
 
 def test_a_close_with_no_price_books_nothing_and_still_consumes_the_lot() -> None:
-    """The same two halves the unverified deliverable takes."""
+    """No trade, because there is no close price; no open lot, because the
+    contracts really are gone (``/v2/positions`` agrees)."""
     result = match_movements(
         [
             unpriced_movement(

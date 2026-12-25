@@ -1,9 +1,11 @@
 /**
  * Shared wire contract, label maps, and enum-ish constants.
  *
- * Checked against `corollary/api/schemas.py` by
- * `tests/api/test_schema_contract.py`. Kept apart from `mockData.ts` so
- * production does not bundle seeded fixtures.
+ * `tests/api/test_schema_contract.py` checks the types in its `MIRRORED` and
+ * `MIRRORED_UNIONS` against `corollary/api/schemas.py`; `test_news_routes.py`
+ * and `test_social_route.py` check a few more. The rest, `EngineStateResponse`
+ * and `AccountResponse` among them, are unchecked: match those by hand.
+ * Kept apart from `mockData.ts` so production does not bundle seeded fixtures.
  */
 
 /** Which Alpaca account's keys are in use; keys the API request. */
@@ -1013,8 +1015,7 @@ export interface Strategy {
    * *makes* a trade validated (§6.2).
    *
    * Unvalidated trades are LLM-originated with **no setup match** and live
-   * account-wide in `LLM_ORIGINATION` (§6.4), not here. The Dashboard's
-   * validated-only exclusion count comes from `LLM_ORIGINATION.unvalidated`. */
+   * account-wide in `LLM_ORIGINATION` (§6.4), not here. */
   live: { winRate: number; profitFactor: number; maxDrawdown: number; trades: number } | null
 }
 

@@ -4,8 +4,9 @@ Owner decision (Phase 3 step 4): the eleven Select Sector SPDR funds'
 holdings come from the trust's quarterly **NPORT-P** filings, and each
 holding's CUSIP is resolved to a ticker by
 :meth:`corollary.data.providers.alpaca.AlpacaProvider.asset_by_cusip`. This
-file is the entire SEC surface area; ``corollary/data/seeds/nport.py`` stores
-and schedules it.
+file is the entire SEC surface area; ``corollary/data/seeds/nport.py`` builds
+and stores the snapshot, and ``engine/scheduler.py``'s ``spdr_holdings`` job
+runs it.
 
 Three documents, three methods:
 

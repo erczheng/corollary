@@ -41,8 +41,8 @@ export type { NotificationSeverity }
  * `operator_halt` is a **warning** because a human choosing to stop new
  * entries is not a fault, and nothing opens until someone resumes.
  * `sentiment_demoted` is a **warning** because the audit withdrawing a source
- * is working as designed. Every other listed event is a record of something
- * that happened, not a fault, so it is `info`. */
+ * is working as designed. The events marked `info` record something that
+ * happened, not a fault. */
 const SEVERITY: Record<NotificationEvent, NotificationSeverity> = {
   order_rejected: 'critical',
   daily_loss_halt: 'critical',

@@ -248,7 +248,7 @@ class KeyLeakingProvider(FakeProvider):
 async def test_a_terms_refusal_names_the_root_it_asked_about(
     engine: Engine,
 ) -> None:
-    """Rule 8's *inputs*, on the one axis the two terms rules were missing."""
+    """A terms refusal stores the OCC root it asked about, as ``root_symbol``."""
     await service(engine, FakeProvider()).run()
 
     terms = [

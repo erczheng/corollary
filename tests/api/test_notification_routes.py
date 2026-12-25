@@ -192,8 +192,9 @@ def test_every_event_the_engine_emits_is_one_the_bell_can_render() -> None:
     """An engine event the Literal does not know is a row the bell must skip.
 
     The route survives that (below), but a halt alert skipped is a halt alert
-    unseen. This checks the halt and operator events; the other emitted events
-    are held to the seeded routes by ``tests/api/test_settings_routes.py``.
+    unseen. This checks the halt and operator events only.
+    ``tests/api/test_settings_routes.py`` holds the Literal to the seeded
+    routes, which says nothing about what is emitted.
     """
     emitted = {HALT_EVENT} | {event.value for event in OperatorEvent}
     assert emitted <= set(get_args(NotificationEvent))

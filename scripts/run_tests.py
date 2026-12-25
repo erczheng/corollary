@@ -25,6 +25,10 @@ A plain ``uv run python -m pytest`` is unchanged: no ``-n`` in addopts, so it
 runs every test in one process. Forgetting this script is slow, never
 incomplete.
 
+**One whole-suite run at a time.** A run that names no test path, ``-m risk``
+included, takes the lock in ``scripts/suite_lock.py``. If another run still
+holds it after the wait, this one exits 7 having run nothing: run it again.
+
 ``sys.executable -m pytest``, never the ``pytest`` console script: the
 generated ``.exe`` shim is blocked on this machine (``os error 4551``).
 ``COROLLARY_TEST_WORKERS`` overrides the worker count (``auto``,

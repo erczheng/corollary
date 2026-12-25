@@ -282,6 +282,7 @@ Decisions 24-27 (numbered after 19-23 under Decision 13, below):
     grade.
 
 Bars are assumed ``1Min`` and stamped at their **opening** minute, the
+provider's convention (:class:`~corollary.data.providers.interface.Bar`).
 
 Decision 13 -- accuracy and transitions (unit 6.3)
 --------------------------------------------------

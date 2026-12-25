@@ -214,7 +214,7 @@ interface UIState {
    * one.** A `rejected` for one order is overwritten by a `new` for another
    * milliseconds later, so the absence of a rejection here is no evidence
    * that none arrived. The authoritative record is server-side (rule 8's
-   * structured log, surfaced through the 15s activity poll); anything that
+   * structured log, surfaced through the activity feed); anything that
    * needs to *enumerate* refusals reads that, never this field. */
   lastTradeUpdate: WsTradeUpdate | null
   applyTradeUpdate: (update: WsTradeUpdate) => void

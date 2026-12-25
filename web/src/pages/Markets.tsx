@@ -751,8 +751,9 @@ function useViewportHint(
   // can leave the client believing *more* than the server holds, which is
   // the belief that could strand a slot.
   //
-  // Safe only while `markets_visible` is the one frame this client sends —
-  // the error frame does not name the refused message (see `liveSocket.ts`).
+  // Safe only while `markets_visible` is the one frame this client sends:
+  // the error frame is `{code, message}` and cannot name the refused message,
+  // so a second kind needs a discriminator from the server.
   const streamError = useUIStore((s) => s.lastStreamError)
   useEffect(() => {
     if (streamError?.code !== 'subscription_refused') return

@@ -54,7 +54,8 @@ Matched against the whole value and field name: :data:`ID_VALUE` (only
 (``fingerprint``), :data:`SNAKE_CASE_NAME` (``event``, ``rule``, and extra/key
 names), and snake_case runs in free text (:func:`_scrub_text`). Any value
 carrying a secret literal still gets the full scrub (:func:`_scrub_exempt`);
-anything outside those fields is redacted.
+no other field is exempt, so a UUID under ``detail`` or ``symbol`` reads
+``<redacted>``. Text that matches no shape is written as it is.
 
 **Not captured here** (no excepthook is installed, by design for this unit):
 an uncaught exception in a non-asyncio thread (``threading.excepthook``),

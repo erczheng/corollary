@@ -170,8 +170,9 @@ export function PerformanceChart({
             Reading {range}…
           </p>
         )}
-        {/* The SPY overlay is not built because the only SPY series is a
-            fixture; a real overlay would index SPY to the window's starting
+        {/* The SPY overlay (PRD §8.1) is not built. Never draw
+            `BENCHMARK_HISTORY`, a fixture: read SPY from
+            `useUnderlyings(['SPY'])` and index it to the window's starting
             equity. */}
       </div>
 
@@ -224,7 +225,7 @@ export function PerformanceChart({
 
       {points.length > 0 && !isPending && !isError && (
         /* The first point is the broker's, often before the engine existed
-         * (PRD §8.6). Date comparison uses the intraday key's UTC date
+         * (PRD §8.1). Date comparison uses the intraday key's UTC date
          * against t₀'s. */
         <p className="mt-6 max-w-prose text-caption text-on-surface-variant">
           The broker's own equity curve, from {pointLabel(points[0].key)}.{' '}

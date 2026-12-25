@@ -363,7 +363,10 @@ export function useStocks(symbols?: readonly string[]) {
  *   it. An unhandled rejection every 400ms would be noise in the one
  *   console that matters.
  *
- *   See `pollFailed` in `Markets.tsx` for how error-with-data is split.
+ *   TanStack sets `status: 'error'` on any failed fetch and keeps the last
+ *   good `data`. Error with data is staleness; only error without data is a
+ *   failure. Rendering the error alone would flicker the table on every
+ *   failed poll. `pollFailed` in `Markets.tsx` makes the split.
  *
  * A fetch already in flight for this key is joined rather than duplicated,
  * so a server slower than the interval degrades to one outstanding request

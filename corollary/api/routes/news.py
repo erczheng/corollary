@@ -256,6 +256,11 @@ MAX_LIMIT: Final = 200
 _WATCH_WRITE_LOCK: Final = threading.Lock()
 
 
+# --------------------------------------------------------------------------
+# Pure helpers
+# --------------------------------------------------------------------------
+
+
 def _sector(ticker: str, seed: SpdrSeed | None) -> str:
     if ticker == MARKET_TICKER:
         return MACRO_SECTOR

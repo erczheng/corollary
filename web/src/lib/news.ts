@@ -1,5 +1,6 @@
-/** Wording for the News page (PRD.md §8.3), as pure functions with no React in
- * them. */
+/** Filtering, sorting and wording for the News page (PRD.md §8.3), as pure
+ * functions with no React in them. None mutates its input: every filter reads
+ * the one feed array, so an in-place `.sort()` would reorder the next view. */
 
 import {
   MACRO_SECTOR,

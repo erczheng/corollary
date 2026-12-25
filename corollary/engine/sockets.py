@@ -545,12 +545,12 @@ class SocketSupervisor:
             equity_units=equities,
             equity_cap=cap,
         ).equity
+        # Compared here rather than read from `apply_plan`'s answer, so the
+        # record below has its counts even with no socket to send on.
         before = plans.equity.subscribed_set
         after = revised.subscribed_set
         dispatched = False
         if client is not None:
-            # Against the supervisor's last plan, so these counts exist even
-            # with no socket to send on.
             try:
                 dispatched = (await client.apply_plan(revised)).dispatched
             except ValueError as error:
