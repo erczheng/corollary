@@ -223,6 +223,10 @@ Then finish with one command, in the foreground with a 600000 ms timeout:
 uv run python scripts/gate.py <every file you changed>
 ```
 
+Exit 7 (`BUSY`) means another full run has the machine and nothing ran. It is
+not a red gate: run the same command again until it runs. `run_tests.py -m
+risk` can exit 7 for the same reason.
+
 It runs the full suite in two lanes, `mypy corollary` and a check that
 `-m risk` still collects tests. It writes a receipt for the exact tree it
 tested, so the simplifier's baseline, the test-runner and the committer skip

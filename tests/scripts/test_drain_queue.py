@@ -379,6 +379,28 @@ def test_a_tree_that_moved_is_tree_busy_and_keeps_the_entry(dq: ModuleType, repo
     assert len(gate.calls) == 1  # the drain stopped; the next entry was not tried
 
 
+def test_a_busy_machine_keeps_the_entry_for_the_next_interval(dq: ModuleType, repo: Path, capsys: Any) -> None:
+    edit_a(repo)
+    entry = queue(repo)
+    second = queue(repo, name="2026-12-08T11-00-00Z-next")
+    gate = gate_stub(dq, 7)
+    code, out = run(dq, world(dq, gate=gate), capsys)
+    assert code == dq.DRAIN_BUSY
+    assert any(line.startswith(f"GATE BUSY -- {entry.name}") for line in out.splitlines())
+    assert entry.exists() and second.exists()
+    assert staged(repo) == []
+    assert len(gate.calls) == 1
+
+
+def test_the_drains_gate_never_waits_for_the_machine(dq: ModuleType, tmp_path: Path) -> None:
+    # Its budget is one shell call, and the wait would be spent out of it.
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "gate.py").write_text(
+        "import os\nprint(os.environ['COROLLARY_SUITE_WAIT'])\n", encoding="utf-8"
+    )
+    assert dq.run_gate(tmp_path).out.strip() == "0"
+
+
 def test_any_other_gate_exit_is_no_verdict(dq: ModuleType, repo: Path, capsys: Any) -> None:
     edit_a(repo)
     entry = queue(repo)

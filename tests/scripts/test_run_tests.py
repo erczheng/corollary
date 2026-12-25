@@ -112,9 +112,13 @@ def test_the_lanes_combine_into_one_exit_code(
 # ------------------------------------------------------------- the workers
 
 
-def test_the_worker_count_defaults_to_auto(rt: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("logical", "expected"), [(20, "10"), (8, "4"), (1, "1"), (None, "1")])
+def test_the_worker_count_defaults_to_one_per_physical_core(
+    rt: ModuleType, monkeypatch: pytest.MonkeyPatch, logical: int | None, expected: str
+) -> None:
     monkeypatch.delenv("COROLLARY_TEST_WORKERS", raising=False)
-    assert rt.workers() == "auto"
+    monkeypatch.setattr(rt.os, "cpu_count", lambda: logical)
+    assert rt.workers() == expected
 
 
 @pytest.mark.parametrize("value", ["8", "logical", "auto"])
@@ -142,6 +146,51 @@ def test_the_lanes_go_through_the_interpreter_not_a_console_shim(rt: ModuleType)
     assert serial == [
         sys.executable, "-m", "pytest", "-p", "no:xdist", "-m", "(risk) and serial", "tests/api",
     ]
+
+
+# ------------------------------------------------- one full run at a time
+
+
+@pytest.mark.parametrize(
+    ("rest", "narrowed"),
+    [
+        ([], False),
+        (["-q"], False),
+        (["-k", "halt"], False),
+        (["tests"], False),
+        (["."], False),
+        (["tests/api"], True),
+        (["-x", "tests/api"], True),
+        (["tests/api/test_a.py::test_one[x]"], True),
+    ],
+)
+def test_only_a_run_that_names_part_of_the_suite_skips_the_lock(
+    rt: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rest: list[str], narrowed: bool
+) -> None:
+    (tmp_path / "tests" / "api").mkdir(parents=True)
+    (tmp_path / "tests" / "api" / "test_a.py").touch()
+    monkeypatch.chdir(tmp_path)
+    assert rt.names_a_path(rest) is narrowed
+
+
+def test_a_full_run_that_finds_another_one_exits_busy_and_runs_nothing(
+    rt: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "tests" / "api").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(rt.suite_lock.WAIT_ENV, "0")
+    monkeypatch.delenv(rt.suite_lock.HELD_ENV, raising=False)
+    ran: list[list[str]] = []
+    monkeypatch.setattr(rt, "_run", lambda argv: ran.append(argv) or 0)
+
+    with rt.suite_lock.held(tmp_path, "the other run", say=print):
+        monkeypatch.delenv(rt.suite_lock.HELD_ENV)
+        assert rt.main(["-m", "risk"]) == 7
+        assert ran == []
+        assert "the other run" in capsys.readouterr().out
+        assert rt.main(["tests/api"]) == rt.OK  # part of the suite never waits
+    assert len(ran) == 2
 
 
 # ------------------------------------------------------------- end to end

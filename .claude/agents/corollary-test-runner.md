@@ -55,6 +55,9 @@ Exit codes:
 
 - **0**: green, or nothing in scope.
 - **1**: a check failed.
+- **7**: `BUSY`. Another full run has the machine and nothing ran, so it is
+  not a result. Run the same command again, up to five times, then report it
+  as not run.
 - **4**: usage error, including a path that is not in the repo. Paths may
   be absolute or relative to where you run it, but a typo is refused rather
   than scoped to nothing.

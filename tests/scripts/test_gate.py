@@ -10,6 +10,7 @@ what is under test is the bookkeeping, not pytest.
 from __future__ import annotations
 
 import ast
+import functools
 import importlib.util
 import json
 import os
@@ -278,6 +279,66 @@ def test_a_red_run_over_a_moving_tree_is_tree_changed_not_failed(
 
     monkeypatch.setattr(gate, "RUNNERS", {"backend": edits_and_fails, "web": edits_and_fails})
     assert gate.main(["corollary/engine.py"]) == gate.TREE_CHANGED
+
+
+@pytest.fixture()
+def another_run(gate: ModuleType, repo: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The machine's suite lock, held by someone else for the whole test."""
+    lock = gate.suite_lock
+    monkeypatch.setenv(lock.WAIT_ENV, "0")
+    monkeypatch.delenv(lock.HELD_ENV, raising=False)
+    with lock.held(repo, "the other run", say=print):
+        monkeypatch.delenv(lock.HELD_ENV)
+        yield
+
+
+def test_a_busy_machine_is_exit_7_with_nothing_run_and_no_receipt(
+    gate: ModuleType, repo: Path, runs: list[str], another_run: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Not 1: the committer rejects an entry on a red gate, and nothing here
+    # says anything about the tree.
+    assert gate.main(["corollary/engine.py"]) == gate.BUSY == 7
+    assert runs == []
+    assert gate.load_receipt(repo, gate.fingerprint(repo)) is None
+    assert "the other run" in capsys.readouterr().out
+
+
+def test_a_receipt_answers_while_another_run_has_the_machine(
+    gate: ModuleType, repo: Path, runs: list[str], another_run: None
+) -> None:
+    gate.write_receipt(repo, gate.fingerprint(repo), {"backend": _green()})
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    assert gate.main(["--check", "corollary/engine.py"]) == gate.OK
+    assert runs == []
+
+
+def test_a_run_that_waited_looks_at_the_tree_again(
+    gate: ModuleType, repo: Path, runs: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two agents gate one tree. The second waits for the first, whose receipt
+    # then covers it, so the checks run once and not twice.
+    lock = gate.suite_lock
+    monkeypatch.setenv(lock.WAIT_ENV, "60")
+    monkeypatch.delenv(lock.HELD_ENV, raising=False)
+    first = lock.held(repo, "the first gate", say=print)
+    first.__enter__()
+    monkeypatch.delenv(lock.HELD_ENV)
+
+    def the_first_gate_finishes(_seconds: float) -> None:
+        gate.write_receipt(repo, gate.fingerprint(repo), {"backend": _green()})
+        first.__exit__(None, None, None)
+
+    monkeypatch.setattr(lock, "held", functools.partial(lock.held, sleep=the_first_gate_finishes))
+    assert gate.main(["corollary/engine.py"]) == gate.OK
+    assert runs == []
+
+
+def test_a_bad_wait_is_a_usage_error_before_anything_runs(
+    gate: ModuleType, repo: Path, runs: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(gate.suite_lock.WAIT_ENV, "soon")
+    assert gate.main(["corollary/engine.py"]) == gate.USAGE_ERROR
+    assert runs == []
 
 
 def test_nothing_in_scope_runs_nothing(gate: ModuleType, repo: Path, runs: list[str]) -> None:

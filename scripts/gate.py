@@ -75,6 +75,14 @@ results describe no single tree. No receipt is written, and the run exits 6
 whether its checks were green or red: a red result over a moving tree says
 nothing about the tree now on disk.
 
+**One run at a time.** A run that has checks to do holds the lock in
+``scripts/suite_lock.py``, which every worktree of this clone shares, so two
+gates never load the machine for each other. One that finds it taken waits,
+then looks for a receipt again, because the run it waited for may have
+covered this tree. If the wait runs out it exits 7 having run nothing. That
+is no verdict: run the same command again. A receipt still answers at once
+while another run holds the lock.
+
 **Paths.** ``FILE`` arguments are taken relative to the current directory,
 so absolute paths work. A path outside the repo, or one neither on disk nor
 known to git, is a usage error rather than "nothing in scope". A
@@ -83,7 +91,7 @@ puts both parts in scope.
 
 Exit codes: 0 green, or nothing in scope; 1 a check failed (``--check``:
 not covered); 2 interrupted (Ctrl+C), no receipt; 4 usage error; 6 the tree
-changed during the run. Any other non-zero exit is a crash in the gate
+changed during the run; 7 another run has the machine, nothing ran. Any other non-zero exit is a crash in the gate
 itself, and is not a verdict on the tree.
 """
 
@@ -107,6 +115,7 @@ from typing import Any, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_tests  # noqa: E402  -- a sibling script, not a package
+import suite_lock  # noqa: E402
 
 BACKEND = "backend"
 WEB = "web"
@@ -116,6 +125,7 @@ OK = 0
 FAILED = 1
 USAGE_ERROR = 4
 TREE_CHANGED = 6
+BUSY = suite_lock.BUSY
 
 _BACKEND_PREFIXES = ("corollary/", "tests/", "scripts/")
 _BACKEND_FILES = {
@@ -748,6 +758,11 @@ def main(argv: Sequence[str]) -> int:
     if args.check and args.force:
         print("gate: --check runs nothing, so --force means nothing with it", file=sys.stderr)
         return USAGE_ERROR
+    try:
+        suite_lock.wait_seconds()  # refuse a bad value now, not after the wait
+    except ValueError as exc:
+        print(f"gate: {exc}", file=sys.stderr)
+        return USAGE_ERROR
 
     root = repo_root(Path.cwd())
     if args.record_commit is not None or args.gated is not None or args.pr is not None:
@@ -796,14 +811,24 @@ def main(argv: Sequence[str]) -> int:
         _banner(f"{', '.join(parts)} covered by receipt {tree[:12]}; nothing run -> exit 0")
         return OK
 
-    results: dict[str, dict[str, Any]] = {}
     try:
-        for part in to_run:
-            results[part] = RUNNERS[part](root)
+        with suite_lock.held(root, "gate.py", say=_banner) as waited:
+            if waited:
+                # Start over, now holding the lock: the tree may have been
+                # edited since, or covered by the run this one waited for.
+                return main(argv)
+            return _run_parts(root, tree, parts, to_run)
+    except suite_lock.SuiteBusy as exc:
+        _banner(f"BUSY: {exc}. Nothing ran; run the same command again -> exit {BUSY}")
+        return BUSY
     except KeyboardInterrupt:
         _banner("interrupted; no receipt written -> exit 2")
         return run_tests.INTERRUPTED
 
+
+def _run_parts(root: Path, tree: str, parts: Sequence[str], to_run: Sequence[str]) -> int:
+    """Run these parts against ``tree``, write the receipt, and return the exit code."""
+    results = {part: RUNNERS[part](root) for part in to_run}
     after = fingerprint(root)
     green = all(entry["ok"] for entry in results.values())
     for part, entry in results.items():

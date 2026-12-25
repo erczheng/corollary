@@ -712,16 +712,26 @@ runs every test not marked `serial` across pytest-xdist workers, then the
 2026-12-07; the two lanes take ~3. A test is `serial` when it asserts an
 *upper* bound on real elapsed time, such as a regex finishing in 0.5 s or the
 event loop never stalling 0.15 s, or when it failed under parallel load.
-Twenty workers make the machine the variable those tests measure.
+A full set of workers makes the machine the variable those tests measure.
+The parallel lane uses one worker per physical core (10 here), which is as
+fast as xdist's 20 and needs half the memory; `COROLLARY_TEST_WORKERS`
+overrides it.
 `tests/test_serial_lane.py` fails when a test that reads a wall clock is
 neither marked nor listed as safe, and when a `serial` test has no stated
 reason. Adding a timing test therefore means placing it on purpose, and the
 serial lane cannot quietly fill up with flakes. Expect two pytest summary
 lines, one per lane, then a combined `== run_tests: … -> exit N ==` line.
 A plain `uv run python -m pytest` still runs everything in one process, so
-it is slow but complete. The runner does not protect a serial test from a
-*second* run on the machine: two concurrent gates load each other. Rerun a
-red serial test on its own before calling it real.
+it is slow but complete. Rerun a red serial test on its own before calling
+it real.
+
+**One full run at a time on this machine.** `gate.py`, and `run_tests.py`
+when it names no path (`-m risk` included), share one lock across every
+worktree (`scripts/suite_lock.py`). A second run waits up to 2 minutes, then
+exits 7, `BUSY`, having run nothing. That is not a failure and says nothing
+about the tree: run the same command again. The lock belongs to the operating
+system and goes when its holder exits, so never delete a lock file. Runs that
+name test paths never wait, and a receipt answers without the lock.
 
 **Every check that signs off on a tree goes through `scripts/gate.py`.**
 Its checks depend on the paths:
@@ -749,7 +759,8 @@ returns in about a second. So the implementer's finishing run, the
 simplifier's baseline, the test-runner and the committer cost one run
 between them, not four. The committer commits on a receipt rather than
 re-running, and re-runs only when the tree moved after the gate. A run whose
-tree changed mid-way writes no receipt and exits 6. `--force` re-runs
+tree changed mid-way writes no receipt and exits 6; exit 7 means another run
+has the machine (see above). `--force` re-runs
 regardless; use it only with a concrete doubt about a specific receipt.
 `-m risk` through `run_tests.py` is still the quick check *before* an
 engine change. The gate is for signing off *after* one.

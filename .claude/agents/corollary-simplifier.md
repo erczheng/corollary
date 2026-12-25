@@ -61,6 +61,9 @@ VERIFY`. Leave CSS, JSON, YAML, TOML, Markdown and migrations alone.
    ran green. Never use the bare `pytest` or `mypy` shims, which Windows
    Application Control blocks (`os error 4551`).
 
+   Exit 7 (`BUSY`) means another full run has the machine and nothing ran:
+   run the same command again.
+
    A red baseline means the step is not finished. Report the failure and
    change nothing.
 2. **Snapshot.** Run:
