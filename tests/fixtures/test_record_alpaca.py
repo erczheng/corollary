@@ -24,6 +24,7 @@ and silently hollowing the fixtures out again.
 import json
 import os
 import re
+import subprocess
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -426,7 +427,8 @@ AGENT_SETTINGS = Path(".claude") / "settings.json"
 
 #: The web app's own kinds of file, swept under ``web/`` only. Its bundle is
 #: served to a browser, so a key pasted there leaves the machine.
-WEB_SUFFIXES = (".ts", ".tsx", ".js", ".mjs", ".css", ".html", ".json", ".svg")
+WEB_CODE = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+WEB_SUFFIXES = (*WEB_CODE, ".css", ".html", ".svg", ".xml", ".json", ".webmanifest", ".txt")
 
 #: Not swept: npm's lockfile is hashes, which match the secret shape, and
 #: ``dist`` is built from the files that are.
@@ -595,8 +597,8 @@ def test_the_sweep_sees_every_kind_of_file_it_names(
     app = "web/src"
     source = tmp_path / app
     source.mkdir(parents=True)
-    (source / "client.ts").write_text(f"const key = '{value}'\n", "utf-8")
-    (source / "Page.tsx").write_text(f"<p>{value}</p>\n", "utf-8")
+    for suffix in WEB_SUFFIXES:
+        (source / f"leak{suffix}").write_text(f"const key = '{value}'\n", "utf-8")
     (tmp_path / "web" / "index.html").write_text(f"<!-- {value} -->\n", "utf-8")
     (tmp_path / "web" / "package-lock.json").write_text(value, "utf-8")  # npm's hashes
     (tmp_path / "web" / "dist").mkdir()
@@ -608,20 +610,24 @@ def test_the_sweep_sees_every_kind_of_file_it_names(
         "leak.py": [value],
         "notes.md": [value],
         "web/index.html": [value],
-        f"{app}/Page.tsx": [value],
-        f"{app}/client.ts": [value],
+        **{f"{app}/leak{suffix}": [value] for suffix in WEB_SUFFIXES},
     }
 
 
 @pytest.mark.whole_tree
 def test_the_sweep_reads_the_whole_web_app() -> None:
-    """Every kind of file the web app is written in, so a new one has to be placed."""
-    web = REPO_ROOT / "web"
-    swept = {path for path in swept_paths(REPO_ROOT) if path.is_relative_to(web)}
-    assert {path.suffix for path in swept} >= {".ts", ".tsx", ".css", ".html", ".mjs", ".json", ".svg"}
-    assert web / "package-lock.json" not in swept
-    source = {path for path in (web / "src").rglob("*") if path.is_file()}
-    assert source and source <= swept
+    """Every file git would commit under ``web/``, so a new kind has to be placed."""
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "web"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        check=True,
+    )
+    files = {REPO_ROOT / name for name in listed.stdout.decode("utf-8").split("\0") if name}
+    unswept = {path for path in files if path.is_file()} - set(swept_paths(REPO_ROOT))
+    assert unswept == {REPO_ROOT / WEB_LOCKFILE, REPO_ROOT / "web" / ".gitignore"}, (
+        "add the new kind to WEB_SUFFIXES, or to this list if no key could be pasted into it"
+    )
 
 
 # --------------------------------------------------------------------------

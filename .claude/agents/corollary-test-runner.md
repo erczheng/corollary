@@ -30,8 +30,9 @@ paths:
   - a collect-only check that `-m risk` still selects tests.
 - **web**, for `web/`: `npm run typecheck` and `npm run test`, running beside
   the other parts, with their output printed at the end.
-  `web/src/lib/types.ts` and `settings.ts` also put the backend part in
-  scope, because backend tests check the API against them.
+  `web/src/lib/types.ts`, `settings.ts`, `web/scripts/` and
+  `web/package-lock.json` also put the backend part in scope, because backend
+  tests read or run them.
 - **docs**, for `docs/`, `.claude/`, top-level Markdown or the rest of
   `web/`: the `whole_tree` tests, the leaked-credential sweep among them, in
   20-40 s. The backend part covers these, so the two never run together.

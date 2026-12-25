@@ -756,10 +756,11 @@ Its checks depend on the paths:
   backend part, because backend tests check the API against the first two and
   run the scripts. Any other `web/` file brings in the docs part, because the
   leaked-credential sweep reads the web app.
-- **docs paths** (`docs/`, `.claude/`, top-level Markdown): the tests
-  marked `whole_tree`, among them the leaked-credential sweep, in 20 to 40
-  seconds. The backend part runs them too, so when it is in scope, or already
-  green on this tree, they aren't run again.
+- **docs paths** (`docs/`, `.claude/`, top-level Markdown, and the rest of
+  `web/` as above): the tests marked `whole_tree`, among them the
+  leaked-credential sweep, in 20 to 40 seconds. The backend part runs them
+  too, so when it is in scope, or already green on this tree, they aren't run
+  again.
 
 Paths may be absolute or relative to the current directory. A path that is
 not in the repo is a usage error (exit 4), because a typo would pick the
