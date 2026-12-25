@@ -30,8 +30,9 @@ read as "no ungated commits".
 
 **What it runs.** Three parts, chosen from the paths in scope:
 
-- *backend* (``corollary/``, ``tests/``, ``scripts/``, ``pyproject.toml``,
-  ``uv.lock``, ``alembic.ini``, ``.env.example``, ``.python-version``):
+- *backend* (``corollary/``, ``tests/``, ``scripts/``, the Python config, any
+  ``.py`` file, and any file the other two don't name, since nobody has said
+  the backend can't read it: :func:`reaches_the_backend`):
   ``scripts/rules_lint.py --part backend`` over the whole tree, the full
   suite through ``run_tests.py``'s two lanes, ``mypy corollary`` running
   beside the parallel lane, and a collect-only check that ``-m risk`` still
@@ -44,7 +45,7 @@ read as "no ungated commits".
   ``web/src/lib/types.ts``, ``web/src/lib/settings.ts``, ``web/scripts/``
   and ``web/package-lock.json`` also put the backend part in scope, because
   backend tests read or run them.
-- *docs* (everything else: ``docs/``, ``.claude/``, top-level Markdown): the
+- *docs* (``docs/``, ``.claude/``, top-level Markdown): the
   tests marked ``whole_tree``, the leaked-credential sweep among them, in
   20 to 40 seconds. The backend part runs those tests too, so it answers for
   this one: they are never both in scope, and a green backend run on this tree
@@ -100,13 +101,13 @@ then looks for a receipt again, because the run it waited for may have
 covered this tree. If the wait runs out it exits 7 having run nothing. That
 is no verdict: run the same command again. A receipt still answers at once
 while another run holds the lock. Keeping a backend pass takes one process
-about 20 seconds, and so does the docs part, so on their own they don't take
+20 to 40 seconds, and so does the docs part, so on their own they don't take
 the lock either. If a full run over the same backend files finishes while a
 pass is being kept, the gate starts over from that run's answer.
 
 **Paths.** ``FILE`` arguments are taken relative to the current directory,
 so absolute paths work. A path outside the repo, or one neither on disk nor
-known to git, is a usage error rather than "nothing in scope". A
+known to git, is a usage error, because a typo would pick the wrong part. A
 ``web/`` file the backend suite also reads puts both parts in scope.
 
 Exit codes: 0 green, or nothing in scope; 1 a check failed (``--check``:
@@ -151,14 +152,6 @@ USAGE_ERROR = 4
 TREE_CHANGED = 6
 BUSY = suite_lock.BUSY
 
-_BACKEND_PREFIXES = ("corollary/", "tests/", "scripts/")
-_BACKEND_FILES = {
-    "pyproject.toml",
-    "uv.lock",
-    "alembic.ini",
-    ".env.example",
-    ".python-version",
-}
 _WEB_PREFIX = "web/"
 
 #: Files under ``web/`` that the backend suite reads, so an edit to one
@@ -203,14 +196,12 @@ def parts_for(paths: Iterable[str]) -> list[str]:
     """Which parts of the gate these paths put in scope, in ``PARTS`` order."""
     found: set[str] = set()
     for raw in paths:
-        path = normalize(raw)
-        if path in _WEB_FILES_THE_BACKEND_READS or path.startswith(_WEB_SCRIPTS):
-            found.update((WEB, BACKEND))
-        elif path.startswith(_WEB_PREFIX):
+        web = normalize(raw).startswith(_WEB_PREFIX)
+        if web:
             found.add(WEB)
-        elif path.startswith(_BACKEND_PREFIXES) or path in _BACKEND_FILES:
+        if reaches_the_backend(raw):
             found.add(BACKEND)
-        else:
+        elif not web:
             found.add(DOCS)
     if BACKEND in found:
         found.discard(DOCS)  # the full suite holds every test the docs part runs
@@ -300,8 +291,8 @@ def resolve_paths(root: Path, cwd: Path, files: Sequence[str]) -> tuple[list[str
     A path is taken relative to ``cwd``, as a shell would, so an absolute
     path, or one given from inside ``web/``, scopes the same as the
     repo-relative spelling. One outside the repo, or one that is neither on
-    disk nor known to git (a typo), is refused: scoped as given, it would
-    match no part and the gate would exit 0 having run nothing.
+    disk nor known to git (a typo), is refused: scoped as given, it could
+    pick the wrong part and be signed off on checks that never saw the change.
     """
     top = root.resolve()
     resolved: list[str] = []
@@ -489,11 +480,17 @@ def load_receipt(root: Path, tree: str) -> dict[str, Any] | None:
 
 
 def answer_for(receipt: dict[str, Any], part: str) -> dict[str, Any] | None:
-    """The receipt's entry that speaks for ``part``: its own, or for docs a green backend run's."""
-    recorded = receipt.get("parts", {})
-    if part == DOCS and recorded.get(BACKEND, {}).get("ok") is True:
-        return cast("dict[str, Any]", recorded[BACKEND])
-    return cast("dict[str, Any] | None", recorded.get(part))
+    """The receipt's entry that speaks for ``part``.
+
+    For docs that is a green backend run, which held the same tests, unless
+    the docs part has run on its own since.
+    """
+    recorded: dict[str, dict[str, Any]] = receipt.get("parts", {})
+    own, backend = recorded.get(part), recorded.get(BACKEND)
+    if part == DOCS and backend is not None and backend.get("ok") is True:
+        if own is None or own["finished_at"] < backend["finished_at"]:
+            return backend
+    return own
 
 
 def uncovered(receipt: dict[str, Any] | None, parts: Sequence[str]) -> dict[str, str]:
@@ -535,16 +532,21 @@ def standing_backend_run(root: Path, scope: str) -> str | None:
 def write_receipt(root: Path, tree: str, results: dict[str, dict[str, Any]]) -> Path:
     directory = receipt_dir(root)
     directory.mkdir(parents=True, exist_ok=True)
-    receipt = load_receipt(root, tree) or {}
-    if receipt.get("python") != platform.python_version():
-        receipt = {}
-    receipt["tree"] = tree
-    receipt["python"] = platform.python_version()
-    receipt.setdefault("parts", {}).update(results)
     path = directory / f"{tree}.json"
-    staging = path.with_suffix(".tmp")
-    staging.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-    os.replace(staging, path)
+    # A run that takes no suite lock can finish beside one that does. Without
+    # this, the later write would drop the result the other had just added.
+    with (directory / "write.lock").open("ab") as lock:
+        while not suite_lock._try_lock(lock.fileno()):
+            time.sleep(0.05)
+        receipt = load_receipt(root, tree) or {}
+        if receipt.get("python") != platform.python_version():
+            receipt = {}
+        receipt["tree"] = tree
+        receipt["python"] = platform.python_version()
+        receipt.setdefault("parts", {}).update(results)
+        staging = path.with_suffix(".tmp")
+        staging.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+        os.replace(staging, path)
     _prune(directory, keep=path)
     return path
 
@@ -939,7 +941,7 @@ def main(argv: Sequence[str]) -> int:
     runners = dict(RUNNERS)
     if earlier is not None:
         runners[BACKEND] = functools.partial(recheck_backend, earlier=earlier)
-    # A recheck or the docs part is one process for about 20 s, so alone it waits for nobody.
+    # A recheck or the docs part is one process for 20 to 40 s, so alone it waits for nobody.
     light = WEB not in to_run and (BACKEND not in to_run or earlier is not None)
     try:
         with (

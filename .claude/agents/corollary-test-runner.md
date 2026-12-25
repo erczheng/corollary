@@ -30,7 +30,7 @@ paths:
 - **web**, for `web/`: `npm run typecheck` and `npm run test`.
   `web/src/lib/types.ts` and `settings.ts` also put the backend part in
   scope, because backend tests check the API against them.
-- **docs**, for anything else (`docs/`, `.claude/`, top-level Markdown): the
+- **docs**, for `docs/`, `.claude/` or top-level Markdown: the
   `whole_tree` tests, the leaked-credential sweep among them, in 20-40 s. The
   backend part covers these, so the two never run together.
 
@@ -69,7 +69,7 @@ Exit codes:
   as not run and quote the `BUSY` line.
 - **4**: usage error, including a path that is not in the repo. Paths may
   be absolute or relative to where you run it, but a typo is refused rather
-  than scoped to nothing.
+  than scoped to the wrong part.
 - **6**: the tree changed while the checks ran, green or red. The results
   describe no single tree and no receipt was written. Report it as **not
   evidence**: neither a pass nor a failure.

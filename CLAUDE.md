@@ -744,7 +744,8 @@ Its checks depend on the paths:
   mechanical rules from the auditor's checklist (Python rules for backend,
   web rules for web). A hit turns that part red. Its allowlist holds
   pre-existing hits only, and adding to it is the owner's call;
-- **backend paths** (`corollary/`, `tests/`, `scripts/`, the Python config):
+- **backend paths** (`corollary/`, `tests/`, `scripts/`, the Python config, any
+  `.py` file, and any file no other part names):
   - the two-lane suite;
   - `mypy corollary`, run beside the parallel lane;
   - a collect-only check that `-m risk` still selects tests.
@@ -752,14 +753,14 @@ Its checks depend on the paths:
   `settings.ts`, `web/scripts/` and `web/package-lock.json` also bring in the
   backend part, because backend tests check the API against the first two and
   run the scripts.
-- **anything else** (`docs/`, `.claude/`, top-level Markdown): the tests
+- **docs paths** (`docs/`, `.claude/`, top-level Markdown): the tests
   marked `whole_tree`, among them the leaked-credential sweep, in 20 to 40
   seconds. The backend part runs them too, so when it is in scope, or already
   green on this tree, they aren't run again.
 
 Paths may be absolute or relative to the current directory. A path that is
-not in the repo is a usage error (exit 4) rather than "nothing in scope",
-which would exit 0 having run nothing. The suite already runs every risk test, so the gate does not run `-m risk`
+not in the repo is a usage error (exit 4), because a typo would pick the
+wrong part. The suite already runs every risk test, so the gate does not run `-m risk`
 again. A green run writes a receipt under `.git/` keyed by a fingerprint of
 the working tree's content, which is `git write-tree` over a throwaway
 index. Committing does not change that content. Any edit to a file git does
@@ -784,8 +785,8 @@ it. `tests/scope_guard.py` fails a test that opens or lists one without the
 marker, directly or through a shared fixture. It can't see a bare `exists()`
 check, a listing of the repo root, a file a child process or DuckDB reads, or
 a value an earlier test cached (`functools.cache`, a module global), so mark
-those by hand; its docstring has the full list. Keeping a pass takes about
-20 seconds and, like a docs-only gate, doesn't wait for the suite lock on its
+those by hand; its docstring has the full list. Keeping a pass takes 20
+to 40 seconds and, like a docs-only gate, doesn't wait for the suite lock on its
 own.
 
 ---

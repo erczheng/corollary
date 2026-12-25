@@ -296,6 +296,9 @@ sources until step 6"*).
 **The gate on a docs-only diff** (`scripts/gate.py` docstring and
 `parts_for`): `docs/`, `.claude/` and top-level Markdown put nothing in
 scope. The gate prints *"nothing in scope"*, exits 0 and writes no receipt.
+(True when written. Since 2026-12-25 they are a part of their own, `docs`:
+the leaked-credential sweep and the other `whole_tree` tests, 20 to 40 s,
+with a receipt.)
 `corollary/` paths bring in the backend part: the two-lane suite, mypy, and
 the rules lint over the whole tree. No test reads `PRD.md` or `CLAUDE.md`.
 
@@ -480,8 +483,8 @@ docs-only work.*
     and step 9's U12 record (#80). Neither engine-dev nor web-dev is
     dispatched.
   - No simplifier (the orchestrator skips it for docs-only steps).
-  - `scripts/gate.py` reports nothing in scope and writes no receipt; that
-    is correct, not a skipped check.
+  - `scripts/gate.py` runs its `docs` part, 20 to 40 s, and writes a
+    receipt. (Until 2026-12-25 it reported nothing in scope.)
   - The PR gets the standing `pr-reviewer` pass at a **low** floor,
     instructed to check every changed sentence against the files the unit
     cites.

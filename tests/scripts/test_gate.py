@@ -79,7 +79,11 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         (["web/src/App.tsx", "corollary/api/app.py"], ["backend", "web"]),
         ([".\\corollary\\x.py"], ["backend"]),
         (["docs/spec.md", ".claude/agents/x.md", "CLAUDE.md"], ["docs"]),
-        ([".gitignore"], ["docs"]),
+        # What reaches_the_backend() lets in, however unlikely the place.
+        (["conftest.py"], ["backend"]),
+        ([".gitignore"], ["backend"]),
+        (["docs/test_example.py"], ["backend"]),
+        (["web/tool.py"], ["backend", "web"]),
         (["docs/spec.md", "web/src/App.tsx"], ["web", "docs"]),
         (["docs/spec.md", "corollary/api/app.py"], ["backend"]),  # its suite sweeps the docs too
         ([], []),
@@ -595,6 +599,42 @@ def test_a_docs_pass_or_a_red_backend_run_answers_for_nothing_else(
     assert gate.main(["--check", "corollary/engine.py"]) == gate.FAILED
     assert gate.main(["corollary/engine.py"]) == gate.OK
     assert runs == ["docs", "backend"]
+
+
+def test_a_red_docs_run_outranks_an_older_green_backend_run(
+    gate: ModuleType, repo: Path, runs: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _edit(repo, "docs/spec.md")
+    tree = gate.fingerprint(repo)
+
+    def record(part: str, ok: bool, when: str) -> None:
+        gate.write_receipt(repo, tree, {part: {**(_green() if ok else _red()), "finished_at": when}})
+
+    record("backend", ok=True, when="2026-12-07T00:00:00Z")
+    record("docs", ok=False, when="2026-12-08T00:00:00Z")
+    assert gate.main(["--check", "docs/spec.md"]) == gate.FAILED
+    record("backend", ok=True, when="2026-12-09T00:00:00Z")  # which ran those tests again
+    assert gate.main(["--check", "docs/spec.md"]) == gate.OK
+    assert runs == []
+
+
+def test_two_runs_that_finish_together_both_reach_the_receipt(
+    gate: ModuleType, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The docs part takes no suite lock, so a full run on the same tree can be
+    # writing its result at that moment.
+    tree = gate.fingerprint(repo)
+    try_lock = gate.suite_lock._try_lock
+
+    def the_other_run_is_writing(_fd: int) -> bool:
+        monkeypatch.setattr(gate.suite_lock, "_try_lock", try_lock)
+        gate.write_receipt(repo, tree, {"backend": _red()})
+        return False
+
+    monkeypatch.setattr(gate.suite_lock, "_try_lock", the_other_run_is_writing)
+    gate.write_receipt(repo, tree, {"docs": _green("docs")})
+    parts = gate.load_receipt(repo, tree)["parts"]
+    assert (parts["backend"]["ok"], parts["docs"]["ok"]) == (False, True)
 
 
 def test_the_docs_part_waits_for_nobody_but_the_web_part_still_does(
