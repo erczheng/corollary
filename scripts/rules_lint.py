@@ -183,10 +183,21 @@ def _parse(source: Source) -> ast.Module | None:
     return _TREES[key]
 
 
+#: The last tree walked and its nodes, in ``ast.walk`` order. Walking each file
+#: once per rule was most of a whole-tree lint's ten seconds.
+_WALKED: list[tuple[ast.Module, tuple[ast.AST, ...]]] = []
+
+
+def _nodes(tree: ast.Module) -> tuple[ast.AST, ...]:
+    if not _WALKED or _WALKED[0][0] is not tree:
+        _WALKED[:] = [(tree, tuple(ast.walk(tree)))]
+    return _WALKED[0][1]
+
+
 def _prose_ids(tree: ast.Module) -> set[int]:
     """``id()`` of every string that is a bare statement: docstrings and prose."""
     found: set[int] = set()
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
             if isinstance(node.value.value, str):
                 found.add(id(node.value))
@@ -218,7 +229,7 @@ def _python_rule(check: Callable[[ast.Module, Source], Iterator[tuple[int, str]]
 
 @_python_rule
 def _dotenv(tree: ast.Module, source: Source) -> Iterator[tuple[int, str]]:
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name.split(".")[0] == "dotenv":
@@ -233,7 +244,7 @@ def _dotenv(tree: ast.Module, source: Source) -> Iterator[tuple[int, str]]:
 
 @_python_rule
 def _log_config(tree: ast.Module, source: Source) -> Iterator[tuple[int, str]]:
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Call) and _final(node.func) in ("basicConfig", "dictConfig", "fileConfig"):
             yield node.lineno, f"calls {_final(node.func)}(): logging is configured at the launcher"
 
@@ -245,7 +256,7 @@ def _datetime_component(qual: str, offset: int) -> str:
 
 @_python_rule
 def _naive_time(tree: ast.Module, source: Source) -> Iterator[tuple[int, str]]:
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, ast.Call):
             continue
         qual = _qual(node.func) or ""
@@ -274,7 +285,7 @@ def _is_float_value(node: ast.expr) -> bool:
 
 @_python_rule
 def _decimal_from_float(tree: ast.Module, source: Source) -> Iterator[tuple[int, str]]:
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Call) and _final(node.func) == "Decimal" and node.args:
             if _is_float_value(node.args[0]):
                 yield node.lineno, "Decimal built from a float carries the float's binary error"
@@ -299,7 +310,7 @@ def _float_names_outside_callable(annotation: ast.expr) -> Iterator[ast.Name]:
 @_python_rule
 def _money_float(tree: ast.Module, source: Source) -> Iterator[tuple[int, str]]:
     annotations: list[ast.expr] = []
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "float":
             yield node.lineno, "float() in a money module"
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -323,7 +334,7 @@ _SQL_INEXACT = frozenset(
 @_python_rule
 def _sql_inexact(tree: ast.Module, source: Source) -> Iterator[tuple[int, str]]:
     sqlalchemy_names: set[str] = set()
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name.split(".")[0] == "sqlalchemy":
@@ -334,7 +345,7 @@ def _sql_inexact(tree: ast.Module, source: Source) -> Iterator[tuple[int, str]]:
                     yield node.lineno, f"imports sqlalchemy's {alias.name}"
                 else:
                     sqlalchemy_names.add(alias.asname or alias.name)
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Attribute) and node.attr in _SQL_INEXACT:
             root = (_qual(node.value) or "").split(".")[0]
             if root in sqlalchemy_names:
@@ -357,7 +368,7 @@ def _names_a_feed_var(node: ast.expr) -> bool:
 
 @_python_rule
 def _feed_literal(tree: ast.Module, source: Source) -> Iterator[tuple[int, str]]:
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Call):
             for keyword in node.keywords:
                 if keyword.arg is not None and keyword.arg.lower().endswith("feed"):
@@ -394,7 +405,7 @@ def _int_constant(node: ast.expr | None) -> int | None:
 @_python_rule
 def _session_time(tree: ast.Module, source: Source) -> Iterator[tuple[int, str]]:
     prose = _prose_ids(tree)
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Call) and _final(node.func) == "time" and (node.args or node.keywords):
             given = {k.arg: k.value for k in node.keywords}
             hour = _int_constant(node.args[0] if node.args else given.get("hour"))
@@ -412,7 +423,7 @@ def _multiplier_100(tree: ast.Module, source: Source) -> Iterator[tuple[int, str
     def named_multiplier(name: str | None) -> bool:
         return name is not None and "multiplier" in name.lower()
 
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Assign):
             if _is_literal_100(node.value) and any(named_multiplier(_final(t)) for t in node.targets):
                 yield node.lineno, "a multiplier fixed at 100"

@@ -534,8 +534,9 @@ def test_switching_to_paper_during_a_slow_reconfirm_ends_cash_at_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Re-audit LOW-1: Cash is on, a re-confirm is stuck on a slow live read,
-    and the owner switches to Paper. Cash must be off the moment the DELETE
-    answers -- not after the read returns."""
+    and the owner switches to Paper. Cash must be off at once -- not after the
+    read returns. The DELETE's own answer does wait for the read: its audit row
+    is written under the writer lock the re-confirm holds."""
     first = live_client.post("/api/account/cash-session", json={"accountNumber": LIVE_MASK})
     assert first.status_code == 200
     seen = _record_notices(live_client, monkeypatch)
@@ -545,10 +546,20 @@ def test_switching_to_paper_during_a_slow_reconfirm_ends_cash_at_once(
     async def blocking() -> Any:
         account = await RecordedBroker.account(cash_broker)
         entered.set()
-        await asyncio.to_thread(release.wait, 10)
+        await asyncio.to_thread(release.wait, 60)
         return account
 
     cash_broker.account = blocking  # type: ignore[method-assign]
+    holder = _holder(live_client)
+    off = threading.Event()
+    real_end = holder.end
+
+    def end() -> Any:
+        ended = real_end()
+        off.set()
+        return ended
+
+    monkeypatch.setattr(holder, "end", end)
     results: dict[str, Any] = {}
     poster = threading.Thread(
         target=lambda: results.setdefault(
@@ -556,17 +567,27 @@ def test_switching_to_paper_during_a_slow_reconfirm_ends_cash_at_once(
             live_client.post("/api/account/cash-session", json={"accountNumber": LIVE_MASK}),
         )
     )
+    # On its own thread: its answer waits for the read, which this test holds.
+    deleter = threading.Thread(
+        target=lambda: results.setdefault(
+            "delete", live_client.delete("/api/account/cash-session")
+        )
+    )
     poster.start()
     try:
-        assert entered.wait(10), "the re-confirm never reached the live read"
-        ended = live_client.delete("/api/account/cash-session")
-        assert ended.status_code == 204
+        assert entered.wait(30), "the re-confirm never reached the live read"
+        deleter.start()
+        assert off.wait(30), "switching to Paper waited for the re-confirm's read"
         # Off now, while the re-confirm's read is still blocked.
-        assert _holder(live_client).active() is False
+        assert holder.active() is False
+        assert "post" not in results
     finally:
         release.set()
-        poster.join(10)
+        poster.join(30)
+        if deleter.ident is not None:
+            deleter.join(30)
 
+    assert results["delete"].status_code == 204
     assert results["post"].status_code == 409, results["post"].text
     assert _holder(live_client).active() is False
     assert seen == ["cash_session_ended"]

@@ -267,7 +267,9 @@ def repo_root(start: Path) -> Path:
     return Path(_git(start, "rev-parse", "--show-toplevel").strip())
 
 
+@functools.cache
 def _git_path(root: Path, name: str) -> Path:
+    """Where git keeps ``name`` for this worktree. It can't move while a gate runs."""
     path = Path(_git(root, "rev-parse", "--git-path", name).strip())
     return path if path.is_absolute() else root / path
 

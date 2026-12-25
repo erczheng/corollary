@@ -17,6 +17,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -62,13 +63,18 @@ def _identity(repo: Path) -> None:
     _git(repo, "config", "core.autocrlf", "false")
 
 
-@pytest.fixture()
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    origin = tmp_path / "origin.git"
-    _git(tmp_path, "init", "-q", "--bare", str(origin))
-    root = tmp_path / "repo"
+@pytest.fixture(scope="session")
+def pushed_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A folder holding ``repo`` and the ``origin.git`` it was pushed to.
+
+    Built once: that takes ten git processes, and a copy takes none. The remote's
+    URL is relative, so a copied ``repo`` pushes to the ``origin.git`` copied
+    beside it. ``--template=`` leaves out the sample hooks."""
+    base = tmp_path_factory.mktemp("drain")
+    _git(base, "init", "-q", "--bare", "--template=", "origin.git")
+    root = base / "repo"
     root.mkdir()
-    _git(root, "init", "-q", "-b", "master")
+    _git(root, "init", "-q", "-b", "master", "--template=")
     _identity(root)
     (root / ".gitignore").write_text(".claude/commit-queue/*\n", encoding="utf-8")
     (root / "corollary").mkdir()
@@ -76,10 +82,17 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (root / "corollary" / "b.py").write_text("b = 1\n", encoding="utf-8")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "init")
-    _git(root, "remote", "add", "origin", str(origin))
+    _git(root, "remote", "add", "origin", "../origin.git")
     _git(root, "push", "-q", "origin", "master")
     _git(root, "checkout", "-q", "-b", BRANCH)
     (root / ".claude" / "commit-queue").mkdir(parents=True)
+    return base
+
+
+@pytest.fixture()
+def repo(pushed_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    shutil.copytree(pushed_repo, tmp_path, dirs_exist_ok=True)
+    root = tmp_path / "repo"
     monkeypatch.chdir(root)
     return root
 

@@ -187,6 +187,23 @@ def _suspended_at(task: asyncio.Task[object]) -> str:
     return " -> ".join(frames) or "not started"
 
 
+async def _settle_loop(*, stop_when_idle: bool) -> None:
+    """Let every runnable task run: 50 yields, or fewer with ``stop_when_idle``.
+
+    Once the ready queue is empty while this coroutine runs, every other task is
+    waiting on a future, so another yield runs nothing. Stopping there saved a
+    two-day drive half a million idle turns. Only a clock that also waits for
+    threads may stop early: on any other, the spare yields are the only time a
+    stray thread gets. The queue is asyncio's own ``_ready``; a loop without one
+    gets all 50 yields.
+    """
+    ready = getattr(asyncio.get_running_loop(), "_ready", None)
+    for _ in range(50):
+        await asyncio.sleep(0)
+        if stop_when_idle and ready is not None and not ready:
+            return
+
+
 class FakeClock:
     """A UTC clock driven as a discrete-event simulation.
 
@@ -234,6 +251,7 @@ class FakeClock:
         self._waiting: list[tuple[datetime, int, asyncio.Future[None]]] = []
         self._sequence = 0
         self._wait_for_threads = wait_for_threads
+        self._next_sleep: asyncio.Future[None] | None = None
 
     def __call__(self) -> datetime:
         return self.now
@@ -245,6 +263,8 @@ class FakeClock:
             self._waiting,
             (self.now + timedelta(seconds=seconds), self._sequence, wake),
         )
+        if self._next_sleep is not None and not self._next_sleep.done():
+            self._next_sleep.set_result(None)
         await wake
 
     @staticmethod
@@ -265,7 +285,12 @@ class FakeClock:
         return asleep >= len(self._live_jobs())
 
     async def _settle_threads(self) -> None:
-        """Wait until every live job is asleep here. Longer than the hang guard is a hang."""
+        """Wait until every live job is asleep here. Longer than the hang guard is a hang.
+
+        Only a job going to sleep here or finishing can make that true, so this
+        waits for one of those instead of polling: Windows rounds a 1 ms
+        ``asyncio.sleep`` up to about 15 ms, and a two-day drive took thousands.
+        """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.hang_guard
         while not self._every_job_is_asleep():
@@ -280,7 +305,14 @@ class FakeClock:
                     "next sleep, so this is a stuck job, not a slow machine. Live "
                     f"context jobs, and where each is suspended:\n{suspended}"
                 )
-            await asyncio.sleep(0.001)
+            self._next_sleep = loop.create_future()
+            await asyncio.wait(
+                {self._next_sleep, *self._live_jobs()},
+                timeout=deadline - loop.time(),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            # What that job signalled as it went to sleep reacts first.
+            await _settle_loop(stop_when_idle=True)
 
     async def drive(self) -> None:
         steps = 0
@@ -295,8 +327,7 @@ class FakeClock:
                     "clock -- a zero sleep in a loop, a schedule answering its own "
                     "instant -- or this window needs more steps than the ceiling."
                 )
-            for _ in range(50):
-                await asyncio.sleep(0)
+            await _settle_loop(stop_when_idle=self._wait_for_threads)
             if self._wait_for_threads:
                 await self._settle_threads()
             if not self._waiting or self._waiting[0][0] > self.stop_at:
@@ -365,6 +396,43 @@ async def run_until_parked(scheduler: Scheduler, clock: FakeClock) -> None:
 # ``risk`` tests too: a harness that fails a correct run under load trains
 # people to ignore the one suite that must never be ignored, and one that
 # hangs instead of failing hides which job is stuck.
+
+
+@pytest.mark.asyncio
+async def test_a_job_another_job_signals_reacts_before_the_clock_moves() -> None:
+    """Until it has run, a signalled job still looks asleep: its old sleep is
+    cancelled only on its next turn. The clock once moved on that, to the old
+    wake-up, and the job missed the earlier one it had been told about."""
+    start = WED_1500_ET
+    clock = FakeClock(start, stop_at=start + timedelta(minutes=10), wait_for_threads=True)
+    replan = asyncio.Event()
+    ran: list[datetime] = []
+
+    async def signals() -> None:
+        await clock.sleep(120)
+        # Long enough that the driver is waiting for this thread when it ends.
+        await asyncio.to_thread(threading.Event().wait, 0.05)
+        replan.set()
+        await clock.sleep(3600)
+
+    async def is_signalled() -> None:
+        old = asyncio.ensure_future(clock.sleep(300))
+        signal = asyncio.ensure_future(replan.wait())
+        await asyncio.wait({old, signal}, return_when=asyncio.FIRST_COMPLETED)
+        old.cancel()
+        signal.cancel()
+        await clock.sleep(60)
+        ran.append(clock())
+
+    jobs = [
+        asyncio.create_task(signals(), name="context-job:signals"),
+        asyncio.create_task(is_signalled(), name="context-job:is_signalled"),
+    ]
+    await clock.drive()
+    for job in jobs:
+        job.cancel()
+    await asyncio.gather(*jobs, return_exceptions=True)
+    assert ran == [start + timedelta(minutes=3)]
 
 
 @pytest.mark.risk
