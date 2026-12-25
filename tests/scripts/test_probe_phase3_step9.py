@@ -75,11 +75,17 @@ class FakeTwits:
     def __init__(self, clock: FakeClock, messages: list[Message]) -> None:
         self.clock = clock
         self.messages = sorted(messages, key=lambda m: m.id)
+        # Each request asks about one symbol; a drive makes ~1,500 of them.
+        self.by_symbol: dict[str, list[Message]] = {}
+        for message in self.messages:
+            for symbol in set(message.symbols):
+                self.by_symbol.setdefault(symbol, []).append(message)
         self.seen: list[tuple[str, dict[str, str], dict[str, str], datetime]] = []
         self.override: Callable[[str, dict[str, str]], httpx.Response | None] | None = None
 
     def visible(self, symbol: str) -> list[Message]:
-        return [m for m in self.messages if symbol in m.symbols and m.created_at <= self.clock.now()]
+        now = self.clock.now()
+        return [m for m in self.by_symbol.get(symbol, []) if m.created_at <= now]
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
@@ -91,7 +97,7 @@ class FakeTwits:
             if answer is not None:
                 return answer
         pool = self.visible(symbol)
-        if not any(symbol in m.symbols for m in self.messages):
+        if symbol not in self.by_symbol:
             return httpx.Response(404, json={"response": {"status": 404},
                                              "errors": [{"message": "Symbol not found"}]})
         if "since" in params:
@@ -456,8 +462,8 @@ def test_the_weekday_drain_walks_forward_from_the_snapshot_through_the_close(
     cursors = {s: v["newest_id"] for s, v in snap.items()}
     for symbol, params, _, at in twits.seen:
         assert params == {"since": str(cursors[symbol])}
-        page = [m.id for m in twits.messages if symbol in m.symbols and m.id > cursors[symbol]
-                and m.created_at <= at][:30]
+        page = [m.id for m in twits.by_symbol[symbol]
+                if m.id > cursors[symbol] and m.created_at <= at][:30]
         if page:
             cursors[symbol] = max(page)
     # S5's pace: 20 s while behind or from 07:45 until past the close, 60 s otherwise.

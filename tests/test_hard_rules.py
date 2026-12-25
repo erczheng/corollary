@@ -94,8 +94,10 @@ What is here and what is not:
 # orchestrator reconciles the two copies.
 
 import ast
+import functools
 import inspect
 import re
+from collections.abc import Iterator
 from pathlib import Path, PurePath, PurePosixPath
 
 import pytest
@@ -423,8 +425,17 @@ def _sources(*roots: Path) -> list[Path]:
     return sorted(found)
 
 
+@functools.cache
 def _tree(path: Path) -> ast.Module:
+    """``path`` parsed once for this file's scans, which only read the tree."""
     return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _drop_the_parsed_trees() -> Iterator[None]:
+    """The whole package's trees are too big to keep in a worker after this file."""
+    yield
+    _tree.cache_clear()
 
 
 def _where(path: Path) -> str:

@@ -23,6 +23,7 @@ load. Every ``serial`` test either reads a clock or is listed in
 from __future__ import annotations
 
 import ast
+import functools
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -166,10 +167,14 @@ def _clocked_helpers(rel: str, tree: ast.Module) -> set[str]:
     return clocked
 
 
-def _test_functions() -> list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, bool]]:
-    """Every module-level test: ``path::name``, its node, and whether it
-    reads a wall clock -- itself, or through a helper of its own module
-    (``_timed(...)``), which is how the 10 ms headline test went unseen."""
+@functools.cache
+def _test_functions() -> tuple[tuple[str, bool, bool], ...]:
+    """Every module-level test: ``path::name``, whether it is ``serial``, and
+    whether it reads a wall clock -- itself, or through a helper of its own
+    module (``_timed(...)``), which is how the 10 ms headline test went unseen.
+
+    Scanned once for the three tests below. It keeps no tree: every test
+    file's would stay in the worker's memory for the rest of the run."""
     found = []
     for path in sorted(TESTS.rglob("test_*.py")):
         tree = _parse(path)
@@ -178,8 +183,10 @@ def _test_functions() -> list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef,
         names = _clock_names(tree)
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
-                found.append((f"{rel}::{node.name}", node, _calls_a_clock(node, clocked, names)))
-    return found
+                found.append(
+                    (f"{rel}::{node.name}", _is_serial(node), _calls_a_clock(node, clocked, names))
+                )
+    return tuple(found)
 
 
 def _is_serial(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -189,8 +196,8 @@ def _is_serial(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 def test_every_test_that_reads_a_wall_clock_is_serial_or_says_why_not() -> None:
     unplaced = [
         name
-        for name, node, clocked in _test_functions()
-        if clocked and not _is_serial(node) and name not in PARALLEL_DESPITE_THE_CLOCK
+        for name, serial, clocked in _test_functions()
+        if clocked and not serial and name not in PARALLEL_DESPITE_THE_CLOCK
     ]
     assert unplaced == [], (
         "these read a wall clock: mark them @pytest.mark.serial if they assert an upper "
@@ -202,8 +209,8 @@ def test_every_test_that_reads_a_wall_clock_is_serial_or_says_why_not() -> None:
 def test_every_serial_test_reads_a_clock_or_says_why() -> None:
     unexplained = [
         name
-        for name, node, clocked in _test_functions()
-        if _is_serial(node) and not clocked and name not in SERIAL_FOR_ANOTHER_REASON
+        for name, serial, clocked in _test_functions()
+        if serial and not clocked and name not in SERIAL_FOR_ANOTHER_REASON
     ]
     assert unexplained == [], (
         "these are serial but read no clock -- each costs wall clock on every run; "
@@ -212,13 +219,13 @@ def test_every_serial_test_reads_a_clock_or_says_why() -> None:
 
 
 def test_the_lists_name_only_tests_that_exist_and_agree_with_their_markers() -> None:
-    functions = {name: node for name, node, _ in _test_functions()}
+    is_serial = {name: serial for name, serial, _ in _test_functions()}
     for name in PARALLEL_DESPITE_THE_CLOCK:
-        assert name in functions, f"stale entry: {name}"
-        assert not _is_serial(functions[name]), f"listed as parallel but marked serial: {name}"
+        assert name in is_serial, f"stale entry: {name}"
+        assert not is_serial[name], f"listed as parallel but marked serial: {name}"
     for name in SERIAL_FOR_ANOTHER_REASON:
-        assert name in functions, f"stale entry: {name}"
-        assert _is_serial(functions[name]), f"listed as serial but not marked: {name}"
+        assert name in is_serial, f"stale entry: {name}"
+        assert is_serial[name], f"listed as serial but not marked: {name}"
     for key in HELPERS_DESPITE_THE_CLOCK:
         rel, _, helper = key.partition("::")
         tree = _parse(TESTS / rel)
