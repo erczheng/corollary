@@ -235,25 +235,35 @@ For each step in the approved spec's order of work:
 
    **Hold a nit; never give it a round of its own** (the owner's decision,
    2026-12-25). A round costs an implementer, all three gates and about
-   four minutes of tests. When `nit` findings from `pr-reviewer` are all
-   the gates found, copy each one, verbatim with its `path:line`, into
-   `.claude/scratch/held-nits.md` under the branch's name, and approve the
-   step. Each goes out with the first of these that you would dispatch
-   anyway:
-   - a fix round for a real finding, on this step or a later one;
-   - the next step that edits the same file;
-   - the branch's last step, which takes every nit still held.
+   four minutes of tests. When nits from `pr-reviewer` are the only
+   findings that would need one, copy each, verbatim with its `path:line`,
+   into `.claude/scratch/held-nits.md` under the branch's name, and approve
+   the step. Read that file when you start a run: nits under your branch's
+   name are still owed.
 
-   A fix outside that step's own files is its own queue entry, with the
-   same reviewed tree. Take a nit off the list once the gates pass its fix.
-   The last step's own nits have no later dispatch, so they go in your
-   report, for the owner to decide.
+   A held nit goes out with the first dispatch you would make anyway that
+   already has its file in the step's list: a fix round, or a later step.
+   The branch's last step takes every nit still held. For that step:
+   - send each nit to the implementer its path belongs to (step 1), and
+     gate all of it together;
+   - add the nits' files to the step's list, so all three gates see them,
+     and set the floor and the auditor's model from the longer list;
+   - queue the fixes outside the step's own files as their own entry,
+     before the entry that carries `open_pr`.
 
-   **Nothing else is ever held.** An auditor finding, a red check and an
-   Important finding always get their round. So does a nit that could show
-   or use a wrong number, side, limit or permission, or leave a rejection
-   unlogged: it was mislabeled, so treat it as Important. When unsure, it
-   is not a nit.
+   Keep holding a nit while its file is in an undrained queue entry or in
+   another step's hands: editing it then spoils that entry or loses an
+   edit. Take a nit off the list once the gates pass its fix. Any that are
+   left, the last step's own included, go with a fix round from the PR
+   review if there is one, and otherwise in your report, for the owner to
+   decide.
+
+   **Only a real nit is held.** An auditor finding, a red check and an
+   Important finding always get their round. So does a nit about anything
+   the nine hard rules cover (orders, limits, the account mode, halts and
+   the heartbeat, credentials, logging a rejection), or one that could show
+   or use a wrong number: it was mislabeled, so treat it as Important. When
+   unsure, it is not a nit.
 
    **Break a tie on Fable.** Some disagreements cannot be settled by
    reading the code yourself:
@@ -531,10 +541,11 @@ number:
    posting on 2026-12-07, and it is the instruction that authorizes it.
 3. Treat its Important findings like gate findings. Send them to the
    implementer as one batched fix dispatch, then gate and queue the fix as
-   normal. Its nits go in that same dispatch. When it found no Important
-   ones, they go in your report instead, and start no round. Pre-existing
-   findings and Questions go in your report for the owner, not into a fix
-   dispatch.
+   normal. First apply step 4's test for a real nit here too: a mislabeled
+   one is Important. Real nits, and any still held, go in that same round,
+   each to the implementer its path belongs to, or in your report when
+   there is none: they never start one. Pre-existing findings and Questions
+   go in your report for the owner, not into a fix dispatch.
 4. Once the fix is committed and pushed, dispatch `pr-reviewer` on the
    same PR again, with the same `scope: interactions`, `risk_counted:
    true`, floor and model, and `gated` recomputed as in step 2. It sees its earlier review and reviews only the new commits.

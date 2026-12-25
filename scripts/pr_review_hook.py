@@ -101,8 +101,9 @@ def note(url: str, in_subagent: bool) -> str:
         f"the PR's commits with `uv run python scripts/gate.py --pr {number}`, then dispatch pr-reviewer with "
         "scope: interactions, risk_counted: true, gated and floor. Report its findings; "
         "whether to start a fix round on them is a separate decision, and nits alone "
-        "don't get one unless the owner asks. Skip this if a pr-reviewer pass for this PR is "
-        "already running or done in this session, or if this call did not in fact open a PR."
+        "don't get one unless the owner asks (step 4 of the loop in that file says what "
+        "counts as a nit). Skip this if a pr-reviewer pass for this PR is already running or "
+        "done in this session, or if this call did not in fact open a PR."
     )
 
 
