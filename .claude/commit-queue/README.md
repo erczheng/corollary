@@ -153,6 +153,9 @@ model, and so a detail that matters is a tested line, not a sentence.
       - Exit 1 (a check failed) or 4 (a path not in the repo): reject.
       - Exit 6: the tree changed while the gate ran. Unstage, leave the
         entry, stop: `TREE BUSY`.
+      - Exit 7: another full test run has the machine, and nothing ran.
+        Unstage, leave the entry, stop: `GATE BUSY`. The drain never waits
+        for that run, because the next interval tries again.
       - Any other exit: no verdict. Unstage, leave the entry, stop.
    9. The index still holds exactly the listed paths. Then
       `git commit -F <message>`, with no `--no-verify` and no amend, then
@@ -161,7 +164,7 @@ model, and so a detail that matters is a tested line, not a sentence.
       deleted.
 5. **The push.** If anything committed, the branch goes to `origin`, with
    `-u` when it has no upstream yet. It is never forced and never `master`.
-   It runs after a `TREE BUSY` or `NO VERDICT` stop too, because the work
+   It runs after a `TREE BUSY`, `GATE BUSY` or `NO VERDICT` stop too, because the work
    that already landed should not wait on the next unit. A refused push is
    `PUSH FAILED`, and is never pulled, rebased or merged to make it fit.
 6. **The PR.** Only when an entry committed in this run carries `open_pr`,
@@ -207,6 +210,7 @@ it without interpreting it:
 | `QUEUE EMPTY` | nothing waiting: a success, and the common case |
 | `DRAIN BUSY` | another drain holds the queue: a success, retried next interval |
 | `TREE BUSY` | the tree moved during the gate; the entry is untouched |
+| `GATE BUSY -- <entry>: <holder>` | another full test run has the machine; the entry is untouched, retried next interval. It names that run and when it started, because one that hung blocks every drain until someone stops it |
 | `COMMITTED <sha12> <subject>` | one entry committed |
 | `RECORDED <gate's line>` | that commit is in the gated-commits log, reviewed or `UNREVIEWED` |
 | `REJECTED <entry> -- <reason>` | kept as `*.rejected.json` + `.rejected.txt` |
@@ -219,7 +223,7 @@ it without interpreting it:
 | `STRANDED <name>.json.tmp -- <reason>` | a writer died before its rename; nothing reads the file until someone finishes or deletes it. Blocks nothing, exit 0 |
 | `NO VERDICT -- <reason>` | stopped without a verdict; the entry is untouched |
 
-Exit codes: 0 done, 3 drain busy, 4 usage error, 5 at least one entry
+Exit codes: 0 done, 3 drain or gate busy, 4 usage error, 5 at least one entry
 rejected, 6 tree busy, 7 no verdict, 8 push failed, 9 PR failed. When a run
 has several outcomes, the most urgent wins: 7, 6, 8, 9, 5, 3, then 0.
 

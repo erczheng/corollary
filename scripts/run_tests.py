@@ -7,7 +7,8 @@ From the repo root::
     uv run python scripts/run_tests.py tests/api -x # any other pytest arguments
 
 **Lane 1** runs every test *not* marked ``serial`` across pytest-xdist
-workers (``-n auto``; 20 on the dev machine). **Lane 2** then runs the
+workers, one per physical core (10 on the dev machine; see :func:`workers`).
+**Lane 2** then runs the
 ``serial`` tests in one process with xdist switched off, after lane 1 has
 exited, so nothing in this run competes with them for the CPU. On 2026-12-07
 the serial suite took ~15.7 min and the two lanes ~4 min, with all 7,585
@@ -16,8 +17,8 @@ tests passing.
 ``serial`` means the test asserts an upper bound on real elapsed time (a
 regex finishing in 0.5 s, an event loop never stalling 0.15 s), or it failed
 under parallel load. Those tests are measuring the machine as much as the
-code, and under 20 workers the machine is the variable. Which tests need the
-marker is pinned by ``tests/test_serial_lane.py``.
+code, and under a full set of workers the machine is the variable. Which
+tests need the marker is pinned by ``tests/test_serial_lane.py``.
 
 Lane 2 still runs when lane 1 fails, so one run reports every failure. It is
 skipped only when lane 1 was interrupted or could not run at all (pytest
@@ -30,15 +31,18 @@ A plain ``uv run python -m pytest`` is unchanged: no ``-n`` in addopts, so it
 runs every test in one process. Forgetting this script is slow, never
 incomplete.
 
-What this cannot shield the serial lane from is *another* run. Two agents
-gating two worktrees at once still load the machine for each other, and a
-serial test can fail from that. Rerun a red serial test on its own before
-calling it real.
+**One whole-suite run at a time.** A run that names no test path, ``-m risk``
+included, holds the lock in ``scripts/suite_lock.py`` that ``gate.py`` holds
+too. If another run still has it after the wait, this one exits 7 having run
+nothing: run the same command again. A run that names paths never waits, so it
+can still load the machine under a serial test. Rerun a red serial test on its
+own before calling it real.
 
 ``sys.executable -m pytest``, never the ``pytest`` console script: the
 generated ``.exe`` shim is blocked on this machine (``os error 4551``).
 ``COROLLARY_TEST_WORKERS`` overrides the worker count (``auto``,
-``logical``, or a positive integer).
+``logical``, or a positive integer). ``COROLLARY_SUITE_WAIT`` overrides the
+wait for the lock, in seconds.
 """
 
 from __future__ import annotations
@@ -47,6 +51,10 @@ import os
 import subprocess
 import sys
 from collections.abc import Sequence
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import suite_lock  # noqa: E402  -- a sibling script, not a package
 
 #: pytest's own exit codes (``pytest.ExitCode``), written out so this script
 #: needs nothing imported to report on a run that could not start.
@@ -112,9 +120,59 @@ def lane_markers(marker: str | None) -> tuple[str, str]:
     return f"({marker}) and not serial", f"({marker}) and serial"
 
 
+#: pytest's common options that take no value: the short ones, which can be
+#: bundled (``-xk web``), and the long ones.
+_SHORT_FLAGS = "lqsvx"
+_LONG_FLAGS = frozenset(
+    {"--cache-clear", "--co", "--collect-only", "--disable-warnings", "--exitfirst", "--failed-first", "--ff"}
+    | {"--full-trace", "--last-failed", "--lf", "--new-first", "--nf", "--no-header", "--no-summary", "--pdb"}
+    | {"--quiet", "--runxfail", "--setup-show", "--showlocals", "--stepwise", "--sw", "--trace", "--verbose"}
+)
+
+
+def _owns_the_next_argument(option: str) -> bool:
+    """Whether ``option``'s value is the argument after it.
+
+    A long option this doesn't know is assumed to take one: getting that wrong
+    costs a wait, not an overlapping run.
+    """
+    if option.startswith("--"):
+        return "=" not in option and option not in _LONG_FLAGS
+    # What is left is the option that takes a value, plus the value if it is attached (-rA).
+    return len(option[1:].lstrip(_SHORT_FLAGS)) == 1
+
+
+def names_a_path(rest: Sequence[str]) -> bool:
+    """Whether the arguments pick out part of the suite by path or test id.
+
+    ``tests`` itself is the whole suite. An option's value (``-k web``,
+    ``--ignore tests/api``) is no path to run, so a run narrowed only by
+    options counts as whole.
+    """
+    named: list[Path] = []
+    is_value = False
+    for arg in rest:
+        if arg.startswith("-"):
+            is_value = _owns_the_next_argument(arg)
+        elif is_value:
+            is_value = False
+        else:
+            named.append(Path(arg.split("::")[0]).resolve())
+    whole = {Path.cwd().resolve(), (Path.cwd() / "tests").resolve()}
+    return any(path.exists() for path in named) and whole.isdisjoint(named)
+
+
 def workers() -> str:
-    """The parallel lane's ``-n`` value, from ``COROLLARY_TEST_WORKERS``."""
-    value = os.environ.get("COROLLARY_TEST_WORKERS", "auto")
+    """The parallel lane's ``-n`` value, from ``COROLLARY_TEST_WORKERS``.
+
+    By default one worker per physical core, taken as half the logical ones.
+    On the dev machine's 10 cores, 10 workers finished a sample of the suite
+    in 50 s and 20 in 53 s, and each worker costs a few hundred MB
+    (2026-12-24). xdist's own ``auto`` gives 20 there.
+    """
+    value = os.environ.get("COROLLARY_TEST_WORKERS")
+    if value is None:
+        return str(max(1, (os.cpu_count() or 2) // 2))
     if value in ("auto", "logical"):
         return value
     if value.isdigit() and int(value) > 0:
@@ -166,11 +224,25 @@ def main(argv: Sequence[str]) -> int:
     try:
         marker, rest = split_marker(argv)
         count = workers()
+        suite_lock.wait_seconds()  # refuse a bad value now, not after the wait
     except ValueError as exc:
         print(f"run_tests: {exc}", file=sys.stderr)
         return USAGE_ERROR
     parallel_cmd, serial_cmd = commands(rest, marker=marker, workers=count)
+    if names_a_path(rest):
+        return run_lanes(parallel_cmd, serial_cmd, marker=marker, count=count)
+    try:
+        with suite_lock.held(Path.cwd(), "run_tests.py", say=_banner):
+            return run_lanes(parallel_cmd, serial_cmd, marker=marker, count=count)
+    except suite_lock.SuiteBusy as exc:
+        _banner(f"BUSY: {exc}. Nothing ran; run the same command again -> exit {suite_lock.BUSY}")
+        return suite_lock.BUSY
+    except KeyboardInterrupt:
+        return INTERRUPTED
 
+
+def run_lanes(parallel_cmd: list[str], serial_cmd: list[str], *, marker: str | None, count: str) -> int:
+    """Both lanes, one after the other, and their combined exit code."""
     _banner(f"parallel lane: -n {count} -m {lane_markers(marker)[0]!r}")
     parallel = _run(parallel_cmd)
     if parallel in _STOP:

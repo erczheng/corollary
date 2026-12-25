@@ -32,7 +32,8 @@ radius:
 | Backtest | A test that fails if an indicator reads an unclosed bar |
 | Scanner | Deterministic — identical inputs, identical output |
 
-`uv run python scripts/run_tests.py -m risk` before any engine change, no exceptions. The `risk`
+`uv run python scripts/run_tests.py -m risk` before any engine change, no exceptions. Give it a
+600000 ms timeout, because it may wait for another run first. The `risk`
 marker is registered under `--strict-markers`, so a typo fails loudly
 instead of silently running zero tests.
 
@@ -222,6 +223,11 @@ Then finish with one command, in the foreground with a 600000 ms timeout:
 ```
 uv run python scripts/gate.py <every file you changed>
 ```
+
+Exit 7 (`BUSY`) means another full run has the machine and nothing ran. It is
+not a red gate: run the same command again, up to five times, then report the
+gate as not run and quote the `BUSY` line. `run_tests.py -m risk` can exit 7
+for the same reason.
 
 It runs the full suite in two lanes, `mypy corollary` and a check that
 `-m risk` still collects tests. It writes a receipt for the exact tree it
