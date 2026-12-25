@@ -729,9 +729,13 @@ it real.
 when it names no path (`-m risk` included), share one lock across every
 worktree (`scripts/suite_lock.py`). A second run waits up to 2 minutes, then
 exits 7, `BUSY`, having run nothing. That is not a failure and says nothing
-about the tree: run the same command again. The lock belongs to the operating
-system and goes when its holder exits, so never delete a lock file. Runs that
-name test paths never wait, and a receipt answers without the lock.
+about the tree: run the same command again, and give it a shell timeout of 10
+minutes, `-m risk` included. The `BUSY` line names the run in the way and when
+it started. One that started more than half an hour ago has probably hung:
+tell the owner rather than killing another session's run. The lock belongs to
+the operating system and goes when its holder exits, so never delete a lock
+file. Runs that name test paths never wait, and a receipt answers without the
+lock.
 
 **Every check that signs off on a tree goes through `scripts/gate.py`.**
 Its checks depend on the paths:

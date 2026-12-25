@@ -120,19 +120,35 @@ def lane_markers(marker: str | None) -> tuple[str, str]:
     return f"({marker}) and not serial", f"({marker}) and serial"
 
 
+#: pytest's options that stand alone. Any other option written without ``=``
+#: is taken to own the argument after it.
+_FLAGS = frozenset(
+    {"-l", "-q", "-s", "-v", "-x", "--cache-clear", "--co", "--collect-only", "--exitfirst", "--failed-first"}
+    | {"--ff", "--last-failed", "--lf", "--new-first", "--nf", "--no-header", "--no-summary", "--quiet"}
+    | {"--showlocals", "--stepwise", "--sw", "--verbose"}
+)
+
+
 def names_a_path(rest: Sequence[str]) -> bool:
     """Whether the arguments pick out part of the suite by path or test id.
 
-    ``tests`` itself is the whole suite. An option's value (``-k halt``) is no
-    path, so a run narrowed only by options counts as whole.
+    ``tests`` itself is the whole suite. An option's value (``-k web``,
+    ``--ignore tests/api``) is no path to run, so a run narrowed only by
+    options counts as whole. An option not in :data:`_FLAGS` is assumed to
+    take a value: getting that wrong costs a wait, not an overlapping run.
     """
+    named: list[Path] = []
+    is_value = False
     for arg in rest:
         if arg.startswith("-"):
-            continue
-        path = Path(arg.split("::")[0])
-        if path.exists() and path.resolve() not in (Path.cwd(), Path.cwd() / "tests"):
-            return True
-    return False
+            attached = "=" in arg or (len(arg) > 2 and not arg.startswith("--"))  # --ignore=x, -rA
+            is_value = not attached and arg not in _FLAGS
+        elif is_value:
+            is_value = False
+        else:
+            named.append(Path(arg.split("::")[0]).resolve())
+    whole = {Path.cwd().resolve(), (Path.cwd() / "tests").resolve()}
+    return any(path.exists() for path in named) and whole.isdisjoint(named)
 
 
 def workers() -> str:

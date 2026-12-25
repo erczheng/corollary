@@ -39,7 +39,7 @@ The contract is `.claude/commit-queue/README.md`.
 | Exit | Meaning | Your verdict |
 |---|---|---|
 | 0 | Done: the queue was empty, or everything committed and pushed. Also after `MORE QUEUED` | success |
-| 3 | `DRAIN BUSY`: another drain holds the queue. `GATE BUSY`: another full test run has the machine, and the entry is untouched | success; the next interval tries again |
+| 3 | `DRAIN BUSY`: another drain holds the queue. `GATE BUSY`: another full test run has the machine, and the entry is untouched | success; the next interval tries again. If a `GATE BUSY` line says the other run started more than 30 minutes ago (`since`, in UTC), add that it has probably hung and commits are waiting on it |
 | 5 | At least one entry was `REJECTED` | report it; the entry is kept as `*.rejected.json` |
 | 6 | `TREE BUSY`: the tree moved during the gate | report it; the entry is untouched |
 | 7 | `NO VERDICT`: the drain stopped without a verdict | report the line exactly |

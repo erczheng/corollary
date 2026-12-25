@@ -210,7 +210,7 @@ it without interpreting it:
 | `QUEUE EMPTY` | nothing waiting: a success, and the common case |
 | `DRAIN BUSY` | another drain holds the queue: a success, retried next interval |
 | `TREE BUSY` | the tree moved during the gate; the entry is untouched |
-| `GATE BUSY -- <reason>` | another full test run has the machine; the entry is untouched, retried next interval |
+| `GATE BUSY -- <entry>: <holder>` | another full test run has the machine; the entry is untouched, retried next interval. It names that run and when it started, because one that hung blocks every drain until someone stops it |
 | `COMMITTED <sha12> <subject>` | one entry committed |
 | `RECORDED <gate's line>` | that commit is in the gated-commits log, reviewed or `UNREVIEWED` |
 | `REJECTED <entry> -- <reason>` | kept as `*.rejected.json` + `.rejected.txt` |

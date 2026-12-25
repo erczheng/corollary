@@ -437,7 +437,9 @@ number:
    `corollary-committer` yourself, in the foreground, rather than waiting
    for its interval: until it drains that entry there is no PR, and this
    section would find none and skip the review. Its report names the PR
-   URL. If it reports `drain busy`, another drain holds the queue: check
+   URL. If it reports `DRAIN BUSY` (another drain holds the queue) or
+   `GATE BUSY` (another full test run has the machine), this run did not
+   commit the entry: check
    `gh pr list --head <branch> --state open`, and if no PR is open yet,
    say in your report that the PR review is still owed. The PR-review hook
    (`scripts/pr_review_hook.py`) will prompt the session whose drain opens
@@ -612,7 +614,9 @@ keeping your own context short matters twice as much.
 
   A green run leaves a receipt for the exact content it tested, so each
   later check against the same tree returns at once. Nothing is re-run
-  until the tree changes. Never ask for `--force` to be safe: it re-runs ~4
+  until the tree changes. An agent that reports the gate `BUSY`, or not run
+  because of it, found another full run on the machine. That is no result:
+  dispatch it again, and never start a fix round on it. Never ask for `--force` to be safe: it re-runs ~4
   min of checks on identical content. Ask for it only with a stated doubt
   about a specific receipt.
 - **Queue each unit as it passes**, rather than batching approvals to the end

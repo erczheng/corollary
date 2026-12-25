@@ -140,8 +140,15 @@ def held(
     if path is None:
         yield False
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT)
+    except OSError as exc:
+        # The lock saves time and memory; it proves nothing about the tree. A
+        # crash here would exit 1, which reads as a red one.
+        say(f"running without the lock, which could not be opened: {exc}")
+        yield False
+        return
     try:
         waited = 0.0
         while not _try_lock(fd):

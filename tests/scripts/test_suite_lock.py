@@ -150,6 +150,16 @@ def test_every_worktree_of_the_clone_shares_one_lock(lock: ModuleType, repo: Pat
     assert lock.lock_path(tmp_path / "second") == lock.lock_path(repo)
 
 
+def test_a_lock_that_cannot_be_opened_is_said_and_run_without(lock: ModuleType, repo: Path) -> None:
+    # A crash here would exit 1, which the commit drain reads as a red tree
+    # and answers by rejecting an approved entry.
+    lock.lock_path(repo).mkdir(parents=True)
+    said: list[str] = []
+    with lock.held(repo, "this run", say=said.append) as waited:
+        assert not waited
+    assert len(said) == 1 and "without the lock" in said[0]
+
+
 def test_outside_a_repository_there_is_no_lock(lock: ModuleType, tmp_path: Path) -> None:
     assert lock.lock_path(tmp_path) is None
     with lock.held(tmp_path, "this run", say=print) as waited:

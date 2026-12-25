@@ -62,7 +62,8 @@ VERIFY`. Leave CSS, JSON, YAML, TOML, Markdown and migrations alone.
    Application Control blocks (`os error 4551`).
 
    Exit 7 (`BUSY`) means another full run has the machine and nothing ran:
-   run the same command again.
+   run the same command again, up to five times, then change nothing and
+   report the `BUSY` line.
 
    A red baseline means the step is not finished. Report the failure and
    change nothing.

@@ -383,10 +383,15 @@ def test_a_busy_machine_keeps_the_entry_for_the_next_interval(dq: ModuleType, re
     edit_a(repo)
     entry = queue(repo)
     second = queue(repo, name="2026-12-08T11-00-00Z-next")
-    gate = gate_stub(dq, 7)
+    holder = "gate.py in C:/work/other (pid 41, since 2026-12-08T09:00:00Z)"
+    busy = f"== gate: BUSY: {holder} still has the machine after 0 s. Nothing ran; run it again -> exit 7 ==\n"
+    gate = Stub(dq, lambda args: dq.Result(7, busy))
     code, out = run(dq, world(dq, gate=gate), capsys)
     assert code == dq.DRAIN_BUSY
-    assert any(line.startswith(f"GATE BUSY -- {entry.name}") for line in out.splitlines())
+    (line,) = [line for line in out.splitlines() if line.startswith("GATE BUSY")]
+    # Named with its start time: a hung run blocks every drain until someone
+    # stops it, and this line is all the committer reports.
+    assert line == f"GATE BUSY -- {entry.name}: {holder} still has the machine after 0 s"
     assert entry.exists() and second.exists()
     assert staged(repo) == []
     assert len(gate.calls) == 1

@@ -54,7 +54,7 @@ someone else are never unstaged here.
     QUEUE EMPTY
     DRAIN BUSY
     TREE BUSY
-    GATE BUSY -- <reason>
+    GATE BUSY -- <entry>: <the run that has the machine, and since when>
     COMMITTED <sha12> <subject>
     RECORDED <gate's record line>
     REJECTED <entry> -- <reason>
@@ -337,6 +337,16 @@ def run_gate(root: Path, *args: str) -> Result:
     # for another run's lock would come out of BUDGET_SECONDS.
     env = {**os.environ, "COROLLARY_SUITE_WAIT": "0"}
     return _run([sys.executable, str(root / "scripts" / "gate.py"), *args], root, env)
+
+
+def holder_of_the_machine(gate_output: str) -> str:
+    """From the gate's own ``BUSY`` line, which names the other run and when it started.
+
+    A run that hung holds the machine until someone stops it, and the drain's
+    line is the only place an unattended drain would show that.
+    """
+    said = re.search(r"BUSY: (.+?)\. Nothing ran", gate_output)
+    return said[1] if said else "another full test run has the machine"
 
 
 def run_gh(root: Path, *args: str) -> Result:
@@ -799,7 +809,7 @@ def process(world: World, root: Path, path: Path, report: Report) -> Committed:
         if gated.code == GATE_TREE_CHANGED:
             raise Stop("TREE BUSY", TREE_BUSY)
         if gated.code == GATE_BUSY:
-            raise Stop(f"GATE BUSY -- {path.name}: another full test run has the machine; nothing ran", DRAIN_BUSY)
+            raise Stop(f"GATE BUSY -- {path.name}: {holder_of_the_machine(gated.text)}", DRAIN_BUSY)
         if gated.code != GATE_OK:
             raise Stop(f"NO VERDICT -- {path.name}: the gate exited {gated.code}: {gated.text[-400:]}", NO_VERDICT)
 
