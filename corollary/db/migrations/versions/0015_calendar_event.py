@@ -25,22 +25,13 @@ Q15's IPO fields, NULL on every other kind. ``price_low <= price_high`` is not
 a CHECK (``Money`` TEXT compares lexicographically); ``CalendarEventInput``
 enforces it.
 
-**Amended in-branch (unit 7.2b-F).** The IPO columns were added to this
-revision after its first draft, before merge. Once this revision has merged, a
-schema change here is a new revision.
-
-**``calendar_changed`` routing (unit 7.3, amended in-branch on the same
-terms).** Decision 20 -- *"every operator action notifies"* -- reaches the
-manual rows' routes, so the two ``notification_route`` rows for
-``calendar_changed`` are seeded here, on decision 20's info defaults: bell
-off, Discord on. Insert-if-missing, as ``0011`` does: ``seed.py`` carries the
-same rows and runs on every startup, and an existing row is a human's choice.
-No CHECK to widen -- ``notification_route.event`` has none by design.
-
-**Renumbered at merge (Q22).** Drafted as ``0013`` and carried as ``0014``
-in-branch; step 6's ``0014_sentiment_audit`` reached master first, so this
-revision merged second and became ``0015``, revising ``0014``. No Alembic
-merge revision.
+**``calendar_changed`` routing.** Decision 20 -- *"every operator action
+notifies"* -- reaches the manual rows' routes, so the two
+``notification_route`` rows for ``calendar_changed`` are seeded here, on
+decision 20's info defaults: bell off, Discord on. Insert-if-missing, as
+``0011`` does: ``seed.py`` carries the same rows and runs on every startup,
+and an existing row is a human's choice. No CHECK to widen --
+``notification_route.event`` has none by design.
 
 The downgrade drops the table, discarding manual rows with it, and deletes
 the two route rows, discarding any edit made to them.

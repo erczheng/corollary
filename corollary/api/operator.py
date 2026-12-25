@@ -20,28 +20,10 @@ event                                     emitted by
 ``cash_session_ended``                    ``DELETE /api/account/cash-session``
 ========================================  ====================================
 
-``cash_session_confirmed`` and ``cash_session_ended`` are rule 5's Cash
-session (``corollary.engine.cash_session``): ``info``, **bell on and Discord
-on** -- which book the engine may read is worth the bell. Built from the
-``audit_log`` row the route wrote and the server's own read of the account,
-never the request body; the account appears masked (``••••1234``) only.
-An end that ended nothing writes no row and says nothing.
-
-``watchlist_changed`` is Phase 3 decision 21's, on decision 20's terms for the
-config events: ``info``, built from the one ``audit_log`` row the route wrote.
-``sentiment_audit_requested`` is step 6's manual audit trigger, on the same
-terms (decision 20: an operator action notifies once it has an endpoint). It
-writes no ``audit_log`` row -- the ``audit_run`` row is its record -- so its
-words are the request instant and nothing else.
-
-``calendar_changed`` is a manual geopolitical calendar entry added, edited or
-removed (Phase 3 decision 9). Decision 20 is *"every operator action
-notifies"*, and Q8's reading of the owner's words is that *"every other
-state-changing request goes to Discord, with the bell off by default"*; the
-only exclusions are bell reads. So it notifies on the info terms -- but
-decision 9 keeps it **out of** the audit log, so it is built from the stored
-row (old and new values read back from ``calendar_event``), not from an audit
-row. Still stored values, never the request body.
+``calendar_changed`` stays out of ``audit_log`` (Phase 3 decision 9), and
+``sentiment_audit_requested``'s record is its ``audit_run`` row. See
+``_SEVERITY``, ``corollary/db/seed.py``, and each notice builder for channels
+and text sources (Phase 3 decision 20, rule 5).
 
 Reading or dismissing a bell entry is not in the table and must never be: it
 would page Discord for reading Discord, and loop.
@@ -107,13 +89,9 @@ class OperatorEvent(StrEnum):
     RISK_LIMITS_CHANGED = "risk_limits_changed"
     DATA_FEEDS_CHANGED = "data_feeds_changed"
     NOTIFICATION_ROUTES_CHANGED = "notification_routes_changed"
-    #: A manual news watch added or removed (Phase 3 decision 21).
     WATCHLIST_CHANGED = "watchlist_changed"
-    #: A sentiment self-audit run started by hand (Phase 3 step 6).
     SENTIMENT_AUDIT_REQUESTED = "sentiment_audit_requested"
-    #: A manual calendar entry added, edited or removed (decisions 9 and 20).
     CALENDAR_CHANGED = "calendar_changed"
-    #: Rule 5's Cash session confirmed, or ended, by the owner.
     CASH_SESSION_CONFIRMED = "cash_session_confirmed"
     CASH_SESSION_ENDED = "cash_session_ended"
 

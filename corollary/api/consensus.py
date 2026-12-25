@@ -7,19 +7,7 @@ Phase 3 step 9, unit U9. Spec
 Everything numeric comes straight from U7's :func:`sector_rollup` (``Decimal``
 through to exact largest-remainder rounding) and U8's :func:`load_consensus`
 (which withholds stored periods while the newest successful fetch said
-``no_coverage``). This module adds only:
-
-* **Exclusion wording**: maps U7's :class:`Exclusion` onto the API's three wire
-  values (``not_fetched``, ``no_coverage``, ``zero_analysts``) using U8's fetch
-  record.
-* **Both as-of dates** (S12): the seed's report/filed dates and staleness
-  sentences alongside the covered leaders' period range.
-* **Stale** (S13): derived from the current leaders' ``fetched_at`` timestamps
-  and the request clock, never from ``Scheduler.status()``.
-* **Availability** (``unavailableReason``): missing data is always 200 with a
-  stated reason, never a refusal.
-* **Server row order** (S14): ``net`` descending, sectors without coverage
-  last, ties broken deterministically by sector name ascending.
+``no_coverage``).
 
 Read-only: no broker, no runtime (rule 9), and no vendor call.
 """

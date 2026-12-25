@@ -35,15 +35,11 @@ quote is superseded by the next quote for the same symbol, so the one the
 screen needs is the current one. A ``trade_update`` is superseded by nothing,
 and neither is an error frame.
 
-Eviction used to be kind-blind, so a connection at its frame bound during an
-opening burst could lose a fill to one more AAPL quote. There is no replay,
-and a ``trade_updates`` event is what *triggers* the REST refetch of a
-position -- so the trigger was what was lost and the row sat pre-fill until
-the 15s poll. The same mechanism ate a
-:class:`~corollary.api.schemas.WsErrorFrame`, leaving a client believing the
-engine held a viewport hint it had refused. If the queue holds no quote at
-all, the oldest frame goes: something has to, and it is still never the
-newest.
+There is no replay: a lost ``trade_update`` leaves the row pre-fill until the
+15s poll, and a lost :class:`~corollary.api.schemas.WsErrorFrame` leaves a
+client believing the engine held a viewport hint it had refused. If the queue
+holds no quote at all, the oldest frame goes: something has to, and it is
+still never the newest.
 
 Rule 8 applies to a dropped frame as much as to a rejected order, so the
 eviction logs the rule, the inputs, the timestamp -- and the *kind*, so a
@@ -95,18 +91,6 @@ DEFAULT_FRAME_QUEUE_SIZE: Final[int] = 256
 # Domain object to frame -- the vendor half's last step, and the arrow's
 # direction
 # --------------------------------------------------------------------------
-#
-# The two vendor sockets translate a message into a domain object -- a
-# `Quote` from `data/providers/interface.py`, a `TradeUpdate` from
-# `engine/execution/interface.py` -- and hand it to a sink. The sink is built
-# here, so the *frame* is assembled under `api/` and no module in `engine/`
-# or `data/` imports `api.schemas`. That is the layering part 1 established,
-# stated as code: this file already depends on the wire shapes because it
-# carries them, and adding a dependency on the two domain shapes points
-# inward. The reverse -- a provider importing a Pydantic wire model -- would
-# put the browser's contract in the engine's import graph, and a second set
-# of domain types for the transport to translate from would be a second
-# place for the same event to drift.
 
 
 def quote_frame(quote: Quote) -> WsQuoteFrame:
@@ -171,14 +155,7 @@ def trade_update_frame(update: TradeUpdate) -> WsTradeUpdateFrame:
 
 
 def quote_sink(fanout: "Fanout") -> Callable[[Quote], None]:
-    """The callable a market-data socket is handed. Synchronous, by contract.
-
-    :meth:`Fanout.publish` never awaits, so a slow browser tab cannot stall a
-    vendor socket -- which is why the socket takes a plain callable rather
-    than a coroutine. Keeping the sink synchronous is what keeps that
-    guarantee checkable from the socket's side: there is nothing to await, so
-    there is nothing that can block.
-    """
+    """The callable a market-data socket is handed. Synchronous, by contract."""
 
     def publish(quote: Quote) -> None:
         fanout.publish(quote_frame(quote))
@@ -222,17 +199,11 @@ class Subscription:
         #: only**: it reaches the eviction log record and the unsubscribe
         #: record, and no frame carries it to the browser.
         #:
-        #: The comment here used to read *"so the transport can state it"*,
-        #: and nothing stated it -- no frame kind, no field. Corrected rather
-        #: than implemented, deliberately: telling the client costs either a
-        #: fourth frame kind, which the frame contract pins at three and
-        #: tests guard, or an ``error`` frame per eviction, which is
-        #: self-amplifying -- the queue is full, so announcing the drop
-        #: evicts another frame. The honest client-side signal is per-symbol
-        #: staleness (``LiveStatus`` is global today, so a stale price can sit
-        #: under a "Live" badge),
-        #: and that is a frontend change with a designed state, not a field
-        #: smuggled onto the socket by a fix-up.
+        #: Not sent: telling the client costs either a fourth frame kind (the
+        #: frame contract pins it at three and tests guard it) or an ``error``
+        #: frame per eviction, which evicts another frame. The honest
+        #: client-side signal is per-symbol staleness (``LiveStatus`` is global
+        #: today, so a stale price can sit under a "Live" badge).
         self.dropped = 0
         self._queue: asyncio.Queue[WsServerFrame] = asyncio.Queue(maxsize=queue_size)
 
@@ -309,9 +280,7 @@ class Subscription:
         if not queued:  # pragma: no cover - the consumer raced us
             return None
 
-        # The first quote is the oldest quote. Falling back to index 0 keeps
-        # the property the kind-blind version had and this must not lose: the
-        # oldest goes, never the newest.
+        # The first quote is the oldest quote; index 0 is the oldest frame.
         index = next(
             (
                 position

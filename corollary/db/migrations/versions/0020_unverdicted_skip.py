@@ -31,20 +31,10 @@ eight CHECKs, two foreign keys and the primary key, no secondary index.
 Every row is copied across, and every CHECK is re-created in the model's
 order (0017's ``_restate_checks``: batch mode otherwise emits them in set
 order). Nothing references either table, so the rebuild's ``DROP TABLE`` is
-safe under ``PRAGMA foreign_keys=ON`` -- unlike 0018's ``audit_run``. The
-copy *is* checked against the tables they reference, so a row naming a
-missing label or run would fail it half-way and strand the batch's
-``_alembic_tmp_*`` table, failing every retry on the leftover. Both
-directions therefore run ``PRAGMA foreign_key_check`` on both tables first
-and **refuse before any DDL**, naming the table and the first offending
-rows (``_refuse_orphans``). The live database cannot hold one, since both
-foreign keys have been enforced since 0014; one written with them off can.
-For the same reason both directions refuse, before any DDL, while either
-``_alembic_tmp_label_outcome`` or ``_alembic_tmp_label_outcome_voided``
-already exists -- the leftover of an earlier failed rebuild, on which batch
-mode would die with an opaque "table already exists" -- naming each with
-its row count (``_refuse_stray_temporary_tables``). It refuses rather than
-drops: the stray may hold copied rows.
+safe under ``PRAGMA foreign_keys=ON`` -- unlike 0018's ``audit_run``. Both
+directions first refuse, before any DDL, on an orphaned row
+(``_refuse_orphans``) or a leftover temporary table
+(``_refuse_stray_temporary_tables``).
 
 **Downgrade** refuses, before touching anything, while any row in either
 table carries ``off_watch_unverdicted``: deleting or re-labelling an audit
@@ -319,8 +309,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Refuse before touching anything (0008's rule): each such row is an
-    # audit record, and nothing below may delete or re-label one.
     _refuse_stray_temporary_tables("downgrade")
     _refuse_orphans("downgrade")
     bind = op.get_bind()

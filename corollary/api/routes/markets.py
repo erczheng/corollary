@@ -1,147 +1,50 @@
-"""Markets: the stock table, the option chain, and the quoted underlyings.
+"""Markets: the stock table, the option chain, quoted underlyings, and pulse.
 
-Three read-only routes over :class:`~corollary.data.providers.interface.MarketDataProvider`.
+Four read-only routes over :class:`~corollary.data.providers.interface.MarketDataProvider`.
 Nothing here imports a vendor SDK, names a feed, or reaches a broker -- the
 provider is the whole surface, which is what keeps swapping Alpaca for
 ThetaData a config change rather than a refactor.
 
-Decision 10, as amended, is the reason this module exists in the shape it does
-----------------------------------------------------------------------------
-
-The first probe sampled two contracts and generalised. Both its conclusions
-were wrong with one shape: ``/v2/options/contracts`` and the snapshots endpoint
-both return contracts **ordered by strike**, so a small ``limit`` returns the
-deep-ITM tail -- the least liquid, most recently listed end of the chain -- and
-nothing about it generalises.
-
-* **``impliedVolatility`` and ``greeks`` are served on ``indicative``** for the
-  contracts where Alpaca's own solve succeeds: 19 of 100 on NVDA, 12 of 100 on
-  AAPL, concentrated near the money. Partial, not absent. So vendor analytics
-  pass through where they exist, are derived locally where they do not, and
-  **every row records which of the two it is** -- :attr:`OptionContract.iv_source`.
-  A chain silently mixing measured and derived values is worse than either
-  alone.
-* **``open_interest`` is populated** -- 98 of 100 NVDA, 79 of 100 AAPL -- so
-  PRD 8.4's "highest open interest" screen has a ranking key and it is served
-  here. A null still means absent, survives as null, and is never coerced and
-  never ranked on.
+Absent values are served as ``null`` (never invented), derived analytics are
+labelled, and the caches are documented on their own classes below.
 
 The honest cost of the derived half: greeks and IV computed from a
 15-minute-delayed mid, solved against an IEX spot, are *delayed* analytics.
 Correct method, thin and stale inputs. Fine for a column. Not fine for sizing,
 which is why the label travels with the number.
 
-**The one thing that is never an option is inventing values.** That principle
-decides every awkward case in this file, and the awkward cases are not rare:
-
-* 49 of the 100 contracts in ``option_chain_nvda_page1`` have **no bid at all**
-  (``bp: 0``, which Alpaca documents as *"the security has no active bid"*).
-  They serve ``null``, never ``0``.
-* 40 of the 100 in ``page2`` have no previous daily bar, so they have no
-  change to report.
-* A stock with no price at all is **omitted** rather than served as a row of
-  nulls, and the omission is logged. That is the one absence handled by
-  removal rather than by ``null``: a stock table row whose entire purpose is a
-  price has nothing to show without one, and the empty table is a state the
-  page already draws.
-
 Two budgets, and why anything is cached
 ---------------------------------------
 
 ``data.alpaca.markets`` and ``paper-api.alpaca.markets`` carry **separate**
-200/min buckets. The Markets page polls ``/stocks`` at
-:data:`MARKETS_FOREGROUND_POLL_MS` -- **400ms, so 150 requests a minute** --
-while it is the open page and visible; 5 seconds when it is visible but not
-the open page, and **not at all while the tab is hidden**. A chain is on
-demand on top of that, costing one request against each bucket plus one for
-spot.
+200/min buckets (steady 180/min per host in ``corollary/ratelimit.py``). The
+Markets page polls ``/stocks`` at :data:`MARKETS_FOREGROUND_POLL_MS` --
+**400ms, so 150 requests a minute** -- while it is the open page and visible;
+5 seconds when it is visible but not the open page, and **not at all while the
+tab is hidden**. A chain is on demand on top of that, costing one request
+against each bucket plus one for spot.
 
-That is the budget, and it is close: 150 of 200 spent on the table leaves
-roughly 49/min for every on-demand chain, snapshot and series the session
-asks for. Which is why the interval is a named constant on both sides of the
-wire rather than a number in a hook, why the snapshot is coalesced so the
-rate cannot scale with the client count, and why a hidden tab stops instead
-of slowing down.
-
-What would break that budget is the *daily* series: an average daily volume
-needs 90 days of bars and an underlying's chart needs 400, and re-downloading
-either on a 400ms poll multiplies 150/min by the page count. Both move once a
-session, so both are cached with the **trading date in New York** as the key.
-The cache lives on ``app.state`` rather than in a module global, so two apps in
-one test process cannot see each other's.
-
-A third figure is cached for a different reason. Today's session volume is
-the numerator of relative volume, and it has to be measured on the same feed
-as the average it is divided by -- so it is a bars request too, not the daily
-bar already sitting on the snapshot. It moves through the session, so the
-trading date is the wrong key; it also cannot move faster than the historical
-feed's fifteen-minute embargo, so re-reading it on every 400ms poll would
-buy nothing.
-:class:`IntradayCache` holds it for :data:`SESSION_VOLUME_TTL`, and
-:func:`_fetch_session_volumes` carries the measurement.
-
-That TTL stops applying the moment the figure stops moving. The market is
-shut more than it is open -- two days in seven, plus nine holidays and the
-hours either side of every bell -- and a closed market's volume is final, so
-holding it for the trading date instead turns a request a minute into a
-request a day. Which of the two a given moment is in comes from the market
-calendar, in :func:`_session_state`, and never from a clock reading of 16:00:
-NYSE closes at 13:00 ET on the Friday after Thanksgiving.
-
-The same closure is why the daily series is cached as a *series* rather than
-as the average it folds down to. Outside a session there is no bar for today,
-and a Volume column keyed strictly on today is blank for every symbol on the
-page -- honest, and useless on a Saturday. The last completed session is
-equally honest and more use, and it is already in hand as the last entry of
-that series, so the fallback costs no request at all. Both halves of the
-ratio then come out of one response, which is the strongest form of the
-same-feed rule there is. :func:`_volume_reading` assembles it, and keeps the
-session that supplied the numerator out of its own denominator.
-
-A fourth is cached for a reason that is not about staleness at all. Every
-figure above moves slowly enough that a cache is an optimisation; the
-snapshot moves constantly and is fetched on every poll by design. What it
-is not allowed to do is scale with the number of **clients** -- the browser
-drives the cadence and this API forwards it, so two tabs, a reload loop or a
-hot-reloading dev server multiply the vendor rate by the client count, and
-decision 18's 400ms interval reaches 300/min on two of them against a hard
-200/min. :class:`CoalescingCache` keys the snapshot on the requested symbol
-set, holds a per-key lock across the fetch and serves the answer for
-:data:`STOCK_SNAPSHOT_TTL`, so callers inside one interval share one
-request. The token bucket in
-``data/providers/ratelimit.py`` stays as the hard backstop -- it *waits*
-rather than refusing, which is why reaching it looks like a slow page rather
-than an error, and why this cache exists to keep it from being reached.
+That is the budget, and it is close: 150 of 180 steady requests a minute leaves
+roughly 30/min for every on-demand chain, snapshot and series the session asks
+for. Which is why the interval is a named constant on both sides of the wire
+rather than a number in a hook, why the snapshot is coalesced so the rate
+cannot scale with the client count, and why a hidden tab stops instead of
+slowing down.
 
 Two shapes of the response that are choices rather than defaults
 ----------------------------------------------------------------
 
-**No ``?account=``.** These three routes take no account mode and depend on no
+**No ``?account=``.** These four routes take no account mode and depend on no
 broker. A quote is a quote: Paper and Cash hold different money and different
 positions, but not different prices, and adding the parameter would suggest
 otherwise. ``AccountModeDep`` belongs to the routes that read a book.
 
-**No ``Page``.** All three return plain lists. The chain is a *ladder* -- sorted
+**No ``Page``.** The three list routes return plain lists (``/pulse`` returns
+one object). The chain is a *ladder* -- sorted
 by expiry, then right, then strike -- and a server-side page boundary cut
 through it would arrive at the client as a sorted fragment that cannot be
 re-sorted without fetching the rest. The window (60 DTE, 15% of spot) is what
 bounds the size, which is the bound that also saves the requests.
-
-Market cap comes from a second vendor
--------------------------------------
-
-It is the one column Alpaca does not carry, and step 9's decision 7 takes it
-from Finnhub's ``/stock/profile2``, cached for the trading date. The vendor
-reports millions; ``data/providers/finnhub.py`` converts to whole dollars at
-the boundary, so everything here is in dollars.
-
-**Three different things serialize to the same ``null``** -- a fund, which
-files no share count; a fetch that failed; and a symbol not yet fetched on
-this date, which is every symbol for the first request after a cold start.
-The wire cannot tell them apart and does not try. The log can, and does:
-a failure is a warning naming its cause, a fund is not logged as a fault at
-all, and an unset ``FINNHUB_API_KEY`` says so once per fetch rather than 26
-times.
 
 Things that are deliberately not here
 -------------------------------------
@@ -373,7 +276,8 @@ SESSION_VOLUME_TTL: Final = timedelta(seconds=60)
 #: The Markets page's **foreground** poll interval, in milliseconds.
 #:
 #: Decision 18's cadence table: 400ms is 150 requests a minute of
-#: ``data.alpaca.markets``'s 200, which leaves ~49/min for an on-demand chain.
+#: ``data.alpaca.markets``'s steady 180/min (``corollary/ratelimit.py``),
+#: leaving ~30/min for an on-demand chain.
 #: 150ms would be 400/min and 200ms 300/min, both past a hard ceiling, so the
 #: interval the account holder asked for was not adopted as asked.
 #:
@@ -406,7 +310,7 @@ STOCK_SNAPSHOT_TTL: Final = timedelta(milliseconds=MARKETS_FOREGROUND_POLL_MS)
 #: held for the trading date, settled by :attr:`MarketCap.is_answered`; this
 #: bounds the other case. Without it a vendor outage would either blank the
 #: column until tomorrow (if failures were cached as answers) or re-ask 26
-#: symbols every two-second poll, which is 780 requests a minute against a
+#: symbols every 400ms poll, which is 3,900 requests a minute against a
 #: 60/min ceiling.
 MARKET_CAP_RETRY_TTL: Final = timedelta(minutes=5)
 
@@ -497,32 +401,12 @@ _TIMEFRAME_MINUTES: Final[Mapping[str, int]] = {
 #: that fills :attr:`UnderlyingQuote.history` rather than ``intraday``.
 DAILY_TIMEFRAME: Final = "1D"
 
-#: The default window: the 400 calendar days the daily cache already holds,
-#: so the default response is exactly what it was before ``period`` existed.
+#: The default window: the 400 calendar days the daily cache already holds.
 DEFAULT_PERIOD: Final = f"{HISTORY_DAYS}D"
 
 #: Minutes in a session **as this endpoint serves one**: 09:30--16:00, the
-#: regular session and nothing either side.
-#:
-#: It was 960 -- the ~04:00--20:00 ET the bars feed actually returns, measured
-#: as 192 bars for one NVDA session at ``5Min`` rather than 78. The series is
-#: now filtered to regular hours at the one place bars become points (see
-#: :func:`_in_regular_session`), so the extended figure would over-estimate
-#: every window by 2.5x and refuse combinations that comfortably fit.
-#:
-#: **This loosens the ceiling, deliberately.** A period and timeframe that
-#: :func:`_finest_timeframe_to_suggest` previously refused may now be served
-#: -- a year at ``1H`` *estimates* 251 x 7 = 1,757 points where it used to
-#: estimate 251 x 16 = 4,016 and be refused. That is the safe direction: the
-#: estimate is being corrected downwards to match what is actually returned,
-#: not relaxed away from it. :data:`MAX_SERIES_POINTS` and
-#: :data:`MAX_RESPONSE_POINTS` are unchanged and still bound the pair.
-#:
-#: **At ``1H`` the estimate is seven a session and the response carries six**
-#: -- 251 x 6 = 1,506 over that year, not 1,757. An hourly bar's grid cannot
-#: begin at 09:30, so the opening half hour arrives inside the 09:00 bar and
-#: is dropped with it; :func:`_in_regular_session` states the mechanism and
-#: :func:`_bars_per_session` says why the estimate keeps the seventh anyway.
+#: regular session and nothing either side (filtered in
+#: :func:`_in_regular_session`).
 #:
 #: Still an upper bound rather than an exact figure: a half-day runs 09:30 to
 #: 13:00, so the estimate over-counts there, which is the safe direction for
@@ -542,10 +426,6 @@ REGULAR_SESSION_MINUTES: Final = 390
 #: -- a year at ``5Min`` is ~19,600 points, which is twenty per pixel,
 #: megabytes across a list of symbols, and invisible data paid for in full.
 #:
-#: Unchanged by the move to regular hours. It is a statement about what a
-#: chart can draw, which no filtering on the data side alters; what changed
-#: is the *estimate* measured against it -- see
-#: :data:`REGULAR_SESSION_MINUTES`.
 MAX_SERIES_POINTS: Final = 2_000
 
 #: The most points one **response** may contain, across every symbol in it.
@@ -556,31 +436,11 @@ MAX_SERIES_POINTS: Final = 2_000
 #: per bar, and that -- bytes on the wire to the client -- is the whole of
 #: what it now bounds.
 #:
-#: **It is no longer two vendor pages, though it used to say it was.** The
-#: regular-hours filter runs on the way *out* of :func:`_fetch_intraday`,
-#: while the request going *in* still asks for the ~04:00--20:00 ET the feed
-#: serves whether asked or not: about 2.46x what this ceiling counts. Twenty-
-#: six symbols over one ``1Min`` session now passes at 390 x 26 = 10,140
-#: counted while fetching 960 x 26 = 24,960 bars -- three pages at Alpaca's
-#: 10,000-bar response cap, where before the filter the same request
-#: estimated 24,960 and was refused. The worst case this ceiling permits is
-#: ten symbols over five ``1Min`` sessions: ~49,000 bars, about **five**
-#: pages. Well inside ``_MAX_PAGES`` in the provider, so nothing raises; the
-#: cost is round trips against the shared 200/min ``data.`` budget, of which
-#: decision 18 of ``2026-09-10-phase-2-real-data-design.md`` already spends
-#: 150/min on the 400ms Markets poll. :func:`_fetch_intraday` is also the one
-#: series path with no cache behind it.
-#:
-#: **The number stays at 20,000 rather than dropping to ~8,000 to restore the
-#: two-page property.** Three reasons. The 2.46x is a property of the
-#: *intraday* fetch alone -- ``1D`` is one bar per session on both sides of
-#: the filter -- so scaling the ceiling by it would refuse daily windows that
-#: cost the vendor nothing extra, which is the default path and the common
-#: one. A ceiling counted in served points is the honest bound on the
-#: response; bounding the *fetch* is a second measurement and belongs where
-#: the fetch is described, not in a constant named for the response. And five
-#: pages is the worst *permitted* case rather than a typical one: this path
-#: runs when a user expands a chart, never on the poll.
+#: The regular-hours filter runs on the way out of :func:`_fetch_intraday`,
+#: while the feed returns roughly 04:00--20:00 ET -- about 2.5x what is
+#: counted here. The worst permitted request (ten symbols over five ``1Min``
+#: sessions, ~49,000 bars) is therefore about five vendor pages against the
+#: shared ``data.`` budget.
 #:
 #: It clears every current caller: the six default underlyings over 400 days
 #: of daily closes is ~1,650 points, and all twenty-six is ~7,150.
@@ -665,7 +525,7 @@ class SessionCache(Generic[ValueT]):
     ``fetch`` must answer for **every** symbol it is handed, using whatever
     "nothing" is for its value type -- ``None`` for an average, an empty tuple
     for a series. A cached absence is still an answer, and the symbols with no
-    data are exactly the ones where re-asking every two seconds buys least.
+    data are exactly the ones where re-asking every 400ms buys least.
 
     The lock is held across the fetch on purpose: the second of two concurrent
     polls waits for the first rather than issuing the same request again.
@@ -812,7 +672,7 @@ class CoalescingCache(Generic[ValueT]):
     tabs, a reload loop or a hot-reloading dev server multiply the Alpaca
     rate by the number of clients -- :data:`MARKETS_FOREGROUND_POLL_MS` times
     two clients is 300/min against a hard 200/min.
-    ``data/providers/ratelimit.py``'s bucket **waits** rather than refusing,
+    ``corollary/ratelimit.py``'s bucket **waits** rather than refusing,
     so the symptom is not an error: every Markets request simply gets slower
     until the page looks broken for a reason nothing logs. The bucket stays
     as the hard backstop; this is what keeps it from being reached.
@@ -832,11 +692,8 @@ class CoalescingCache(Generic[ValueT]):
     option and is worse: the two callers are two HTTP requests, the second
     one arrived later, and it can still be answered. Caching the failure
     would be worse again -- it would turn one timeout into a TTL of them and
-    serve an absence as data, which is the market-cap column's rule
-    (:data:`MARKET_CAP_RETRY_TTL`) arriving at a different key. The failing
-    caller still cleans up on its way out -- see :meth:`_forget_expired` --
-    since a key whose vendor call always fails is precisely the one no later
-    success will come back and tidy.
+    served as data (:data:`MARKET_CAP_RETRY_TTL`). The failing caller still
+    cleans up on its way out (see :meth:`_forget_expired`).
 
     ``now`` is injected rather than read here, for the same reason
     :class:`MarketCaches` owns the clock: "two callers inside one interval"
@@ -896,9 +753,6 @@ class CoalescingCache(Generic[ValueT]):
                 self._entries[key] = _Cached(value=value, read_at=now)
                 return value
         finally:
-            # In a `finally` so the failure path releases the claim and
-            # sweeps too: a key whose vendor call always fails is exactly the
-            # one no later success will come back and tidy up.
             remaining = self._in_use[key] - 1
             if remaining:
                 self._in_use[key] = remaining
@@ -944,7 +798,7 @@ class CoalescingCache(Generic[ValueT]):
 
 
 def _log_uncached_fetch(key: Sequence[str], exc: BaseException) -> None:
-    """Record the rule, the inputs and the timestamp, then re-raise (rule 8).
+    """Record the rule, the inputs and the timestamp (rule 8); caller raises.
 
     The request itself is refused elsewhere -- this is the *cache* declining
     to remember the failure, which is the decision worth being able to find
@@ -987,12 +841,8 @@ class MarketCaches:
         )
         self.history: SessionCache[tuple[PricePoint, ...]] = SessionCache()
         #: Market cap, one Finnhub request per symbol per trading date.
-        #:
-        #: An :class:`IntradayCache` rather than a :class:`SessionCache`
-        #: even though the value is a daily one, because the *failure* is
-        #: not daily: ``settled`` pins an answer for the date and lets a
-        #: failure expire, which is the whole difference between a column
-        #: that recovers from a transient 500 and one that does not.
+        #: Failures expire after :data:`MARKET_CAP_RETRY_TTL`; answers stay for
+        #: the trading date.
         #:
         #: **Cold start is null, never stale and never invented.** The map
         #: is empty when the process comes up, a symbol with no entry is
@@ -1003,13 +853,6 @@ class MarketCaches:
         )
         #: One stock-snapshot response per requested symbol set, shared for
         #: one foreground poll -- decision 18.
-        #:
-        #: The only request on the ``/stocks`` path with no cache in front
-        #: of it before this: the daily series moves once a session, today's
-        #: volume cannot move faster than the feed's embargo, and a market
-        #: cap is a daily figure, so each of those already costs far less
-        #: than one request per poll. The snapshot is the live one, and
-        #: therefore the one that scaled with the number of clients.
         #:
         #: **The mapping it hands back is shared, so treat it as read-only.**
         #: Two requests inside one TTL hold the same object; a route that
@@ -1266,7 +1109,7 @@ def _in_regular_session(at: datetime) -> bool:
 
     The bounds come from the market calendar for **that instant's session
     date in New York**, never from a hardcoded 09:30--16:00: the Friday after
-    Thanksgiving closes at 13:00, and so do about nine other days a year.
+    Thanksgiving closes at 13:00 (3 half-days in 2024, 3 in 2025, 2 in 2026).
     Resolving one day's bounds and reusing them across a multi-session window
     would be right for a window of one session and wrong for every other.
 
@@ -1365,9 +1208,7 @@ class SeriesSize:
     response appends the quote to close the fifteen minutes the historical
     feed is short by, and that point is not a bar, so a ``1Min``/``5Min``/
     ``15Min`` series -- where the per-session figure is otherwise exact --
-    can come back at estimate **+1**. Harmless against a ceiling that means
-    "more points than a chart can draw", and stated because "cannot exceed
-    it in fact" was the previous sentence here and is now untrue.
+    can come back at estimate **+1**.
     """
 
     sessions: int
@@ -1393,9 +1234,7 @@ def _months_before(day: date, months: int) -> date:
 def _period_start(period: str, *, today: date) -> date:
     """The first day of the window, inclusive of both ends.
 
-    ``400D`` resolves to ``today - 399 days``, which is exactly what
-    ``history_days=400`` resolved to -- the default response is the one that
-    was already being served, not a new one that happens to look similar.
+    ``400D`` resolves to ``today - 399 days``.
 
     The caller has validated the shape; an unmatched period here is a
     programming error rather than a request.
@@ -1441,16 +1280,8 @@ def _bars_per_session(timeframe: str) -> int:
     first three are exact for a full session, because 09:30 sits on their
     grid. A half-day yields fewer of all four.
 
-    **``1H`` is the one over-estimate, and by one rather than by a half.**
-    The arithmetic rounds 6.5 up to 7; the response carries **six**, because
-    the bar covering 09:30--10:00 is stamped 09:00 -- Alpaca's hourly bars
-    are aligned to the Eastern hour -- and is dropped along with the
-    pre-market half of itself. See :func:`_in_regular_session`.
-
-    The seventh is kept anyway. This figure feeds a *ceiling*, and an
-    over-estimate is the safe side of one: correcting it to six would let
-    through windows nobody has measured, to save one bar a session on a
-    resolution :func:`_finest_timeframe_to_suggest` no longer even proposes.
+    ``1H`` counts 7 where 6 are served (see :func:`_in_regular_session`). The
+    seventh is kept because this figure feeds a ceiling.
     """
     if timeframe == DAILY_TIMEFRAME:
         return 1
@@ -1510,14 +1341,9 @@ def _finest_timeframe_to_suggest(sessions: int, *, symbol_count: int) -> str | N
     the message says so instead of suggesting a timeframe that would also be
     refused.
 
-    **Fitting is necessary and not sufficient: a timeframe that cannot begin
-    a bar at the open is never suggested.** ``1H`` fits a great many windows
-    and serves every one of them without the session's first half hour, so
-    steering a caller onto it trades a refusal for a quietly incomplete
-    chart. It stays accepted when asked for explicitly -- removing a
-    documented resolution is a different change -- but the refusal for a year
-    at ``5Min`` now names ``1D``, which is the honest suggestion anyway: a
-    year of intraday bars is not a thing a ~900px chart can draw.
+    A timeframe that misses the open (``1H``, see
+    :func:`_in_regular_session`) is served when asked for explicitly but never
+    suggested.
     """
     for name in _TIMEFRAMES:
         if not _can_begin_at_the_open(name):
@@ -1743,13 +1569,11 @@ async def _fetch_session_volumes(
     Today's bar is reachable on the historical feed because the request's
     ``end`` resolves to fifteen minutes ago, which is old enough for any feed
     the plan carries. The cost is that the first fifteen minutes of a session
-    have no servable bar yet -- and outside a session there is no bar at all,
-    which used to empty the whole column every weekend.
+    have no servable bar yet -- and outside a session there is no bar at all.
 
-    ``None`` here no longer means the column is blank. It means *this* session
-    has nothing to report yet, and :func:`_volume_reading` then falls back to
-    the last completed session out of the series already fetched for the
-    average. What it never means is zero.
+    ``None`` here means *this* session has nothing to report yet, and
+    :func:`_volume_reading` then falls back to the last completed session out
+    of the series already fetched for the average. What it never means is zero.
     """
     start = datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc)
     bars = await provider.stock_bars(
@@ -1915,12 +1739,7 @@ async def _fetch_intraday(
 
 
 def _eastern_midnight(day: date) -> datetime:
-    """Midnight in New York on ``day``, as a UTC instant.
-
-    Market data is Eastern. A window that begins at UTC midnight begins at
-    20:00 the previous evening in New York, which is inside the previous
-    session's extended hours.
-    """
+    """Midnight in New York on ``day``, as a UTC instant."""
     return datetime.combine(day, time.min, tzinfo=EASTERN).astimezone(timezone.utc)
 
 
@@ -1936,12 +1755,8 @@ async def _fetch_market_caps(
 
     * **A whole-call failure** -- a :class:`FundamentalsError`, or a vendor
       unset at startup -- becomes an ``UNAVAILABLE`` entry per symbol.
-    * **A slow one.** The wait is bounded by
-      :data:`MARKET_CAP_FETCH_BUDGET_SECONDS`, because a hang is not a
-      failure and nothing else here would stop one: ``httpx``'s timeout is
-      15s and :meth:`IntradayCache.resolve` holds its lock across this call,
-      so an unresponsive vendor would otherwise stall every concurrent poll
-      of a table of prices for fifteen seconds over one display-only cell.
+    * **A slow one**, bounded by :data:`MARKET_CAP_FETCH_BUDGET_SECONDS` (see
+      that constant for the timeout and lock reason).
     * **A fault in our own code**, which is logged at ERROR with its
       traceback rather than at WARNING, and is *still* not a 500. The two
       are kept apart by level and by event name for the reason
@@ -2057,29 +1872,6 @@ async def stocks(
     name. The average-volume series behind it is fetched once a session; see
     :class:`SessionCache`.
 
-    **And one request per interval however many clients are polling.** The
-    browser drives the cadence and this route forwards it, so two tabs or a
-    hot-reloading dev server would otherwise multiply the vendor rate by the
-    client count. :class:`CoalescingCache` keys the snapshot on the
-    requested symbol set for :data:`STOCK_SNAPSHOT_TTL`, so concurrent and
-    near-simultaneous callers share one in-flight request and the rate is
-    bounded by the wall clock instead.
-
-    **Volume and average volume are one measurement over two windows**, both
-    out of ``stock_bars`` and therefore both on the historical feed. The
-    snapshot in hand carries a daily bar and it is deliberately not read: it
-    is IEX, the average is SIP, and their ratio is a routing share rather than
-    a relative volume. Today's half has its own short-lived cache, because it
-    moves through the session where the average does not; see
-    :class:`IntradayCache` and :func:`_fetch_session_volumes`.
-
-    **When the market is closed the column shows the last completed session**,
-    labelled as such -- ``volumeSession`` and ``volumeDate`` say which of the
-    two things the number is, so the page can title the column without
-    re-deriving a New York session boundary from a browser clock. See
-    :func:`_volume_reading`, which also keeps that session out of its own
-    average.
-
     Every column that can be absent is served as ``null``: a name with no
     prior session has no previous close and the client's change selector
     then has nothing to measure from, no daily bar anywhere in the window
@@ -2092,12 +1884,8 @@ async def stocks(
     today = caches.today()
     now = caches.now()
 
-    # Decision 18: one in-flight snapshot request per symbol set, whatever
-    # the number of clients asking for it. The key is the **sorted** set
-    # rather than the order this caller wrote it in -- two tabs asking for
-    # the same names in a different order are one question -- and the rows
-    # below are still assembled in `requested` order, which this does not
-    # touch.
+    # The key is sorted so order does not split the cache; rows keep
+    # ``requested`` order.
     asked_for = tuple(sorted(requested))
     snapshots = await caches.stock_snapshots.resolve(
         asked_for,
@@ -2232,19 +2020,9 @@ async def underlyings(
     A list rather than a map, so the order is the server's and the client can
     key it however it likes.
 
-    **The resolution is asked for, not inferred.** This route served daily
-    closes and nothing else, while the chart's range control offered ``1D``
-    and ``1W`` -- so ``1D`` drew one point and ``1W`` drew about five, and the
-    control implied a resolution the data could not supply. ``timeframe`` is
-    what fixes that, and it carries the same five values, the same spelling
-    and the same refusals as ``/api/account/history``: one grammar for one
-    question across the API.
-
-    ``period`` replaces ``history_days`` for the same reason -- a count of
-    *days* cannot express the window an intraday request wants -- and
-    ``400D``, its default, is the window ``history_days`` defaulted to. A
-    caller that sends neither gets exactly the response it got before either
-    existed.
+    **The resolution is asked for, not inferred.** ``timeframe`` carries the
+    same five values, spelling and refusals as ``/api/account/history``, and
+    ``period`` defaults to ``400D``.
 
     **The series ends at today's live price at every timeframe.** Bars are a
     historical endpoint and stop fifteen minutes short of now, so the last
@@ -2255,20 +2033,6 @@ async def underlyings(
     stamped now would draw a flat line across the weekend -- and only while
     the session is open, since after the close it would be the one
     post-market point on a regular-hours chart.
-
-    **``intraday`` is regular trading hours only.** Alpaca's bars feed runs
-    roughly 04:00--20:00 ET, which is 192 five-minute bars a session rather
-    than 78, and a 1D chart made mostly of thin pre-market prints reports a
-    window nobody asked for. Both bounds come from the market calendar per
-    session, so a half-day ends at 13:00. ``history`` is untouched: a daily
-    bar is one point a session whatever hours it covers.
-
-    **One field carries the answer and the other is empty.** ``history`` is
-    daily closes, ``intraday`` is everything finer, and they are never both
-    populated -- a day cannot carry a five-minute stamp, so they cannot be one
-    field. Both are empty when the window holds no session, which is a real
-    condition rather than a failure: ``1D`` asked on a Sunday has nothing in
-    it, and the honest answer is nothing.
     """
     requested = tuple(
         _validated_underlying(symbol)
@@ -2417,12 +2181,8 @@ async def chain(
     one bucket each rather than two of one.
 
     The spot snapshot is fetched **twice** -- once here for the strike band,
-    and once inside ``option_chain`` for the Black-Scholes spot. That
-    redundancy is stated rather than hidden: removing it means giving the
-    provider a way to return the spot it already fetched, and the provider
-    interface is not this dispatch's to change. It is one extra request per
-    *chain view*, not per contract, which is the distinction that matters to
-    the budget.
+    and once inside ``option_chain`` for the Black-Scholes spot. It is one
+    extra request per *chain view*, not per contract.
 
     The snapshots drive the result and the contract terms only join onto it. A
     contract the reference endpoint did not return still gets a row -- strike,
@@ -2571,11 +2331,6 @@ def _contract_last(snapshot: OptionSnapshot) -> Decimal | None:
     here rather than left to each call site, because two call sites choosing
     differently is how one screen disagrees with another about the same
     contract.
-
-    Note what does **not** follow: a chain row's ``last`` need not sit between
-    its bid and ask. A print is a fact about the past and a spread is a fact
-    about now, and on an illiquid contract they are hours apart. (A
-    *position's* ``last`` is a different number with a different invariant.)
     """
     if snapshot.latest_trade is not None:
         return snapshot.latest_trade.price

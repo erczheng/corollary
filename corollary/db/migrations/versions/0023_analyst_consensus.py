@@ -1,9 +1,7 @@
 """analyst_consensus, analyst_consensus_fetch: step 9's sector consensus
 
-**Revises 0022** (step 9 U3's social tables). Spec
-``2026-12-20-phase-3-step-9-social-consensus.md``, *Database*, S9, S10 and
-unit U8; numbered at merge per Q22's rule, so the number may move when it
-lands.
+Spec ``2026-12-20-phase-3-step-9-social-consensus.md``, *Database*, S9, S10 and
+unit U8.
 
 * ``analyst_consensus`` -- primary key ``(symbol, period)``: one month of one
   symbol's Finnhub analyst counts. **Every period a response returns** is

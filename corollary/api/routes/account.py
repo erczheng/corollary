@@ -1,6 +1,6 @@
-"""The account: balances, the equity curve, and cash movements.
+"""The account: balances, the equity curve, cash movements, and the Cash session.
 
-Three routes, and five decisions that shape all of them.
+Six routes, and five decisions that shape all of them.
 
 **1. The margin figure is read, never asserted.** PRD §8.6 said *"Paper is a
 margin account at 2× cash"* and the Account page rendered that sentence as a
@@ -49,13 +49,6 @@ PA…"*. Rule 6's protection is written about field *names* and cannot see
 inside prose, so the rule here is structural: ``description`` is on no
 response model this module serves, and nothing logs one without
 :func:`corollary.wire.vendor_detail` first.
-
-The vendor SDK is not imported here; ``alpaca`` lives in the two files
-CLAUDE.md names and this is not one of them. Nothing here places, cancels or
-replaces anything --
-:class:`~corollary.engine.execution.interface.BrokerAccount` is the read half
-of the vendor surface and ``BrokerExecution`` does not exist, so ``submit_order``
-is not in a type these routes can name.
 """
 
 import logging
@@ -624,10 +617,7 @@ async def read_transfers(
 ) -> Page[ActivityItem]:
     """Cash movements for one book, newest first.
 
-    ``TRANS`` / ``CSD`` / ``CSW`` / ``JNLC`` on the **non-trade** branch. This
-    account's entire non-trade history is one ``JNLC`` funding journal, next
-    to nineteen ``FEE`` rows that are not transfers and fourteen ``FILL`` rows
-    that are a different object shape entirely.
+    ``TRANS`` / ``CSD`` / ``CSW`` / ``JNLC`` on the **non-trade** branch.
 
     The order is newest first and ties break on the activity id, so the same
     history returns the same page every time. That is not decoration: a page
@@ -664,18 +654,10 @@ async def read_transfers(
             ),
         )
 
-    # The vendor filter narrows the fetch; the local one is what is correct.
-    # `types` and `category` are mutually exclusive, and `category` would drag
-    # in every fee and option event.
     rows = await broker.activities(types=CASH_ACTIVITY_TYPES)
 
     items: list[ActivityItem] = []
     for row in rows:
-        # Two gates, and both are needed. The `isinstance` is structural: a
-        # `FILL` is a different object shape with a different quantity
-        # convention, and no vendor-side filter changes that. The membership
-        # test is the one that catches a vendor filter that widened, which is
-        # how a clearing fee ends up in a column of deposits.
         if not isinstance(row, NonTradeActivity):
             continue
         if row.activity_type.upper() not in CASH_ACTIVITY_TYPES:
@@ -912,9 +894,9 @@ async def confirm_cash_session(
     existing session, audited and notified, because a mismatch means the UI
     is wrong about which account is live (orchestrator decision P3).
 
-    Holds the holder's writer lock for the whole body, so an end can never
-    interleave with a confirm (audit M1); the generation check refuses a
-    confirm overtaken by an end from any other path.
+    An end may land at any await (it runs before taking the writer lock); the
+    generation check refuses a confirm overtaken by one. The lock only orders
+    the audit rows and notices.
 
     Touches nothing else: no order path (rule 1), no halt state (rule 9).
     """

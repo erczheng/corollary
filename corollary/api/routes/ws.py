@@ -127,9 +127,8 @@ router = APIRouter(prefix="/api", tags=["stream"])
 #: refusal that says it is a contract.
 _SYMBOL: Final = re.compile(r"^[A-Z][A-Z0-9.]{0,31}$")
 
-#: How many entries of a refused client *list* are quoted back. A count, not
-#: a width: the length of each value is bounded by ``_scrub``, after
-#: redaction, and never before it. See :func:`_echo`.
+#: How many entries of a refused client *list* are quoted back. A count only;
+#: width is bounded by :func:`_scrub` after redaction.
 _ECHO_ITEMS: Final[int] = 5
 
 #: What stands in for an ``inputs`` value that is not a number. See
@@ -222,8 +221,7 @@ async def _pump(websocket: WebSocket, subscription: Subscription) -> None:
 
     The two directions are independent -- the writer waits on the fan-out and
     the reader waits on the socket -- so one of them has to be concurrent.
-    Which one is *not* a free choice, and getting it wrong is what the first
-    version of this function did:
+    Which one is *not* a free choice:
 
     **Nothing here may await an ``asyncio`` combinator.** The app runs inside
     an ``anyio`` cancel scope owned by the server (and by ``TestClient``), and
@@ -255,13 +253,10 @@ async def _pump(websocket: WebSocket, subscription: Subscription) -> None:
         # *that* exception only; the one already in flight resumes propagating
         # when this block ends.
         #
-        # ``CancelledError`` and nothing else. This read ``suppress(
-        # asyncio.CancelledError, Exception)``, which was broader than the
-        # sentence above it and would have silently eaten a genuine bug raised
-        # out of ``_log_end`` inside the writer -- the one place in this
-        # module where a logging mistake would otherwise be invisible.
-        # ``_write_loop`` already contains every ``Exception`` a client can
-        # cause, so anything reaching here is ours.
+        # ``CancelledError`` only: a wider suppress would hide a bug raised
+        # out of ``_log_end`` inside the writer. ``_write_loop`` already
+        # contains every ``Exception`` a client can cause, so anything reaching
+        # here is ours.
         with contextlib.suppress(asyncio.CancelledError):
             await writer
 
@@ -400,10 +395,8 @@ def _handle(websocket: WebSocket, subscription: Subscription, text: str) -> None
     except (ValueError, RecursionError) as error:
         # JSON the parser cannot hold: an integer past Python's 4,300-digit
         # conversion limit (a plain ValueError) or nesting past the recursion
-        # limit. Both escaped this catch, left the read loop and closed the
-        # connection with no refusal sent and no rule logged. Named by class
-        # only: the text of either is not ours to vouch for, and the frame
-        # behind it is the client's.
+        # limit. Named by class only: the text of either is not ours to vouch
+        # for, and the frame behind it is the client's.
         _refuse(
             websocket,
             subscription,
@@ -442,9 +435,6 @@ def _handle(websocket: WebSocket, subscription: Subscription, text: str) -> None
                 "`markets_visible`."
             ),
             rule="an unrecognised client frame type is refused whole",
-            # The tag itself is client-derived, so it goes in ``message``,
-            # which is scrubbed, and not in ``inputs``, which is not. The log
-            # record carries that message, so nothing is lost by the move.
             inputs={"length": len(text)},
         )
         return
@@ -516,32 +506,8 @@ def _apply_viewport(
 ) -> None:
     """Hand a validated viewport hint to the engine, at the lowest tier only.
 
-    Decision 18. This is the one client message that influences what
-    Corollary subscribes to **from the vendor**, and everything about how it
-    is handled follows from rule 4 -- the engine enforces, the UI displays,
-    and a value that arrived from the client is never trusted:
-
-    * It reaches the engine through :meth:`EngineRuntime.set_markets_visible`
-      and through nothing else. There is no priority on the wire and none
-      passed here: the runtime stamps ``MARKETS_VISIBLE`` itself, so no call
-      site exists at which a client symbol could be filed as a position
-      underlying.
-    * It is bounded before it is allocated, by :func:`_checked_symbols`.
-    * **An OCC symbol is refused.** The hint feeds the equity stream; a
-      contract on it is a caller bug, the way a unit straddling both budgets
-      is, and re-pointing this tier at chain rows is Phase 4 work (U7) with
-      its own producer.
-    * The engine re-validates all of it. This function being correct is not
-      the reason the rule holds.
-
-    **The hint is one per engine, owned by the connection that last sent
-    it**, and it is dropped when that connection goes. Two tabs therefore
-    take turns rather than merging, which is harmless here and nowhere else:
-    this tier is last, so a hint can only ever spend slots nothing above it
-    wanted, and every Markets row is polled regardless -- losing a slot costs
-    freshness, never a price.
-
-    Nothing here halts, resumes, or touches rule 9's switch.
+    The hint belongs to the connection that last sent it, so two tabs take
+    turns rather than merging; it is dropped when that connection goes.
     """
     runtime = getattr(websocket.app.state, "engine_runtime", None)
     if not isinstance(runtime, EngineRuntime):
@@ -592,17 +558,10 @@ def _apply_viewport(
     outcome = runtime.set_markets_visible(asked, owner=subscription.client_id)
     refused_by = outcome.rule
     if refused_by is not None:
-        # The engine refused what this transport admitted, which is a real
-        # gap and not a redundancy: ``_SYMBOL`` admits 32 characters so that a
-        # contract reaches the refusal above, and the engine's
-        # ``_EQUITY_TICKER`` admits 16 because a viewport row is a ticker. A
-        # 17-character entry passes here and is refused there. Neither
-        # validator widens to close it -- an unvalidated 17-character string
-        # on the equity socket is the thing being prevented -- so the gap is
-        # closed by *stating* the refusal. Before this, the engine's answer
-        # was a bare ``False`` indistinguishable from "the set did not
-        # differ": no frame was sent, and the line below logged the refused
-        # hint at INFO as one that had landed.
+        # The engine refused what this transport admitted: ``_SYMBOL`` admits
+        # 32 characters so a contract reaches the refusal above, while the
+        # engine's ``_EQUITY_TICKER`` admits 16. Neither widens, so the gap is
+        # closed by stating the refusal.
         #
         # ``rule`` is a server-side constant built by the engine beside its
         # own rule 8 record, so the two cannot disagree about why, and
@@ -629,10 +588,8 @@ def _apply_viewport(
             "event": "ws_markets_visible",
             "client": subscription.client_id,
             "symbols": len(asked),
-            # Three-valued, because ``applied`` and ``unchanged`` are both
-            # successes and ``refused`` never reaches this line. The client
-            # debounces and sends only on a change, so ``unchanged`` should
-            # be rare -- and it used to be the value a refusal wore.
+            # ``applied`` and ``unchanged`` are both successes; ``refused``
+            # never reaches this line.
             "status": outcome.status.value,
             "changed": outcome.changed,
         },
@@ -726,16 +683,8 @@ def _refuse(
 
 
 def _error(code: WsErrorCode, message: str) -> WsErrorFrame:
-    """The **one** place this module builds an error frame.
-
-    One constructor so that :data:`WsErrorCode` actually binds. Typing
-    ``_refuse``'s ``code`` parameter was not enough on its own:
-    :func:`_state_its_failure` built its frame inline, and
-    ``ApiErrorBody.code`` is a free ``str``, so mypy would have accepted
-    ``code="engine_halted"`` there -- a halt announcement on the socket, which
-    is the one thing the frame contract exists to forbid. ``test_ws.py``
-    pins that this stays the only ``WsErrorFrame(...)`` in the file, because a
-    second one would reopen the hole without touching this line.
+    """The only constructor, so :data:`WsErrorCode` binds; ``test_ws.py`` pins
+    that this stays the only ``WsErrorFrame(...)`` in the file.
     """
     return WsErrorFrame(error=ApiErrorBody(code=code, message=message))
 
@@ -762,17 +711,8 @@ def _numbers_only(inputs: Mapping[str, int]) -> dict[str, object]:
 def _scrub(websocket: WebSocket, text: str) -> str:
     """Bound and de-identify text before it becomes a frame.
 
-    The same helper, and the same reasoning, as ``api/app.py``'s ``_scrub``:
-    every credential in the environment by literal substitution, the account
-    number by shape, then a length bound. Applied here by hand because the
-    exception handlers that would otherwise do it never run for a websocket.
-
-    **This is the only place a client value is bounded**, and the ordering is
-    the reason: ``vendor_detail`` redacts and *then* truncates, and no caller
-    may cut a value before handing it over. ``limit`` is passed rather than
-    left to default so that the bound reads at the call site next to the text
-    it applies to -- a per-value cut upstream is what a reader would
-    otherwise reach for.
+    ``limit`` is passed although it equals the default so the bound reads at
+    the call site next to the text it applies to.
     """
     provider = getattr(websocket.app.state, "secret_values", None)
     secrets: Sequence[str] = provider() if callable(provider) else ()
@@ -796,34 +736,15 @@ def _fields(error: ValidationError) -> str:
 
 
 def _echo(value: object) -> str:
-    """One client-supplied value, quoted back **whole**. Bounding happens later.
+    """One client-supplied value, quoted back **whole**.
 
-    Deliberately does not truncate, and this function existing at all is what
-    keeps that decision in one place. It used to cut the value to 24
-    characters, which put the two operations in the wrong order:
-    ``vendor_detail`` redacts by **literal substitution**, so a 40-character
-    Alpaca secret already cut to 24 matched no literal and its prefix reached
-    both the frame and the log record. ``wire.py`` forbids that ordering in
-    its own words -- *"the other order can cut an identifier in half and keep
-    the half, which is worth no less to whoever reads the log"* -- and says
-    that is why ``limit`` is a parameter there rather than a second function.
-
-    The cut bought nothing anyway: :func:`_scrub` bounds the whole assembled
-    message at :data:`~corollary.wire.ERROR_BODY_MAX`, so an unbounded echo
-    was never what this prevented. It only defeated the redactor. The path
-    with no ``_echo`` on it -- :func:`_fields`, where a client-supplied extra
-    field name arrives through pydantic's ``loc`` -- redacts correctly for
-    exactly this reason.
+    Not truncated here: :func:`_scrub` redacts first, then cuts.
     """
     return f"`{value}`"
 
 
 def _echo_all(values: Sequence[str]) -> str:
-    """The first few of a client-supplied list, with a count of the rest.
-
-    Bounded in the number of entries, never in the width of one: the width
-    bound is ``_scrub``'s, applied to the whole message after redaction.
-    """
+    """The first few of a client-supplied list, with a count of the rest."""
     shown = ", ".join(_echo(value) for value in values[:_ECHO_ITEMS])
     remaining = len(values) - _ECHO_ITEMS
     return shown if remaining <= 0 else f"{shown} and {remaining} more"

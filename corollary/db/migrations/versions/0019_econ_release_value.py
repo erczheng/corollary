@@ -1,24 +1,6 @@
 """econ_release_value and econ_release_fetch: economic first prints, kept apart from the calendar row
 
-**Revises 0018** (R4's void tool), which revises 0017 (R3's
-``sentiment_accuracy.sessions``). This revision was written on the
-``phase3-rem-econ`` branch as a provisional 0017 while the other Phase 3
-remainder branch held 0017 and 0018. Per the spec's Q22 rule
-(``2026-11-09-phase-3-steps-5-7-remainder.md``, *Database*: numbers are
-assigned at merge, after head ``0016``) it was numbered 0019 when that
-branch reached ``master``. The renumber is done:
-
-* this file's name, ``revision`` and ``down_revision``;
-* ``_0019_TABLES`` in ``tests/db/test_migrations.py``;
-* ``tests/db/test_econ_release_value.py`` finds this revision by its file
-  name's ``_econ_release_value.py`` suffix, never a literal id, and asserts
-  it revises the revision numbered one before it, so its pin followed the
-  renumber unaided (0019 revising 0018); the merge added only a comment and
-  an assertion that 0018's ``label_outcome_voided`` survives a downgrade;
-* ``EconReleaseValue`` / ``EconReleaseFetch`` in ``corollary/db/models.py``
-  name the migration by that suffix, not by number, and needed no edit.
-
-Spec R6 and unit U6d:
+Spec R6 and unit U6d (``2026-11-09-phase-3-steps-5-7-remainder.md``):
 
 * ``econ_release_value`` -- one economic release's first print, primary key
   ``(release_id, release_date)``, which joins to ``calendar_event.vendor_id

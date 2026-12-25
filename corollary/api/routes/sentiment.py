@@ -14,50 +14,9 @@ and that runner is what writes the status.
 ``GET /api/settings/sentiment``
 -------------------------------
 
-Read only, and counts only. Every figure comes from the **latest succeeded,
-non-voided** ``audit_run``'s ``sentiment_accuracy`` rows, as integers: no
-percentage is computed here, so no rounded number crosses the wire beside
-the counts it came from, and no float exists anywhere on the path.
-
-* **Voided runs** (remainder spec R4, migration 0018) are excluded from
-  every "latest run" here: ``lastRun`` is the newest non-voided run in any
-  state, ``accuracyRun`` the newest non-voided succeeded one, and the
-  figures and eligibility follow ``accuracyRun`` -- so after a void they
-  come from the standing run before it, or there are none. A voided run's
-  accuracy rows stay stored (R4 step 3) and are never served. Each voided
-  run is listed in ``voidedRuns``, newest void first, with its stored
-  reason verbatim. **The manual limit is the one reader that keeps a voided
-  run**: see refusal 4.
-
-* **Since when.** ``changed_at`` is NULL on an ``unaudited`` row by design
-  (``SentimentSourceStatus``): seeding is not a change. It is served as
-  ``null`` with ``neverAudited: true`` -- never the migration's date, the
-  row's insert time or "now".
-* **A missing row** (both are seeded, so only a damaged database lacks one)
-  is shown as ``unaudited`` for display, and says so: ``statusMissing:
-  true``, so it never reads as a clean "never audited". That fallback is the
-  page's only; nothing that *acts* on a status may take it (see
-  ``routes.news.read_source_statuses``).
-* **Eligibility** is decision 13's, from the status: an ``unaudited`` or
-  ``active`` source counts toward *demotion* (``DEMOTION_FLOOR`` per window,
-  ``trailing_28d``), a ``demoted`` one toward *re-promotion*
-  (``REPROMOTION_FLOOR``, ``since_demotion``). ``needed`` is how many more
-  graded directional labels a window needs to reach its floor, ``0`` once it
-  has. Beside it, on either kind, ``sessions`` is how many distinct sessions
-  those labels span and ``sessionsNeeded`` how many more reach
-  ``sessionFloor`` (``audit.MIN_ELIGIBLE_SESSIONS``, R3); both are ``null``
-  on a row written before that floor, which is never eligible. ``eligible``
-  is ``audit.window_is_eligible`` over every window -- the rule
-  ``decide_transition`` applies, not a copy of it, so Settings never calls a
-  source eligible that the engine would judge ineligible. Eligible means
-  both floors are met, which a transition needs and which does not make
-  one: an eligible source at 61% stays active. A demoted source whose
-  latest run is the one that demoted it has counted nothing since: that run
-  judged it as ``active``, on ``trailing_28d``, so it wrote no
-  ``since_demotion`` row. That reads as ``graded: 0`` and ``sessions: 0``
-  with ``asOfRunId: null`` -- true counts, not stand-ins.
-* **Next run** is the ``sentiment_audit`` job's next slot from the
-  scheduler's status, ``null`` with no scheduler running.
+Read only, counts only; field meanings are on
+:class:`~corollary.api.schemas.SentimentAuditStatus` and its parts in
+``api/schemas.py``.
 
 ``POST /api/settings/sentiment/audit``
 --------------------------------------
@@ -85,8 +44,6 @@ inputs and timestamp (CLAUDE.md rule 8's spirit: silent rejection is a bug):
    restart does not reset it (rule 4: enforced server-side, from stored
    state). Scheduled runs do not count against it: the limit is on the
    owner's button, and the unique index already stops two runs overlapping.
-   **A voided manual run does count**: the limit is on how often a run
-   starts, not on whether it stands, so voiding one hands back no hour.
 
 Then the run starts, and refuses in its own order before it opens a row:
 

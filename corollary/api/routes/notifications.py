@@ -96,10 +96,10 @@ def _renderable(row: NotificationRecord) -> NotificationItem | None:
     """The row as a bell item, or ``None`` -- logged at ERROR -- if it cannot be.
 
     ``notification.event`` has no CHECK by design, so the engine can write an
-    event before ``NotificationEvent`` knows it (Phase 3 step 6 adds two).
-    One such row must not take the whole bell down with a 500 -- halt alerts
-    included -- so it is skipped, and the log says which row and why. Body
-    text is left out of the line: the id finds it.
+    event before ``NotificationEvent`` knows it. One such row must not take
+    the whole bell down with a 500 -- halt alerts included -- so it is
+    skipped, and the log says which row and why. Body text is left out of the
+    line: the id finds it.
     """
     try:
         return _item(row)

@@ -24,8 +24,8 @@ Two deliberate choices worth reading before editing this file:
 * **``ck_risk_limit_value`` is a text-shape constraint, and it has to be.**
   Rule 4 puts enforcement on the server, and the column being TEXT rules out
   both ``value > 0`` (lexicographic) and ``CAST(value AS REAL) > 0`` (a float
-  in the one schema built to exclude them). See the comment on the
-  constraint itself.
+  in the one schema built to exclude them). See ``_RISK_LIMIT_VALUE_CHECK``
+  in ``corollary/db/models.py``.
 * **The seed rows are literals here, and duplicated in ``corollary/db/seed.py``.**
   Same reason: a migration that imported live defaults would silently rewrite
   its own history when a default changed.
@@ -54,16 +54,8 @@ def upgrade() -> None:
         "risk_limit",
         sa.Column("key", sa.String(length=64), nullable=False),
         sa.Column("value", sa.String(length=40), nullable=False),
-        # Rule 4: the engine enforces limits, and Python is not the only way
-        # into this file. `value` is TEXT, so `value > 0` would compare
-        # lexicographically and `CAST(value AS REAL)` would put an IEEE double
-        # in the one place this schema exists to keep floats out of. What is
-        # left is the shape of the text: starts with a digit (no `-7`, no
-        # `Infinity`, no `NaN`), digits and at most one point and nothing
-        # else, at least one non-zero digit (no `0`, no `0.00`), no trailing
-        # point, at most three digits before it (no `999999`). Those are
-        # exactly the five values that used to round-trip, and each one
-        # disables the risk manager in its own way.
+        # Text-shape check because ``value`` is TEXT; see
+        # ``_RISK_LIMIT_VALUE_CHECK`` in ``corollary/db/models.py``.
         sa.CheckConstraint(
             "typeof(value) = 'text' "
             "AND length(value) BETWEEN 1 AND 24 "

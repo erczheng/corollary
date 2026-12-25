@@ -1,39 +1,16 @@
 """The FastAPI application: lifespan, routers, and one error envelope.
 
-``uv run uvicorn corollary.api:app`` is the whole app -- design spec decision
+``uv run python -m uvicorn corollary.api:app`` is the whole app -- design spec decision
 1, *One process*. The lifespan builds the service registry, bootstraps the
 database, and constructs the one :class:`~corollary.engine.runtime.EngineRuntime`
 -- which writes ``t0``, supervises rule 9's watchdog, and never clears a halt
 -- then tears all three down.
 
-**The connection half of that watchdog now runs.** The lifespan builds a
-:class:`~corollary.engine.sockets.SocketSupervisor`, which holds the three
-Alpaca sockets open through a market session and reports every message, open
-and close into rule 9's per-socket liveness. That is the producer this file
-spent two steps without: the condition was implemented, tested and unreachable
-because nothing in the running process ever opened a socket.
-
-**The heartbeat half still has no producer.** ``RiskManager`` has no body, so
-that condition ships unarmed -- deliberately, since armed with nothing
-heartbeating it would halt every engine ninety seconds after boot.
-
-Two things about the sockets are worth knowing here rather than one file
-away. They are held open **in session only**, from the market calendar, because
-per-socket staleness cannot tell a legitimately quiet socket from a dead one
-and the option feed is quiet all night. And the ``trade_updates`` socket is
-never judged on silence at all, because a day with no fills is silent by
-definition; losing it is detected by its close. Both decisions live in
-``engine/sockets.py``, with the reasoning.
-
-``api/routes/ws.py`` is the *browser* socket and attaches **no** wire, on
-purpose: a browser tab opening says nothing about whether Alpaca is
-connected, and recording activity from it would arm the switch to the wrong
-signal -- a halt fired by a closed laptop lid, or a dead feed masked by a
-healthy tab. The vendor sockets attach the connection condition; a
-``RiskManager`` with a body attaches the heartbeat one. Wiring the supervisor
-now is deliberate -- it is the part that would otherwise be written under time
-pressure on the day the transport lands -- but "supervised" must not be read
-as "armed".
+The lifespan starts :class:`~corollary.engine.sockets.SocketSupervisor` for
+rule 9's connection watchdog (in-session gate and ``trade_updates`` close
+rules live in ``engine/sockets.py``). The heartbeat condition stays unarmed
+until ``RiskManager`` has a body (``engine/runtime.py``), and
+``api/routes/ws.py`` is the browser socket so it attaches no wire.
 
 Two things about this module are constraints rather than choices.
 
@@ -42,9 +19,9 @@ Two things about this module are constraints rather than choices.
 string and a Vite dev proxy forwards ``/api`` to it, so a startup that raises
 takes the whole terminal offline -- including the pages that need no broker
 and no database. The lifespan therefore *states* its failures instead of
-dying of them: an unmigrated database logs what to run and leaves the three
-routes that need it answering 503, rather than preventing the process from
-starting at all.
+dying of them: an unmigrated database logs what to run and leaves the routes
+that need it answering 503, rather than preventing the process from starting
+at all.
 
 **Every failure comes back in one shape.** ``ApiErrorResponse`` wraps our own
 stated conditions, the vendor's failures, FastAPI's 404 and 422, and an
@@ -215,10 +192,8 @@ _VENDOR_FAILURES: Final[tuple[tuple[type[Exception], int, str], ...]] = (
     (CredentialsError, 503, "credentials_missing"),
 )
 
-#: A feed variable unset or not an accepted value. Not in
-#: :data:`_VENDOR_FAILURES`, because that handler puts the exception's message
-#: in the body and the log, and this one's message carries the variable's
-#: *value* (``NAME='raw'``) -- see :func:`_feed_config_handler`.
+#: A feed variable unset or not an accepted value; handled by
+#: :func:`_feed_config_handler` so its raw value never reaches the body or log.
 _FEED_CONFIG_STATUS: Final = 503
 _FEED_CONFIG_CODE: Final = "feed_config_invalid"
 _FEED_CONFIG_RULE: Final = (
@@ -580,7 +555,7 @@ def _log_validation_refusal(request: Request, exc: RequestValidationError) -> No
 
 
 def _validation_handler(request: Request, exc: Exception) -> Response:
-    """422, built from field locations and messages -- never from the input.
+    """422, built from field locations and messages without echoing ``input``.
 
     ``exc.errors()`` carries the offending ``input`` alongside each error.
     Echoing it back is how a mistyped request that happened to contain a
@@ -638,8 +613,8 @@ def _bootstrap_database(db_engine: Engine) -> None:
 
     A failure here is logged and swallowed **deliberately**. The most likely
     cause is a database that has never been migrated, and the right outcome is
-    a terminal that boots, answers ``/api/health``, and says 503 on the three
-    routes that need a table. Raising instead would mean a missing Alembic run
+    a terminal that boots, answers ``/api/health``, and says 503 on the routes
+    that need a table. Raising instead would mean a missing Alembic run
     takes down the dev server for every page.
     """
     try:
@@ -1066,7 +1041,8 @@ def _context_services(
         assets=holder,
         funds=UNIVERSE_FUND_SYMBOLS,
     )
-    # ``None`` when FRED_API_KEY is unset -- said once, inside.
+    # Field contracts (optionality, rule 5 gate, shared budgets) live on
+    # ContextServices in engine/scheduler.py.
     fred = registry.fred_provider()
     return ContextServices(
         session_factory=sessions,
@@ -1076,51 +1052,26 @@ def _context_services(
         news_store=NewsStore(session_factory=sessions, assets=holder, books=books),
         alpaca=alpaca,
         finnhub=_finnhub_news_source(registry),
-        # ``None`` when MASSIVE_API_KEY is unset -- said once, inside.
         massive=registry.massive_provider(),
         markets=UNIVERSE_SYMBOLS,
         funds=UNIVERSE_FUND_SYMBOLS,
         position_underlyings=positions,
-        # The confirmed Cash book's underlyings, for the earnings and
-        # dividends scope only -- a holder read gated on the Cash session on
-        # every read (rule 5). The Cash read that fills the holder is
-        # :func:`_cash_position_refresher`'s, which no job holds.
         cash_underlyings=HeldCashUnderlyings(
             holder=app.state.cash_positions,
             session=CashSessionReader(app.state.cash_session),
         ),
         seed_loader=app.state.spdr_seed_loader,
-        # ``None`` when SEC_USER_AGENT is unset -- said once, inside -- and
-        # the ``spdr_holdings`` job skips.
         sec=registry.sec_provider(),
         cusips=_cusip_source(alpaca),
-        # OpenFIGI for the ISIN-only N-PORT lines (spec Q17); keyless when
-        # OPENFIGI_API_KEY is unset. Closed by ``registry.aclose()``.
         openfigi=registry.openfigi_provider(),
-        # The outbox the lifespan drains into the runtime's notification
-        # path; the jobs hold only this, never the runtime (decision 1).
         notices=notices,
-        # The step 7 calendar jobs: the same Finnhub, Alpaca and FRED
-        # instances as above, so every host's budget is counted once. Each is
-        # ``None`` when its vendor is unconfigured, and its job skips.
         finnhub_calendar=_finnhub_calendar_source(registry),
         dividends=_dividend_source(alpaca),
-        # Step 8, U5: the composite's daily bars (and U6's option snapshots),
-        # off the same provider; ``None`` without the paper keys, and the
-        # ``composite_prices`` job skips its prices part.
         macro_prices=_macro_prices_source(alpaca),
         fred_releases=_release_dates_source(fred),
         fred_vintages=_vintage_source(fred),
-        # Step 9, U4: the keyless StockTwits stream, ``None`` from a registry
-        # built without it (every test's), and the job then skips. Closed by
-        # ``registry.aclose()``. The unknown-symbol holder is the one the
-        # social route reads (``app.state.social_unknown_symbols``).
         stocktwits=registry.stocktwits_provider(),
         social_unknown=app.state.social_unknown_symbols,
-        # Step 9, U8: the consensus job's ``/stock/recommendation``, off the
-        # same Finnhub instance as the news and calendar jobs; ``None``
-        # without FINNHUB_API_KEY, and the job skips. The refusal holder is the
-        # one the consensus route reads (``app.state.consensus_refusal``).
         finnhub_recommendations=_finnhub_recommendation_source(registry),
         consensus_refusal=app.state.consensus_refusal,
     )
@@ -1182,21 +1133,10 @@ def create_app(
     failure.
 
     ``streams`` decides which vendor sockets the lifespan runs, and it
-    **defaults to none**. The shipped app opts in --
-    ``app = create_app(streams=build_socket_supervisor)`` at the bottom of
-    this module -- so production behaviour is unchanged and every other caller
-    is safe by construction rather than by timing.
-
-    It was the other way round, and the safety of the fifteen test apps built
-    from this rested on three coincidences: the supervisor's loop sleeps
-    before its first tick, no test holds a lifespan open for five seconds, and
-    no ``tests/conftest.py`` scrubs the environment. Break any one of them --
-    ``pytest --pdb`` sitting at a breakpoint is enough -- and a test run reads
-    the real paper credentials out of ``os.environ`` and opens
-    ``wss://paper-api.alpaca.markets/stream``. Alpaca permits **one** trading
-    stream per account, so a suite run during market hours would take the slot
-    from the running engine, whose client then records a close and halts
-    itself correctly, caused by a test.
+    **defaults to none** because Alpaca permits **one** trading stream per
+    account: a test app reading the developer's real paper keys would take the
+    running engine's slot and halt it (406). The shipped ``app`` opts in at the
+    bottom of this module.
 
     ``discord`` decides whether notifications routed to Discord are
     **posted**, and it defaults to no for the same reason ``streams`` does:
@@ -1212,7 +1152,7 @@ def create_app(
     decision 1), and it **defaults to none** for the reason ``streams`` does:
     the jobs call Finnhub, FRED, Massive and StockTwits with keys from the
     developer's environment, and a test app must not do that by forgetting an
-    argument. Both shipped apps opt in. The factory is handed a
+    argument. All three shipped apps opt in. The factory is handed a
     :class:`ContextServices` and the redaction callable -- never the
     :class:`EngineRuntime` -- so no job can reach rule 9's switch.
 
@@ -1237,15 +1177,8 @@ def create_app(
         # of this app rather than a service beside it, so rule 9's switch runs
         # wherever the API runs and there is one answer to "is it halted".
         # ``start`` writes ``t0`` on the first ever start and never touches
-        # ``halted``; ``supervise`` puts the watchdog on its own task.
-        #
-        # The watchdog's producers are the three vendor sockets, started
-        # below: every message, stream open and stream close they see is
-        # recorded against it per socket. An app built with
-        # ``streams=no_socket_supervisor`` -- which is the default, and what
-        # every route test takes -- has none of them, so its watchdog ticks,
-        # evaluates and finds nothing. That is rule 9 with nothing to judge,
-        # not rule 9 disarmed: the conditions are the same code either way.
+        # ``halted``; ``supervise`` puts the watchdog on its own task (fed by
+        # the vendor sockets started below when opted in).
         db_engine = app.state.db_engine
         # The SPDR seed is the accepted N-PORT snapshot in *this* database
         # (unit 4SEC-B2). An app built without an engine learns it here; a
@@ -1507,21 +1440,11 @@ def create_app(
     )
     app.state.registry = registry
     app.state.db_engine = db_engine
-    # Which socket wiring this app was built with, recorded so that the
-    # *shipped* choice is assertable without starting a socket. The default
-    # is the safe one, which means the production opt-in is the line that can
-    # go missing -- and an app serving every route with rule 9's producers
-    # quietly absent is exactly the failure this records.
+    # Recorded so the shipped opt-ins can be asserted without starting sockets,
+    # Discord, jobs, or ledger ingest (each defaults to off).
     app.state.socket_factory = streams
-    # Recorded for the same reason: the shipped opt-in to posting on Discord
-    # is the line that can go missing, and a rule 9 alert that quietly stops
-    # reaching the phone is exactly what the delivery table exists to catch.
     app.state.discord_delivery = discord
-    # And for the same reason again: the shipped opt-in to the context jobs
-    # is the line that can go missing, and a page whose every feed reads
-    # *stale* because nothing ever polled it is the failure this records.
     app.state.scheduler_factory = scheduler
-    # The same again: this one did go missing, and Activity stayed empty.
     app.state.ledger = ledger
     app.state.ledger_ingester = None
     # Replaced in the lifespan; ``None`` until then, and ``None`` there too
@@ -1540,13 +1463,7 @@ def create_app(
     # Replaced in the lifespan, for the same reason, and ``None`` there too
     # when the app was built with no sockets or when they could not start.
     app.state.socket_supervisor = None
-    # One fan-out per app, built here rather than in the lifespan so that it
-    # exists for an app nobody started -- and per app rather than per module,
-    # so two tests cannot share one hub. It is the single place a quote
-    # reaches every connected browser: a second one would let two clients
-    # disagree about a price, which is the invariant CLAUDE.md protects on the
-    # frontend's ``underlyings`` map. The vendor sockets publish into it;
-    # ``api/routes/ws.py`` reads it and nothing else writes.
+    # One fan-out per app (see corollary/api/fanout.py).
     app.state.fanout = Fanout()
     # Read per request rather than captured at startup, so a key added to the
     # environment of a reloaded process is redacted from the first response
@@ -1592,15 +1509,13 @@ def create_app(
 
     @app.get("/api/health", summary="Liveness")
     def health() -> dict[str, str]:
-        """Unchanged since Phase 1, and it must stay that way.
-
-        No dependencies: not the registry, not the database, not the broker.
+        """No dependencies: not the registry, not the database, not the broker.
         Whatever else is broken, this answers.
         """
         return {"status": "ok"}
 
     # Every router carries its own ``/api/...`` prefix, so order here does
-    # not decide a path. Listed alphabetically for the reader's sake.
+    # not decide a path.
     app.include_router(account_router)
     app.include_router(activity_router)
     app.include_router(calendar_router)
@@ -1639,48 +1554,29 @@ app = create_app(
 #: races it.
 #:
 #: The halt is the safe direction and the right outcome for a 406 --
-#: rule 9's condition genuinely fired. The cost is the one CLAUDE.md names: a
-#: halt log full of self-inflicted entries is a log nobody reads on the
-#: morning that matters, and a developer resuming reflexively fifteen times
-#: an afternoon is precisely the trained reflex rule 9 depends on not
-#: existing. So the *editing* loop runs without the producers rather than the
-#: producers learning to forgive a close, which is the one fix that must not
-#: be made: "a close within N seconds of a start is ours" is a window in
-#: which a genuine close is discarded.
+#: rule 9's condition genuinely fired. Do not teach the producers to forgive
+#: a close within N seconds of a start: that opens a window in which a genuine
+#: close is discarded.
 #:
-#: Use ``uv run python -m uvicorn corollary.api:dev_app --reload --env-file
-#: .env`` for frontend and route work, and ``corollary.api:app`` -- no
-#: ``--reload`` -- whenever the sockets or rule 9 are what is being worked
-#: on. ``--env-file`` is still not optional: nothing under ``corollary/``
-#: reads ``.env``, so without it every broker route answers 503.
-#:
-#: **No Discord either** (``discord=False``, the default). The bell works --
-#: its database sink is installed -- so frontend work against the bell is
-#: real. But ``--reload`` is exactly the loop that produces self-inflicted
-#: halts, and each one routed to Discord would page the owner's channel: the
-#: alert-fatigue version of the resume reflex above. The disabled sink
-#: records a ``dropped`` delivery row per alert naming why, so the choice is
-#: visible in the data rather than a silent gap.
+#: Discord is off (default) for the same reason as in :func:`create_app`.
 #:
 #: **The context scheduler, though, runs here** (Phase 3 decision 1). The
 #: sockets are out because a reload's surplus connection earns a 406 and a
 #: halt; context jobs are REST polls that by construction cannot halt
 #: anything, so that argument does not reach them -- and without them every
 #: News, calendar and macro panel would read *stale* for the whole of the
-#: frontend work those panels need real data for. The reload loop's cost is
-#: bounded by the scheduler itself: a job's first run is its first slot
-#: *after* startup, never an immediate one, so saving a file does not re-fire
-#: every poll. What a save does do is hand the new process a fresh
+#: frontend work those panels need real data for. Note that jobs with
+#: ``catch_up`` may re-fire on restart under ``--reload`` (see
+#: ``engine/scheduler.py``). What a save does do is hand the new process a fresh
 #: :func:`~corollary.ratelimit.default_limiter`, which is why no job may rely
 #: on its bucket alone to stay under a vendor's ceiling across restarts.
 dev_app = create_app(scheduler=build_context_scheduler, ledger=True)
 
-#: The same app with **no vendor sockets and Discord on**, for an unattended
-#: run: ``scripts/weekly_audit.py`` launches it from Windows Task Scheduler
-#: on Saturday morning so the weekly sentiment self-audit happens without the
-#: owner. **Never run it with ``--reload``**: Discord is on, so a reload loop
-#: would page the owner's channel once per save -- that is ``dev_app``'s job,
-#: with Discord off.
+#: The same app with **no vendor sockets and Discord on**, for unattended
+#: runs: ``scripts/weekly_audit.py`` (Saturday audit) and
+#: ``scripts/weekday_session.py`` (trading day). **Never run it with
+#: ``--reload``**: Discord is on, so a reload loop would page the owner's
+#: channel once per save -- that is ``dev_app``'s job, with Discord off.
 #:
 #: No sockets, for two reasons. A second Corollary's trading stream earns
 #: Alpaca's **406** (``FATAL_STREAM_CODES``), and a laptop dropping back to
@@ -1696,10 +1592,6 @@ dev_app = create_app(scheduler=build_context_scheduler, ledger=True)
 #: The context scheduler runs, as in both other apps -- the Saturday 10:00 ET
 #: ``sentiment_audit`` slot, or its start-up catch-up for a missed one, is the
 #: run the script waits on; the script never POSTs a manual run.
-#:
-#: ``--env-file .env`` is still the launcher's job (``uv run python -m
-#: uvicorn corollary.api:headless_app --env-file .env``): nothing under
-#: ``corollary/`` reads ``.env``.
 headless_app = create_app(
     scheduler=build_context_scheduler, discord=True, ledger=True
 )

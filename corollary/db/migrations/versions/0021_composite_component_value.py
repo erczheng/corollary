@@ -1,8 +1,6 @@
 """composite_component_value: one raw Fear & Greed component per NYSE session
 
-**Revises 0020** (Q24a's ``off_watch_unverdicted``). Spec
-``2026-11-17-phase-3-step-8-composite.md``, *Design -> Database* and unit U3;
-numbered at merge per Q22's rule.
+Spec ``2026-11-17-phase-3-step-8-composite.md``, *Design -> Database* and unit U3.
 
 * ``composite_component_value`` -- primary key ``(date, component)``: one raw
   value per NYSE session per component (C1). ``component`` is CHECKed to C2's

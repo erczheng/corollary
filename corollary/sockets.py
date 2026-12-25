@@ -409,17 +409,6 @@ class RepeatedWarning:
 #: that comes back inside one delay still leaves the watchdog two chances to
 #: see a message before it halts. Longer would make the backoff itself the
 #: cause of a halt.
-#:
-#: **That reasoning is about the *staleness* condition only, and reading it as
-#: the whole story hid a defect for a while.** The other condition is the
-#: close itself, and the close is not measured in seconds -- it is a fact the
-#: moment it arrives. The short end of this schedule is what made it
-#: invisible: ``reconnect_delay(1)`` is one second against a five-second
-#: supervisor period, so a reopen that cleared the recorded close erased rule
-#: 9's condition before anything evaluated it, every time a socket came back
-#: quickly. ``Watchdog.record_stream_open`` is where that is now held instead
-#: -- a close waits for the first ``evaluate`` and is cleared by it -- so no
-#: value on this schedule can make a close unobservable.
 MAX_RECONNECT_DELAY_SECONDS: Final[float] = 30.0
 
 
@@ -535,9 +524,7 @@ class VendorStream(ABC):
         the intent flag and closes nothing, so a loop blocked in ``recv()``
         on a healthy-but-quiet socket -- which is what a market-data socket
         looks like most of the time -- stays blocked until the vendor sends
-        something or hangs up. That is not a defect in ``begin_close``, whose
-        job is attribution, but it was advertised here as a way to stop the
-        loop and it is not one. A shutdown calls ``aclose()``; a supervisor
+        something or hangs up. A shutdown calls ``aclose()``; a supervisor
         that wants a bound on the wait cancels the task as well, because a
         vendor that stops answering entirely can outlast either.
 
@@ -551,10 +538,7 @@ class VendorStream(ABC):
         loop, and a bug in a subclass must not be retried forever.
 
         The backoff counter is not reset by a session that authenticated. A
-        feed that connects and drops repeatedly is not a healthy feed, and the
-        cap at :data:`MAX_RECONNECT_DELAY_SECONDS` bounds the wait at a third
-        of rule 9's ninety seconds -- so a socket that is going to come back
-        still has two watchdog ticks to prove it before the switch fires.
+        feed that connects and drops repeatedly is not a healthy feed.
 
         **Reconnecting never clears a halt.** The socket records that it came
         back; ``engine_state.halted`` is a human's to clear. Reconnecting into
@@ -575,17 +559,14 @@ class VendorStream(ABC):
         """Wait ``seconds``, or until a close is asked for -- whichever first.
 
         The delay is still the injected :attr:`_sleep`, so a test asserts the
-        schedule without waiting; what is added is the race against
-        :attr:`_close_requested`. Without it, ``aclose()`` during a late
-        backoff set the flag, closed the socket that was already gone, and
-        then blocked its caller for the rest of the delay -- up to
-        :data:`MAX_RECONNECT_DELAY_SECONDS` on a lifespan shutdown.
+        schedule without waiting; the sleep is raced against
+        :attr:`_close_requested`.
 
         The event is an *optimisation on top of the flag*, never a
         replacement for it: :meth:`begin_close` may be called from a signal
         handler or another thread, where ``Event.set`` does not reliably wake
         a waiter, so :meth:`run` re-reads ``self._closing`` after this returns
-        and the worst case is the old behaviour rather than a missed
+        and the worst case is waiting the delay out rather than a missed
         shutdown.
         """
         sleeping = asyncio.ensure_future(_awaited(self._sleep(seconds)))
@@ -624,11 +605,6 @@ class VendorStream(ABC):
                 # staleness condition suppressed by a socket nobody can close
                 # -- while holding a vendor connection slot the next process
                 # may be refused for. The `finally` below closes it.
-                #
-                # This is the one ordering the class docstring's "every close
-                # observed with the flag set is ours by construction" does
-                # not cover, because the flag is set before the socket it
-                # would attribute exists.
                 return
             self._socket = socket
             await self._transmit(socket, self._auth_message())

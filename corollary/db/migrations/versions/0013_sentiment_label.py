@@ -17,9 +17,6 @@ labelled article, and SQLite's statement-end check refuses any delete that
 tried -- a wrong retention predicate fails the prune loudly instead of
 destroying labels. See ``models.SentimentLabelRow``.
 
-**Provisional number (Q22).** Step 7 also writes a ``0013``; whichever merges
-second renumbers onto the other. No merge revision.
-
 The downgrade drops the table, discarding every label, and nothing rebuilds
 them: labelling happens at ingest only, with no backfill ("No label backfill
 (Q7)"), and Massive's insights are not persisted in any case.
