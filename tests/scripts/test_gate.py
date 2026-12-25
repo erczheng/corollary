@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import warnings
@@ -49,17 +50,26 @@ def _git(repo: Path, *args: str) -> str:
     ).stdout
 
 
-@pytest.fixture()
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    root = tmp_path / "repo"
+@pytest.fixture(scope="session")
+def committed_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The repo every test starts from. Built once: that takes four git
+    processes, and a copy takes none. ``--template=`` leaves out the sample hooks."""
+    root = tmp_path_factory.mktemp("gate") / "repo"
     root.mkdir()
-    _git(root, "init", "-q")
+    _git(root, "init", "-q", "--template=")
     # The caches as in the real repo: a pytest run here must not move the tree.
     (root / ".gitignore").write_text("ignored/\n__pycache__/\n.pytest_cache/\n", encoding="utf-8")
     (root / "corollary").mkdir()
     (root / "corollary" / "engine.py").write_text("x = 1\n", encoding="utf-8")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "init")
+    return root
+
+
+@pytest.fixture()
+def repo(committed_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "repo"
+    shutil.copytree(committed_repo, root)
     monkeypatch.chdir(root)
     return root
 
