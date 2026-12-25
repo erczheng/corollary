@@ -1150,6 +1150,15 @@ describe('The underlying behind a live position', () => {
     expect(within(panel).queryByText(/today/)).not.toBeInTheDocument()
   })
 
+  it('measures the day on one quote, not from a price read the evening before', async () => {
+    // Positions were read at 332.55 and never again. The quote is this morning's.
+    stubFetch({ underlyings: [{ ...AAPL_QUOTE, price: 334.0, previousClose: 331.0 }] })
+    const panel = await openDetails(LONG_CALL)
+
+    expect(await within(panel).findByText('+$3.00')).toBeInTheDocument()
+    expect(within(panel).getByText('$334.00')).toBeInTheDocument()
+  })
+
   it('reads the previous close again with the price, so the day is one session', async () => {
     const answers: Answers = { positions: [LONG_CALL] }
     stubFetch(answers)
@@ -1176,6 +1185,13 @@ describe('The underlying behind a live position', () => {
 
     await within(panel).findByText('$334.00')
     await waitFor(() => expect(within(panel).queryByText(/today/)).not.toBeInTheDocument())
+
+    // Nor does the old quote come back while the next try is in flight.
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0), { timeout: 4000 })
+    answers.underlyings = pending()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh the ledger' }))
+    await waitFor(() => expect(queryClient.isFetching()).toBeGreaterThan(0))
+    expect(within(panel).queryByText(/today/)).not.toBeInTheDocument()
   })
 })
 

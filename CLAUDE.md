@@ -665,8 +665,10 @@ next week and that state stops being reachable.
 
 **`Position.last` is the contract's price, not the underlying's.** It sits
 within `[bid, ask]`, and `Position.underlying` carries the underlying
-separately; the row's expanded panel and the payoff curve read it, never the
-store's fixture quotes. The row used to
+separately. The payoff curve reads it. The row's expanded panel shows the
+live quote's price beside that quote's own day, and falls back to this price,
+with no day, when there is no current quote. Neither reads the store's
+fixture quotes. The row used to
 carry three price columns covering two different instruments with nothing
 in the names to say so; `orders.test.ts` asserts the invariant now, along
 with `value === last × quantity × 100` and `pnl === value − costBasis`, which

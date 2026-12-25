@@ -7,23 +7,23 @@ import type { Position } from '../lib/types'
  * page is where a longer window is offered. */
 const WINDOW = windowForRange('3M')
 
-/** The stock behind a position: its price, its day and its recent closes.
+/** The stock behind a position: its price, its day and its recent closes, read
+ * for an expanded position only.
  *
- * The price is `position.underlying`, the server's own figure and the one the
- * payoff curve is drawn against, so it needs no second request and stands
- * when the history fails. The previous close and the closes are read here, for
- * an expanded position only. `previousClose` and the move are null while
- * nobody has measured them: never a zero, and never a fixture. They are null
- * after a failed refresh too, because the price beside them may have moved on
- * a session since. */
+ * The price and the previous close come from one quote. Positions are read at
+ * other times, and a price from one evening against a close from the next
+ * morning is a day that never happened. Without a current quote the price is
+ * `position.underlying`, and `previousClose` and the move are null: never a
+ * zero, and never a fixture. */
 export function useHeldUnderlying(position: Position) {
   const query = useUnderlyings([position.symbol], WINDOW)
   const quote = query.data?.find((q) => q.symbol === position.symbol) ?? null
-  const refreshFailed = query.failureReason !== null
-  const day = {
-    price: position.underlying,
-    previousClose: refreshFailed ? null : (quote?.previousClose ?? null),
-  }
+  // `failureReason` covers the retry, `isError` the wait for the read after it.
+  const outOfDate = query.isError || query.failureReason !== null
+  const day =
+    quote && !outOfDate
+      ? { price: quote.price, previousClose: quote.previousClose }
+      : { price: position.underlying, previousClose: null }
   const closes: SeriesPoint[] = quote ? quoteSeries(quote).points : []
 
   return {

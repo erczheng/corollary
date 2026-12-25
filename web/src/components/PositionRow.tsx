@@ -53,9 +53,8 @@ function ExitStatus({ position, strategyName }: { position: Position; strategyNa
 /** The underlying, stated, with its day.
  *
  * The Last column shows the *contract's* mark, which is what you close at, so
- * without this the price the payoff curve is drawn against appears nowhere as
- * a number — and the stock's own day, which is what actually moved your
- * position, appears nowhere at all. The day is left out until it is known. */
+ * without this the stock's own price and day, which are what actually moved
+ * your position, appear nowhere. The day is left out until it is known. */
 function UnderlyingLine({ position }: { position: Position }) {
   const { price, change, changePct } = useHeldUnderlying(position)
   return (

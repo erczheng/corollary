@@ -72,8 +72,8 @@ function PayoffLimit({ pnl, unlimited }: { pnl: number | null; unlimited: 'text-
 
 /** The stock behind the position, against its strikes and yesterday's close.
  *
- * The figures below the chart stay when the history fails: the price is the
- * position's own (`useHeldUnderlying`). */
+ * The figures below the chart stay when the history fails: the price falls
+ * back to the position's own (`useHeldUnderlying`). */
 function UnderlyingView({ position }: { position: Position }) {
   const { price, previousClose, change, changePct, closes, isPending, error } = useHeldUnderlying(position)
 
