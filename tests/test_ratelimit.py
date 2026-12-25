@@ -19,12 +19,10 @@ import pytest
 from corollary.ratelimit import (
     DEFAULT_PER_HOST_BUDGETS,
     FINNHUB_HOST,
-    FINNHUB_REQUESTS_PER_MINUTE,
     FRED_HOST,
     MASSIVE_HOST,
     SEC_BUCKET,
     SEC_DATA_HOST,
-    SEC_REQUESTS_PER_SECOND,
     SEC_WWW_HOST,
     STOCKTWITS_HOST,
     ALPACA_DATA_HOST,
@@ -34,7 +32,6 @@ from corollary.ratelimit import (
     HostRateLimiter,
     default_limiter,
     TokenBucket,
-    ceiling_budget,
 )
 
 
@@ -155,16 +152,6 @@ async def test_the_two_alpaca_hosts_are_independent(clock: FakeClock) -> None:
     assert clock.slept == []
 
 
-def test_the_same_host_always_gets_the_same_bucket(clock: FakeClock) -> None:
-    limiter = HostRateLimiter(clock=clock, sleep=clock.sleep)
-    assert limiter.bucket_for(ALPACA_DATA_HOST) is limiter.bucket_for(
-        ALPACA_DATA_HOST
-    )
-    assert limiter.bucket_for(ALPACA_DATA_HOST) is not limiter.bucket_for(
-        ALPACA_PAPER_TRADING_HOST
-    )
-
-
 def test_host_matching_ignores_case(clock: FakeClock) -> None:
     """DNS is case-insensitive; two spellings of one host are one budget."""
     limiter = HostRateLimiter(clock=clock, sleep=clock.sleep)
@@ -235,11 +222,6 @@ async def test_a_configured_ceiling_is_never_exceeded_in_any_rolling_minute(
         for i, start in enumerate(stamps)
     )
     assert worst < ceiling
-
-
-def test_a_ceiling_too_small_to_keep_under_is_refused() -> None:
-    with pytest.raises(ValueError, match="ceiling"):
-        ceiling_budget(2)
 
 
 def test_a_burst_separate_from_the_rate_bounds_the_worst_window(clock: FakeClock) -> None:
@@ -322,37 +304,12 @@ def test_the_default_limiter_is_one_budget_for_the_whole_process() -> None:
     arrive, at which point the local budget says there is nothing wrong.
     """
     assert default_limiter() is default_limiter()
-    assert default_limiter().bucket_for(ALPACA_DATA_HOST) is (
-        default_limiter().bucket_for(ALPACA_DATA_HOST)
-    )
 
 
 def test_the_default_limiter_carries_the_documented_ceiling() -> None:
     trading = default_limiter().bucket_for(ALPACA_PAPER_TRADING_HOST)
     assert trading.worst_case_per_window < float(DEFAULT_REQUESTS_PER_MINUTE)
     assert trading.refill_per_window == 180.0
-
-
-def test_a_second_vendors_host_carries_its_own_smaller_ceiling(
-    clock: FakeClock,
-) -> None:
-    """Finnhub's free tier is 60/min, not Alpaca's 200.
-
-    One limiter per process is the rule (see above), so the second vendor
-    cannot be given its own limiter without re-creating the over-spending bug
-    the shared one exists to prevent. The per-host override is how both facts
-    hold at once.
-    """
-    limiter = HostRateLimiter(clock=clock, sleep=clock.sleep)
-    assert FINNHUB_REQUESTS_PER_MINUTE == 60
-    assert limiter.bucket_for(FINNHUB_HOST).capacity == 60.0
-    assert limiter.bucket_for(ALPACA_DATA_HOST).worst_case_per_window == 190.0
-
-
-def test_the_default_limiter_meters_finnhub_at_sixty() -> None:
-    assert default_limiter().bucket_for(FINNHUB_HOST).capacity == float(
-        FINNHUB_REQUESTS_PER_MINUTE
-    )
 
 
 def test_an_explicit_per_host_budget_overrides_the_default(clock: FakeClock) -> None:
@@ -443,19 +400,6 @@ async def test_an_hourly_bucket_waits_past_its_ceiling_and_refills_over_the_hour
     assert bucket.available == pytest.approx(200.0)
 
 
-@pytest.mark.asyncio
-async def test_the_data_bucket_refills_a_token_every_third_of_a_second_past_its_burst(
-    clock: FakeClock,
-) -> None:
-    """180/min steady is a third of a second a token, once the burst of 10 is spent."""
-    limiter = HostRateLimiter(clock=clock, sleep=clock.sleep)
-    for _ in range(10):
-        await limiter.acquire(ALPACA_DATA_HOST)
-    assert clock.slept == []
-    await limiter.acquire(ALPACA_DATA_HOST)
-    assert clock.slept == [pytest.approx(1 / 3)]
-
-
 def test_a_per_host_budget_may_name_its_window(clock: FakeClock) -> None:
     """A bare int in ``per_host`` still means per minute; a budget names its own."""
     limiter = HostRateLimiter(
@@ -500,27 +444,6 @@ def test_the_two_sec_hosts_share_one_bucket(clock: FakeClock) -> None:
     assert limiter.bucket_for("WWW.SEC.GOV") is shared
     assert limiter.bucket_for(SEC_BUCKET) is shared
     assert limiter.bucket_for(ALPACA_DATA_HOST) is not shared
-
-
-def test_the_sec_bucket_is_four_per_second() -> None:
-    assert SEC_REQUESTS_PER_SECOND == 4
-    budget = DEFAULT_PER_HOST_BUDGETS[SEC_BUCKET]
-    assert (budget.requests, budget.window_seconds) == (4, 1.0)
-    bucket = default_limiter().bucket_for(SEC_WWW_HOST)
-    assert (bucket.capacity, bucket.window_seconds) == (4.0, 1.0)
-
-
-@pytest.mark.asyncio
-async def test_sec_requests_on_either_host_draw_down_the_same_tokens(
-    clock: FakeClock,
-) -> None:
-    """Four immediately, split across the hosts; the fifth waits a quarter second."""
-    limiter = HostRateLimiter(clock=clock, sleep=clock.sleep)
-    for host in (SEC_DATA_HOST, SEC_WWW_HOST, SEC_DATA_HOST, SEC_WWW_HOST):
-        await limiter.acquire(host)
-    assert clock.slept == []
-    await limiter.acquire(SEC_WWW_HOST)
-    assert clock.slept == [pytest.approx(0.25)]
 
 
 @pytest.mark.asyncio

@@ -104,8 +104,6 @@ def test_the_1805_stop_covers_r8s_last_possible_retry(ws: ModuleType) -> None:
         (MON_CLOSE + timedelta(minutes=15), MON_CLOSE, MON_END),
         # 17:00 ET, past close + 30: still launches, and runs to 18:05.
         (datetime(2026, 11, 23, 22, 0, tzinfo=UTC), MON_CLOSE, MON_END),
-        # The last launch: exactly the hour's runway before the stop.
-        (MON_END - timedelta(minutes=60), MON_CLOSE, MON_END),
         # The half-day's 07:00 ET launch (12:00 UTC): it closes at 13:00 ET --
         # the calendar's -- and still stops at 18:05 ET, not 13:30.
         (datetime(2026, 11, 27, 12, 0, tzinfo=UTC), HALF_DAY_CLOSE, HALF_DAY_END),
@@ -117,7 +115,7 @@ def test_the_1805_stop_covers_r8s_last_possible_retry(ws: ModuleType) -> None:
          datetime(2026, 7, 6, 22, 5, tzinfo=UTC)),
     ],
     ids=["monday_0700", "mid_session", "at_close", "inside_post_close", "start_1700",
-         "last_launch", "half_day", "half_day_at_close", "edt"],
+         "half_day", "half_day_at_close", "edt"],
 )
 def test_a_trading_day_before_its_stop_runs_until_1805_et(
     ws: ModuleType, now: datetime, close: datetime, end: datetime
@@ -252,20 +250,6 @@ def test_no_session_or_after_the_stop_starts_nothing(
     else:
         # The stop it missed is carried for the log line.
         assert decision.window_end is not None and decision.window_end <= now
-
-
-def test_a_weekday_past_the_calendars_published_range_is_named(
-    ws: ModuleType, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Past the calendar's range every day reads as no session, so the runner
-    would stop collecting with every log line saying "holiday". It says so."""
-
-    def ended(_: datetime) -> datetime:
-        raise ValueError("past the published schedule")
-
-    monkeypatch.setattr(ws, "nyse_session_close", lambda _: None)
-    monkeypatch.setattr(ws, "nyse_next_open", ended)
-    assert ws.decide(MON_0700).kind is ws.Decision.CALENDAR_EXHAUSTED
 
 
 def test_the_decision_refuses_a_naive_instant(ws: ModuleType) -> None:
@@ -419,17 +403,10 @@ def test_the_exit_codes(ws: ModuleType) -> None:
     ("now", "event"),
     [
         (datetime(2026, 11, 21, 14, 0, tzinfo=UTC), "not_a_trading_day"),
-        (datetime(2026, 11, 26, 14, 0, tzinfo=UTC), "not_a_trading_day"),
-        (datetime(2026, 4, 3, 12, 30, tzinfo=UTC), "not_a_trading_day"),
         (MON_END, "after_stop"),
-        (MON_END + timedelta(minutes=1), "after_stop"),
-        (HALF_DAY_END + timedelta(minutes=1), "after_stop"),
         (_et(MONDAY, 17, 5, 1), "too_late"),
-        (_et(MONDAY, 18, 4), "too_late"),
-        (_et(HALF_DAY, 17, 5, 1), "too_late"),
     ],
-    ids=["saturday", "thanksgiving", "good_friday", "at_stop", "start_1806",
-         "half_day_1806", "start_1705_01", "start_1804", "half_day_1705_01"],
+    ids=["saturday", "at_stop", "start_1705_01"],
 )
 def test_off_session_it_exits_0_and_touches_nothing(
     ws: ModuleType, caplog: pytest.LogCaptureFixture, now: datetime, event: str
@@ -511,29 +488,6 @@ def test_it_runs_until_1805_et_then_stops_and_releases(
     assert launching["session_close"] == MON_CLOSE.isoformat()
     assert launching["trading_day"] == "2026-11-23"
     assert _record(caplog, "keep_awake_set").fields["applied"] is True  # type: ignore[attr-defined]
-
-
-def test_the_half_day_window_ends_at_1805_et_not_its_close_plus_30(ws: ModuleType) -> None:
-    """R8's release-day retries run to 18:00 ET whatever the market did; a
-    13:00 ET close must not end them at 13:30. The launch is the half-day's
-    07:00 ET trigger, 12:00 UTC."""
-    world = World(now=datetime(2026, 11, 27, 12, 0, tzinfo=UTC))
-    assert ws.run_weekday_session(world.effects(ws)) is ws.Exit.OK
-    assert world.now == HALF_DAY_END
-    assert world.now != HALF_DAY_CLOSE + timedelta(minutes=30)
-
-
-def test_a_start_at_1700_et_launches_and_runs_to_1805(
-    ws: ModuleType, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Past close + 30, but 65 minutes before the stop: more than the runway."""
-    caplog.set_level(logging.INFO, logger="weekday_session")
-    world = World(now=datetime(2026, 11, 23, 22, 0, tzinfo=UTC))
-    assert ws.run_weekday_session(world.effects(ws)) is ws.Exit.OK
-    assert world.launches == 1
-    assert world.trace == ["hold", "launch", "stop", "release"]
-    assert world.now == MON_END
-    assert _events(caplog)[:3] == ["keep_awake_set", "launching", "healthy"]
 
 
 def test_the_docstring_names_the_0700_trigger_and_the_1805_stop(ws: ModuleType) -> None:

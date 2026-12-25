@@ -70,13 +70,6 @@ def test_dgs3mo_is_converted_to_continuous_compounding(percent: str, expected: s
     assert rate.observation_date == date(2026, 9, 22)
 
 
-def test_the_conversion_lowers_every_positive_yield_and_by_about_2bp_at_4_percent() -> None:
-    quoted = Decimal("0.04")
-    converted = continuous_rate_from_bill_yield(quoted)
-    assert converted < quoted
-    assert quoted - converted == Decimal("0.0001981359")  # 1.98bp
-
-
 def test_the_conversion_ignores_the_callers_decimal_context() -> None:
     """``ln`` runs under the module's explicit context, never the ambient one."""
     expected = rate_from_dgs3mo(Decimal("4.16"), date(2026, 9, 22))

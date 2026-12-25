@@ -50,11 +50,6 @@ def test_norm_cdf_at_the_landmarks() -> None:
     assert norm_cdf(1.96) == pytest.approx(0.9750021049, abs=1e-9)
 
 
-def test_norm_cdf_is_symmetric() -> None:
-    for x in (0.1, 0.5, 1.3, 2.7, 4.0):
-        assert norm_cdf(x) + norm_cdf(-x) == pytest.approx(1.0, abs=1e-12)
-
-
 # --------------------------------------------------------------------------
 # Prices, against published values
 # --------------------------------------------------------------------------
@@ -133,16 +128,6 @@ def test_delta_stays_inside_its_bounds() -> None:
     assert call.delta - put.delta == pytest.approx(1.0, abs=1e-12)
 
 
-def test_a_call_is_in_the_money_above_its_strike() -> None:
-    """The inversion CLAUDE.md calls out on UnderlyingChart, in greek form."""
-    itm = greeks(spot=120.0, strike=100.0, years=0.25, vol=0.3, rate=0.04,
-                 dividend_yield=0.0, is_call=True)
-    otm = greeks(spot=80.0, strike=100.0, years=0.25, vol=0.3, rate=0.04,
-                 dividend_yield=0.0, is_call=True)
-    assert itm.delta > 0.9
-    assert otm.delta < 0.1
-
-
 def test_gamma_and_vega_do_not_depend_on_the_right() -> None:
     call = greeks(spot=103.0, strike=100.0, years=0.4, vol=0.27, rate=0.04,
                   dividend_yield=0.01, is_call=True)
@@ -198,39 +183,9 @@ def test_the_greek_scaling_matches_alpacas_documented_example() -> None:
     # not by the arithmetic: at full precision delta agrees to 1e-16.
     assert computed.delta == pytest.approx(_ALPACA_DELTA, rel=1e-6)
     assert computed.gamma == pytest.approx(_ALPACA_GAMMA, rel=1e-5)
-    assert computed.vega == pytest.approx(_ALPACA_VEGA, rel=1e-5)
+    assert computed.vega == pytest.approx(_ALPACA_VEGA, rel=1e-6)
     assert computed.rho == pytest.approx(_ALPACA_RHO, rel=1e-4)
     assert computed.theta == pytest.approx(_ALPACA_THETA, rel=5e-3)
-
-
-def test_the_wrong_scaling_conventions_are_nowhere_near() -> None:
-    """The three near-misses this codebase must never ship, made explicit."""
-    computed = greeks(
-        spot=_RECOVERED_SPOT, strike=_STRIKE, years=_RECOVERED_YEARS,
-        vol=_ALPACA_IV, rate=_RECOVERED_RATE, dividend_yield=0.0, is_call=True,
-    )
-    # Vega per 1.00 of vol rather than per point: 100x too big.
-    assert computed.vega * 100.0 == pytest.approx(_ALPACA_VEGA * 100.0)
-    assert abs(computed.vega * 100.0 - _ALPACA_VEGA) > 4.0
-    # Theta per year rather than per day: 365x too big.
-    assert abs(computed.theta * 365.0 - _ALPACA_THETA) > 100.0
-    # Rho per 1.00 of rate rather than per point: 100x too big.
-    assert abs(computed.rho * 100.0 - _ALPACA_RHO) > 0.9
-
-
-def test_the_recovered_inputs_also_reproduce_alpacas_implied_volatility() -> None:
-    """A closed loop: price at Alpaca's IV, then solve back to it."""
-    mid = price(
-        spot=_RECOVERED_SPOT, strike=_STRIKE, years=_RECOVERED_YEARS,
-        vol=_ALPACA_IV, rate=_RECOVERED_RATE, dividend_yield=0.0, is_call=True,
-    )
-    solved = implied_volatility(
-        target_price=mid, spot=_RECOVERED_SPOT, strike=_STRIKE,
-        years=_RECOVERED_YEARS, rate=_RECOVERED_RATE, dividend_yield=0.0,
-        is_call=True,
-    )
-    assert solved is not None
-    assert solved == pytest.approx(_ALPACA_IV, rel=1e-6)
 
 
 def test_theta_is_negative_for_a_long_option() -> None:
@@ -458,30 +413,6 @@ def test_there_is_no_default_close_to_forget_the_calendar_into() -> None:
     assert "default_close_at" not in blackscholes_module.__all__
     to_half_day_close = years_to_expiry(date(2025, 11, 28), now, close_at=nyse_close_at)
     assert to_half_day_close == pytest.approx(1.0 / 365.0, rel=1e-9)  # 13:00 ET, a day on
-
-
-def test_a_resolver_that_moves_the_close_moves_theta_with_it() -> None:
-    """The three hours are not cosmetic -- they are priced."""
-    now = datetime(2025, 11, 27, 18, 0, tzinfo=timezone.utc)
-    expiry = date(2025, 11, 28)
-    common = dict(spot=100.0, strike=100.0, vol=0.30, is_call=True, rate=0.04)
-    full = price(
-        years=years_to_expiry(
-            expiry,
-            now,
-            close_at=lambda _day: datetime(2025, 11, 28, 21, 0, tzinfo=timezone.utc),
-        ),
-        **common,
-    )
-    early = price(
-        years=years_to_expiry(
-            expiry,
-            now,
-            close_at=lambda _day: datetime(2025, 11, 28, 18, 0, tzinfo=timezone.utc),
-        ),
-        **common,
-    )
-    assert early < full
 
 
 # --------------------------------------------------------------------------

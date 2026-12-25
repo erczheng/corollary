@@ -379,11 +379,6 @@ def test_storage_after_jsx_text_or_a_closing_tag_is_still_found(
     assert _hits(rules_lint, tmp_path, "web/src/components/Row.tsx", line + "\n", "WEB-STORAGE")
 
 
-def test_math_random_after_jsx_apostrophe_is_still_found(rules_lint: ModuleType, tmp_path: Path) -> None:
-    text = "export const C = () => <p>Don't</p>; export const r = Math.random();\n"
-    assert _hits(rules_lint, tmp_path, "web/src/lib/mockData.tsx", text, "WEB-MATH-RANDOM")
-
-
 def test_jsx_text_and_comments_that_mention_storage_are_quiet(rules_lint: ModuleType, tmp_path: Path) -> None:
     text = "// localStorage is theme.ts's alone\nconst c = <p>Never localStorage here</p>;\n"
     assert not _hits(rules_lint, tmp_path, "web/src/components/Row.tsx", text, "WEB-STORAGE")

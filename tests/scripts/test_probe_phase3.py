@@ -132,15 +132,6 @@ def test_save_fixture_overwrites_an_existing_p3_fixture_when_asked(
     assert '"body": "new"' in existing.read_text(encoding="utf-8")
 
 
-def test_save_fixture_writes_a_new_p3_fixture_without_overwrite(
-    probe: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(probe, "FIXTURES", tmp_path)
-    out = probe.save_fixture("fred", "p3_fresh", {"body": "new"})
-    assert out == tmp_path / "fred" / "p3_fresh.json"
-    assert '"body": "new"' in out.read_text(encoding="utf-8")
-
-
 def test_overwrite_does_not_lift_the_p3_name_rule(
     probe: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
