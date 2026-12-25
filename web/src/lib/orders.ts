@@ -68,10 +68,37 @@ export function isSelling(side: OrderSide): boolean {
   return side === 'STC' || side === 'STO'
 }
 
+/** A bid, an ask and the last price between them. */
+export interface Mark extends Quote {
+  last: number
+}
+
+/** The same market seen from the other direction: a position's own figures
+ * as an order states them, or an order's as a position carries them.
+ *
+ * A position is quoted by what it is **worth to you**, so everything about a
+ * short is negative: it is a liability, and the server signs it that way. An
+ * order states a positive price on either side. What a short is worth sold is
+ * minus what buying it back costs, so the two sides swap as they change sign,
+ * and doing it twice changes nothing. */
+export function markFor(direction: Position['direction'], mark: Mark): Mark {
+  const { bid, ask, last } = mark
+  // `0 -` rather than a bare minus, which would turn 0 into -0.
+  return direction === 'long' ? { bid, ask, last } : { bid: 0 - ask, ask: 0 - bid, last: 0 - last }
+}
+
+/** The market an order on this position trades against. Never compare a limit,
+ * a stop or a fill with `position.bid`, `ask` or `last` directly: on a short
+ * those are negative. */
+export function orderQuote(position: Position): Mark {
+  return markFor(position.direction, position)
+}
+
 /** Selling hits the bid, buying lifts the ask. Getting this backwards
  * overstates proceeds by the width of the spread on every estimate. */
 export function crossingPrice(position: Position, mode: 'close' | 'add'): number {
-  return isSelling(resolvedSide(position, mode)) ? position.bid : position.ask
+  const quote = orderQuote(position)
+  return isSelling(resolvedSide(position, mode)) ? quote.bid : quote.ask
 }
 
 export function midPrice(quote: { bid: number; ask: number }): number {
@@ -88,8 +115,10 @@ export interface OrderDraft {
 }
 
 export interface Estimate {
-  /** Proceeds on a sell, cost on a buy. Never both under one word — a
-   * debit shown as "proceeds" reads as money coming in. */
+  /** Which way the money goes: proceeds come in, a cost goes out. A sell is
+   * proceeds and a buy is a cost, except on a spread quoted through zero,
+   * where selling one can pay money out. A debit shown as "proceeds" reads as
+   * money coming in. */
   kind: 'proceeds' | 'cost'
   amount: number
   pricePerContract: number
@@ -101,13 +130,14 @@ export function estimate(position: Position, draft: OrderDraft): Estimate {
   // A market order, and a stop once it triggers, both cross the spread.
   // A limit or stop-limit fills at its own price or not at all.
   const usesLimit = draft.orderType === 'limit' || draft.orderType === 'stop_limit'
-  const pricePerContract =
+  const price =
     usesLimit && draft.limitPrice !== null && draft.limitPrice > 0
       ? draft.limitPrice
       : crossingPrice(position, draft.mode)
+  const pricePerContract = Math.abs(price)
 
   return {
-    kind: isSelling(side) ? 'proceeds' : 'cost',
+    kind: isSelling(side) === (price >= 0) ? 'proceeds' : 'cost',
     amount: round2(pricePerContract * draft.quantity * CONTRACT_MULTIPLIER),
     pricePerContract,
     side,
@@ -173,7 +203,7 @@ export function validateExit(position: Position, draft: ExitDraft): string[] {
   if (takeProfit === null || stopPrice === null || takeProfit <= 0 || stopPrice <= 0) return errors
 
   const sell = exitIsSell(position)
-  const mark = position.last
+  const mark = orderQuote(position).last
 
   if (sell) {
     if (stopPrice > takeProfit - STOP_THRESHOLD) {
@@ -269,7 +299,8 @@ export function orderWouldFill(
 
 export type ExitTrigger = 'take_profit' | 'stop'
 
-/** Which leg of an attached exit, if either, `price` has reached.
+/** Which leg of an attached exit, if either, `price` has reached. `price` is
+ * an order's (`orderQuote`), the terms the exit's own two prices are in.
  *
  * Take-profit is checked first. When a single tick jumps past both — a gap
  * through the whole range — filling at the favourable one is the wrong
@@ -317,10 +348,10 @@ export function structureValue(position: Position, underlying: number): number {
 /** What the position was worth per unit when it was opened, signed the
  * same way `structureValue` is. A long paid a debit and holds an asset; a
  * short took in a credit and holds a liability, so its open value is
- * negative. Without the sign, every short's payoff curve is inverted. */
+ * negative. `costBasis` already carries that sign: negating it again for a
+ * short counts the credit as a cost and inverts the whole curve. */
 export function openUnitValue(position: Position): number {
-  const perUnit = position.costBasis / (position.quantity * CONTRACT_MULTIPLIER)
-  return position.direction === 'long' ? perUnit : -perUnit
+  return position.costBasis / (position.quantity * CONTRACT_MULTIPLIER)
 }
 
 export function payoffAt(position: Position, underlying: number): number {
@@ -361,12 +392,35 @@ export function breakevens(curve: PayoffPoint[]): number[] {
   return out
 }
 
-export function maxProfit(curve: PayoffPoint[]): number {
-  return Math.max(...curve.map((p) => p.pnl))
+/** Whether every leg expires on one date, read from the date each OCC symbol
+ * ends with.
+ *
+ * The payoff below values every leg at its intrinsic value on one day. Where
+ * the dates differ, the later leg still has time value when the first expires,
+ * and a short one is left uncovered, so there is no curve and no limit to
+ * state. */
+export function expiresTogether(position: Position): boolean {
+  return new Set(position.legs.map((leg) => leg.symbol.slice(-15, -9))).size <= 1
 }
 
-export function maxLoss(curve: PayoffPoint[]): number {
-  return Math.min(...curve.map((p) => p.pnl))
+/** The most a position can make and lose at expiry, `null` where there is no
+ * limit.
+ *
+ * Exact, and deliberately not read off `payoffCurve`: that is a window 12%
+ * either side of the strikes, and an open-ended position's extremes lie
+ * outside it. A payoff only bends at a strike, so its extremes are at a
+ * strike, at a worthless stock, or without end above the highest strike, where
+ * the calls alone decide which way it runs. Only where `expiresTogether`. */
+export function payoffBounds(position: Position): { maxProfit: number | null; maxLoss: number | null } {
+  const pnls = [0, ...position.legs.map((leg) => leg.strike)].map((at) => payoffAt(position, at))
+  const callsHeld = position.legs.reduce(
+    (net, leg) => (leg.right === 'call' ? net + leg.ratio * (leg.side === 'long' ? 1 : -1) : net),
+    0,
+  )
+  return {
+    maxProfit: callsHeld > 0 ? null : Math.max(...pnls),
+    maxLoss: callsHeld < 0 ? null : Math.min(...pnls),
+  }
 }
 
 // -------------------------------------------------------------------- //

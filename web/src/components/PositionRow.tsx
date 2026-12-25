@@ -6,7 +6,7 @@ import { useUIStore } from '../lib/store'
 import { formatStrategyName, formatPct, formatUsd, signClass } from '../lib/format'
 import { TIME_IN_FORCE_LABEL, type Position } from '../lib/types'
 import { daysToExpiry, expiryUrgency, isMultiLeg, type TicketMode } from '../lib/orders'
-import { changeOf, changePctOf } from '../lib/quotes'
+import { useHeldUnderlying } from '../hooks/useHeldUnderlying'
 import { formatExpiry, marketToday } from '../lib/format'
 
 const CELL = 'px-3 py-1 text-right text-data-md text-on-surface'
@@ -46,6 +46,26 @@ function ExitStatus({ position, strategyName }: { position: Position; strategyNa
   return (
     <p className="text-label-md text-caution">
       No exit on this position — neither a strategy nor a manual order will close it.
+    </p>
+  )
+}
+
+/** The underlying, stated, with its day.
+ *
+ * The Last column shows the *contract's* mark, which is what you close at, so
+ * without this the stock's own price and day, which are what actually moved
+ * your position, appear nowhere. The day is left out until it is known. */
+function UnderlyingLine({ position }: { position: Position }) {
+  const { price, change, changePct } = useHeldUnderlying(position)
+  return (
+    <p className="whitespace-nowrap text-label-md text-on-surface-variant">
+      {position.symbol} underlying <span className="text-data-md text-on-surface">{formatUsd(price)}</span>
+      {change !== null && changePct !== null && (
+        <span className={`ml-2 text-data-md ${signClass(change)}`}>
+          {formatUsd(change, { signed: true })}{' '}
+          <span className="text-caption">{formatPct(changePct, { signed: true })} today</span>
+        </span>
+      )}
     </p>
   )
 }
@@ -180,9 +200,6 @@ export function PositionRow({
   // it back to — not whichever strategy is active now.
   const openedBy = strategies.find((s) => s.id === position.openedByStrategyId)
   const openedByName = openedBy ? formatStrategyName(openedBy.name) : null
-  const underlying = useUIStore((s) => s.underlyings[position.symbol]) ?? null
-  const underlyingChange = underlying === null ? null : changeOf(underlying)
-  const underlyingChangePct = underlying === null ? null : changePctOf(underlying)
   const dte = daysToExpiry(position.expiry, marketToday())
   const urgency = expiryUrgency(position, marketToday())
 
@@ -267,27 +284,7 @@ export function PositionRow({
           <td colSpan={columnCount} className="px-3 py-4">
             <div className="mb-4 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
               <ExitStatus position={position} strategyName={strategyName} />
-              {/* The underlying, stated, with its day. The Last column
-                  shows the *contract's* mark, which is what you close at,
-                  so without this the price the payoff curve is drawn
-                  against appears nowhere as a number — and the stock's own
-                  day, which is what actually moved your position, appears
-                  nowhere at all. */}
-              <p className="whitespace-nowrap text-label-md text-on-surface-variant">
-                {position.symbol} underlying{' '}
-                <span className="text-data-md text-on-surface">
-                  {formatUsd(underlying?.price ?? position.underlying)}
-                </span>
-                {/* Derived, not served — `quotes.ts#changeOf`. */}
-                {underlyingChange !== null && underlyingChangePct !== null && (
-                  <span className={`ml-2 text-data-md ${signClass(underlyingChange)}`}>
-                    {formatUsd(underlyingChange, { signed: true })}{' '}
-                    <span className="text-caption">
-                      {formatPct(underlyingChangePct, { signed: true })} today
-                    </span>
-                  </span>
-                )}
-              </p>
+              <UnderlyingLine position={position} />
             </div>
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,26rem)]">
               <PositionChart position={position} />

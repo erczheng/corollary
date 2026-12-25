@@ -80,7 +80,9 @@ describe('flatten executions', () => {
     expect(longClose.action).toBe('STC')
     expect(longClose.price).toBe(long.bid)
     expect(shortClose.action).toBe('BTC')
-    expect(shortClose.price).toBe(short.ask)
+    // Bought back at 0.60, which the position carries as a bid of -0.60.
+    expect(shortClose.price).toBe(0.6)
+    expect(short.bid).toBe(-0.6)
   })
 
   it('carries each position P&L, in dollars and percent, onto its closing execution', () => {
@@ -171,7 +173,7 @@ describe('submitPositionOrder — closing', () => {
 
     const close = useUIStore.getState().activity.paper[0]
     expect(close.action).toBe('BTC')
-    expect(close.price).toBe(short.ask)
+    expect(close.price).toBe(0.6)
     expect(close.status).toBe('filled')
   })
 
@@ -258,8 +260,19 @@ describe('submitPositionOrder — adding', () => {
     const after = useUIStore.getState().openPositions.paper.find((p) => p.id === target.id)!
     expect(after.quantity).toBe(target.quantity + 2)
     expect(after.value).toBeCloseTo(after.last * after.quantity * 100, 2)
-    const expected = after.direction === 'long' ? after.value - after.costBasis : after.costBasis - after.value
-    expect(after.pnl).toBeCloseTo(expected, 2)
+    expect(after.pnl).toBeCloseTo(after.value - after.costBasis, 2)
+  })
+
+  it('takes in more credit when adding to a short, and keeps the figures signed', () => {
+    const short = PAPER.positions.find((p) => p.direction === 'short')!
+    useUIStore.getState().submitPositionOrder(short.id, { ...closeDraft(1), mode: 'add' })
+
+    const after = useUIStore.getState().openPositions.paper.find((p) => p.id === short.id)!
+    // $210 taken in on three, and one more sold at the 0.55 bid.
+    expect(after.costBasis).toBe(-265)
+    expect(after.value).toBe(-224)
+    expect(after.pnl).toBe(41)
+    expect(after.pnlPct).toBe(15.47)
   })
 
   it('reports no P&L on an opening fill, because none is realized', () => {
@@ -282,8 +295,8 @@ describe('the price tick', () => {
       expect(p.last).toBeGreaterThanOrEqual(p.bid)
       expect(p.last).toBeLessThanOrEqual(p.ask)
       expect(p.value).toBeCloseTo(p.last * p.quantity * 100, 2)
-      const expected = p.direction === 'long' ? p.value - p.costBasis : p.costBasis - p.value
-      expect(p.pnl).toBeCloseTo(expected, 2)
+      expect(p.pnl).toBeCloseTo(p.value - p.costBasis, 2)
+      if (p.direction === 'short') expect(p.ask).toBeLessThan(0)
       expect(p.valueHistory[p.valueHistory.length - 1].value).toBe(p.value)
     }
   })
@@ -348,7 +361,7 @@ describe('the price tick', () => {
 
     after.forEach((price, i) => {
       // 50ms at 1.8%/s is at most 0.09%, plus a cent of rounding.
-      const bound = before[i] * 0.0009 + 0.005
+      const bound = Math.abs(before[i]) * 0.0009 + 0.005
       expect(Math.abs(price - before[i])).toBeLessThanOrEqual(bound + 1e-9)
     })
   })
@@ -361,9 +374,9 @@ describe('the price tick', () => {
     // 4s at 1.8%/s permits up to 7.2% — far outside what 50ms allows, so
     // this fails if the elapsed argument is ever ignored.
     after.forEach((price, i) => {
-      expect(Math.abs(price - before[i])).toBeLessThanOrEqual(before[i] * 0.072 + 0.005 + 1e-9)
+      expect(Math.abs(price - before[i])).toBeLessThanOrEqual(Math.abs(before[i]) * 0.072 + 0.005 + 1e-9)
     })
-    expect(after.some((price, i) => Math.abs(price - before[i]) > before[i] * 0.0009)).toBe(true)
+    expect(after.some((price, i) => Math.abs(price - before[i]) > Math.abs(before[i]) * 0.0009)).toBe(true)
   })
 
   it('records when the last price arrived', () => {
@@ -464,6 +477,45 @@ describe('the price tick', () => {
 
     expect(useUIStore.getState().workingOrders.paper).toHaveLength(1)
     expect(useUIStore.getState().activity.paper.find((a) => a.id === 'act-1')!.status).toBe('pending')
+  })
+
+  it('measures a short’s exit and orders against the price of buying it back', () => {
+    // Marked near 0.56. A take-profit far below and a stop far above are both
+    // out of reach, and a buy limit far below cannot fill. Read against the
+    // position's own mark, which is negative, all three would fire at once.
+    const short = PAPER.positions.find((p) => p.direction === 'short')!
+    const exit = { takeProfit: 0.05, stopPrice: 9, stopLimitPrice: null, timeInForce: 'gtc' as const, heldBy: 'corollary' as const }
+    useUIStore.setState((s) => ({
+      openPositions: {
+        ...s.openPositions,
+        paper: s.openPositions.paper.map((p) => (p.id === short.id ? { ...p, attachedExit: exit } : p)),
+      },
+      workingOrders: {
+        paper: [
+          {
+            id: 'wo-short',
+            positionId: short.id,
+            contractKey: null,
+            contract: `${short.symbol} ${short.contract}`,
+            side: 'BTC',
+            orderType: 'limit',
+            quantity: 1,
+            limitPrice: 0.05,
+            stopPrice: null,
+            timeInForce: 'gtc',
+            placedAt: '2026-08-07T15:00:00Z',
+            activityId: 'act-1',
+          },
+        ],
+        cash: [],
+      },
+    }))
+
+    useUIStore.getState().tick()
+
+    const s = useUIStore.getState()
+    expect(s.openPositions.paper.some((p) => p.id === short.id)).toBe(true)
+    expect(s.workingOrders.paper).toHaveLength(1)
   })
 
   it('replays identically, because the price stream is seeded', () => {
@@ -674,8 +726,9 @@ describe('submitOpenOrder', () => {
     const position = useUIStore.getState().openPositions.paper[0]
 
     expect(position.direction).toBe('short')
-    // Sold at the bid.
-    expect(position.costBasis).toBe(1_462)
+    // Sold at the bid, and owed from then on, so every figure is negative.
+    expect(position.costBasis).toBe(-1_462)
+    expect(position).toMatchObject({ bid: -7.51, ask: -7.31, last: -7.41, value: -1_482, pnl: -20 })
     expect(position.legs[0].side).toBe('short')
   })
 

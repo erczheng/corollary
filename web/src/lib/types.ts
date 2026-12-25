@@ -236,8 +236,12 @@ export interface Position {
    * the Open Positions rework; one row carrying two instruments with
    * nothing in the names to say so was a bug waiting for a chart. */
   last: number
-  /** The underlying's price. Read by the payoff curve and nothing else. */
+  /** The underlying's price, from the server with the rest of the row. */
   underlying: number
+  /** Signed, like `last`, `bid`, `ask`, `value` and `valueHistory`: all are
+   * **negative on a short**, because a credit is a liability. So `pnl` is
+   * `value - costBasis` whichever the direction, and an order's price comes
+   * from `orders.ts#orderQuote`, never from these directly. */
   costBasis: number
   value: number
   quantity: number

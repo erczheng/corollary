@@ -416,6 +416,13 @@ export function useUnderlyings(symbols?: readonly string[], window?: SeriesWindo
   })
 }
 
+/** Reads every underlying on screen again. For a caller that has just re-read
+ * a price from elsewhere and would otherwise set it beside an older close. */
+export function useRefreshUnderlyings() {
+  const client = useQueryClient()
+  return () => client.invalidateQueries({ queryKey: ['markets', 'underlyings'] })
+}
+
 /** One underlying's chain, fetched only once a row is expanded: `null` means
  * nothing is open, and the query stays disabled rather than fetching a chain
  * for a symbol nobody asked about. Three vendor operations hang off this

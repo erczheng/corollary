@@ -445,7 +445,9 @@ expect.** Every item below produced working-looking code that was wrong:
   get backwards:** selling hits the bid and buying lifts the ask (reversing
   it overstates proceeds by the spread on every estimate), and a short's
   `openUnitValue` is *negative* because a credit is a liability (reversing
-  it inverts every credit spread's payoff curve).
+  it inverts every credit spread's payoff curve). The server already signs
+  every figure of a short that way, `last`, `bid` and `ask` included, so an
+  order's price comes from `orderQuote(position)`, never from those fields.
 - `web/src/lib/markets.ts` — the Markets page's filtering, ranking and
   sorting, as pure functions with no React in them. The named screens
   (`CHAIN_RANK_SORT`, `STOCK_RANK_SORT`) and the clickable column headers
@@ -663,11 +665,14 @@ next week and that state stops being reachable.
 
 **`Position.last` is the contract's price, not the underlying's.** It sits
 within `[bid, ask]`, and `Position.underlying` carries the underlying
-separately — read by the payoff curve and nothing else. The row used to
+separately. The payoff curve reads it. The row's expanded panel shows the
+live quote's price beside that quote's own day, and falls back to this price,
+with no day, when there is no current quote. Neither reads the store's
+fixture quotes. The row used to
 carry three price columns covering two different instruments with nothing
 in the names to say so; `orders.test.ts` asserts the invariant now, along
-with `value === last × quantity × 100` and P&L running the right way for
-the direction.
+with `value === last × quantity × 100` and `pnl === value − costBasis`, which
+holds for both directions because a short's figures are negative.
 
 **Account-scoped state is keyed by `AccountMode`, not flattened.**
 `ACCOUNT_SNAPSHOTS[mode]` carries the balance history, volume, positions,

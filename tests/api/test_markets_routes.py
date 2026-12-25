@@ -1338,6 +1338,36 @@ def test_a_symbol_outside_the_universe_is_refused_and_the_rule_is_logged(
     assert record.__dict__["at"]
 
 
+def test_the_underlyings_answer_for_a_stock_outside_the_universe(
+    make_market_client: MarketClient,
+) -> None:
+    """A position can be held on any stock, and this row needs no company name."""
+    client, transport = make_market_client(market_data_routes())
+
+    response = client.get("/api/markets/underlyings", params={"symbols": "AMD"})
+
+    # The recordings hold no AMD, so there is no row. What matters is that it
+    # was asked for, where it used to be refused with a 400.
+    assert response.status_code == 200
+    assert response.json() == []
+    assert {request.url.params["symbols"] for request in transport.requests} == {"AMD"}
+
+
+def test_the_underlyings_refuse_a_malformed_symbol(
+    make_market_client: MarketClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    client, _ = make_market_client(market_data_routes())
+
+    with caplog.at_level(logging.WARNING, logger="corollary.api.routes.markets"):
+        response = client.get(
+            "/api/markets/underlyings", params={"symbols": "NVDA,NVDA261218C00100000"}
+        )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_symbol"
+    assert [r for r in caplog.records if r.__dict__.get("event") == "symbol_rejected"]
+
+
 def test_a_symbol_with_no_price_is_omitted_rather_than_priced_at_zero(
     make_market_client: MarketClient, caplog: pytest.LogCaptureFixture
 ) -> None:
