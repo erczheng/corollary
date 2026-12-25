@@ -881,8 +881,8 @@ def _stub_backend_suites(gate: ModuleType, monkeypatch: pytest.MonkeyPatch, *, p
         )
         monkeypatch.setattr(gate.subprocess, "Popen", _FakePopen)
     else:
-        # git and the commands beside the lanes stay real; the collect-only check is not.
-        monkeypatch.setattr(gate, "_collect_risk", lambda root: gate._check("risk", ["risk"], 0, "1 test collected"))
+        # git and the commands beside the lanes stay real; what the collect runs is not.
+        monkeypatch.setattr(gate, "COLLECT_RISK", ["-c", "print('1 test collected')"])
         monkeypatch.setattr(
             gate, "run_rules_lint", lambda root, part: gate._check(f"rules lint ({part})", ["lint"], 0, "clean")
         )
@@ -956,6 +956,43 @@ def test_the_web_checks_run_beside_the_parallel_lane_and_end_before_the_serial_o
     assert list(parts) == ["backend", "web"]
     assert parts["web"]["checks"][-1]["summary"] == "Test Files  1 passed (1)"
     assert [check["name"] for check in parts["backend"]["checks"]][-1] == "mypy corollary"
+
+
+def test_the_risk_collect_runs_beside_the_parallel_lane_and_ends_before_the_serial_one(
+    gate: ModuleType, repo: Path, lanes: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gate, "COLLECT_RISK", ["-c", _WAITS_FOR_THE_PARALLEL_LANE])
+    result = gate.run_backend(repo)
+    assert result["ok"], result
+    assert lanes == ["parallel, web going", "serial, web done"]  # "web" is the file the script leaves
+
+
+@pytest.mark.parametrize(("code", "printed"), [(0, False), (1, True)])
+def test_the_risk_collects_names_are_printed_only_when_it_is_red(
+    gate: ModuleType,
+    repo: Path,
+    lanes: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsysbinary: pytest.CaptureFixture[bytes],
+    code: int,
+    printed: bool,
+) -> None:
+    says = f"print('tests/test_a.py::test_one'); print('1/9 tests collected'); raise SystemExit({code})"
+    monkeypatch.setattr(gate, "COLLECT_RISK", ["-c", says])
+    (risk,) = [check for check in gate.run_backend(repo)["checks"] if "risk" in check["name"]]
+    assert risk["summary"] == "1/9 tests collected"
+    assert (b"test_a.py::test_one" in capsysbinary.readouterr().out) is printed
+
+
+def test_a_risk_marker_that_selects_nothing_is_a_red_gate(
+    gate: ModuleType, repo: Path, lanes: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    says = "print('no tests collected (9 deselected) in 0.1s'); raise SystemExit(5)"
+    monkeypatch.setattr(gate, "COLLECT_RISK", ["-c", says])
+    result = gate.run_backend(repo)
+    assert not result["ok"]
+    (risk,) = [check for check in result["checks"] if "risk" in check["name"]]
+    assert (risk["exit"], risk["summary"]) == (5, "no tests collected (9 deselected) in 0.1s")
 
 
 def test_mypy_starts_after_its_cache_is_copied(
