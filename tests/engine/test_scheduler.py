@@ -311,6 +311,8 @@ class FakeClock:
                 timeout=deadline - loop.time(),
                 return_when=asyncio.FIRST_COMPLETED,
             )
+            # What that job signalled as it went to sleep reacts first.
+            await _settle_loop(stop_when_idle=True)
 
     async def drive(self) -> None:
         steps = 0
@@ -394,6 +396,43 @@ async def run_until_parked(scheduler: Scheduler, clock: FakeClock) -> None:
 # ``risk`` tests too: a harness that fails a correct run under load trains
 # people to ignore the one suite that must never be ignored, and one that
 # hangs instead of failing hides which job is stuck.
+
+
+@pytest.mark.asyncio
+async def test_a_job_another_job_signals_reacts_before_the_clock_moves() -> None:
+    """Until it has run, a signalled job still looks asleep: its old sleep is
+    cancelled only on its next turn. The clock once moved on that, to the old
+    wake-up, and the job missed the earlier one it had been told about."""
+    start = WED_1500_ET
+    clock = FakeClock(start, stop_at=start + timedelta(minutes=10), wait_for_threads=True)
+    replan = asyncio.Event()
+    ran: list[datetime] = []
+
+    async def signals() -> None:
+        await clock.sleep(120)
+        # Long enough that the driver is waiting for this thread when it ends.
+        await asyncio.to_thread(threading.Event().wait, 0.05)
+        replan.set()
+        await clock.sleep(3600)
+
+    async def is_signalled() -> None:
+        old = asyncio.ensure_future(clock.sleep(300))
+        signal = asyncio.ensure_future(replan.wait())
+        await asyncio.wait({old, signal}, return_when=asyncio.FIRST_COMPLETED)
+        old.cancel()
+        signal.cancel()
+        await clock.sleep(60)
+        ran.append(clock())
+
+    jobs = [
+        asyncio.create_task(signals(), name="context-job:signals"),
+        asyncio.create_task(is_signalled(), name="context-job:is_signalled"),
+    ]
+    await clock.drive()
+    for job in jobs:
+        job.cancel()
+    await asyncio.gather(*jobs, return_exceptions=True)
+    assert ran == [start + timedelta(minutes=3)]
 
 
 @pytest.mark.risk
