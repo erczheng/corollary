@@ -615,8 +615,10 @@ keeping your own context short matters twice as much.
   A green run leaves a receipt for the exact content it tested, so each
   later check against the same tree returns at once. Nothing is re-run
   until the tree changes. An agent that reports the gate `BUSY`, or not run
-  because of it, found another full run on the machine. That is no result:
-  dispatch it again, and never start a fix round on it. Never ask for `--force` to be safe: it re-runs ~4
+  because of it, found another full run on the machine. That is no result, so
+  never start a fix round on it. Dispatch it again once. If it is still
+  `BUSY`, stop and tell the owner which run holds the machine and since when,
+  because that run may have hung. Never ask for `--force` to be safe: it re-runs ~4
   min of checks on identical content. Ask for it only with a stated doubt
   about a specific receipt.
 - **Queue each unit as it passes**, rather than batching approvals to the end

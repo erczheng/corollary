@@ -120,13 +120,26 @@ def lane_markers(marker: str | None) -> tuple[str, str]:
     return f"({marker}) and not serial", f"({marker}) and serial"
 
 
-#: pytest's options that stand alone. Any other option written without ``=``
-#: is taken to own the argument after it.
-_FLAGS = frozenset(
-    {"-l", "-q", "-s", "-v", "-x", "--cache-clear", "--co", "--collect-only", "--exitfirst", "--failed-first"}
-    | {"--ff", "--last-failed", "--lf", "--new-first", "--nf", "--no-header", "--no-summary", "--quiet"}
-    | {"--showlocals", "--stepwise", "--sw", "--verbose"}
+#: pytest's common options that take no value: the short ones, which can be
+#: bundled (``-xk web``), and the long ones.
+_SHORT_FLAGS = "lqsvx"
+_LONG_FLAGS = frozenset(
+    {"--cache-clear", "--co", "--collect-only", "--disable-warnings", "--exitfirst", "--failed-first", "--ff"}
+    | {"--full-trace", "--last-failed", "--lf", "--new-first", "--nf", "--no-header", "--no-summary", "--pdb"}
+    | {"--quiet", "--runxfail", "--setup-show", "--showlocals", "--stepwise", "--sw", "--trace", "--verbose"}
 )
+
+
+def _owns_the_next_argument(option: str) -> bool:
+    """Whether ``option``'s value is the argument after it.
+
+    A long option this doesn't know is assumed to take one: getting that wrong
+    costs a wait, not an overlapping run.
+    """
+    if option.startswith("--"):
+        return "=" not in option and option not in _LONG_FLAGS
+    # What is left is the option that takes a value, plus the value if it is attached (-rA).
+    return len(option[1:].lstrip(_SHORT_FLAGS)) == 1
 
 
 def names_a_path(rest: Sequence[str]) -> bool:
@@ -134,15 +147,13 @@ def names_a_path(rest: Sequence[str]) -> bool:
 
     ``tests`` itself is the whole suite. An option's value (``-k web``,
     ``--ignore tests/api``) is no path to run, so a run narrowed only by
-    options counts as whole. An option not in :data:`_FLAGS` is assumed to
-    take a value: getting that wrong costs a wait, not an overlapping run.
+    options counts as whole.
     """
     named: list[Path] = []
     is_value = False
     for arg in rest:
         if arg.startswith("-"):
-            attached = "=" in arg or (len(arg) > 2 and not arg.startswith("--"))  # --ignore=x, -rA
-            is_value = not attached and arg not in _FLAGS
+            is_value = _owns_the_next_argument(arg)
         elif is_value:
             is_value = False
         else:
