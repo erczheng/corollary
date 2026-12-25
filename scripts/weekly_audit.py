@@ -42,11 +42,10 @@ halts or resumes the engine. What it does, in order:
    (:func:`corollary.engine.scheduler.audit_run_covers_slot`): a run that
    started at or after the slot, or one started before it that is still
    running or went on through it and succeeded -- a start-up catch-up's audit
-   that overran 10:00, which the slot then skips for (2026-12-09). Before
-   that, such a run made this script exit 4. A pre-slot run that failed is
+   that overran 10:00, which the slot then skips for. A pre-slot run that failed is
    not the slot's: the slot runs its own audit, and this waits for it. The run is
    the scheduled job's, or its start-up catch-up's -- never a manual POST
-   from here. The deadline is two hours, counted from the
+   from here. The deadline is :data:`RUN_DEADLINE`, counted from the
    **latest** of now, the slot, and today's session close: a launch before
    08:00 ET would otherwise give up before the 10:00 slot.
 7. **Stop early when the slot passed with no run** (exit 4): ``nextRunAt``
@@ -66,17 +65,8 @@ halts or resumes the engine. What it does, in order:
 8. Stop the server -- a graceful signal first, so the lifespan's ``aclose()``
    runs, then a kill after a grace period -- and log which one it took.
 
-**The two runners overlap after the close.** ``scripts/weekday_session.py``
-runs a trading day's server until 18:05 ET, and this script launches from
-the close onwards, so both can fire in between: a machine off from Saturday
-to a Monday logon at 17:50 ET fires this missed task and the weekday
-runner's at-logon trigger together. The weekday runner's runway divides the
-cases: it launches only with at least an hour before its 18:05 ET stop (its
-``MIN_RUNWAY``), so a server it started has time for its start-up audit
-catch-up, and this script finding that server up logs ``already_running``
-(step 1) and leaves the audit to it. After 17:05 ET the weekday runner
-launches nothing (``too_late``), so this script launches its own server and
-waits under its own :data:`RUN_DEADLINE`, which no 18:05 stop cuts short.
+**Overlap after the close:** see ``scripts/weekday_session.py``'s module
+docstring.
 
 Logs go to ``logs/weekly-audit.log``, appended (one JSON object per line,
 UTC). They carry what this script decided and the ``audit_run`` fields it read
@@ -99,16 +89,9 @@ is written outside that formatter -- uvicorn's own prints, and the raw
 traceback, chained ``__cause__`` included, of a start-up that dies before or
 while the log config loads -- so it bypasses
 :func:`corollary.wire.vendor_detail`, and an httpx transport error can name a
-URL with ``api_key=`` in its query string. **So three things are not captured
-anywhere**: an uncaught exception in a non-asyncio thread
-(``threading.excepthook``), anything ``sys.excepthook`` prints, and Python
-warnings (nothing calls ``logging.captureWarnings``) all go to that stderr.
-No excepthook is installed; ``corollary.logsetup`` records the limit. A ``logs/app.log`` that cannot be written does not stop the server, and no
-record is lost to it: ``corollary.logsetup`` holds them and writes them back by
-itself when it can. A log config that cannot load does not stop it either:
-the launch checks it first (``corollary.logpreflight``) and, on a definite no,
-launches without ``--log-config`` and records ``app_log_config_unloadable``
-here; the next launch checks again. Nothing about either needs a human.
+URL with ``api_key=`` in its query string. See ``corollary/logsetup.py`` and
+``corollary/logpreflight.py`` for what is not captured and how an unloadable
+log config is handled.
 
 **Known limits, accepted:**
 
@@ -255,7 +238,7 @@ def wait_deadline(now: datetime) -> datetime:
     """When the wait for the run gives up: :data:`RUN_DEADLINE` after the
     **latest** of ``now``, the slot (:func:`audit_slot_for`, which on a
     Saturday morning is still ahead), and today's session close (the
-    calendar's). Launched on time, on a Saturday, that is the slot + 2 h.
+    calendar's). Launched on time, on a Saturday, that is the slot + :data:`RUN_DEADLINE`.
     """
     moment = _require_utc(now)
     start = max(moment, audit_slot_for(moment))
@@ -391,7 +374,7 @@ def slot_passed_without_run(status: AuditStatus, slot: datetime, *, now: datetim
     slot's run (:func:`_is_slots_run`), means nothing ran for it. A pre-slot
     run that covers the slot -- one still going at it, or that went on
     through it and succeeded -- is the slot's: the slot skips for it. A run
-    that started at or after the slot is never a skip, as before 2026-12-09,
+    that started at or after the slot is never a skip,
     even one still marked running past the runner's abandonment bound: that
     one waits out the deadline (exit 2), since a run did start. ``nextRunAt``
     ``None`` is a catch-up still in progress, never a skip. One read is not
@@ -586,13 +569,7 @@ log_config_check = check_log_config
 def _app_log_args() -> list[str]:
     """``--log-config`` for the app's records, unless that config cannot load.
 
-    uvicorn applies the config before it imports the app, so one that cannot
-    load would stop the server at start-up, and the run with it. It is
-    checked first (:mod:`corollary.logpreflight`, in a child interpreter). On
-    a definite no the server launches without it: the app's records are not
-    captured this run, as before the app log existed, and this script's own
-    log says why. The next launch checks again, so a fixed config is picked
-    back up with nobody involved. A check that cannot run keeps the flag.
+    See :mod:`corollary.logpreflight`.
     """
     verdict = log_config_check(LOG_CONFIG, cwd=REPO_ROOT)
     if verdict.loads is False:

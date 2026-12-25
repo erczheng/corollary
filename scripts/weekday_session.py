@@ -129,8 +129,8 @@ and this at-logon trigger together. The runway divides the cases. Up to
 server's start-up audit catch-up can finish; ``weekly_audit`` finding that
 server up logs ``already_running`` and leaves the audit to it. After
 17:05 ET this runner launches nothing (``too_late``), and ``weekly_audit``
-launches its own server and waits for the run under its own two-hour
-deadline, which no 18:05 stop cuts short. If ``weekly_audit``'s server is
+launches its own server and waits for the run under its own deadline
+(``RUN_DEADLINE``), which no 18:05 stop cuts short. If ``weekly_audit``'s server is
 up first, this runner logs ``already_running`` and, once that server stops,
 collects nothing more that day (*Known limits*, below).
 
@@ -159,27 +159,15 @@ credential shapes, and any credential-named URL query value -- tracebacks
 included, line by line. **Its raw stdout and stderr still go to**
 ``DEVNULL`` **and are never written to disk** (rule 6: "no keys ... in log
 output"): whatever uvicorn prints outside logging is unscrubbed, for the
-reason ``scripts/weekly_audit.py`` gives. **So three things are not captured
-anywhere**: an uncaught exception in a non-asyncio thread
-(``threading.excepthook``), anything ``sys.excepthook`` prints, and Python
-warnings (nothing calls ``logging.captureWarnings``) all go to that stderr.
-No excepthook is installed; ``corollary.logsetup`` records the limit. A ``logs/app.log`` that cannot be written does not stop the server, and no
-record is lost to it: ``corollary.logsetup`` holds them and writes them back by
-itself when it can. A log config that cannot load does not stop it either:
-the launch checks it first (``corollary.logpreflight``) and, on a definite no,
-launches without ``--log-config`` and records ``app_log_config_unloadable``
-here; the next launch checks again. Nothing about either needs a human.
+reason ``scripts/weekly_audit.py`` gives. See ``corollary/logsetup.py`` and
+``corollary/logpreflight.py`` for what is not captured and how an unloadable
+log config is handled.
 
 **Known limits, accepted:**
 
-* **Port 8000 is held from 07:00 ET, or from an earlier logon, to 18:05 ET
-  on every trading day**, half-days included -- some eleven hours from the
-  07:00 trigger and longer after an earlier logon, two of them
-  after a normal close and five after a half-day's -- so the owner's own
-  ``uvicorn corollary.api:app`` cannot bind meanwhile. Stop this runner
-  first (*Stopping it*, above). The evening hours are for R8's release-day
-  retries, not for news: a day with no release pending holds the port just
-  as long.
+* **Port 8000 is held from 07:00 ET (or an earlier logon) to 18:05 ET on every
+  trading day**, half-days included (see *Stopping it*, above). The evening
+  hours are for R8's release-day retries, not for news.
 * The already-running check looks at port 8000 only. A Corollary on another
   port is not seen, and both would run against the one database.
 * A run that found the owner's app up does not take over when that app is
@@ -228,13 +216,9 @@ HEALTH_PATH = "/api/health"
 #: post-close news cycle is captured.
 POST_CLOSE = timedelta(minutes=30)
 #: The server is never stopped before this New York wall time on a trading
-#: day, half-days included (owner decision Q24d). R8, in
-#: ``docs/superpowers/specs/2026-11-09-phase-3-steps-5-7-remainder.md``:
-#: ``econ_first_prints`` retries each release every 30 minutes until 18:00 ET
-#: on its release day, whatever the market's close
-#: (``corollary.data.econ_first_prints.RELEASE_DAY_UNTIL``), so 18:05 covers
-#: R8's last possible retry, at 18:00 ET. With the seeded 08:30, 09:15 and
-#: 10:00 releases the last retries actually fall at 17:40, 17:55 and 17:40.
+#: day, half-days included (owner decision Q24d), covering R8's retries up to
+#: 18:00 ET (``corollary.data.econ_first_prints.RELEASE_DAY_UNTIL``; see the
+#: module docstring, step 5).
 #: A wall time, not an offset: 23:05 UTC in winter, 22:05 UTC in summer.
 EARLIEST_STOP_ET = time(18, 5)
 #: The least time a launch must have before its stop (:func:`stop_at`), or
@@ -243,7 +227,7 @@ EARLIEST_STOP_ET = time(18, 5)
 #: missed -- must be able to finish before this runner stops it: a stop that
 #: cancels the audit closes its run ``failed``, and a failed run counts as the
 #: week's. Later boots are left to ``scripts/weekly_audit.py``, which waits
-#: for the run under its own two-hour deadline and no 18:05 stop. In practice
+#: for the run under its own deadline (``RUN_DEADLINE``) and no 18:05 stop. In practice
 #: a start after 17:05 ET launches nothing.
 MIN_RUNWAY = timedelta(minutes=60)
 #: How long the server may take to answer health after launch.
@@ -341,10 +325,10 @@ def decide(now: datetime) -> Plan:
 
     "Today" is New York's date, so 22:00 ET Monday -- 03:00 UTC Tuesday -- is
     Monday, stopped. A start after the close launches if at least
-    :data:`MIN_RUNWAY` remains before the stop: a 17:00 ET logon runs to
-    18:05 ET, and 17:05 ET exactly is the last start that launches. Inside the
-    last :data:`MIN_RUNWAY` nothing launches (:attr:`Decision.TOO_LATE`), and
-    at the stop or after it nothing does either (:attr:`Decision.AFTER_STOP`).
+    :data:`MIN_RUNWAY` remains before the stop (see the module docstring,
+    step 1). Inside the last :data:`MIN_RUNWAY` nothing launches
+    (:attr:`Decision.TOO_LATE`), and at the stop or after it nothing does
+    either (:attr:`Decision.AFTER_STOP`).
     """
     moment = _require_utc(now)
     today = moment.astimezone(NYSE_TZ).date()
