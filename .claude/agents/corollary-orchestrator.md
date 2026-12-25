@@ -235,22 +235,35 @@ For each step in the approved spec's order of work:
 
    **Hold a review that found only nits.** When every `pr-reviewer` finding
    is marked **Nit** and the other two gates are clean, the step passes.
-   Approve it and start no fix round. Copy each nit verbatim, with its
-   `file:line`, into `.claude/scratch/held-nits.md`, so a cut-off run
-   doesn't lose them. In the two weeks to 2026-12-24, 12 fix rounds followed
-   a review that found only nits, and each ran the gate again.
+   Approve it and start no fix round. In the two weeks to 2026-12-24, 7 fix
+   rounds followed a review that found only nits, and each ran the gate
+   again. Copy each nit verbatim, with its `file:line`, into
+   `.claude/scratch/held-nits-<branch>.md` (write `/` in the branch name as
+   `-`), and read that file at the start of every run on the branch.
 
-   Send a nit back now, like any real finding, when either is true:
-   - its file is on step 3's `high` list;
+   **Never hold** these. Send the nit back now, like any real finding, when:
+   - its file is on step 3's `high` list, or is one of the web files that
+     step 3's `medium` floor names (`lib/orders.ts`, the order tickets and
+     the rest);
    - it says the code does something wrong: a wrong result, status or
      message, or work that is lost, repeated or refused. The label is wrong,
-     not the finding. On 2026-12-09, "permanently rejects a valid approval"
-     arrived marked as a nit.
+     not the finding. On 2026-12-09 a PR review marked "permanently rejects
+     a valid approval" as a nit.
 
-   Held nits go out with the next fix dispatch, whichever step it is for.
-   Before you queue the branch's last unit, send any that are left as one
-   fix, and gate it like any other. No PR opens over a held nit. If you stop
-   before that, list them in your report.
+   **Clear the file before the PR opens.** If a later step is sent back and
+   a held nit is in one of that step's files, add the nit to that fix. Fix
+   the rest together, as a unit of their own that becomes the branch's last:
+   - start it once the units that own those files are committed (dispatch
+     `corollary-committer` if they are still queued), or their commits
+     would pick up the edits;
+   - gate it like any other unit, and put `open_pr` on its entry, not on
+     the step before it;
+   - delete each nit from the file when its fix is approved.
+
+   Two reviews come too late to hold for: that unit's own, and any made
+   once the branch has an open PR. If one finds only nits, approve the unit
+   and list them in your report, unless they are the never-hold kind. If
+   you stop while nits are still held, list those too.
 
    **Break a tie on Fable.** Some disagreements cannot be settled by
    reading the code yourself:
@@ -295,8 +308,8 @@ For each step in the approved spec's order of work:
      changed the tree, so its gate really runs.
 
    The new fingerprint becomes the reviewed tree for the next round.
-5. **Approve.** Only when all three gates are clean, or clean but for held
-   nits (step 4), write the commit approval (see below).
+5. **Approve.** Only when all three gates are clean, or clean but for nits
+   that step 4 lets pass, write the commit approval (see below).
 
 ## Running a seat on Gemini Helium
 
@@ -428,7 +441,8 @@ it outlives the session that queued the unit. Queue entries are deleted on
 commit and commit messages carry no trailer, so the log is how the PR pass
 tells gated commits from ungated ones.
 
-On a branch's **last** unit, add `"open_pr": {"title": "…", "body": "…"}`.
+On a branch's **last** unit (the fix for held nits, if step 4 left any),
+add `"open_pr": {"title": "…", "body": "…"}`.
 The committer pushes the feature branch after every drain, but it opens a
 pull request against `master` only when an entry asks. Whether a branch is
 finished is your call. Write the body as the PR description: what landed
