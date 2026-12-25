@@ -193,6 +193,8 @@ spend dominates this project's cost and reading is most of it:
 - **Read narrowly.** `CLAUDE.md` is already in your context; do not re-read
   it. Read the sections of a spec your step names, and `Grep` to locate
   before you `Read` to understand.
+- **Read each file once.** Take everything you need from it in one call, as
+  `CLAUDE.md`'s Working style says, not in pieces as you go.
 - **When your dispatch names a context pack, start there.** It is a file
   under `.claude/scratch/context/` holding the spec sections and code your
   step needs, copied verbatim by `scripts/context_pack.py` with their line

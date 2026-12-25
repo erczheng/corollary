@@ -135,6 +135,11 @@ below deleted or loosened), *that* is a high-severity finding.
 These cannot be reduced to a shape in the source. Findings under the money
 rules are always high severity.
 
+Get the whole diff first, in as few calls as it takes: if the output was cut
+off, fetch the rest before you judge anything. Then read each file it sends you
+to once, with everything you need from it in that call (`CLAUDE.md`, Working
+style). Audits went back to a file already opened in 154 of 434 reads.
+
 **Money-safety**
 
 1. **One order path, by reachability.** The structural tests prove no
