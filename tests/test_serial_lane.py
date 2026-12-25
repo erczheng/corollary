@@ -1,8 +1,8 @@
 """Which tests run alone: the ``serial`` marker, pinned in both directions.
 
-``scripts/run_tests.py`` runs the suite across 20 workers, then runs the
+``scripts/run_tests.py`` runs the suite across many workers, then runs the
 ``serial`` tests by themselves. A test that asserts an *upper* bound on real
-elapsed time is measuring the machine as well as the code, and under 20
+elapsed time is measuring the machine as well as the code, and under many
 workers the machine is the variable, so it belongs in the serial lane.
 
 The failure modes are both silent:

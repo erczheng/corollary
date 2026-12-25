@@ -45,7 +45,7 @@ load-bearing detail of that prose is a tested line rather than a sentence.
 **Outcomes per entry.** A *rejection* renames the entry
 ``<name>.rejected.json`` beside a ``<name>.rejected.txt`` holding the exact
 failing output, unstages its paths, and moves on to the next entry. A *stop*
-(``TREE BUSY``, ``NO VERDICT``) unstages the entry's paths, leaves the entry
+(``TREE BUSY``, ``GATE BUSY``, ``NO VERDICT``) unstages the entry's paths, leaves the entry
 exactly as it was for the next interval, and ends the drain. Paths staged by
 someone else are never unstaged here.
 
@@ -54,6 +54,7 @@ someone else are never unstaged here.
     QUEUE EMPTY
     DRAIN BUSY
     TREE BUSY
+    GATE BUSY -- <entry>: <the run that has the machine, and since when>
     COMMITTED <sha12> <subject>
     RECORDED <gate's record line>
     REJECTED <entry> -- <reason>
@@ -79,7 +80,8 @@ it.
 list wins: 7, 6, 8, 9, 5, 3, then 0.
 
     0  done: the queue was empty, or every entry committed and was pushed
-    3  DRAIN BUSY: another drain holds the queue (a success: try next interval)
+    3  DRAIN BUSY or GATE BUSY: another drain holds the queue, or another full
+       test run holds the machine (a success: try next interval)
     4  usage error
     5  REJECTED: at least one entry was rejected (others may have committed)
     6  TREE BUSY: the tree moved during the gate; the entry is left as it was
@@ -137,6 +139,7 @@ GATE_OK = 0
 GATE_FAILED = 1
 GATE_USAGE = 4
 GATE_TREE_CHANGED = 6
+GATE_BUSY = 7
 
 LOCK_NAME = "corollary-drain.lock"
 STALE_LOCK_SECONDS = 30 * 60
@@ -317,9 +320,9 @@ class Result:
         return (self.out + ("\n" + self.err if self.err else "")).strip()
 
 
-def _run(argv: Sequence[str], cwd: Path) -> Result:
+def _run(argv: Sequence[str], cwd: Path, env: dict[str, str] | None = None) -> Result:
     done = subprocess.run(
-        list(argv), cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
+        list(argv), cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
     )
     return Result(done.returncode, done.stdout, done.stderr)
 
@@ -330,7 +333,20 @@ def run_git(root: Path, *args: str) -> Result:
 
 
 def run_gate(root: Path, *args: str) -> Result:
-    return _run([sys.executable, str(root / "scripts" / "gate.py"), *args], root)
+    # The drain runs again at the next interval anyway, and time spent waiting
+    # for another run's lock would come out of BUDGET_SECONDS.
+    env = {**os.environ, "COROLLARY_SUITE_WAIT": "0"}
+    return _run([sys.executable, str(root / "scripts" / "gate.py"), *args], root, env)
+
+
+def holder_of_the_machine(gate_output: str) -> str:
+    """From the gate's own ``BUSY`` line, which names the other run and when it started.
+
+    A run that hung holds the machine until someone stops it, and the drain's
+    line is the only place an unattended drain would show that.
+    """
+    said = re.search(r"BUSY: (.+?)\. Nothing ran", gate_output)
+    return said[1] if said else "another full test run has the machine"
 
 
 def run_gh(root: Path, *args: str) -> Result:
@@ -792,6 +808,8 @@ def process(world: World, root: Path, path: Path, report: Report) -> Committed:
             raise Reject("the gate refused a path in 'files' (not in this repo)", gated.text)
         if gated.code == GATE_TREE_CHANGED:
             raise Stop("TREE BUSY", TREE_BUSY)
+        if gated.code == GATE_BUSY:
+            raise Stop(f"GATE BUSY -- {path.name}: {holder_of_the_machine(gated.text)}", DRAIN_BUSY)
         if gated.code != GATE_OK:
             raise Stop(f"NO VERDICT -- {path.name}: the gate exited {gated.code}: {gated.text[-400:]}", NO_VERDICT)
 

@@ -34,12 +34,19 @@ probes old ids (item 6); U8's Done-when names its two expected
 exceptions; *Feeds and budgets*, the `leader_holdings` type, the Monday
 example and U12's Good Friday cases are corrected.
 *Amended 2026-12-23 (status only):* U0–U10 and U12 are merged to `master`.
-U0 is done but for item 2 (iii), which passes to U11. U4, U5, U6, U8, U9
+U0 is done but for item 2 (iii), which passes to U11. ~~U4, U5, U6, U8, U9
 and U10 wait on their live *Done when*. Their weekday parts can first be
 checked in the 2026-12-23 session, U4's Saturday part on Saturday
 2026-12-26, and U4's, U5's and U6's Monday parts on Monday 2026-12-28.
-U11 is not started. Each unit's **Status** under *Order of work* holds the
-detail.
+U11 is not started.~~ *(Superseded: see the 2026-12-24 note below.)* Each
+unit's **Status** under *Order of work* holds the detail.
+*Amended 2026-12-24 (status only):* **U8, U9 and U10 are done.** U9's and
+U10's live *Done when* was met on 2026-12-23, and U8's on 2026-12-24, the
+day after its first fetch. The weekday parts of U4, U5 and U6 were met on
+2026-12-24, the first weekday after a weekday with a full 07:00 start.
+Still open: U4's Saturday part (Saturday 2026-12-26), and the Monday parts
+of U4, U5 and U6 (Monday 2026-12-28). U11 is in progress. Each unit's
+**Status** under *Order of work* holds the detail.
 **Parent spec:** `2026-09-23-phase-3-context-design.md`. This spec carries
 its step 9: decision 10 (social attention), decision 11 (analyst consensus),
 decision 6's consensus roll-up, decision 15's StockTwits bucket, and the PRD
@@ -2605,6 +2612,30 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     S4 and the Testing list now say so (owner, 2026-12-21). Two processes
     fresh-starting the same never-seen symbol within a few seconds can
     record a small false gap.
+
+  *Live, 2026-12-24:* **the weekday part of the live *Done when* is met**,
+  on 2026-12-24, the first weekday after a weekday with a full 07:00
+  start (launched 07:00 ET). 2026-12-23 did not count: the app started at
+  03:25 ET after a restart, not at 07:00; the machine then slept on a flat
+  battery from 08:06 to 13:04 ET, about five hours; and it crashed at
+  about 15:39 ET. The three times, for all 27 rows (the 26 Markets symbols
+  and AMD, a position), beside S5's 07:00 estimates:
+  - the walk caught up at **07:37 ET** (`social_drain_caught_up`, 111
+    requests; estimate ~07:15–07:40);
+  - every overnight was first provisional at **07:48 ET** (estimate
+    07:45). The morning poll runs every two minutes, and at 07:46 the rows
+    still missing were quiet names last polled at 07:06–07:09, more than
+    30 minutes earlier;
+  - every overnight was `complete` at **09:40 ET** (estimate ~09:40).
+
+  Sessions: every walk passed the 13:00 ET half-day close at 13:10 ET
+  (`social_session_closed`, 27 symbols), and each symbol's stored coverage
+  spans that session. This is from the log and the stored coverage only:
+  the app stops at 18:05 ET, so the route has not yet served that session.
+  The route did serve 2026-12-23's session `complete` for all 27 rows
+  (read 2026-12-24 09:20 ET). **Still open:** the Saturday part
+  (2026-12-26) and the Monday part (2026-12-28), which also stands in for
+  U0 item 2 (iii).
 - *Depends on:* U1, U2, U3.
 - *What it does:* S1, S4, S5, S13:
   - `SocialCadence` and the `social_attention` job;
@@ -2685,6 +2716,13 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   - With no `asOf`, the panel is stale only if some walk began at or
     before the expected session's open.
   - `NowDep` moved to `api/deps.py`, so no route imports another.
+
+  *Live, 2026-12-24 09:20 ET:* **the weekday part is met.** The route
+  served 2026-12-23's session and the overnight after it (2026-12-23
+  21:00Z to 2026-12-24 14:30Z, `hours` 17.5), every row with
+  `baseline.forming` true and its count on both (AAPL: session 0
+  complete; overnight 0 complete, 1 incomplete; `baselineNeeds` 30).
+  **Still open:** the Monday part (2026-12-28).
 - *Depends on:* U2, U3. It can be built before U4 on a seeded store.
 - *What it does:* `GET /api/news/social` (*API*), its schemas, and
   Settings' StockTwits row. **Every row is pinned to the panel's `asOf`
@@ -2721,6 +2759,18 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   - Msgs, Lbl. and Bull% show only for a complete session. Stale is
     `caution`; refused and stalled are `error` (a vendor failure). Times
     are 24 h ET, with the weekday when not today.
+
+  *Live, 2026-12-24 09:20 ET:* **the weekday part and "no marker" are
+  met**, before the open, on the News page served by a Vite dev server
+  proxying to the running app. The meta line read "StockTwits mentions ·
+  Session Wed, Dec 23 · overnight since Wed close, 17.5 h". All 27 rows
+  were on those two windows, the overnight still provisional, and each
+  said "baseline forming — 0 of 30" for the session and "baseline forming
+  — 0 of 30 (1 incomplete)" for the overnight (the cell shows "forming
+  0/30"; the full sentence is its title and screen-reader text). News
+  renders no marker. The evidence is the page's text, not a screenshot:
+  the snapshot tool timed out twice. **Still open:** the Monday part
+  (2026-12-28).
 - *Depends on:* U5.
 - *What it does:*
   - `useSocialAttention()` and its fetcher;
@@ -2801,8 +2851,22 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   - The catch-up and the slot share one `ConsensusFailures` per job, and
     their summaries carry the phase `catch_up` or `slot`.
 
-  The tests, `-m risk` and the gate passed on the branch. The **live**
-  Done-when below is pending until after merge.
+  The tests, `-m risk` and the gate passed on the branch. ~~The **live**
+  Done-when below is pending until after merge.~~
+
+  *Live, 2026-12-23 and 2026-12-24:* **the live *Done when* is met; U8 is
+  done.** Each run's INFO summary (`analyst_consensus_run`), times ET:
+  - 2026-12-23 03:26, `catch_up`, the first start after merge (a 03:25
+    restart): 55 of 55 leaders fetched, 55 `ok`, 0 no coverage, 0 failed;
+  - 2026-12-23 13:04, `slot`: fetched 0, 55 fresh. This is the 08:45
+    slot, run late because the machine was asleep at 08:45;
+  - 2026-12-23 15:41, `catch_up`, the restart after the crash: fetched 0;
+  - 2026-12-24 07:00, `catch_up`: fetched 0;
+  - 2026-12-24 08:45, `slot`: fetched 0.
+
+  Every later run fetched none and failed none, so none of the three
+  exceptions was needed (`retried` and `rechecked_no_coverage` empty, no
+  leader new to the seed).
 - *Depends on:* U7.
 - *What it does:*
   - the migration (number at merge) for `analyst_consensus` and
@@ -2842,8 +2906,11 @@ into `master`, and each is sized for one `corollary-engine-dev` or
 - *Status:* ~~not started.~~ **Built and gated 2026-12-21** on
   `feat/step9-u9-consensus-route` (`e7a4ea2`, PR #78, stacked on #73):
   `GET /api/news/consensus`, read by `corollary/api/consensus.py`, its
-  schemas, and Settings' Finnhub row naming analyst consensus. The live
-  Done-when below is pending until after merge. **Owner, 2026-12-21,
+  schemas, and Settings' Finnhub row naming analyst consensus. ~~The live
+  Done-when below is pending until after merge.~~ *Live, 2026-12-23 03:32
+  ET:* **the live *Done when* is met; U9 is done.** The route served
+  eleven sectors, the seed's report date 2026-09-30 and the period range
+  2026-12-01 to 2026-12-01. **Owner, 2026-12-21,
   accepted all three choices the build made:**
   - **A Finnhub refusal is remembered for the route.** U8 stores nothing
     when `/stock/recommendation` answers 401/403, so the job records the
@@ -2884,6 +2951,12 @@ into `master`, and each is sized for one `corollary-engine-dev` or
   2026"), because a stale seed can be from an earlier year. The same commit
   names the Social Attention and "also …" toggles' `aria-controls` only
   while their detail rows exist, as U10's own toggle does.
+
+  *Live, 2026-12-23 13:10 ET, repeated at 13:20:* **the live *Done when*
+  is met; U10 is done.** The News page, served by a Vite dev server
+  proxying to the running app, showed eleven sectors, each with 5 of 5
+  leaders, under "Leaders from SPDR holdings as of Sep 30, 2026 · Finnhub,
+  Dec 2026 · checked Dec 23, 2026", and no marker anywhere on News.
 - *Depends on:* U9.
 - *What it does:*
   - `useSectorConsensus()`;
@@ -2902,7 +2975,8 @@ into `master`, and each is sized for one `corollary-engine-dev` or
     anywhere.
 
 **U11. Live record, doc amendments and statuses.**
-- *Status:* not started.
+- *Status:* ~~not started.~~ **In progress since 2026-12-23.** Its running
+  record is kept outside the repo and is written up here at its stop.
 - *Depends on:* U4, U6, U8, U10.
 - *What it does:*
   - **Records three consecutive `complete` sessions and three consecutive

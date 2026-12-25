@@ -22,7 +22,8 @@ Pass the step's file list when you were given one. Otherwise run it with no
 arguments, and it scopes from `git status`. It picks the parts from the
 paths:
 
-- **backend**, for `corollary/`, `tests/`, `scripts/` or the Python config:
+- **backend**, for `corollary/`, `tests/`, `scripts/`, the Python config, any
+  `.py` file, or a file no other part names:
   - the full suite in `scripts/run_tests.py`'s two lanes (parallel, then the
     `serial` tests alone);
   - `mypy corollary`, run beside the parallel lane;
@@ -30,6 +31,9 @@ paths:
 - **web**, for `web/`: `npm run typecheck` and `npm run test`.
   `web/src/lib/types.ts` and `settings.ts` also put the backend part in
   scope, because backend tests check the API against them.
+- **docs**, for `docs/`, `.claude/` or top-level Markdown: the
+  `whole_tree` tests, the leaked-credential sweep among them, in 20-40 s. The
+  backend part covers these, so the two never run together.
 
 The backend part takes ~3 min. The full suite already runs every risk test,
 so the gate does not run `-m risk` a second time. It checks that the marker
@@ -44,6 +48,12 @@ the checks really ran. Report those lines and say they came from the
 receipt. Pass `--force` only when you were told to, or when you have a
 concrete reason to doubt the receipt. If you do, state the reason.
 
+**An earlier full run can still stand.** When only files the backend never
+reads have changed since, the gate prints `the full run on tree <id> still
+stands` and runs just the rules lint and `pytest -m whole_tree`. Report it as
+that: quote the line, and don't present the few `whole_tree` tests as the full
+suite.
+
 Report what the script printed:
 
 - each check's summary line;
@@ -53,11 +63,14 @@ Report what the script printed:
 
 Exit codes:
 
-- **0**: green, or nothing in scope.
+- **0**: green, or nothing pending.
 - **1**: a check failed.
+- **7**: `BUSY`. Another full run has the machine and nothing ran, so it is
+  not a result. Run the same command again, up to five times, then report it
+  as not run and quote the `BUSY` line.
 - **4**: usage error, including a path that is not in the repo. Paths may
   be absolute or relative to where you run it, but a typo is refused rather
-  than scoped to nothing.
+  than scoped to the wrong part.
 - **6**: the tree changed while the checks ran, green or red. The results
   describe no single tree and no receipt was written. Report it as **not
   evidence**: neither a pass nor a failure.

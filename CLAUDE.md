@@ -712,35 +712,55 @@ runs every test not marked `serial` across pytest-xdist workers, then the
 2026-12-07; the two lanes take ~3. A test is `serial` when it asserts an
 *upper* bound on real elapsed time, such as a regex finishing in 0.5 s or the
 event loop never stalling 0.15 s, or when it failed under parallel load.
-Twenty workers make the machine the variable those tests measure.
+A full set of workers makes the machine the variable those tests measure.
+The parallel lane uses one worker per physical core (10 here), which is as
+fast as xdist's 20 and needs half the memory; `COROLLARY_TEST_WORKERS`
+overrides it.
 `tests/test_serial_lane.py` fails when a test that reads a wall clock is
 neither marked nor listed as safe, and when a `serial` test has no stated
 reason. Adding a timing test therefore means placing it on purpose, and the
 serial lane cannot quietly fill up with flakes. Expect two pytest summary
 lines, one per lane, then a combined `== run_tests: … -> exit N ==` line.
 A plain `uv run python -m pytest` still runs everything in one process, so
-it is slow but complete. The runner does not protect a serial test from a
-*second* run on the machine: two concurrent gates load each other. Rerun a
-red serial test on its own before calling it real.
+it is slow but complete. Rerun a red serial test on its own before calling
+it real.
+
+**One full run at a time on this machine.** `gate.py`, and `run_tests.py`
+when it names no path (`-m risk` included), share one lock across every
+worktree (`scripts/suite_lock.py`). A second run waits up to 2 minutes, then
+exits 7, `BUSY`, having run nothing. That is not a failure and says nothing
+about the tree: run the same command again, and give it a shell timeout of 10
+minutes, `-m risk` included. The `BUSY` line names the run in the way and when
+it started. One that started more than half an hour ago has probably hung:
+tell the owner rather than killing another session's run. The lock belongs to
+the operating system and goes when its holder exits, so never delete a lock
+file. Runs that name test paths never wait, and a receipt answers without the
+lock.
 
 **Every check that signs off on a tree goes through `scripts/gate.py`.**
 Its checks depend on the paths:
 
-- **every part:** `scripts/rules_lint.py` over the whole tree, the
+- **backend and web:** `scripts/rules_lint.py` over the whole tree, the
   mechanical rules from the auditor's checklist (Python rules for backend,
   web rules for web). A hit turns that part red. Its allowlist holds
   pre-existing hits only, and adding to it is the owner's call;
-- **backend paths** (`corollary/`, `tests/`, `scripts/`, the Python config):
+- **backend paths** (`corollary/`, `tests/`, `scripts/`, the Python config, any
+  `.py` file, and any file no other part names):
   - the two-lane suite;
   - `mypy corollary`, run beside the parallel lane;
   - a collect-only check that `-m risk` still selects tests.
-- **`web/` paths:** `npm run typecheck` and `npm run test`. `web/src/lib/types.ts`
-  and `settings.ts` also bring in the backend part, because backend tests check
-  the API against them.
+- **`web/` paths:** `npm run typecheck` and `npm run test`. `web/src/lib/types.ts`,
+  `settings.ts`, `web/scripts/` and `web/package-lock.json` also bring in the
+  backend part, because backend tests check the API against the first two and
+  run the scripts.
+- **docs paths** (`docs/`, `.claude/`, top-level Markdown): the tests
+  marked `whole_tree`, among them the leaked-credential sweep, in 20 to 40
+  seconds. The backend part runs them too, so when it is in scope, or already
+  green on this tree, they aren't run again.
 
 Paths may be absolute or relative to the current directory. A path that is
-not in the repo is a usage error (exit 4) rather than "nothing in scope",
-which would exit 0 having run nothing. The suite already runs every risk test, so the gate does not run `-m risk`
+not in the repo is a usage error (exit 4), because a typo would pick the
+wrong part. The suite already runs every risk test, so the gate does not run `-m risk`
 again. A green run writes a receipt under `.git/` keyed by a fingerprint of
 the working tree's content, which is `git write-tree` over a throwaway
 index. Committing does not change that content. Any edit to a file git does
@@ -749,10 +769,25 @@ returns in about a second. So the implementer's finishing run, the
 simplifier's baseline, the test-runner and the committer cost one run
 between them, not four. The committer commits on a receipt rather than
 re-running, and re-runs only when the tree moved after the gate. A run whose
-tree changed mid-way writes no receipt and exits 6. `--force` re-runs
+tree changed mid-way writes no receipt and exits 6; exit 7 means another run
+has the machine (see above). `--force` re-runs
 regardless; use it only with a concrete doubt about a specific receipt.
 `-m risk` through `run_tests.py` is still the quick check *before* an
 engine change. The gate is for signing off *after* one.
+
+**A backend pass survives an edit no backend check reads.** When only docs,
+`.claude/`, top-level Markdown or most of `web/` changed since the newest full
+backend run, and that run was green, the gate keeps it and runs again only the
+rules lint and the tests marked `whole_tree`, such as the leaked-credential
+sweep. It says which tree the full run was on. **A test that reads such a file must be
+marked `whole_tree`**, or the gate would skip it for the very edit that breaks
+it. `tests/scope_guard.py` fails a test that opens or lists one without the
+marker, directly or through a shared fixture. It can't see a bare `exists()`
+check, a listing of the repo root, a file a child process or DuckDB reads, or
+a value an earlier test cached (`functools.cache`, a module global), so mark
+those by hand; its docstring has the full list. Keeping a pass takes 20
+to 40 seconds and, like a docs-only gate, doesn't wait for the suite lock on its
+own.
 
 ---
 
