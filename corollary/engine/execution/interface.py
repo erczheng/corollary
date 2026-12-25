@@ -64,7 +64,7 @@ than dropped at the boundary.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
@@ -812,6 +812,7 @@ class BrokerAccount(ABC):
         until: datetime | None = None,
         since_id: str | None = None,
         page_size: int | None = None,
+        before_page: Callable[[], None] | None = None,
     ) -> list[Activity]:
         """Activity history, paginated to completion, oldest first.
 
@@ -826,6 +827,10 @@ class BrokerAccount(ABC):
         ``since_id`` is the composite id of the newest activity already held,
         which is exactly what the vendor's page token is. It is the resume
         cursor for incremental ingestion.
+
+        ``before_page`` runs ahead of every request, and raising in it ends the
+        read there. One call can be dozens of requests, and Cash may stop being
+        readable partway through them (rule 5).
         """
 
     @abstractmethod

@@ -91,6 +91,7 @@ from corollary.api.deps import (
     ServiceRegistry,
 )
 from corollary.api.fanout import Fanout, quote_sink, trade_update_sink
+from corollary.api.ledger_ingest import LedgerIngester
 from corollary.api.operator import deliver_notice
 from corollary.api.routes import (
     account_router,
@@ -1167,6 +1168,7 @@ def create_app(
     streams: SocketSupervisorFactory = no_socket_supervisor,
     discord: bool = False,
     scheduler: SchedulerFactory = no_scheduler,
+    ledger: bool = False,
 ) -> FastAPI:
     """Build the application.
 
@@ -1213,6 +1215,11 @@ def create_app(
     argument. Both shipped apps opt in. The factory is handed a
     :class:`ContextServices` and the redaction callable -- never the
     :class:`EngineRuntime` -- so no job can reach rule 9's switch.
+
+    ``ledger`` decides whether the lifespan runs :class:`LedgerIngester`, the
+    only thing that fills the tables Activity reads. It **defaults to no** for
+    the same reason: a test app must not read the developer's paper account
+    and write what it finds. Every shipped app opts in.
     """
 
     @asynccontextmanager
@@ -1412,6 +1419,18 @@ def create_app(
         app.state.scheduler = context_scheduler
         app.state.position_refresher = refresher
         app.state.cash_position_refresher = cash_refresher
+        # Not a context job, because it holds a broker. Handed no runtime, so a
+        # pass that fails can leave the Activity page behind and nothing else.
+        ledger_ingester: LedgerIngester | None = None
+        if ledger:
+            ledger_ingester = LedgerIngester(
+                registry=app.state.registry,
+                engine=db_engine,
+                cash=CashSessionReader(app.state.cash_session),
+                secrets=app.state.secret_values,
+            )
+            ledger_ingester.start()
+        app.state.ledger_ingester = ledger_ingester
         try:
             yield
         finally:
@@ -1428,6 +1447,9 @@ def create_app(
             if cash_refresher is not None:
                 # Stops the loop and clears the holder: the session ended above.
                 await cash_refresher.aclose()
+            if ledger_ingester is not None:
+                # Waits for a write already on its worker thread.
+                await ledger_ingester.aclose()
             if context_scheduler is not None:
                 # No new manual run from here on: the route refuses without
                 # context services, so none can start while the jobs stop.
@@ -1499,6 +1521,9 @@ def create_app(
     # is the line that can go missing, and a page whose every feed reads
     # *stale* because nothing ever polled it is the failure this records.
     app.state.scheduler_factory = scheduler
+    # The same again: this one did go missing, and Activity stayed empty.
+    app.state.ledger = ledger
+    app.state.ledger_ingester = None
     # Replaced in the lifespan; ``None`` until then, and ``None`` there too
     # when the app was built with no scheduler or it could not start. A later
     # step's routes read ``status()`` off it for *stale since HH:MM ET*.
@@ -1599,6 +1624,7 @@ app = create_app(
     streams=build_socket_supervisor,
     discord=True,
     scheduler=build_context_scheduler,
+    ledger=True,
 )
 
 #: The same app with **no vendor sockets**, for ``--reload``.
@@ -1647,7 +1673,7 @@ app = create_app(
 #: every poll. What a save does do is hand the new process a fresh
 #: :func:`~corollary.ratelimit.default_limiter`, which is why no job may rely
 #: on its bucket alone to stay under a vendor's ceiling across restarts.
-dev_app = create_app(scheduler=build_context_scheduler)
+dev_app = create_app(scheduler=build_context_scheduler, ledger=True)
 
 #: The same app with **no vendor sockets and Discord on**, for an unattended
 #: run: ``scripts/weekly_audit.py`` launches it from Windows Task Scheduler
@@ -1674,4 +1700,6 @@ dev_app = create_app(scheduler=build_context_scheduler)
 #: ``--env-file .env`` is still the launcher's job (``uv run python -m
 #: uvicorn corollary.api:headless_app --env-file .env``): nothing under
 #: ``corollary/`` reads ``.env``.
-headless_app = create_app(scheduler=build_context_scheduler, discord=True)
+headless_app = create_app(
+    scheduler=build_context_scheduler, discord=True, ledger=True
+)

@@ -218,7 +218,7 @@ corollary/
 │   ├── cash_session.py      # the confirmed Cash session: in memory only, never persisted (rule 5)
 │   ├── sockets.py           # which vendor sockets are open, and when — rule 9's producers
 │   ├── stream.py            # the two stream budgets (equity symbols, option quotes)
-│   ├── ingest.py            # activity ingestion into the ledger tables
+│   ├── ingest.py            # activity ingestion into the ledger tables; api/ledger_ingest.py runs it
 │   ├── ledger.py            # FIFO realized-P&L matcher — pure
 │   ├── grouping.py          # multi-leg reconstruction from mleg orders — pure
 │   ├── scheduler.py         # every clock-driven job, on a market-calendar clock
@@ -265,6 +265,7 @@ corollary/
 │   ├── schemas.py           # Pydantic response models — the API contract
 │   ├── composite.py         # the one stored-composite reader both News and Pulse serve
 │   ├── fanout.py            # one published frame to every connected browser
+│   ├── ledger_ingest.py     # the loop over engine/ingest.py: at start, then every minute; Cash only while confirmed
 │   ├── operator.py          # every operator action notifies once after its commit; routed per PRD §10, most to Discord only (decision 20)
 │   └── routes/              # account, activity, calendar, engine, markets, news, notifications, positions, sentiment, settings, ws
 ├── db/                      # models, session, Money type, seed, Alembic migrations

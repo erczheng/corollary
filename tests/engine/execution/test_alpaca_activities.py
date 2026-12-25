@@ -352,6 +352,26 @@ async def test_pagination_follows_the_last_row_id(make_broker) -> None:
     ]
 
 
+@pytest.mark.risk
+@pytest.mark.asyncio
+async def test_a_caller_can_stop_the_read_between_pages(make_broker) -> None:
+    """Rule 5: a Cash session can end on page one of fifty."""
+    broker, transport = make_broker(
+        sequence("activities_fill_page1", "activities_fill_page2", "activities_end")
+    )
+    asked = 0
+
+    def before_page() -> None:
+        nonlocal asked
+        asked += 1
+        if asked == 2:
+            raise PermissionError
+
+    with pytest.raises(PermissionError):
+        await broker.activities(page_size=2, before_page=before_page)
+    assert len(transport.all_params_for("/v2/account/activities")) == 1
+
+
 @pytest.mark.asyncio
 async def test_a_short_page_stops_the_loop(make_broker) -> None:
     """15 rows against a page size of 100: one request, not two."""
