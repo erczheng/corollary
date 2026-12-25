@@ -15,11 +15,11 @@ import {
   orderWouldFill,
   DEFAULT_EXPIRY_WARNING_DTE,
   isMultiLeg,
-  maxLoss,
-  maxProfit,
   midPrice,
   openUnitValue,
+  orderQuote,
   payoffAt,
+  payoffBounds,
   payoffCurve,
   resolvedSide,
   structureValue,
@@ -40,6 +40,44 @@ const longCall = PAPER.find((p) => p.id === 'pos-1')!
 const longPut = PAPER.find((p) => p.id === 'pos-2')!
 const shortSpread = PAPER.find((p) => p.id === 'pos-3')!
 const cashShortSpread = CASH.find((p) => p.id === 'cash-pos-2')!
+
+/** Two shorts in the shape `GET /api/positions` really serves them, which is
+ * signed: a short is a liability, so its basis, mark, bid and ask are all
+ * negative (`corollary/api/schemas.py`, `Position.cost_basis`). The expected
+ * figures below are worked out from the strikes and the credit by hand, never
+ * from this module. */
+const liveSpread: Position = {
+  ...shortSpread,
+  id: '6dd8ab48-a705-464d-a92c-2543caa63989',
+  symbol: 'AMD',
+  contract: '$470/$460 Put Credit Spread Jan 15',
+  last: -4.16,
+  underlying: 516.115,
+  costBasis: -340,
+  value: -416,
+  quantity: 1,
+  pnl: -76,
+  pnlPct: -22.35,
+  bid: -5.12,
+  ask: -3.2,
+  legs: [
+    { symbol: 'AMD270115P00470000', strike: 470, right: 'put', side: 'short', ratio: 1 },
+    { symbol: 'AMD270115P00460000', strike: 460, right: 'put', side: 'long', ratio: 1 },
+  ],
+}
+const liveShortPut: Position = {
+  ...liveSpread,
+  id: 'NVDA261218P00230000',
+  symbol: 'NVDA',
+  contract: '$230 Put Dec 18',
+  underlying: 217.82,
+  costBasis: -1155,
+  legs: [{ symbol: 'NVDA261218P00230000', strike: 230, right: 'put', side: 'short', ratio: 1 }],
+}
+const liveShortCall: Position = {
+  ...liveShortPut,
+  legs: [{ symbol: 'NVDA261218C00230000', strike: 230, right: 'call', side: 'short', ratio: 1 }],
+}
 
 const draft = (over: Partial<Parameters<typeof estimate>[1]> = {}) => ({
   mode: 'close' as const,
@@ -86,8 +124,22 @@ describe('crossing the spread', () => {
   it('sells at the bid and buys at the ask', () => {
     expect(crossingPrice(longCall, 'close')).toBe(longCall.bid)
     expect(crossingPrice(longCall, 'add')).toBe(longCall.ask)
-    expect(crossingPrice(shortSpread, 'close')).toBe(shortSpread.ask)
-    expect(crossingPrice(shortSpread, 'add')).toBe(shortSpread.bid)
+    // The SPY spread is quoted 0.55 / 0.60 as an order, which the position
+    // carries as -0.60 / -0.55.
+    expect(crossingPrice(shortSpread, 'close')).toBe(0.6)
+    expect(crossingPrice(shortSpread, 'add')).toBe(0.55)
+  })
+
+  it('buys a live short back at the dearer side, not the cheaper one', () => {
+    // Closing pays the short leg's ask: $5.12, not the $3.20 it could be
+    // sold for.
+    expect(orderQuote(liveSpread)).toEqual({ bid: 3.2, ask: 5.12, last: 4.16 })
+    expect(crossingPrice(liveSpread, 'close')).toBe(5.12)
+    expect(crossingPrice(liveSpread, 'add')).toBe(3.2)
+  })
+
+  it('leaves a long as the server quotes it', () => {
+    expect(orderQuote(longCall)).toEqual({ bid: longCall.bid, ask: longCall.ask, last: longCall.last })
   })
 
   it('puts mid between the two', () => {
@@ -107,7 +159,21 @@ describe('estimate', () => {
     const e = estimate(shortSpread, draft({ quantity: 3, orderType: 'limit', limitPrice: null }))
     // A debit rendered under the word "proceeds" reads as money coming in.
     expect(e.kind).toBe('cost')
-    expect(e.pricePerContract).toBe(shortSpread.ask)
+    expect(e.pricePerContract).toBe(0.6)
+    expect(e.amount).toBe(180)
+  })
+
+  it('states what buying a live short back costs', () => {
+    const e = estimate(liveSpread, draft({ orderType: 'limit' }))
+    expect(e).toMatchObject({ kind: 'cost', pricePerContract: 5.12, amount: 512 })
+  })
+
+  it('calls it a cost when selling a spread would pay money out', () => {
+    // Nearly worthless: the short leg is bid 0.02 and the long leg is offered
+    // at 0.07, so adding pays 0.05 rather than taking it in.
+    const spent = { ...liveSpread, last: -0.01, bid: -0.06, ask: 0.05 }
+    const e = estimate(spent, draft({ mode: 'add', orderType: 'limit' }))
+    expect(e).toMatchObject({ side: 'STO', kind: 'cost', pricePerContract: 0.05, amount: 5 })
   })
 
   it('uses the limit price where one applies, not the crossing price', () => {
@@ -199,6 +265,15 @@ describe('exit validation', () => {
     ).toBeGreaterThan(0)
   })
 
+  it('measures a live short against what it costs to buy back', () => {
+    // The mark is 4.16 as an order. A stop at 1.00 would trigger at once.
+    const exit = { takeProfit: 0.5, stopLimitPrice: null, timeInForce: 'gtc' as const }
+    expect(validateExit(liveSpread, { ...exit, stopPrice: 1 })).toContainEqual(
+      expect.stringContaining('above the current mark'),
+    )
+    expect(validateExit(liveSpread, { ...exit, stopPrice: 4.17 })).toEqual([])
+  })
+
   it('keeps a stop-limit on the fillable side of its stop', () => {
     expect(
       validateExit(longCall, { takeProfit: 3.0, stopPrice: 1.5, stopLimitPrice: 1.9, timeInForce: 'gtc' }),
@@ -233,11 +308,45 @@ describe('payoff at expiry', () => {
   })
 
   it('caps a credit spread at the credit received and the width less credit', () => {
-    const curve = payoffCurve(shortSpread)
     // 0.70 credit on a $5-wide spread, 3 contracts.
     expect(openUnitValue(shortSpread)).toBe(-0.7)
-    expect(maxProfit(curve)).toBe(210)
-    expect(maxLoss(curve)).toBe(-1290)
+    expect(payoffBounds(shortSpread)).toEqual({ maxProfit: 210, maxLoss: -1290 })
+  })
+
+  it('keeps the credit on a live spread as profit, not as a loss', () => {
+    // 3.40 credit on a $10-wide spread: keep $340, risk $660, even at $466.60.
+    expect(payoffAt(liveSpread, 500)).toBe(340)
+    expect(payoffAt(liveSpread, 400)).toBe(-660)
+    expect(payoffBounds(liveSpread)).toEqual({ maxProfit: 340, maxLoss: -660 })
+    expect(breakevens(payoffCurve(liveSpread))).toEqual([466.6])
+  })
+
+  it('takes a short put’s loss all the way to a worthless stock', () => {
+    // (230 − 11.55) × 100, which is far outside the plotted window.
+    expect(payoffBounds(liveShortPut)).toEqual({ maxProfit: 1155, maxLoss: -21845 })
+  })
+
+  it('states no limit where there is none', () => {
+    // A short call loses without end, and a long one gains without end.
+    expect(payoffBounds(liveShortCall)).toEqual({ maxProfit: 1155, maxLoss: null })
+    expect(payoffBounds(longCall)).toEqual({ maxProfit: null, maxLoss: -350 })
+  })
+
+  it('counts the ratio when deciding whether the calls cover each other', () => {
+    const [long] = longCall.legs
+    const spread = (ratio: number): Position => ({
+      ...longCall,
+      legs: [long, { ...long, symbol: 'AAPL261017C00240000', strike: 240, side: 'short', ratio }],
+    })
+    // One for one is covered: 10 wide less 1.75, times 2 contracts.
+    expect(payoffBounds(spread(1))).toEqual({ maxProfit: 1650, maxLoss: -350 })
+    // One against two leaves a naked call above 240.
+    expect(payoffBounds(spread(2))).toEqual({ maxProfit: 1650, maxLoss: null })
+  })
+
+  it('bounds a long put at the strike less the premium, with the stock at zero', () => {
+    // 400 paid on one $240 put.
+    expect(payoffBounds(longPut)).toEqual({ maxProfit: 23600, maxLoss: -400 })
   })
 
   it('subtracts a short leg rather than adding it', () => {
@@ -401,10 +510,21 @@ describe('fixtures are internally consistent', () => {
     }
   })
 
-  it('runs P&L the right way for the direction', () => {
+  it('derives P&L from value against basis, whichever the direction', () => {
     for (const p of all) {
-      const expected = p.direction === 'long' ? p.value - p.costBasis : p.costBasis - p.value
-      expect(p.pnl).toBeCloseTo(expected, 2)
+      expect(p.pnl).toBeCloseTo(p.value - p.costBasis, 2)
+    }
+  })
+
+  it('signs a short the way the server does', () => {
+    // The server states every one of these as negative on a short. A fixture
+    // that did not is how the arithmetic above agreed with its own tests and
+    // was wrong about every live short.
+    const shorts = all.filter((p) => p.direction === 'short')
+    expect(shorts.length).toBeGreaterThan(0)
+    for (const p of shorts) {
+      for (const figure of [p.last, p.bid, p.ask, p.costBasis, p.value]) expect(figure).toBeLessThan(0)
+      for (const point of p.valueHistory) expect(point.value).toBeLessThan(0)
     }
   })
 

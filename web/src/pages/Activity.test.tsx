@@ -10,6 +10,7 @@ import type {
   ActivityStats,
   Page,
   Position,
+  UnderlyingQuote,
   WorkingOrder,
 } from '../lib/types'
 
@@ -188,6 +189,21 @@ const SHORT_SPREAD: Position = {
 
 const POSITIONS = [LONG_CALL, SHORT_SPREAD]
 
+/** What `GET /api/markets/underlyings` answers for the AAPL row. The store
+ * still ships an invented AAPL at 232.40, so neither price nor basis here can
+ * be mistaken for it. */
+const AAPL_QUOTE: UnderlyingQuote = {
+  symbol: 'AAPL',
+  price: 332.55,
+  at: '2026-09-11T19:45:00Z',
+  previousClose: 330.05,
+  history: [
+    { date: '2026-09-10', value: 330.05 },
+    { date: '2026-09-11', value: 332.55 },
+  ],
+  intraday: [],
+}
+
 const WORKING: WorkingOrder = {
   id: 'wo-1',
   positionId: LONG_CALL.id,
@@ -276,6 +292,7 @@ interface Answers {
   positions?: Position[] | Response
   working?: WorkingOrder[] | Response
   account?: Response
+  underlyings?: UnderlyingQuote[] | Response
   /** Called with the parsed query of every `/api/activity` request, so a
    * test can assert what went *out* rather than only what came back — which
    * is the whole point of server-side search and paging. */
@@ -310,6 +327,11 @@ function stubFetch(answers: Answers = {}) {
     if (url.includes('/positions')) {
       const positions = answers.positions ?? POSITIONS
       return Promise.resolve(isResponse(positions) ? positions : jsonResponse(200, positions))
+    }
+    if (url.includes('/settings/limits')) return Promise.resolve(jsonResponse(200, []))
+    if (url.includes('/markets/underlyings')) {
+      const underlyings = answers.underlyings ?? [AAPL_QUOTE]
+      return Promise.resolve(isResponse(underlyings) ? underlyings : jsonResponse(200, underlyings))
     }
     if (url.includes('/account')) {
       if (url.includes('account=cash')) return Promise.resolve(answers.account ?? UNAVAILABLE)
@@ -1031,6 +1053,101 @@ describe('The order ticket, read-only', () => {
         return init?.method === undefined || init.method === 'GET'
       }),
     ).toBe(true)
+  })
+})
+
+/* ------------------------------------------------------------------------
+ * A live short, expanded
+ * --------------------------------------------------------------------- */
+
+/** Opens a position's panel and returns it. */
+async function openDetails(position: Position): Promise<HTMLElement> {
+  await renderActivity()
+  const toggle = await screen.findByRole('button', {
+    name: `Details for ${position.symbol} ${position.contract}`,
+  })
+  fireEvent.click(toggle)
+  return toggle.closest('tr')!.nextElementSibling as HTMLElement
+}
+
+/** The value beside a label in a `<dl>`. */
+function figure(panel: HTMLElement, label: string): string | null | undefined {
+  return within(panel).getByText(label).nextElementSibling?.textContent
+}
+
+describe('A live credit spread', () => {
+  it('keeps the credit as profit and the width less the credit as loss', async () => {
+    stubFetch()
+    const panel = await openDetails(SHORT_SPREAD)
+    fireEvent.click(within(panel).getByRole('button', { name: 'Payoff at expiry' }))
+
+    // 3.40 taken in on a $10-wide spread.
+    expect(figure(panel, 'Max profit')).toBe('+$340.00')
+    expect(figure(panel, 'Max loss')).toBe('−$660.00')
+    expect(figure(panel, 'Breakeven')).toBe('$466.60')
+  })
+
+  it('says a naked short call has no limit on its loss', async () => {
+    const naked: Position = {
+      ...SHORT_SPREAD,
+      contract: '$470 Call Jan 15',
+      legs: [{ symbol: 'AMD270115C00470000', strike: 470, right: 'call', side: 'short', ratio: 1 }],
+    }
+    stubFetch({ positions: [naked] })
+    const panel = await openDetails(naked)
+    fireEvent.click(within(panel).getByRole('button', { name: 'Payoff at expiry' }))
+
+    expect(figure(panel, 'Max profit')).toBe('+$340.00')
+    expect(figure(panel, 'Max loss')).toBe('Unlimited')
+  })
+
+  it('prices buying it back at the ask, with a limit the ticket accepts', async () => {
+    stubFetch()
+    const panel = await openDetails(SHORT_SPREAD)
+
+    expect(figure(panel, 'Bid / ask')).toBe('$3.20 / $5.12')
+    expect(within(panel).getByLabelText('Limit price')).toHaveValue(4.16)
+    expect(within(panel).queryByText('Limit price is required.')).not.toBeInTheDocument()
+
+    // Cleared, the estimate falls back to crossing the spread.
+    fireEvent.change(within(panel).getByLabelText('Limit price'), { target: { value: '' } })
+    expect(figure(panel, 'Estimated cost')).toBe('$512.00')
+  })
+})
+
+describe('The underlying behind a live position', () => {
+  it('states the server’s price and a day measured from the served close', async () => {
+    stubFetch()
+    const panel = await openDetails(LONG_CALL)
+
+    expect(await within(panel).findByText('+$2.50')).toBeInTheDocument()
+    expect(within(panel).getByText('$332.55')).toBeInTheDocument()
+    expect(panel.textContent).not.toContain('232.40')
+  })
+
+  it('asks for the held symbol, and charts what came back', async () => {
+    const fetchMock = stubFetch()
+    const panel = await openDetails(LONG_CALL)
+    fireEvent.click(within(panel).getByRole('button', { name: 'Underlying' }))
+
+    await waitFor(() => expect(figure(panel, 'Previous close')).toBe('$330.05'))
+    expect(figure(panel, 'Price')).toBe('$332.55')
+    const asked = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/markets/underlyings'))
+    expect(asked).toHaveLength(1)
+    expect(asked[0]).toContain('symbols=AAPL')
+  })
+
+  it('keeps the price and says the history failed, rather than drawing an invented one', async () => {
+    stubFetch({
+      underlyings: jsonResponse(503, { error: { code: 'upstream', message: 'Bars are unavailable.' } }),
+    })
+    const panel = await openDetails(LONG_CALL)
+    fireEvent.click(within(panel).getByRole('button', { name: 'Underlying' }))
+
+    expect(await within(panel).findByText('Bars are unavailable.', {}, { timeout: 4000 })).toBeInTheDocument()
+    expect(figure(panel, 'Price')).toBe('$332.55')
+    expect(figure(panel, 'Previous close')).toBe('—')
+    expect(within(panel).queryByText(/today/)).not.toBeInTheDocument()
   })
 })
 

@@ -19,7 +19,6 @@ import type {
   ArchivedChat,
   AuditLogEntry,
   ChainSpec,
-  ChartRange,
   ChatScript,
   DataFeed,
   DataPlan,
@@ -128,36 +127,6 @@ export const BENCHMARK_HISTORY: PricePoint[] = buildSeries(rand, 25_000, 0.00035
  * byte-identical. Smaller and calmer than paper — it's real money, sized
  * accordingly. */
 const CASH_HISTORY = buildSeries(mulberry32(20260808), 8_000, 0.00042, 0.013, 0.485)
-
-export function sliceRange(points: PricePoint[], range: ChartRange): PricePoint[] {
-  if (range === 'All') return points
-  // This mock series is daily closes only, so "1D" has no intraday shape
-  // to show — the real provider will supply intraday bars in Phase 2.
-  // Two points keeps the line renderable instead of an empty chart.
-  if (range === '1D') return points.slice(-2)
-  const last = new Date(points[points.length - 1].date)
-  const cutoff = new Date(last)
-  switch (range) {
-    case '1W':
-      cutoff.setUTCDate(cutoff.getUTCDate() - 7)
-      break
-    case '1M':
-      cutoff.setUTCMonth(cutoff.getUTCMonth() - 1)
-      break
-    case '3M':
-      cutoff.setUTCMonth(cutoff.getUTCMonth() - 3)
-      break
-    case 'YTD':
-      cutoff.setUTCMonth(0, 1)
-      break
-    case '1Y':
-      cutoff.setUTCFullYear(cutoff.getUTCFullYear() - 1)
-      break
-  }
-  const first = new Date(points[0].date);
-  const effectiveCutoff = cutoff < first ? first : cutoff
-  return points.filter((p) => new Date(p.date) >= effectiveCutoff)
-}
 
 // ---------------------------------------------------------------------- //
 // Recommended trades (Dashboard, Research)
@@ -452,15 +421,19 @@ function buildValueHistory(seed: number, costBasis: number, value: number, days:
     day.setUTCDate(day.getUTCDate() + 1)
   }
 
-  const span = value - costBasis
+  // A short's basis and value are both negative, so the walk is drawn on their
+  // sizes and signed at the end.
+  const sign = costBasis < 0 ? -1 : 1
+  const size = Math.abs(costBasis)
+  const span = Math.abs(value) - size
   sessions.forEach((d, i) => {
     const t = i / (sessions.length - 1)
     // Drift from cost basis to current value, wobbling around the line.
     // Amplitude tapers to zero at both ends so the pinned endpoints don't
     // arrive as a visible discontinuity.
-    const wobble = (next() - 0.5) * costBasis * 0.18 * Math.sin(Math.PI * t)
-    const raw = costBasis + span * t + wobble
-    points.push({ date: d.toISOString().slice(0, 10), value: Math.round(Math.max(raw, 1) * 100) / 100 })
+    const wobble = (next() - 0.5) * size * 0.18 * Math.sin(Math.PI * t)
+    const raw = size + span * t + wobble
+    points.push({ date: d.toISOString().slice(0, 10), value: (sign * Math.round(Math.max(raw, 1) * 100)) / 100 })
   })
 
   points[0] = { ...points[0], value: costBasis }
@@ -477,8 +450,9 @@ function buildValueHistory(seed: number, costBasis: number, value: number, days:
  *
  * Every position here is internally consistent, and `mockData.test.ts`
  * asserts it: `last` sits within [bid, ask], `value` equals
- * last × quantity × 100, and `pnl` runs the right way for the direction —
- * a long gains as value rises, a short as it falls. */
+ * last × quantity × 100, and `pnl` is `value` less `costBasis`. A short is
+ * signed the way the server signs one, with every figure it is worth or was
+ * opened at negative, so what is owed shrinking toward zero is a gain. */
 const PAPER_POSITIONS: Position[] = [
   {
     id: 'pos-1', symbol: 'AAPL', contract: '$230 Call Oct 17',
@@ -506,8 +480,8 @@ const PAPER_POSITIONS: Position[] = [
   },
   {
     id: 'pos-3', symbol: 'SPY', contract: '$430/$425 Put Credit Spread Oct 17',
-    last: 0.56, underlying: 429.88, costBasis: 210.0, value: 168.0, quantity: 3,
-    pnl: 42.0, pnlPct: 20.0, bid: 0.55, ask: 0.6, direction: 'short',
+    last: -0.56, underlying: 429.88, costBasis: -210.0, value: -168.0, quantity: 3,
+    pnl: 42.0, pnlPct: 20.0, bid: -0.6, ask: -0.55, direction: 'short',
     legs: [
       { symbol: 'SPY261017P00430000', strike: 430, right: 'put', side: 'short', ratio: 1 },
       { symbol: 'SPY261017P00425000', strike: 425, right: 'put', side: 'long', ratio: 1 },
@@ -517,7 +491,7 @@ const PAPER_POSITIONS: Position[] = [
     openedByStrategyId: 'strat-1',
     managedExit: { profitTargetPct: 50, stopLossPct: 200, timeStopDte: 2 },
     attachedExit: null,
-    valueHistory: buildValueHistory(20260903, 210.0, 168.0, 21),
+    valueHistory: buildValueHistory(20260903, -210.0, -168.0, 21),
   },
   // Flat, deliberately: signClass has a zero branch and text-on-surface-variant
   // is the one colour a P&L column reaches for that isn't a gain or a loss.
@@ -585,8 +559,8 @@ const CASH_POSITIONS: Position[] = [
   },
   {
     id: 'cash-pos-2', symbol: 'MSFT', contract: '$410/$400 Put Credit Spread Oct 17',
-    last: 0.49, underlying: 418.35, costBasis: 140.0, value: 98.0, quantity: 2,
-    pnl: 42.0, pnlPct: 30.0, bid: 0.47, ask: 0.52, direction: 'short',
+    last: -0.49, underlying: 418.35, costBasis: -140.0, value: -98.0, quantity: 2,
+    pnl: 42.0, pnlPct: 30.0, bid: -0.52, ask: -0.47, direction: 'short',
     legs: [
       { symbol: 'MSFT261017P00410000', strike: 410, right: 'put', side: 'short', ratio: 1 },
       { symbol: 'MSFT261017P00400000', strike: 400, right: 'put', side: 'long', ratio: 1 },
@@ -598,7 +572,7 @@ const CASH_POSITIONS: Position[] = [
     openedByStrategyId: 'strat-2',
     managedExit: null,
     attachedExit: { takeProfit: 0.2, stopPrice: 1.1, stopLimitPrice: null, timeInForce: 'day', heldBy: 'corollary' },
-    valueHistory: buildValueHistory(20260906, 140.0, 98.0, 16),
+    valueHistory: buildValueHistory(20260906, -140.0, -98.0, 16),
   },
 ]
 

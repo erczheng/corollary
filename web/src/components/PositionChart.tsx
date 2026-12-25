@@ -9,11 +9,10 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { sliceRange } from '../lib/mockData'
 import { type Position } from '../lib/types'
-import { useUIStore } from '../lib/store'
-import { breakevens, maxLoss, maxProfit, payoffCurve } from '../lib/orders'
-import { changeOf, changePctOf } from '../lib/quotes'
+import { useHeldUnderlying } from '../hooks/useHeldUnderlying'
+import { RequestFailed } from './RequestFailed'
+import { breakevens, payoffBounds, payoffCurve } from '../lib/orders'
 import { formatDateOnly, formatPct, formatUsd, signClass } from '../lib/format'
 
 type ChartMode = 'value' | 'payoff' | 'underlying'
@@ -61,92 +60,40 @@ function DayMove({ change, changePct }: { change: number | null; changePct: numb
   )
 }
 
-export function PositionChart({ position }: { position: Position }) {
-  const [mode, setMode] = useState<ChartMode>('value')
+/** The most a position can make or lose. `null` is no limit at all, said in
+ * words: any figure there would be one the position can pass. */
+function PayoffLimit({ pnl, unlimited }: { pnl: number | null; unlimited: 'text-bullish' | 'text-bearish' }) {
+  return pnl === null ? (
+    <dd className={`text-data-md ${unlimited}`}>Unlimited</dd>
+  ) : (
+    <dd className={`text-data-md ${signClass(pnl)}`}>{formatUsd(pnl, { signed: true })}</dd>
+  )
+}
 
-  const payoff = useMemo(() => payoffCurve(position), [position])
-  const payoffBreakevens = useMemo(() => breakevens(payoff), [payoff])
-  // From the store, not the fixture: the tick moves these, and a chart
-  // reading the frozen module constant would sit still while the row above
-  // it changed.
-  const underlying = useUIStore((s) => s.underlyings[position.symbol]) ?? null
+/** The stock behind the position, against its strikes and yesterday's close.
+ *
+ * The figures below the chart stay when the history fails: the price is the
+ * position's own (`useHeldUnderlying`). */
+function UnderlyingView({ position }: { position: Position }) {
+  const { price, previousClose, change, changePct, closes, isPending, error } = useHeldUnderlying(position)
 
   return (
-    <div>
-      <div
-        role="group"
-        aria-label="Chart view"
-        className="mb-3 inline-flex rounded-full border border-outline bg-surface-container-low p-0.5 text-label-md"
-      >
-        {MODES.map((m) => (
-          <button
-            key={m.key}
-            type="button"
-            onClick={() => setMode(m.key)}
-            aria-pressed={mode === m.key}
-            className={
-              mode === m.key
-                ? 'rounded-full bg-primary px-3 py-1 text-on-primary'
-                : 'rounded-full px-3 py-1 text-on-surface-variant hover:text-on-surface'
-            }
-          >
-            {m.label}
-          </button>
-        ))}
-      </div>
-
-      <div className="h-56">
-        <ResponsiveContainer width="100%" height="100%">
-          {mode === 'value' ? (
-            <LineChart data={position.valueHistory} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
+    <>
+      {error ? (
+        <RequestFailed error={error} what={`the ${position.symbol} price history`} />
+      ) : closes.length === 0 ? (
+        <p role="status" className="text-caption text-on-surface-variant">
+          {isPending
+            ? `Reading ${position.symbol}’s last three months…`
+            : `The server has no daily closes for ${position.symbol}, so there is nothing to draw.`}
+        </p>
+      ) : (
+        <div className="h-56">
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={closes} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
               <CartesianGrid stroke="var(--outline-warm)" strokeOpacity={0.4} vertical={false} />
               <XAxis
-                dataKey="date"
-                tickFormatter={formatDateOnly}
-                tick={AXIS_TICK}
-                tickLine={false}
-                axisLine={{ stroke: 'var(--outline-warm)' }}
-                minTickGap={40}
-              />
-              <YAxis
-                tick={AXIS_TICK}
-                tickLine={false}
-                axisLine={false}
-                width={72}
-                tickFormatter={(v: number) => formatUsd(v)}
-              />
-              <Tooltip
-                contentStyle={{
-                  background: 'var(--surface-container-lowest)',
-                  border: '1px solid var(--outline-warm)',
-                  borderRadius: 8,
-                  color: 'var(--on-surface)',
-                }}
-                labelFormatter={(d) => formatDateOnly(String(d))}
-                formatter={(value) => [formatUsd(Number(value)), 'Value']}
-              />
-              {/* Cost basis. The gap between the line and the series is the
-                  unrealized P&L, which is the whole point of the view. */}
-              <ReferenceLine
-                y={position.costBasis}
-                stroke="var(--outline)"
-                strokeDasharray="4 4"
-                label={{ value: 'Cost basis', position: 'insideTopLeft', fill: 'var(--on-surface-variant)', fontSize: 12 }}
-              />
-              <Line type="monotone" dataKey="value" stroke="var(--primary)" strokeWidth={2} dot={false} />
-            </LineChart>
-          ) : mode === 'underlying' ? (
-            <LineChart
-              /* A quarter, not the whole year the quote now carries. This
-                 view sits under a position with weeks left on it; the
-                 Markets ticket is where the longer window is offered, with
-                 a control to pick it. */
-              data={underlying ? sliceRange(underlying.history, '3M') : []}
-              margin={{ top: 4, right: 8, bottom: 0, left: 0 }}
-            >
-              <CartesianGrid stroke="var(--outline-warm)" strokeOpacity={0.4} vertical={false} />
-              <XAxis
-                dataKey="date"
+                dataKey="key"
                 tickFormatter={formatDateOnly}
                 tick={AXIS_TICK}
                 tickLine={false}
@@ -173,9 +120,9 @@ export function PositionChart({ position }: { position: Position }) {
               />
               {/* Yesterday's close, so the day's move is the distance from
                   this line rather than something to work out. */}
-              {underlying && underlying.previousClose !== null && (
+              {previousClose !== null && (
                 <ReferenceLine
-                  y={underlying.previousClose}
+                  y={previousClose}
                   stroke="var(--outline)"
                   strokeDasharray="4 4"
                   label={{
@@ -205,87 +152,164 @@ export function PositionChart({ position }: { position: Position }) {
               ))}
               <Line type="monotone" dataKey="value" stroke="var(--primary)" strokeWidth={2} dot={false} />
             </LineChart>
-          ) : (
-            <LineChart data={payoff} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
-              <CartesianGrid stroke="var(--outline-warm)" strokeOpacity={0.4} vertical={false} />
-              <XAxis
-                dataKey="underlying"
-                type="number"
-                domain={['dataMin', 'dataMax']}
-                tick={AXIS_TICK}
-                tickLine={false}
-                axisLine={{ stroke: 'var(--outline-warm)' }}
-                tickFormatter={(v: number) => formatUsd(v)}
-                minTickGap={40}
-              />
-              <YAxis
-                tick={AXIS_TICK}
-                tickLine={false}
-                axisLine={false}
-                width={72}
-                tickFormatter={(v: number) => formatUsd(v)}
-              />
-              <Tooltip
-                contentStyle={{
-                  background: 'var(--surface-container-lowest)',
-                  border: '1px solid var(--outline-warm)',
-                  borderRadius: 8,
-                  color: 'var(--on-surface)',
-                }}
-                labelFormatter={(v) => `${position.symbol} at ${formatUsd(Number(v))}`}
-                formatter={(value) => [formatUsd(Number(value), { signed: true }), 'P&L at expiry']}
-              />
-              {/* Zero is the line that matters here — above it the trade
-                  made money, below it lost. Drawn in `outline`, not in
-                  bullish or bearish, because it is the boundary between
-                  them and belongs to neither. */}
-              <ReferenceLine y={0} stroke="var(--outline)" />
-              <ReferenceLine
-                x={position.underlying}
-                stroke="var(--accent)"
-                strokeDasharray="4 4"
-                label={{ value: 'Now', position: 'top', fill: 'var(--on-surface-variant)', fontSize: 12 }}
-              />
-              <Line type="linear" dataKey="pnl" stroke="var(--primary)" strokeWidth={2} dot={false} />
-            </LineChart>
-          )}
-        </ResponsiveContainer>
+          </ResponsiveContainer>
+        </div>
+      )}
+
+      <dl className="mt-3 grid grid-cols-3 gap-4 text-label-md">
+        <div>
+          <dt className="text-on-surface-variant">Price</dt>
+          <dd className="text-data-md text-on-surface">{formatUsd(price)}</dd>
+        </div>
+        <div>
+          <dt className="text-on-surface-variant">Today</dt>
+          {/* Sign carried textually as well as by colour, on both
+              figures — the rule that applies to every P&L here. */}
+          <DayMove change={change} changePct={changePct} />
+        </div>
+        <div>
+          <dt className="text-on-surface-variant">Previous close</dt>
+          <dd className="text-data-md text-on-surface">
+            {previousClose === null ? '—' : formatUsd(previousClose)}
+          </dd>
+        </div>
+        {/* The strikes as text, not only as lines on the chart. Where
+            the stock sits relative to them is the question a spread
+            actually raises, and a gridline you have to read off an axis
+            is a poor way to answer it. */}
+        <div className="col-span-3">
+          <dt className="text-on-surface-variant">Strikes</dt>
+          <dd className="text-data-md text-on-surface">
+            {position.legs
+              .map((leg) => `${leg.side === 'short' ? 'Short' : 'Long'} ${formatUsd(leg.strike)}`)
+              .join(' · ')}
+          </dd>
+        </div>
+      </dl>
+    </>
+  )
+}
+
+export function PositionChart({ position }: { position: Position }) {
+  const [mode, setMode] = useState<ChartMode>('value')
+
+  const payoff = useMemo(() => payoffCurve(position), [position])
+  const payoffBreakevens = useMemo(() => breakevens(payoff), [payoff])
+  const { maxProfit, maxLoss } = useMemo(() => payoffBounds(position), [position])
+
+  return (
+    <div>
+      <div
+        role="group"
+        aria-label="Chart view"
+        className="mb-3 inline-flex rounded-full border border-outline bg-surface-container-low p-0.5 text-label-md"
+      >
+        {MODES.map((m) => (
+          <button
+            key={m.key}
+            type="button"
+            onClick={() => setMode(m.key)}
+            aria-pressed={mode === m.key}
+            className={
+              mode === m.key
+                ? 'rounded-full bg-primary px-3 py-1 text-on-primary'
+                : 'rounded-full px-3 py-1 text-on-surface-variant hover:text-on-surface'
+            }
+          >
+            {m.label}
+          </button>
+        ))}
       </div>
 
-      {mode === 'underlying' && underlying && (
-        <dl className="mt-3 grid grid-cols-3 gap-4 text-label-md">
-          <div>
-            <dt className="text-on-surface-variant">Price</dt>
-            <dd className="text-data-md text-on-surface">{formatUsd(underlying.price)}</dd>
-          </div>
-          <div>
-            <dt className="text-on-surface-variant">Today</dt>
-            {/* Sign carried textually as well as by colour, on both
-                figures — the rule that applies to every P&L here. */}
-            {/* Derived from `price` and `previousClose`, never read off the
-                quote: the wire carries the basis and the move is a read-time
-                selector, so the two figures in this card cannot disagree. */}
-            <DayMove change={changeOf(underlying)} changePct={changePctOf(underlying)} />
-          </div>
-          <div>
-            <dt className="text-on-surface-variant">Previous close</dt>
-            <dd className="text-data-md text-on-surface">
-              {underlying.previousClose === null ? '—' : formatUsd(underlying.previousClose)}
-            </dd>
-          </div>
-          {/* The strikes as text, not only as lines on the chart. Where
-              the stock sits relative to them is the question a spread
-              actually raises, and a gridline you have to read off an axis
-              is a poor way to answer it. */}
-          <div className="col-span-3">
-            <dt className="text-on-surface-variant">Strikes</dt>
-            <dd className="text-data-md text-on-surface">
-              {position.legs
-                .map((leg) => `${leg.side === 'short' ? 'Short' : 'Long'} ${formatUsd(leg.strike)}`)
-                .join(' · ')}
-            </dd>
-          </div>
-        </dl>
+      {mode === 'underlying' ? (
+        <UnderlyingView position={position} />
+      ) : (
+        <div className="h-56">
+          <ResponsiveContainer width="100%" height="100%">
+            {mode === 'value' ? (
+              <LineChart data={position.valueHistory} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
+                <CartesianGrid stroke="var(--outline-warm)" strokeOpacity={0.4} vertical={false} />
+                <XAxis
+                  dataKey="date"
+                  tickFormatter={formatDateOnly}
+                  tick={AXIS_TICK}
+                  tickLine={false}
+                  axisLine={{ stroke: 'var(--outline-warm)' }}
+                  minTickGap={40}
+                />
+                <YAxis
+                  tick={AXIS_TICK}
+                  tickLine={false}
+                  axisLine={false}
+                  width={72}
+                  tickFormatter={(v: number) => formatUsd(v)}
+                />
+                <Tooltip
+                  contentStyle={{
+                    background: 'var(--surface-container-lowest)',
+                    border: '1px solid var(--outline-warm)',
+                    borderRadius: 8,
+                    color: 'var(--on-surface)',
+                  }}
+                  labelFormatter={(d) => formatDateOnly(String(d))}
+                  formatter={(value) => [formatUsd(Number(value)), 'Value']}
+                />
+                {/* Cost basis. The gap between the line and the series is the
+                    unrealized P&L, which is the whole point of the view. */}
+                <ReferenceLine
+                  y={position.costBasis}
+                  stroke="var(--outline)"
+                  strokeDasharray="4 4"
+                  label={{ value: 'Cost basis', position: 'insideTopLeft', fill: 'var(--on-surface-variant)', fontSize: 12 }}
+                />
+                <Line type="monotone" dataKey="value" stroke="var(--primary)" strokeWidth={2} dot={false} />
+              </LineChart>
+            ) : (
+              <LineChart data={payoff} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
+                <CartesianGrid stroke="var(--outline-warm)" strokeOpacity={0.4} vertical={false} />
+                <XAxis
+                  dataKey="underlying"
+                  type="number"
+                  domain={['dataMin', 'dataMax']}
+                  tick={AXIS_TICK}
+                  tickLine={false}
+                  axisLine={{ stroke: 'var(--outline-warm)' }}
+                  tickFormatter={(v: number) => formatUsd(v)}
+                  minTickGap={40}
+                />
+                <YAxis
+                  tick={AXIS_TICK}
+                  tickLine={false}
+                  axisLine={false}
+                  width={72}
+                  tickFormatter={(v: number) => formatUsd(v)}
+                />
+                <Tooltip
+                  contentStyle={{
+                    background: 'var(--surface-container-lowest)',
+                    border: '1px solid var(--outline-warm)',
+                    borderRadius: 8,
+                    color: 'var(--on-surface)',
+                  }}
+                  labelFormatter={(v) => `${position.symbol} at ${formatUsd(Number(v))}`}
+                  formatter={(value) => [formatUsd(Number(value), { signed: true }), 'P&L at expiry']}
+                />
+                {/* Zero is the line that matters here — above it the trade
+                    made money, below it lost. Drawn in `outline`, not in
+                    bullish or bearish, because it is the boundary between
+                    them and belongs to neither. */}
+                <ReferenceLine y={0} stroke="var(--outline)" />
+                <ReferenceLine
+                  x={position.underlying}
+                  stroke="var(--accent)"
+                  strokeDasharray="4 4"
+                  label={{ value: 'Now', position: 'top', fill: 'var(--on-surface-variant)', fontSize: 12 }}
+                />
+                <Line type="linear" dataKey="pnl" stroke="var(--primary)" strokeWidth={2} dot={false} />
+              </LineChart>
+            )}
+          </ResponsiveContainer>
+        </div>
       )}
 
       {mode === 'payoff' && (
@@ -296,15 +320,11 @@ export function PositionChart({ position }: { position: Position }) {
         <dl className="mt-3 grid grid-cols-3 gap-4 text-label-md">
           <div>
             <dt className="text-on-surface-variant">Max profit</dt>
-            <dd className={`text-data-md ${signClass(maxProfit(payoff))}`}>
-              {formatUsd(maxProfit(payoff), { signed: true })}
-            </dd>
+            <PayoffLimit pnl={maxProfit} unlimited="text-bullish" />
           </div>
           <div>
             <dt className="text-on-surface-variant">Max loss</dt>
-            <dd className={`text-data-md ${signClass(maxLoss(payoff))}`}>
-              {formatUsd(maxLoss(payoff), { signed: true })}
-            </dd>
+            <PayoffLimit pnl={maxLoss} unlimited="text-bearish" />
           </div>
           <div>
             <dt className="text-on-surface-variant">

@@ -20,6 +20,7 @@ import {
   exitIsSell,
   isMultiLeg,
   midPrice,
+  orderQuote,
   resolvedSide,
   validateExit,
   validateOrder,
@@ -94,7 +95,7 @@ export function OrderTicket({
 
   const [quantity, setQuantity] = useState(String(position.quantity))
   const [orderType, setOrderType] = useState<OrderType>(types[0])
-  const [limitPrice, setLimitPrice] = useState(String(midPrice(position)))
+  const [limitPrice, setLimitPrice] = useState(String(midPrice(orderQuote(position))))
   const [stopPrice, setStopPrice] = useState('')
   const [timeInForce, setTimeInForce] = useState<TimeInForce>('day')
   const [confirming, setConfirming] = useState(false)
@@ -113,7 +114,7 @@ export function OrderTicket({
   useEffect(() => {
     setQuantity(String(position.quantity))
     setOrderType(availableOrderTypes(position)[0])
-    setLimitPrice(String(midPrice(position)))
+    setLimitPrice(String(midPrice(orderQuote(position))))
     setStopPrice('')
     const attached = position.attachedExit
     setTakeProfit(attached ? String(attached.takeProfit) : '')
@@ -147,6 +148,7 @@ export function OrderTicket({
   const errors = mode === 'exit' ? validateExit(position, exitDraft) : validateOrder(position, draft)
   const preview = estimate(position, draft)
   const side = resolvedSide(position, orderMode)
+  const quote = orderQuote(position)
 
   const riskPct = useMemo(
     () => addedRiskPct(position, draft.quantity, equity),
@@ -375,7 +377,7 @@ export function OrderTicket({
             <dd className="text-right text-on-surface">{ORDER_SIDE_LABEL[side]}</dd>
             <dt className="text-on-surface-variant">Bid / ask</dt>
             <dd className="text-right text-data-md text-on-surface">
-              {formatUsd(position.bid)} / {formatUsd(position.ask)}
+              {formatUsd(quote.bid)} / {formatUsd(quote.ask)}
             </dd>
             <dt className="text-on-surface-variant">
               Estimated {preview.kind === 'proceeds' ? 'proceeds' : 'cost'}

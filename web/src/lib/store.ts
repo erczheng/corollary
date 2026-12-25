@@ -70,11 +70,14 @@ import {
   type Dispositions,
 } from './research'
 import {
+  crossingPrice,
   estimate,
   estimateOpen,
   exitTrigger,
   isWorkingOrderType,
+  markFor,
   occSymbol,
+  orderQuote,
   orderWouldFill,
   type OpenDraft,
   type OrderDraft,
@@ -555,13 +558,12 @@ interface UIState {
  * different decision, and the audit trail should be able to tell them
  * apart. */
 function closeExecution(position: Position, at: string, idPrefix: string): ActivityItem {
-  const long = position.direction === 'long'
   return {
     id: `${idPrefix}${position.id}`,
     time: at,
     contract: `${position.symbol} ${position.contract}`,
-    action: long ? 'STC' : 'BTC',
-    price: long ? position.bid : position.ask,
+    action: position.direction === 'long' ? 'STC' : 'BTC',
+    price: crossingPrice(position, 'close'),
     quantity: position.quantity,
     pnl: position.pnl,
     pnlPct: position.pnlPct,
@@ -571,6 +573,15 @@ function closeExecution(position: Position, at: string, idPrefix: string): Activ
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100
+
+/** What a position has made since it opened. The same sum for a long and a
+ * short: a short's cost basis is the credit it took in and its value is what
+ * it owes, both negative, so it gains as the value rises toward zero. The
+ * percentage is of the basis's size, so it always carries the P&L's sign. */
+function profit(costBasis: number, value: number): Pick<Position, 'pnl' | 'pnlPct'> {
+  const pnl = round2(value - costBasis)
+  return { pnl, pnlPct: costBasis === 0 ? 0 : round2((pnl / Math.abs(costBasis)) * 100) }
+}
 
 /** One bell entry, or null when the routing matrix says this event does not
  * go to the bell.
@@ -649,19 +660,17 @@ function closeQuantity(position: Position, quantity: number, at: string): Positi
 
 function addQuantity(position: Position, quantity: number, price: number, at: string): Position {
   const newQuantity = position.quantity + quantity
-  const costBasis = round2(position.costBasis + price * quantity * CONTRACT_MULTIPLIER)
+  const traded = price * quantity * CONTRACT_MULTIPLIER
+  // Bought, it adds to what was paid. Sold, it adds to the credit taken in.
+  const costBasis = round2(position.costBasis + (position.direction === 'long' ? traded : -traded))
   const value = round2(position.last * newQuantity * CONTRACT_MULTIPLIER)
-  // A long gains as value rises above what it paid; a short as value falls
-  // below what it took in.
-  const pnl = round2(position.direction === 'long' ? value - costBasis : costBasis - value)
 
   return {
     ...position,
     quantity: newQuantity,
     costBasis,
     value,
-    pnl,
-    pnlPct: costBasis === 0 ? 0 : round2((pnl / costBasis) * 100),
+    ...profit(costBasis, value),
     valueHistory: withValuePoint(position, at, value),
   }
 }
@@ -692,10 +701,10 @@ export function contractLabel(c: {
 
 /** Builds the position an opening fill creates.
  *
- * A short's cost basis is the credit taken in, and its P&L runs the other
- * way — it gains as the contract cheapens. Both are zero at the instant of
- * the fill, which is the point: a position that opens showing a profit has
- * been marked against the wrong side of the spread. */
+ * A short's cost basis is the credit taken in, signed negative like the rest
+ * of its figures, and it gains as the contract cheapens. A position that
+ * opens showing a profit has been marked against the wrong side of the
+ * spread. */
 function openedPosition(
   contract: OptionContract,
   opts: {
@@ -709,28 +718,26 @@ function openedPosition(
 ): Position {
   const { side, quantity, price, at, underlying } = opts
   const direction = side === 'BTO' ? 'long' : 'short'
-  const costBasis = round2(price * quantity * CONTRACT_MULTIPLIER)
+  const traded = round2(price * quantity * CONTRACT_MULTIPLIER)
+  const costBasis = direction === 'long' ? traded : 0 - traded
   // A fixture contract always prints; a real one need not, and the wire
   // type says so. The price that just filled is the only honest mark for a
   // contract with no print and no quote of its own — it is the one number
   // about this contract that was actually observed.
-  const mark = contract.last ?? price
-  const value = round2(mark * quantity * CONTRACT_MULTIPLIER)
-  const pnl = round2(direction === 'long' ? value - costBasis : costBasis - value)
+  const print = contract.last ?? price
+  const mark = markFor(direction, { bid: contract.bid ?? print, ask: contract.ask ?? print, last: print })
+  const value = round2(mark.last * quantity * CONTRACT_MULTIPLIER)
 
   return {
     id: `pos-open-${contractKey(contract)}-${at}`,
     symbol: contract.symbol,
     contract: contractLabel(contract),
-    last: mark,
+    ...mark,
     underlying,
     costBasis,
     value,
     quantity,
-    pnl,
-    pnlPct: costBasis === 0 ? 0 : round2((pnl / costBasis) * 100),
-    bid: contract.bid ?? mark,
-    ask: contract.ask ?? mark,
+    ...profit(costBasis, value),
     direction,
     legs: [
       {
@@ -806,21 +813,23 @@ const DEFAULT_TICK_MS = 1_000
 
 /** Re-marks a position at a new contract price, carrying bid, ask, value
  * and P&L with it so the row stays internally consistent — the same
- * invariants `orders.test.ts` asserts about the fixtures. */
+ * invariants `orders.test.ts` asserts about the fixtures. `price` is what the
+ * contract trades at (`orderQuote`), positive for a long and a short alike. */
 function remark(position: Position, price: number, at: string): Position {
   const half = round2((position.ask - position.bid) / 2)
   const last = round2(Math.max(price, 0.01))
-  const value = round2(last * position.quantity * CONTRACT_MULTIPLIER)
-  const pnl = round2(position.direction === 'long' ? value - position.costBasis : position.costBasis - value)
+  const mark = markFor(position.direction, {
+    bid: round2(Math.max(last - half, 0.01)),
+    ask: round2(last + half),
+    last,
+  })
+  const value = round2(mark.last * position.quantity * CONTRACT_MULTIPLIER)
 
   return {
     ...position,
-    last,
-    bid: round2(Math.max(last - half, 0.01)),
-    ask: round2(last + half),
+    ...mark,
     value,
-    pnl,
-    pnlPct: position.costBasis === 0 ? 0 : round2((pnl / position.costBasis) * 100),
+    ...profit(position.costBasis, value),
     valueHistory: withValuePoint(position, at, value),
   }
 }
@@ -1106,14 +1115,14 @@ export const useUIStore = create<UIState>((set) => ({
         // see the feature work.
         const drift = (priceStream() - 0.5) * 2 * CONTRACT_VOLATILITY_PER_SECOND * seconds
         const marked = {
-          ...remark(position, position.last * (1 + drift), at),
+          ...remark(position, orderQuote(position).last * (1 + drift), at),
           // Kept in step with the quote rather than drifting on its own:
           // two positions on the same stock must agree about its price.
           underlying: underlyings[position.symbol]?.price ?? position.underlying,
         }
 
         const exit = marked.attachedExit
-        const trigger = exit ? exitTrigger(marked, exit, marked.last) : null
+        const trigger = exit ? exitTrigger(marked, exit, orderQuote(marked).last) : null
         if (exit && trigger) {
           const price = trigger === 'take_profit' ? exit.takeProfit : (exit.stopLimitPrice ?? exit.stopPrice)
           filled.push({
@@ -1161,12 +1170,13 @@ export const useUIStore = create<UIState>((set) => ({
         if (order.positionId === null) return true
         const position = byId.get(order.positionId)
         if (!position || closedIds.has(position.id)) return false
-        if (!orderWouldFill(order, position.last)) return true
+        const { last } = orderQuote(position)
+        if (!orderWouldFill(order, last)) return true
 
         consumedOrderIds.add(order.id)
         if (order.side === 'STC' || order.side === 'BTC') closedIds.add(position.id)
 
-        const fillPrice = order.limitPrice ?? order.stopPrice ?? position.last
+        const fillPrice = order.limitPrice ?? order.stopPrice ?? last
         const entry = bellEntry(
           s.notificationRoutes,
           'order_filled',
