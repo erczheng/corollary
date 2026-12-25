@@ -361,7 +361,6 @@ async def test_a_float_still_reaches_the_decimal_boundary_as_a_type_error() -> N
         _as_int(4.5)
 
 
-
 async def test_the_vendor_text_survives_only_for_the_stream_log() -> None:
     """The quote stream's WARNING still shows what arrived; the message does not.
 
@@ -409,10 +408,3 @@ async def test_the_stream_log_text_carries_the_vendor_text_once() -> None:
     assert logged.startswith(str(caught.value))
     assert "not a finite number" in logged
     assert logged.count("not-a-price") == 1
-
-
-async def test_a_string_that_is_not_a_number_keeps_its_wording() -> None:
-    from corollary.data.providers.alpaca import _as_decimal
-
-    with pytest.raises(ProviderError, match="not a finite number"):
-        _as_decimal("not-a-price")

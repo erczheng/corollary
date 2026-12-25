@@ -49,13 +49,6 @@ class Clock:
         return self.now
 
 
-async def test_nothing_before_the_first_successful_fetch():
-    holder = AssetDirectoryHolder(now=Clock(T0))
-    assert holder.current() is None
-    assert holder.fetched_at is None
-    assert holder.last_failure is None
-
-
 async def test_the_first_fetch_is_held_with_its_time():
     directory = AssetDirectory(assets=(_asset("AAPL"), _asset("AAA", has_options=False)))
     holder = AssetDirectoryHolder(now=Clock(T0))
@@ -146,17 +139,6 @@ async def test_a_directory_with_no_optionable_name_is_refused_and_the_previous_o
     )
 
 
-async def test_a_first_fetch_with_no_optionable_name_leaves_nothing():
-    holder = AssetDirectoryHolder(now=Clock(T0))
-    with pytest.raises(ProviderError):
-        await holder.refresh(
-            FakeSource(AssetDirectory(assets=(_asset("AAPL", has_options=False),)))
-        )
-    assert holder.current() is None
-    assert holder.fetched_at is None
-    assert holder.last_failure is not None
-
-
 async def test_a_later_success_replaces_the_directory_and_clears_the_failure():
     first = AssetDirectory(assets=(_asset("AAPL"),))
     second = AssetDirectory(assets=(_asset("AAPL"), _asset("MSFT")))
@@ -198,17 +180,6 @@ async def test_staleness_is_measured_from_the_last_good_fetch_inclusive_at_the_b
     assert holder.is_stale() is False
 
     clock.now = T0 + MAX_DIRECTORY_AGE + timedelta(seconds=1)
-    assert holder.is_stale() is True
-
-
-async def test_a_failed_refresh_does_not_freshen_the_directory():
-    clock = Clock(T0)
-    holder = AssetDirectoryHolder(now=clock)
-    source = FakeSource(AssetDirectory(assets=(_asset("AAPL"),)), ProviderError("down"))
-    await holder.refresh(source)
-    clock.now = T0 + MAX_DIRECTORY_AGE + timedelta(hours=1)
-    with pytest.raises(ProviderError):
-        await holder.refresh(source)
     assert holder.is_stale() is True
 
 

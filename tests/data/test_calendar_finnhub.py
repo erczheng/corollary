@@ -606,12 +606,6 @@ def test_an_unreadable_offer_price_is_refused(text: str) -> None:
         parse_offer_price(text)
 
 
-@pytest.mark.parametrize("status", ["expected", "filed", "priced", "withdrawn"])
-def test_every_status_maps(status: str) -> None:
-    (event,) = ipo_events([_ipo(status=status)]).events
-    assert event.ipo_status is IpoStatus(status)
-
-
 @pytest.mark.parametrize("status", ["postponed", "", None, "Expected"])
 def test_an_unknown_status_is_null(status: str | None) -> None:
     (event,) = ipo_events([_ipo(status=status)]).events

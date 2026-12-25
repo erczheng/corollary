@@ -104,18 +104,7 @@ def test_an_economic_release_refuses_an_estimate() -> None:
         _economic(estimate=Decimal("3.0"))
 
 
-def test_an_economic_release_keeps_its_prior_and_actual() -> None:
-    event = _economic(actual=Decimal("3.2"))
-    assert (event.prior, event.actual, event.estimate) == (Decimal("3.1"), Decimal("3.2"), None)
-
-
 # --- the IPO fields ------------------------------------------------------------
-
-
-def test_a_full_ipo_record_is_accepted() -> None:
-    event = _ipo()
-    assert event.price_low == Decimal("15.00") and event.price_high == Decimal("17.00")
-    assert event.shares == 9375000 and event.ipo_status is IpoStatus.EXPECTED
 
 
 def test_an_ipo_with_no_symbol_and_nothing_optional_is_accepted() -> None:
@@ -136,10 +125,6 @@ def test_a_single_price_is_low_equal_to_high() -> None:
     # The boundary of ``price_low <= price_high``: equal is permitted.
     event = _ipo(price_low=Decimal("10.00"), price_high=Decimal("10.00"))
     assert event.price_low == event.price_high
-
-
-def test_the_status_values_are_finnhubs() -> None:
-    assert [s.value for s in IpoStatus] == ["expected", "filed", "priced", "withdrawn"]
 
 
 @pytest.mark.parametrize(

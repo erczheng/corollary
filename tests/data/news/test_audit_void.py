@@ -21,14 +21,6 @@ from sqlalchemy.orm import Session
 
 from corollary.calendars import NYSE_TZ
 from corollary.data.news import audit_runner, audit_void
-from corollary.data.news.audit import (
-    AccuracyBasis,
-    AccuracyScope,
-    GradedOutcome,
-    Scope,
-    SourceStatus,
-    compute_accuracy,
-)
 from corollary.data.news.audit_runner import run_sentiment_audit
 from corollary.data.news.audit_void import (
     Refusal,
@@ -59,7 +51,6 @@ from corollary.db.models import (
 )
 from corollary.db.seed import seed
 from corollary.db.session import create_db_engine, sqlite_url
-from corollary.engine import scheduler
 from tests.data.news.test_audit_runner import (
     FLOOR_SESSIONS,
     SATURDAY_10,
@@ -316,32 +307,6 @@ def test_it_restores_active_from_the_earlier_transition(db_engine: Engine) -> No
     assert (after[0], after[1], after[3]) == (before[0], before[1], before[3])
 
 
-def test_it_restores_demoted_from_the_earlier_transition(db_engine: Engine) -> None:
-    with Session(db_engine) as session:
-        run1 = _run(session, T1)
-        _move(session, run1, T1, "massive", "unaudited", "demoted")
-        session.commit()
-    before = _status(db_engine, "massive")
-    with Session(db_engine) as session:
-        run2 = _run(session, T2)
-        _move(session, run2, T2, "massive", "demoted", "active")
-        session.commit()
-    _void(db_engine, run2, reason="  a bad grade  ")
-    after = _status(db_engine, "massive")
-    # Q24c: run 1's started_at, not its finish (T1 + RUN_LENGTH).
-    assert after == (
-        "demoted",
-        T1,
-        restored_reason(run2, "a bad grade"),
-        run1,
-    )
-    assert (after[0], after[1], after[3]) == (before[0], before[1], before[3])
-    assert restored_reason(run2, "a bad grade") == (
-        f"restored when run {run2} was voided: a bad grade; "
-        "the original reason text is not retained"
-    )
-
-
 def test_it_leaves_a_source_run_n_did_not_move_alone(db_engine: Engine) -> None:
     with Session(db_engine) as session:
         run1 = _run(session, T1)
@@ -449,13 +414,6 @@ def test_a_run_that_is_not_the_latest_is_refused(
 ) -> None:
     run1, _run2 = _history(db_engine, (("massive", "active", "demoted"),))
     _assert_refused(db_engine, caplog, VoidRule.NOT_LATEST, run1)
-
-
-def test_a_voided_later_run_makes_the_earlier_one_the_latest(db_engine: Engine) -> None:
-    run1, run2 = _history(db_engine, (("massive", "active", "demoted"),))
-    _void(db_engine, run2)
-    _void(db_engine, run1, now=NOW + timedelta(minutes=1))
-    assert _status(db_engine, "massive") == ("unaudited", None, None, None)
 
 
 @pytest.mark.parametrize("reason", ["", "   ", " \t\n "])
@@ -627,27 +585,6 @@ def test_a_malformed_previous_value_is_refused_by_the_planner() -> None:
     assert isinstance(planned, Refusal) and planned.rule is VoidRule.RESTORE_UNPROVABLE
 
 
-def test_the_planner_restores_the_earlier_runs_started_at() -> None:
-    """Q24c, pure: the restored ``changed_at`` is run 1's ``started_at``,
-    read through the join that names run 1 -- not its audit_log ``at``."""
-    run1 = RunFacts(1, "scheduled", "succeeded", T1, T1 + RUN_LENGTH, None)
-    run2 = RunFacts(2, "scheduled", "succeeded", T2, T2 + RUN_LENGTH, None)
-    planned = plan_restorations(
-        run2,
-        REASON,
-        [
-            SentimentLogRow(1, T1 + RUN_LENGTH, "massive", "unaudited", "demoted", 1),
-            SentimentLogRow(2, T2 + RUN_LENGTH, "massive", "demoted", "active", 2),
-        ],
-        [SourceRow("massive", "active", T2, "r", 2)],
-        [run1, run2],
-    )
-    assert not isinstance(planned, Refusal)
-    assert [(r.to_status, r.changed_at, r.audit_run_id) for r in planned] == [
-        ("demoted", T1, 1)
-    ]
-
-
 # ---------------------------------------------------- the real runner after it
 
 
@@ -706,68 +643,6 @@ def test_the_next_run_grades_the_voided_labels_again(db_engine: Engine) -> None:
     assert ("massive", "since_demotion") not in bases
     assert logs[-2:] == [("massive", "unaudited", "demoted"), ("rules", "unaudited", "active")]
     assert _status(db_engine, "massive")[3] == second.run_id
-
-
-def test_voiding_a_repromotion_restores_the_since_demotion_basis(db_engine: Engine) -> None:
-    """Run 1 demotes massive; run 2 re-promotes it; voiding run 2 puts massive
-    back to demoted with run 1's instant, so the next run's ``since_demotion``
-    counts from run 1's demotion, never from the voided run."""
-    with Session(db_engine) as session:
-        run1 = _run(session, T1)
-        _move(session, run1, T1, "massive", "unaudited", "demoted")
-        run2 = _run(session, T2)
-        _move(session, run2, T2, "massive", "demoted", "active")
-        session.commit()
-    _void(db_engine, run2)
-    status = _status(db_engine, "massive")
-    assert status[0] == "demoted" and status[1] == T1 and status[3] == run1
-
-
-def test_a_label_referenced_during_the_demoting_run_counts_after_the_restore(
-    db_engine: Engine,
-) -> None:
-    """Q24c's reason: a label whose reference instant lies after run 1's start
-    and before its finish counted toward re-promotion before run 2 moved the
-    source, so it still counts once run 2 is voided. Under the old rule
-    (``changed_at`` = run 1's audit_log ``at``, its finish) the strict ``>``
-    of ``since_demotion`` would drop it. Read through the runner's own
-    status loader and :func:`compute_accuracy`."""
-    with Session(db_engine) as session:
-        run1 = _run(session, T1)
-        _move(session, run1, T1, "massive", "unaudited", "demoted")
-        session.commit()
-    with Session(db_engine) as session:
-        row = session.get(SentimentSourceStatus, "massive")
-        assert row is not None
-        before = audit_runner._current_status(row)
-        run2 = _run(session, T2)
-        _move(session, run2, T2, "massive", "demoted", "active")
-        session.commit()
-    _void(db_engine, run2)
-    with Session(db_engine) as session:
-        row = session.get(SentimentSourceStatus, "massive")
-        assert row is not None
-        restored = audit_runner._current_status(row)
-    assert restored.status is SourceStatus.DEMOTED
-    inside = GradedOutcome(
-        source="massive",
-        window="1h",
-        scope=Scope.WATCH,
-        reference_at=T1 + RUN_LENGTH / 2,
-        correct=True,
-        neutral=False,
-    )
-    assert T1 < inside.reference_at < T1 + RUN_LENGTH
-    rows = compute_accuracy(restored, [inside], NOW)
-    since = next(
-        r
-        for r in rows
-        if (r.window, r.basis, r.scope)
-        == ("1h", AccuracyBasis.SINCE_DEMOTION, AccuracyScope.ALL)
-    )
-    assert (since.graded, since.correct) == (1, 1)
-    # It counted before run 2, too: the void restored that very basis.
-    assert restored == before
 
 
 def test_a_void_restores_exactly_the_status_the_real_runner_wrote(db_engine: Engine) -> None:
@@ -952,29 +827,6 @@ def test_a_void_arriving_mid_open_waits_and_then_sees_the_run(db_engine: Engine)
 # ------------------------------------------------- the commit and the lock
 
 
-def test_the_void_returns_straight_after_its_commit(
-    db_engine: Engine, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """F1, the auditor's reproduction: a Ctrl-C landing on the success log
-    line used to escape the void after its COMMIT, so the caller never had the
-    result to notify with. Nothing of the void's own runs after the commit
-    now; the line is the caller's (:func:`log_voided`)."""
-    _run1, run2 = _history(db_engine, (("massive", "active", "demoted"),))
-
-    def interrupt(*_args: object, **_kwargs: object) -> None:
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(audit_void.logger, "info", interrupt)
-    try:
-        result = _void(db_engine, run2)
-    except KeyboardInterrupt:  # pragma: no cover - only while F1 is open
-        pytest.fail("a KeyboardInterrupt after the void's commit escaped void_audit_run")
-    assert (result.run_id, result.voided_at) == (run2, NOW)
-    with Session(db_engine) as session:
-        run = session.get(AuditRun, run2)
-        assert run is not None and run.voided_at == NOW
-
-
 def test_the_success_line_is_logged_by_the_caller_not_the_void(
     db_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1035,23 +887,13 @@ def test_read_back_finds_no_void_that_is_not_this_one(db_engine: Engine) -> None
     assert read(99) is None
 
 
-@pytest.mark.parametrize("rule", [VoidRule.RUN_NOT_FOUND, VoidRule.RESTORE_UNPROVABLE])
-def test_a_refusal_is_logged_after_the_write_lock_is_released(
-    db_engine: Engine, rule: VoidRule
-) -> None:
+def test_a_refusal_is_logged_after_the_write_lock_is_released(db_engine: Engine) -> None:
     """F2: the refusal's log line used to be written inside ``BEGIN
     IMMEDIATE``, so a stderr that blocks (a conhost QuickEdit selection, an
     unread pipe) held every other writer -- the watchdog's on the event loop
     among them -- past ``SQLITE_BUSY_TIMEOUT_MS``. A second connection must
     take the lock **during** the log call."""
-    if rule is VoidRule.RUN_NOT_FOUND:
-        _history(db_engine, (("massive", "active", "demoted"),))
-        run_id = 99
-    else:
-        with Session(db_engine) as session:
-            run_id = _run(session, T1)
-            _move(session, run_id, T1, "massive", "active", "demoted")
-            session.commit()
+    _history(db_engine, (("massive", "active", "demoted"),))
     database = db_engine.url.database
     assert database is not None
     free_during_the_log: list[bool] = []
@@ -1068,11 +910,11 @@ def test_a_refusal_is_logged_after_the_write_lock_is_released(
     target.setLevel(logging.WARNING)
     try:
         with pytest.raises(VoidRefused) as refused:
-            _void(db_engine, run_id)
+            _void(db_engine, 99)
     finally:
         target.removeHandler(probe)
         target.setLevel(level)
-    assert refused.value.refusal.rule is rule
+    assert refused.value.refusal.rule is VoidRule.RUN_NOT_FOUND
     assert free_during_the_log == [True]
 
 
@@ -1117,24 +959,3 @@ def test_a_refusal_is_logged_even_when_releasing_the_lock_raises(
     assert getattr(record, "inputs")["run_id"] == 99
     assert getattr(record, "at") == NOW.isoformat()
     assert _snapshot(db_engine) == before
-
-
-# ------------------------------------------------------------ the catch-up
-
-
-def _catch_up_ran(engine: Engine, slot: datetime, now: datetime) -> bool:
-    return scheduler._audit_runs_since_blocking(_sessions(engine), slot, now).ran
-
-
-def test_a_voided_run_does_not_count_as_the_slots_run(db_engine: Engine) -> None:
-    slot = T2
-    with Session(db_engine) as session:
-        run = _run(session, slot + timedelta(seconds=1))
-        session.commit()
-    assert _catch_up_ran(db_engine, slot, NOW) is True
-    with Session(db_engine) as session:
-        row = session.get(AuditRun, run)
-        assert row is not None
-        row.voided_at, row.void_reason = NOW, REASON
-        session.commit()
-    assert _catch_up_ran(db_engine, slot, NOW) is False

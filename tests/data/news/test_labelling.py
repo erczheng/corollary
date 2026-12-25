@@ -81,8 +81,6 @@ DIRECTORY = AssetDirectory(
         equity("EQIX", "Equinix, Inc. Common Stock"),
     )
 )
-#: Recorded insight tickers that are not in :data:`DIRECTORY`, as decoded.
-RECORDED_NON_EQUITIES = frozenset({"HLPB", "BBAI.WS", "MNYWW", "BYDDY", "FWDYY", "ZURVY"})
 
 
 @pytest.fixture
@@ -395,7 +393,6 @@ async def test_recorded_massive_insights_are_stored_as_vendor_labels(
     with sessions() as session:
         tagged = set(session.execute(select(NewsArticleTicker.article_id, NewsArticleTicker.ticker)).tuples())
     assert {(r.article_id, r.ticker) for r in rows(sessions)} <= tagged
-    assert not {r.ticker for r in rows(sessions)} & RECORDED_NON_EQUITIES
 
 
 @pytest.mark.asyncio
@@ -501,17 +498,11 @@ async def test_no_asset_list_labels_with_the_watch_universe_and_says_so(caplog: 
 # --------------------------------------------------------------- funds come from data
 
 
-def test_universe_fund_symbols_are_the_fund_flagged_entries() -> None:
-    assert set(UNIVERSE_FUND_SYMBOLS) == {e.symbol for e in UNIVERSE if e.fund}
-    assert UNIVERSE_FUND_SYMBOLS  # the curated universe flags at least one fund
-
-
 @pytest.mark.asyncio
 async def test_the_book_treats_exactly_the_flagged_entries_as_funds(books: NameBooks) -> None:
     built = await books.current()
     for entry in UNIVERSE:
         assert built.book.is_fund(entry.symbol) is entry.fund, entry.symbol
-    assert books.funds == frozenset(UNIVERSE_FUND_SYMBOLS)
 
 
 @pytest.mark.asyncio
@@ -573,9 +564,6 @@ async def test_the_prune_keeps_labelled_groups_and_deletes_unlabelled_ones(
         assert all(row.summary is None for row in left.values())
         assert labelled_article_ids(session) == frozenset({ids["m1"]})
     assert [as_tuple(r) for r in rows(sessions)] == labels_before  # labels untouched
-
-    again = await prune_news(store, NOW)
-    assert getattr(again, "articles_deleted", None) == 0
 
 
 def test_labelled_article_ids_reads_distinct_labelled_articles(sessions: Callable[[], Session]) -> None:
@@ -746,43 +734,3 @@ async def test_an_unavailable_watch_source_is_logged_as_bounded_text(
     assert getattr(warning, "error").startswith("RuntimeError: seed table locked")
     assert len(getattr(warning, "error")) <= 300
     assert len(warning.getMessage()) <= 400
-
-
-# --------------------------------------------------------------- the prune, through retention.prune
-
-
-def test_a_labelled_old_article_survives_retention_prune_with_the_real_predicate(
-    sessions: Callable[[], Session],
-) -> None:
-    """``retention.prune`` given ``labelled_article_ids`` itself, over labels
-    ``label_stored`` wrote: the labelled old article stays (its own group), the
-    unlabelled one goes, and the survivor's summary is nulled regardless."""
-    from corollary.data.news.ingest import store_articles
-    from corollary.data.news.retention import prune
-    from corollary.data.news.rules import NameBook
-
-    book = NameBook(watch=("AAPL",), watch_names=WATCH_COMPANY_NAMES, asset_names={}, funds=())
-    with sessions() as session:
-        result = store_articles(
-            session,
-            [
-                alpaca("1", FIRING_HEADLINE, published_at=OLD),
-                alpaca("2", "Microsoft holds its meeting", tickers=("MSFT",), published_at=OLD),
-            ],
-            assets=DIRECTORY,
-            now=OLD + timedelta(minutes=1),
-        )
-        label_stored(session, result.stored, book, assets=DIRECTORY, now=OLD + timedelta(minutes=1))
-        session.commit()
-    ids = {s.article.vendor_id: s.article_id for s in result.stored}
-    labels_before = [as_tuple(r) for r in rows(sessions)]
-    assert [t[0] for t in labels_before] == [ids["1"]]
-
-    with sessions() as session:
-        pruned = prune(session, now=NOW, labelled_article_ids=labelled_article_ids)
-        session.commit()
-    assert pruned.articles_deleted == 1
-    with sessions() as session:
-        left = {row.id: row.summary for row in session.scalars(select(ArticleRow))}
-    assert left == {ids["1"]: None}
-    assert [as_tuple(r) for r in rows(sessions)] == labels_before

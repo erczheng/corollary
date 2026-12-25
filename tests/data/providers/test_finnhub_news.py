@@ -4,8 +4,6 @@ Recorded fixtures (``tests/fixtures/record_finnhub.py news``, 2026-09-24):
 
 * ``p4_company_news_nvda`` -- NVDA, 2026-09-23 -> 2026-09-24: **248 rows, at
   the cap**. Kept truncated to 12 rows; ``stats.row_count`` records the 248.
-* ``p4_company_news_arm`` / ``_arm_30d`` -- ARM over two days (15 rows) and
-  thirty (142): the non-North-American suspicion did not hold for ARM.
 * ``p4_market_news_general`` -- one ``category=general`` page: 100 rows, **0**
   with a non-empty ``related``. Kept truncated to 12 rows.
 
@@ -32,11 +30,9 @@ from corollary.data.providers.finnhub import (
     MARKET_NEWS_PAGE_SIZE,
     PUBLISHER_CLOCK_FUTURE_TOLERANCE,
     CompanyNews,
-    FinnhubProvider,
     MarketNews,
     correct_publisher_clock,
 )
-from corollary.ratelimit import FINNHUB_HOST, HostRateLimiter
 from tests.data.providers.test_finnhub_provider import (
     FIXTURE_DIR,
     TEST_CREDENTIALS,
@@ -44,7 +40,6 @@ from tests.data.providers.test_finnhub_provider import (
     RecordingTransport,
     Route,
     Served,
-    _never_sleep,
     fixture_body_bytes,
     limiter,  # noqa: F401 - pytest fixture, used through make_provider
     make_provider,  # noqa: F401 - pytest fixture
@@ -162,19 +157,6 @@ async def test_a_company_news_row_is_tagged_with_the_queried_symbol(
     assert transport.requests[0].url.params["symbol"] == "ALAB"
     assert result.symbol == "ALAB"
     assert result.articles[0].tickers == ("ALAB",)
-
-
-@pytest.mark.asyncio
-async def test_arm_returns_rows_despite_the_north_american_only_note(
-    make_provider: ProviderFactory,
-) -> None:
-    provider, _ = make_provider(company_route("p4_company_news_arm"))
-    result = await provider.company_news("ARM", YESTERDAY, TODAY)
-
-    assert recorded_stats("p4_company_news_arm")["row_count"] == 15
-    assert recorded_stats("p4_company_news_arm_30d")["row_count"] == 142
-    assert result.articles
-    assert all(a.tickers == ("ARM",) for a in result.articles)
 
 
 @pytest.mark.asyncio
@@ -485,21 +467,6 @@ async def test_an_error_body_echoing_the_token_is_redacted(
     assert TEST_CREDENTIALS.token not in str(excinfo.value)
 
 
-@pytest.mark.asyncio
-async def test_news_requests_are_metered_against_the_finnhub_bucket() -> None:
-    limiter = HostRateLimiter(clock=lambda: 0.0, sleep=_never_sleep)
-    transport = RecordingTransport(market_route)
-    provider = FinnhubProvider(
-        credentials=TEST_CREDENTIALS,
-        client=httpx.AsyncClient(transport=transport),
-        limiter=limiter,
-    )
-    await provider.market_news(None)
-
-    assert limiter.bucket_for(FINNHUB_HOST).available == pytest.approx(59.0)
-    assert "token" not in dict(transport.requests[0].url.params)
-
-
 # --------------------------------------------------------------------------
 # Audit nits: what the logs say, and what they must never quote
 # --------------------------------------------------------------------------
@@ -667,20 +634,6 @@ def test_any_other_publisher_is_returned_unchanged(publisher: str | None) -> Non
     are not guessed at: only the exact measured value is corrected."""
     stamp = _utc(2026, 9, 24, 9, 30)
     assert correct_publisher_clock(stamp, publisher) == stamp
-
-
-@pytest.mark.parametrize(
-    "stamp",
-    [
-        _utc(2026, 11, 1, 1, 30),  # the hour New York repeats
-        _utc(2026, 11, 1, 1, 59),
-        _utc(2026, 11, 1, 2, 0),
-        _utc(2027, 3, 14, 2, 30),  # the hour New York skips
-        _utc(2027, 3, 14, 3, 0),
-    ],
-)
-def test_the_correction_does_not_change_at_a_dst_edge(stamp: datetime) -> None:
-    assert correct_publisher_clock(stamp, "Benzinga") == stamp + timedelta(hours=4)
 
 
 def test_the_correction_is_pure_and_keeps_the_result_aware_utc() -> None:

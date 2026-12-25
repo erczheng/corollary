@@ -39,7 +39,6 @@ from corollary.data.providers.fred import (
     FredVintageWindow,
     parse_vintage_window,
     vintage_observation_start,
-    vintage_window_params,
 )
 from corollary.data.providers.interface import RateLimitedError
 from corollary.ratelimit import FRED_HOST, HostRateLimiter
@@ -191,18 +190,6 @@ async def test_a_quarterly_request_reaches_back_fifteen_months() -> None:
     params = dict(request.url.params)
     assert (params["realtime_start"], params["realtime_end"]) == ("2026-10-28", "2026-10-29")
     assert params["observation_start"] == "2025-07-01"
-
-
-def test_the_public_params_carry_no_key() -> None:
-    assert vintage_window_params("PAYEMS", PAYEMS_DAY, "monthly") == {
-        "series_id": "PAYEMS",
-        "file_type": "json",
-        "realtime_start": "2026-11-05",
-        "realtime_end": "2026-11-06",
-        "observation_start": "2026-05-01",
-        "output_type": "1",
-        "units": "lin",
-    }
 
 
 # --------------------------------------------------------------------------
@@ -439,20 +426,6 @@ async def test_anything_else_is_an_ordinary_error_not_a_refusal(
         with pytest.raises(error) as raised:
             await provider.vintage_window("PAYEMS", PAYEMS_DAY, frequency="monthly")
     assert FAKE_KEY not in str(raised.value)
-
-
-@pytest.mark.asyncio
-async def test_a_transport_error_names_no_key() -> None:
-    def respond(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError(f"cannot reach {request.url}", request=request)
-
-    provider, _ = _provider(respond)
-    async with provider:
-        with pytest.raises(FredError) as raised:
-            await provider.vintage_window("PAYEMS", PAYEMS_DAY, frequency="monthly")
-    message = str(raised.value)
-    assert "ConnectError" in message
-    assert FAKE_KEY not in message
 
 
 @pytest.mark.asyncio

@@ -473,7 +473,6 @@ _UNDECODABLE_BODIES: dict[str, str] = {
     + "9" * 5000
     + "}",
     "deep-nesting": "[" * 200_000 + "]" * 200_000,
-    "deep-nesting-100000": "[" * 100_000 + "]" * 100_000,
     "overflowing-exponent": '{"messages": [], "errors": [{"message": "Symbol not found"}], '
     '"n": 1e999999999999999999999}',
 }

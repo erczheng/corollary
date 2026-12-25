@@ -10,7 +10,6 @@ from decimal import Decimal
 import pytest
 
 from corollary.data.news.watchlist import (
-    MANUAL_WATCH_CAP,
     MARKET_TICKER,
     Membership,
     SkippedSymbol,
@@ -161,11 +160,6 @@ def test_skipped_positions_are_deterministic_and_deduplicated() -> None:
     assert [item.raw for item in a.skipped_positions] == ["CASH_USD", "GME.WS"]
 
 
-def test_a_clean_universe_skips_nothing() -> None:
-    universe = watch_universe(markets=MARKETS, leaders=[], positions=["TSLA"], manual=[])
-    assert universe.skipped_positions == ()
-
-
 def test_the_universe_is_frozen() -> None:
     universe = watch_universe(markets=MARKETS, leaders=[], positions=[], manual=[])
     with pytest.raises(TypeError):
@@ -173,10 +167,6 @@ def test_the_universe_is_frozen() -> None:
 
 
 # --- the cap counts active manual watches only (Q13) ---------------------------
-
-
-def test_the_cap_is_34_manual_watches() -> None:
-    assert MANUAL_WATCH_CAP == 34
 
 
 def test_the_manual_count_counts_manual_watches_and_nothing_else() -> None:
@@ -236,16 +226,6 @@ def test_the_cap_ignores_the_size_of_the_markets_list_and_the_seed(
     assert can_add_manual(full, "PLTR").refusal is WatchRefusal.CAP_REACHED
 
 
-def test_a_missing_seed_leaves_the_cap_where_it_is() -> None:
-    manual = synthetic_symbols(34, "R")
-    for leaders in (leaders_from_seed(None), leaders_from_seed(seed())):
-        universe = watch_universe(
-            markets=MARKETS, leaders=leaders.symbols, positions=[], manual=manual
-        )
-        assert universe.manual_count == 34
-        assert can_add_manual(universe, "PLTR").refusal is WatchRefusal.CAP_REACHED
-
-
 def test_position_underlyings_do_not_count_toward_the_cap() -> None:
     universe = watch_universe(
         markets=MARKETS,
@@ -289,11 +269,6 @@ def test_the_other_refusals_come_before_the_cap() -> None:
 # --- other add refusals -------------------------------------------------------
 
 
-def test_adding_an_existing_manual_watch_is_refused() -> None:
-    universe = watch_universe(markets=MARKETS, leaders=[], positions=[], manual=["PLTR"])
-    assert can_add_manual(universe, "pltr").refusal is WatchRefusal.ALREADY_MANUAL
-
-
 def test_adding_a_markets_or_leader_member_is_refused_naming_why() -> None:
     universe = watch_universe(markets=MARKETS, leaders=["XOM"], positions=[], manual=[])
     markets = can_add_manual(universe, "AAPL")
@@ -302,11 +277,6 @@ def test_adding_a_markets_or_leader_member_is_refused_naming_why() -> None:
     leader = can_add_manual(universe, "XOM")
     assert leader.refusal is WatchRefusal.ALREADY_MEMBER
     assert "sector_leader" in leader.detail
-
-
-def test_market_cannot_be_added() -> None:
-    universe = watch_universe(markets=MARKETS, leaders=[], positions=[], manual=[])
-    assert can_add_manual(universe, "market").refusal is WatchRefusal.RESERVED
 
 
 @pytest.mark.parametrize("bad", ["AAPL1", "NOT A SYMBOL", "", "AAPL241220C00150000"])

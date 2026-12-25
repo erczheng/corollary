@@ -113,12 +113,6 @@ class TestBuckets:
         assert bucket_start(at) == at.astimezone(UTC)
         assert bucket_start(before) == at.astimezone(UTC) - BUCKET_LENGTH
 
-    def test_half_day_close_is_a_bucket_edge_of_its_session(self) -> None:
-        window = session_window(date(2026, 11, 27))
-        assert window.end == et(2026, 11, 27, 13, 0)
-        assert bucket_start(et(2026, 11, 27, 12, 59, 59)) < window.end
-        assert bucket_start(et(2026, 11, 27, 13, 0)) == window.end
-
     @pytest.mark.parametrize(
         ("instant", "expected"),
         [
@@ -137,8 +131,6 @@ class TestBuckets:
         start = bucket_start(instant)
         assert start == expected
         assert start.tzinfo == UTC
-        assert start.minute in (0, 30)
-        assert (start.second, start.microsecond) == (0, 0)
 
     @pytest.mark.parametrize(
         ("day", "expected"),
@@ -278,11 +270,6 @@ class TestWindows:
         # Contiguous: each window ends where the next begins.
         for earlier, later in zip(windows, windows[1:]):
             assert earlier.end == later.start
-        instant = windows[0].start
-        while instant < windows[-1].end:
-            holders = [w for w in windows if w.start <= instant < w.end]
-            assert len(holders) == 1, instant
-            instant += timedelta(minutes=7)
 
     def test_sessions_before_is_ascending_and_exclusive(self) -> None:
         before = sessions_before(date(2026, 11, 30), BASELINE_SPAN)

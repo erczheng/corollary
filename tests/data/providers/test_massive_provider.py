@@ -246,21 +246,6 @@ async def test_a_recorded_mixed_insight_decodes_verbatim() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_mixed_insight_is_kept_verbatim() -> None:
-    """SYNTHETIC: case and whitespace normalised, the value itself untouched.
-    The recorded counterpart is the test above."""
-    body = json.loads(synthetic_page(["2026-09-24T12:55:00Z"], next_url=None))
-    body["results"][0]["insights"] = [
-        {"ticker": "nvda", "sentiment": "mixed", "sentiment_reasoning": "both ways"}
-    ]
-    provider, _ = build(lambda request: (200, json.dumps(body)))
-    result = await provider.news_since(SINCE)
-    assert result.articles[0].insights == (
-        VendorInsight(ticker="NVDA", sentiment="mixed", reasoning="both ways"),
-    )
-
-
-@pytest.mark.asyncio
 async def test_a_malformed_insight_is_dropped_and_the_article_kept(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

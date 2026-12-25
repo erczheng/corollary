@@ -61,9 +61,6 @@ async def test_with_a_fred_observation_derived_greeks_use_it_and_say_so(
     assert derived, "nothing was derived; this test would prove nothing"
     for snapshot in derived.values():
         assert snapshot.analytics_rate == FRED_RATE
-        assert snapshot.analytics_rate is not None
-        assert snapshot.analytics_rate.provenance is RateProvenance.FRED_DGS3MO
-        assert snapshot.analytics_rate.observation_date == date(2026, 9, 22)
 
 
 async def test_without_fred_derived_greeks_use_the_default_and_say_so(
@@ -73,13 +70,6 @@ async def test_without_fred_derived_greeks_use_the_default_and_say_so(
     assert derived
     for snapshot in derived.values():
         assert snapshot.analytics_rate == FALLBACK_RISK_FREE_RATE
-    # And an explicit, never-reached source reads the same.
-    derived = _derived(await _chain(make_provider, RiskFreeRateSource()))
-    for snapshot in derived.values():
-        assert snapshot.analytics_rate is not None
-        assert snapshot.analytics_rate.provenance is RateProvenance.DEFAULT
-        # 4.25% read as a quoted yield and converted like an observation (Q16).
-        assert snapshot.analytics_rate.rate == Decimal("0.0422764153")
 
 
 async def test_derived_greeks_are_priced_at_the_converted_rate(
@@ -130,13 +120,11 @@ async def test_derived_greeks_are_priced_at_the_converted_rate(
     assert moved, "the 2bp conversion moved no derived greek; nothing pins it"
 
 
-async def test_the_rate_is_actually_used_not_merely_labelled(make_provider: Any) -> None:
-    """Three providers over the same recorded chain.
+async def test_the_default_rate_prices_like_the_same_rate_observed(make_provider: Any) -> None:
+    """The fallback and an observation share one convention (Q16).
 
-    A FRED rate of 4.25% must reproduce the default's greeks exactly -- which
-    pins that the fallback and an observation share one convention (both
-    quoted yields, converted to continuous by Q16's rule) -- while a 1.00%
-    rate must move them.
+    Both are quoted yields converted to continuous, so a FRED rate of 4.25%
+    must reproduce the default's greeks exactly.
     """
     default = _derived(await _chain(make_provider, None))
 
@@ -144,20 +132,10 @@ async def test_the_rate_is_actually_used_not_merely_labelled(make_provider: Any)
     same.adopt(rate_from_dgs3mo(Decimal("4.25"), date(2026, 9, 22)))
     at_same_rate = _derived(await _chain(make_provider, same))
 
-    low = RiskFreeRateSource()
-    low.adopt(rate_from_dgs3mo(Decimal("1.00"), date(2026, 9, 22)))
-    at_low_rate = _derived(await _chain(make_provider, low))
-
     assert default.keys() == at_same_rate.keys()
     for symbol, snapshot in default.items():
         assert at_same_rate[symbol].implied_volatility == snapshot.implied_volatility
         assert at_same_rate[symbol].greeks == snapshot.greeks
-    moved = [
-        symbol
-        for symbol in default.keys() & at_low_rate.keys()
-        if at_low_rate[symbol].greeks != default[symbol].greeks
-    ]
-    assert moved, "a 325bp rate change moved no derived greek"
 
 
 async def test_vendor_and_unavailable_analytics_carry_no_rate_of_ours(

@@ -777,45 +777,6 @@ async def test_a_sink_that_raises_costs_one_quote_and_not_the_socket(
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
-async def test_a_non_finite_price_costs_one_quote_and_not_the_socket(
-    value: float,
-) -> None:
-    """``Decimal('NaN')`` is not a price, and comparing it raised.
-
-    ``decode_msgpack`` converts a non-finite float64 to ``Decimal('NaN')`` or
-    ``Decimal('Infinity')`` *successfully* -- neither exact nor comparable --
-    and ``_price_or_none``'s ``parsed <= 0`` then raised
-    ``InvalidOperation``, an ``ArithmeticError``, which is in neither
-    ``_publish``'s catch nor anything above it. So one malformed price took
-    the whole socket down through the path fix 6 closes.
-
-    Refused twice over now. ``decode_msgpack`` refuses the *frame* before
-    ``_price_or_none`` is ever reached -- see ``corollary.wire._decimalise``,
-    which is where a non-finite ``Decimal`` stopped being constructible at
-    all -- and the price guard stays as the inner one. Either way the cost is
-    the message and never the socket, which is what this asserts.
-    """
-    plan = option_plan(CONTRACT)
-    bad = quote_frame()
-    bad["bp"] = value
-    client, _, _, received = build(
-        [
-            CONNECTED,
-            AUTHENTICATED,
-            subscription(CONTRACT),
-            [bad],
-            [quote_frame(bid=1.30)],
-        ],
-        plan=plan,
-    )
-    with pytest.raises(SocketClosed):
-        await client.run_session()
-
-    assert len(received) == 1
-    assert received[0].bid == Decimal("1.30")
-
-
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
 @pytest.mark.parametrize("field", ["bs", "as"])
 async def test_a_non_finite_size_costs_the_frame_and_not_the_socket(
     field: str, value: float

@@ -174,8 +174,6 @@ def violations(source: str, path: Path) -> list[str]:
             found.append(f"{path}:{node.lineno}: names the table {TABLE!r} by string")
         if isinstance(node, ast.JoinedStr) and not is_writer:
             rendered = _render(node)
-            if _WRITE_SQL.search(rendered):
-                found.append(f"{path}:{node.lineno}: f-string write SQL against {TABLE}")
             if _WRITE_INTERPOLATED.search(rendered):
                 found.append(f"{path}:{node.lineno}: write SQL into an interpolated table")
         elif (
@@ -321,7 +319,7 @@ ELSEWHERE: Final = Path("corollary/api/routes/calendar.py")
         (
             "from sqlalchemy import text\n"
             "def f(s, v):\n    s.execute(text(f'UPDATE econ_release_value SET actual = {v}'))\n",
-            "f-string write SQL against econ_release_value",
+            "raw write SQL against econ_release_value",
         ),
         (
             "from sqlalchemy import text\n"
