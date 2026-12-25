@@ -327,7 +327,7 @@ def _account(payload: Any) -> Account:
         trading_blocked=_need_flag(raw, "trading_blocked", "the account"),
         account_blocked=_need_flag(raw, "account_blocked", "the account"),
         transfers_blocked=_need_flag(raw, "transfers_blocked", "the account"),
-        trade_suspended_by_user=bool(raw.get("trade_suspended_by_user", False)),
+        trade_suspended_by_user=_need_flag(raw, "trade_suspended_by_user", "the account"),
         shorting_enabled=bool(raw.get("shorting_enabled", False)),
         # Masked here and only here: the full number is not kept on any
         # object this module returns (rule 6).

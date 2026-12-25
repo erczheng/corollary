@@ -178,7 +178,8 @@ async def test_the_blocked_flags_are_bools(make_broker) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sent", ["absent", None, "false"])
 @pytest.mark.parametrize(
-    "flag", ["trading_blocked", "account_blocked", "transfers_blocked"]
+    "flag",
+    ["trading_blocked", "account_blocked", "transfers_blocked", "trade_suspended_by_user"],
 )
 async def test_a_block_flag_the_broker_did_not_state_is_refused(
     make_broker, flag: str, sent: str | None

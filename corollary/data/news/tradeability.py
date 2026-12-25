@@ -193,7 +193,9 @@ MIN_LAST_CLOSE: Final = Decimal("5")
 #: Completed sessions required before any judgement -- Q10, 2026-09-26:
 #: recent IPOs reach discovery, so one real close and one real volume are
 #: enough *(parent-session assumption the owner can override)*. Raised, a
-#: listing with fewer fails as ``NO_COMPLETED_SESSION``.
+#: listing with fewer fails as ``NO_COMPLETED_SESSION`` -- and so can one whose
+#: IPO date would show enough: the first pass counts from its first bar, and
+#: only a ticker that passes it has its IPO date looked up.
 MIN_COMPLETED_SESSIONS: Final = 1
 
 #: The trailing window the average is taken over, in exchange sessions.
