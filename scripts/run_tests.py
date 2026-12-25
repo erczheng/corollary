@@ -75,11 +75,20 @@ _STOP = {INTERRUPTED, INTERNAL_ERROR, USAGE_ERROR}
 _OWNED = ("-n", "--numprocesses", "--dist", "--maxprocesses")
 
 
+def _unbundled(arg: str) -> list[str]:
+    """``-qmrisk`` as ``-q`` and ``-mrisk``: the flags, then the option they were bundled with."""
+    if arg.startswith("--") or not arg.startswith("-"):
+        return [arg]
+    option = arg[1:].lstrip(_SHORT_FLAGS)
+    flags = arg[1 : len(arg) - len(option)]
+    return [f"-{part}" for part in (flags, option) if part] or [arg]
+
+
 def split_marker(argv: Sequence[str]) -> tuple[str | None, list[str]]:
     """Lift ``-m EXPR`` out of the arguments; refuse the options the lanes own."""
     marker: str | None = None
     rest: list[str] = []
-    args = list(argv)
+    args = [part for arg in argv for part in _unbundled(arg)]
     i = 0
     while i < len(args):
         arg = args[i]

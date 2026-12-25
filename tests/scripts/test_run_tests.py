@@ -53,6 +53,12 @@ def test_a_callers_marker_narrows_both_lanes_and_keeps_its_precedence(rt: Module
         (["-m", "risk"], "risk", []),
         (["-mrisk"], "risk", []),
         (["tests/api", "-m", "risk", "-x"], "risk", ["tests/api", "-x"]),
+        # Bundled behind pytest's short flags. Missed, it reached pytest beside the
+        # lanes' own -m, which it replaced: both lanes then ran every risk test.
+        (["-qm", "risk"], "risk", ["-q"]),
+        (["-xqmrisk"], "risk", ["-xq"]),
+        (["-xk", "web"], None, ["-x", "-k", "web"]),
+        (["-rA", "-vv"], None, ["-rA", "-vv"]),
         (["tests/api", "-q"], None, ["tests/api", "-q"]),
         # Only an xdist toggle is the runner's; other plugins pass through.
         (["-p", "no:cacheprovider"], None, ["-p", "no:cacheprovider"]),
@@ -71,6 +77,8 @@ def test_the_marker_is_lifted_out_of_the_arguments(
         ["-m"],
         ["-n", "4"],
         ["-n4"],
+        ["-qn", "4"],
+        ["-qm", "risk", "-m", "api"],
         ["--numprocesses=4"],
         ["-p", "no:xdist"],
         ["-pno:xdist"],
