@@ -6,16 +6,18 @@ thousands of tests would be checking the wrong database and still pass.
 
 from __future__ import annotations
 
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from sqlalchemy import Engine, MetaData, text
+import pytest
+from sqlalchemy import Engine, MetaData, create_engine, text
 
 from corollary.db.models import Base
 from corollary.db.session import create_db_engine, sqlite_url
-from tests.fast_databases import new_sqlite_file
+from tests.fast_databases import build_template, new_sqlite_file
 
 Build = Callable[[Engine], None]
 
@@ -25,14 +27,20 @@ def _engine(path: Path) -> Engine:
 
 
 def _built(path: Path, build: Build) -> tuple[list[tuple[str, ...]], str]:
-    """Every object's DDL in the order it was written, and the journal mode."""
+    """Every object's DDL in the order it was written, and the file's journal mode.
+
+    The mode is read by a plain connection: the app's own sets it on connect,
+    so it would answer ``wal`` for any file.
+    """
     engine = _engine(path)
     build(engine)
     with engine.connect() as conn:
         objects = conn.execute(text("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY rowid"))
         found = [tuple(str(value) for value in row) for row in objects]
-        mode = str(conn.execute(text("PRAGMA journal_mode")).scalar_one())
     engine.dispose()
+    plain = sqlite3.connect(path)
+    (mode,) = plain.execute("PRAGMA journal_mode").fetchone()
+    plain.close()
     return found, mode
 
 
@@ -46,6 +54,34 @@ def test_the_copy_is_what_a_real_build_writes(tmp_path: Path) -> None:
     built = _built(tmp_path / "built.db", _really_create_all)
     assert copied == built
     assert len(copied[0]) > len(Base.metadata.tables) > 0
+
+
+def test_an_engine_the_app_did_not_build_gets_a_real_build(tmp_path: Path) -> None:
+    """Its file keeps SQLite's rollback journal, and the template is WAL. A test
+    that a script never switches a database to WAL would pass on the copy
+    whatever the script did."""
+    path = tmp_path / "plain.db"
+    engine = create_engine(sqlite_url(path))
+    assert new_sqlite_file(engine) is None
+    Base.metadata.create_all(engine)
+    engine.dispose()
+    plain = sqlite3.connect(path)
+    assert plain.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+    plain.close()
+
+
+def test_a_template_whose_build_failed_is_never_copied(tmp_path: Path) -> None:
+    template = tmp_path / "schema.db"
+
+    def fails_partway(engine: Engine) -> None:
+        MetaData.create_all(Base.metadata, engine, tables=[Base.metadata.tables["risk_limit"]])
+        raise RuntimeError("disk full")
+
+    with pytest.raises(RuntimeError, match="disk full"):
+        build_template(fails_partway, template)
+    assert not template.exists()
+    build_template(_really_create_all, template)
+    assert _built(template, lambda engine: None) == _built(tmp_path / "built.db", _really_create_all)
 
 
 def test_a_row_in_one_copy_is_in_no_other(tmp_path: Path) -> None:

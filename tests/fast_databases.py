@@ -1,6 +1,6 @@
 """Cheap SQLite files for the tests that build one each.
 
-About 3,500 tests build the whole schema in a file of their own. Built for
+Thousands of tests build the whole schema in a file of their own. Built for
 real, that is 36 ``CREATE TABLE``s and their indexes, each forced to disk, and
 it cost more than everything the tests then did (measured 2026-12-24 on the
 dev machine, per database):
@@ -24,7 +24,8 @@ turns it on for the session. Two things keep it honest:
 from __future__ import annotations
 
 import shutil
-from collections.abc import Iterator
+import tempfile
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -45,14 +46,34 @@ def new_sqlite_file(bind: Any) -> Path | None:
 
     Only a file that does not exist yet can be replaced by a copy. An existing
     one may hold rows or an open handle, and a memory database has no file.
+    An engine that ``create_db_engine`` did not build would write a rollback
+    journal file, and the template is WAL.
     """
     if not isinstance(bind, Engine) or bind.dialect.name != "sqlite":
+        return None
+    if not any(listener.__module__ == create_db_engine.__module__ for listener in bind.pool.dispatch.connect):
         return None
     database = bind.url.database
     if not database or database == ":memory:" or database.startswith("file:"):
         return None
     path = Path(database)
     return path if path.parent.is_dir() and not path.exists() else None
+
+
+def build_template(build: Callable[[Engine], None], template: Path) -> None:
+    """Write ``build``'s schema to ``template``, which appears only once it is whole."""
+    with tempfile.TemporaryDirectory(dir=template.parent) as scratch:
+        building = Path(scratch) / "schema.db"
+        engine = create_db_engine(sqlite_url(building))
+        try:
+            build(engine)
+        finally:
+            engine.dispose()
+        # The last close folds the WAL into the file. One left over would
+        # leave tables out of every copy.
+        wal = building.with_name(building.name + "-wal")
+        assert not wal.exists(), f"{wal} outlived the template's last connection"
+        building.replace(template)
 
 
 @contextmanager
@@ -69,13 +90,7 @@ def fast_databases(directory: Path) -> Iterator[None]:
             build(bind, *args, **kwargs)
             return
         if not template.exists():
-            engine = create_db_engine(sqlite_url(template))
-            build(engine)
-            engine.dispose()
-            # The last close folds the WAL into the file. A copy taken with
-            # one left over would be missing tables.
-            wal = template.with_name(template.name + "-wal")
-            assert not wal.exists(), f"{wal} outlived the template's last connection"
+            build_template(build, template)
         shutil.copyfile(template, path)
 
     event.listen(Engine, "connect", _skip_fsync)
