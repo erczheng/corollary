@@ -28,8 +28,13 @@ import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
 
 from scripts import run_tests
+from tests.conftest import pytest_collection_modifyitems
 
 TESTS = Path(__file__).resolve().parent
 
@@ -225,7 +230,20 @@ def test_the_serial_lane_loads_every_file_that_holds_a_serial_test() -> None:
     loads = run_tests.serial_files(TESTS.parent)
     marked = {"tests/" + name.split("::")[0] for name, serial, _ in _test_functions() if serial}
     assert marked, "found no serial test at all"
-    assert loads == [] or marked <= set(loads)
+    assert loads, "a file that is not a test spells the marker, so the serial lane loads the whole suite"
+    assert marked <= set(loads)
+
+
+def test_a_serial_test_the_lane_would_miss_fails_the_run() -> None:
+    """A marker imported from another test file: left out by ``-m``, and its file is not loaded."""
+
+    def item(path: Path) -> Any:
+        return SimpleNamespace(path=path, get_closest_marker=lambda name: name == "serial")
+
+    spelled = TESTS.parent / run_tests.serial_files(TESTS.parent)[0]
+    pytest_collection_modifyitems([item(spelled)])
+    with pytest.raises(pytest.UsageError, match="test_borrows_it.py"):
+        pytest_collection_modifyitems([item(spelled), item(TESTS / "test_borrows_it.py")])
 
 
 def test_the_lists_name_only_tests_that_exist_and_agree_with_their_markers() -> None:

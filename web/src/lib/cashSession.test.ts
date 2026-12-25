@@ -253,6 +253,7 @@ describe('confirmCash hardening (re-audit)', () => {
     expect(result).toMatchObject({ ok: false, code: 'cash_session_confirm_timeout' })
     expect(useUIStore.getState().accountMode).toBe('paper')
     expect(useUIStore.getState().cashSessionPending).toBe(false)
+    expect(CASH_SESSION_CONFIRM_TIMEOUT_MS).toBe(20_000)
   })
 
   it('does not treat an active answer without confirmedAt as a confirmation', async () => {

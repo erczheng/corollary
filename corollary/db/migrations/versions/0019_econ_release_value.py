@@ -10,7 +10,7 @@ branch reached ``master``. The renumber is done:
 
 * this file's name, ``revision`` and ``down_revision``;
 * ``tests/db/test_migrations.py`` -- the head assertion
-  (``test_there_is_exactly_one_head``) and ``_0019_TABLES`` beside it.
+  (now ``test_every_revision_file_is_one_link_in_one_chain``) and ``_0019_TABLES``.
   ``tests/db/test_cash_session_migration.py`` holds no head assertion;
 * ``tests/db/test_econ_release_value.py`` finds this revision by its file
   name's ``_econ_release_value.py`` suffix, never a literal id, and asserts

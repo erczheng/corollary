@@ -406,14 +406,6 @@ describe('flatten, which this phase cannot do', () => {
     expect(within(notice).getByRole('heading')).toHaveClass('text-caution')
   })
 
-  /** The structural pin, kept from the confirm this notice replaces.
-   *
-   * `if (!open) return null` used to sit above the palette's return, so
-   * running Flatten — whose first act is to close the palette — unmounted the
-   * dialog in the same tick it was asked for, and the most destructive
-   * command in the list had no guard behind it at all. The dialog's contents
-   * changed; the hazard did not. It must still outlive the palette. */
-
   it('dismisses on Escape and on the button', async () => {
     await openPalette()
     runCommand('flatten')

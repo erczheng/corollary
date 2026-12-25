@@ -294,7 +294,6 @@ def test_it_restores_active_from_the_earlier_transition(db_engine: Engine) -> No
         run1 = _run(session, T1)
         _move(session, run1, T1, "massive", "unaudited", "active")
         session.commit()
-    _status(db_engine, "massive")
     with Session(db_engine) as session:
         run2 = _run(session, T2)
         _move(session, run2, T2, "massive", "active", "demoted")

@@ -7,12 +7,35 @@ from pathlib import Path
 
 import pytest
 
+from scripts.run_tests import serial_files
 from tests.fast_databases import fast_databases
 from tests.scope_guard import ScopeGuard
 
+ROOT = Path(__file__).resolve().parents[1]
+
 
 def pytest_configure(config: pytest.Config) -> None:
-    config.pluginmanager.register(ScopeGuard(Path(__file__).resolve().parents[1]))
+    config.pluginmanager.register(ScopeGuard(ROOT))
+
+
+@pytest.hookimpl(tryfirst=True)  # before -m leaves the serial tests out
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Fail the run if a ``serial`` test is in a file the serial lane won't load.
+
+    The parallel lane leaves tests out by marker and the serial lane finds
+    files by their text. A marker imported or inherited from another test file
+    would satisfy the first and escape the second, and the test would never run.
+    (Don't write the marker out in this file: serial_files would then load
+    every test in the serial lane.)
+    """
+    marked = {item.path for item in items if item.get_closest_marker("serial")}
+    loads = serial_files(ROOT) if marked else []
+    missed = marked - {ROOT / name for name in loads}
+    if loads and missed:
+        raise pytest.UsageError(
+            "these hold a serial test but don't mark it in their own text, so both lanes of "
+            f"scripts/run_tests.py would skip it: {sorted(map(str, missed))}"
+        )
 
 
 @pytest.fixture(scope="session", autouse=True)
