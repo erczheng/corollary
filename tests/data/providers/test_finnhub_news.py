@@ -788,6 +788,10 @@ async def test_a_fresh_story_in_est_is_corrected_and_raises_no_alarm(
     assert events(caplog, "finnhub_publisher_clock_future") == []
 
 
+def test_the_future_tolerance_is_five_minutes() -> None:
+    assert PUBLISHER_CLOCK_FUTURE_TOLERANCE == timedelta(minutes=5)
+
+
 @pytest.mark.asyncio
 async def test_the_future_warning_never_quotes_the_token(
     make_provider: ProviderFactory, caplog: pytest.LogCaptureFixture

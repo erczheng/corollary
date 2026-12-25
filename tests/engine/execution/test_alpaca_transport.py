@@ -35,6 +35,7 @@ from corollary.engine.execution.interface import (
 )
 from corollary.ratelimit import (
     ALPACA_DATA_HOST,
+    ALPACA_LIVE_TRADING_HOST,
     ALPACA_PAPER_TRADING_HOST,
     HostRateLimiter,
 )
@@ -47,6 +48,7 @@ async def test_requests_go_to_the_paper_trading_host(make_broker) -> None:
     broker, transport = make_broker(single("account"))
     await broker.account()
     assert transport.hosts == [ALPACA_PAPER_TRADING_HOST]
+    assert ALPACA_LIVE_TRADING_HOST not in transport.hosts
 
 
 @pytest.mark.asyncio
@@ -283,6 +285,9 @@ def test_from_env_uses_paper_credentials(monkeypatch) -> None:
     # of `paper-api.alpaca.markets`, so "the live host is absent" cannot be
     # checked by containment and a test that tried would pass either way.
     assert broker.base_url == f"https://{ALPACA_PAPER_TRADING_HOST}"
+    assert ALPACA_LIVE_TRADING_HOST in ALPACA_PAPER_TRADING_HOST, (
+        "the substring overlap this test is written around"
+    )
 
 
 def test_from_env_raises_when_the_paper_keys_are_missing(monkeypatch) -> None:
