@@ -838,7 +838,8 @@ you need, in the same message. Every extra read is another turn over everything
 already in context. In the two weeks to 2026-12-24, about 3 reads in 10 went
 back to a file the same agent had already opened, half of them for 150 lines or
 fewer. Read a file again when it has changed, or when what you learned sends you
-to a part you had no reason to want.
+to a part you had no reason to want. Going on from where a long result was cut
+off is not a second read: always finish it.
 
 ---
 

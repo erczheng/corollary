@@ -93,7 +93,7 @@ instead of silently running zero tests.
 ## Cost discipline — this agent is the largest share of the project's token spend
 
 Measured, not guessed. You do the most work, so some of that is
-irreducible; most of it is not. Five habits, in order of what they save:
+irreducible; most of it is not. Six habits, in order of what they save:
 
 - **Read narrowly.** `CLAUDE.md` is already in your context — do not re-read
   it. Read the *sections* of a spec your step names, not the whole document,
