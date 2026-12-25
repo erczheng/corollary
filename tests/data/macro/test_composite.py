@@ -730,6 +730,10 @@ def test_no_alpaca_rows_at_all_gives_no_composite_and_a_reason_without_raising()
 # --- previous and the change (C9) -------------------------------------------------------
 
 
+def test_the_unavailable_reasons_are_the_two_the_client_reads() -> None:
+    assert {r.value for r in UnavailableReason} == {"no_rows", "no_usable_components"}
+
+
 def test_previous_is_the_same_derivation_over_windows_ending_the_session_before() -> None:
     rows = full_store()
     today = read(rows, now=after_close(END))
