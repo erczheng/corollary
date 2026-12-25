@@ -1,8 +1,8 @@
 """scripts/mypy_cache.py: a new worktree starts from another's mypy cache.
 
-What could go wrong is a copy that breaks the next mypy, so these pin when it
-copies, what it leaves alone, and what it does with a cache it can't read. That
-a copied entry is never believed for a changed file is mypy's own promise.
+What could go wrong is a copy that breaks the next mypy or hides an error from
+it, so these pin when it copies, what it leaves alone or out, and what it does
+with a cache it can't read. One runs the real mypy, whose format this relies on.
 """
 
 from __future__ import annotations
@@ -47,8 +47,8 @@ def _write_cache(root: Path, says: str, *, at: int) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     for shard in ("cache.0.db", "cache.1.db"):
         with contextlib.closing(sqlite3.connect(folder / shard)) as db:
-            db.execute("CREATE TABLE IF NOT EXISTS files2 (path TEXT, data TEXT)")
-            db.execute("INSERT INTO files2 VALUES ('m.meta.json', ?)", (says,))
+            db.execute("CREATE TABLE IF NOT EXISTS files2 (path TEXT, mtime REAL, data TEXT)")
+            db.execute("INSERT INTO files2 VALUES ('m.meta.json', ?, ?)", (at, says))
             db.commit()
         os.utime(folder / shard, (at, at))
     return folder
@@ -101,7 +101,7 @@ def test_a_cache_that_cannot_be_read_is_passed_over(mc: ModuleType, trees: dict[
 def test_a_cache_being_written_is_copied_as_last_committed(mc: ModuleType, trees: dict[str, Path]) -> None:
     folder = _write_cache(trees["newer"], "committed", at=2_000)
     with contextlib.closing(sqlite3.connect(folder / "cache.0.db")) as writer:
-        writer.execute("INSERT INTO files2 VALUES ('half.meta.json', 'half written')")
+        writer.execute("INSERT INTO files2 VALUES ('half.meta.json', 2000, 'half written')")
         assert mc.seed(trees["new"]) == trees["newer"]
         writer.rollback()
     assert _says(trees["new"]) == ["committed", "committed"]
@@ -121,6 +121,51 @@ def test_a_mypy_that_makes_its_own_cache_meanwhile_wins(
     monkeypatch.setattr(mc, "_copy", beside_a_mypy)
     assert mc.seed(trees["new"]) is None
     assert _says(trees["new"]) == ["its own", "its own"]
+
+
+@pytest.mark.parametrize(
+    ("ours", "theirs", "edited", "kept"),
+    [
+        ("x: int = 1", "x: int = 1", 1_000, True),
+        ("x: str = 1", "x: int = 1", 1_000, False),  # other code
+        ("x: int = 1", "x: int = 1", 3_000, False),  # edited since, so the entry may be for other code
+        ("x: int = 1", None, 1_000, False),  # gone since
+        (None, "x: int = 1", 1_000, True),  # not one of our modules
+    ],
+)
+def test_only_entries_that_are_true_here_are_copied(
+    mc: ModuleType, trees: dict[str, Path], ours: str | None, theirs: str | None, edited: int, kept: bool
+) -> None:
+    _write_cache(trees["newer"], "checked", at=2_000)
+    for root, code in (("new", ours), ("newer", theirs)):
+        if code is not None:
+            (trees[root] / "m.py").write_text(code, encoding="utf-8")
+            os.utime(trees[root] / "m.py", (edited, edited))
+    assert mc.seed(trees["new"]) == trees["newer"]
+    assert _says(trees["new"]) == (["checked", "checked"] if kept else [])
+
+
+def test_mypy_still_sees_an_error_a_copied_cache_could_hide(mc: ModuleType, trees: dict[str, Path]) -> None:
+    # Same path, same size, same second: enough for mypy to believe the copied entry.
+    for root, code in (("newer", "x: int = 1\n"), ("new", "x: str = 1\n")):
+        for name, text in (("changed.py", code), ("same.py", "y: int = 2\n")):
+            (trees[root] / name).write_text(text, encoding="utf-8")
+            os.utime(trees[root] / name, (1_000, 1_000))
+
+    def mypy(root: Path) -> subprocess.CompletedProcess[str]:
+        argv = [sys.executable, "-m", "mypy", "--sqlite-cache", "changed.py", "same.py"]
+        return subprocess.run(argv, cwd=root, capture_output=True, text=True, check=False)
+
+    assert mypy(trees["newer"]).returncode == 0
+    assert mc.seed(trees["new"]) == trees["newer"]
+    (cache,) = {file.parent for file in mc.databases(trees["new"])}
+    entries: list[str] = []
+    for file in cache.glob("cache*.db"):
+        with contextlib.closing(sqlite3.connect(file)) as db:
+            entries += [row[0] for row in db.execute("SELECT path FROM files2")]
+    assert "same.meta.ff" in entries and "changed.meta.ff" not in entries
+    result = mypy(trees["new"])
+    assert result.returncode == 1 and "changed.py:1: error" in result.stdout
 
 
 def test_the_other_worktrees_come_from_git(mc: ModuleType, tmp_path: Path) -> None:
