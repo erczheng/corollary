@@ -335,7 +335,7 @@ describe('the send path step 15 (b) uses', () => {
     socket.stop()
   })
 
-  it('never sends `subscribe` on connect — the default filter is everything', () => {
+  it('sends nothing on connect when there is no hint to replay', () => {
     const rig = harness()
     const socket = new LiveSocket({ url: 'ws://x/api/ws', create: rig.create })
     socket.start()

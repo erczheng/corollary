@@ -359,8 +359,8 @@ MAX_MARKETS_VISIBLE_SYMBOLS: Final[int] = 64
 #: to widen.** There is a separate, stronger argument against widening on the
 #: length axis, recorded in the client mirror's own docstring and in
 #: :meth:`EngineRuntime.markets_visible_units`: ``api/routes/ws.py``'s
-#: ``_SYMBOL`` admits 32 characters because ``subscribe`` must also admit an
-#: OCC contract, and the sixteen here is what stops a 17-to-32 character
+#: ``_SYMBOL`` admits 32 characters so that an OCC contract is refused as
+#: one, and the sixteen here is what stops a 17-to-32 character
 #: client-derived string becoming a subscription unit -- a twelve-character
 #: paper account number is a legal ticker shape, and a shape filter is not a
 #: redactor. Widening to close that gap is the thing being prevented. The

@@ -832,22 +832,9 @@ function useViewportHint(
   // can leave the client believing *more* than the server holds, which is
   // the belief that could strand a slot.
   //
-  // **WEB-6, recorded rather than fixed: this effect is unambiguous only
-  // while the client sends exactly one kind of client frame.**
-  // `subscription_refused` is not specific to `markets_visible` — the
-  // server's bound and malformed-symbol refusals are shared with
-  // `subscribe` (`corollary/api/routes/ws.py`, four emit sites across both
-  // messages) — and the error frame is `{code, message}` only, with `code`
-  // the machine-readable half the client is told to branch on and never
-  // the prose. So the frame cannot say *which* message was refused. It
-  // does not matter in the app as assembled, because **this client never
-  // sends `subscribe`**: `liveSocket.ts` carries the reasoning under *Why
-  // this client does not send `subscribe` on connect*, its only send paths
-  // are `sendMarketsVisible` and the reconnect replay of that same hint,
-  // and `WsSubscribeMessage` is declared in `types.ts` and constructed
-  // nowhere. The day a `subscribe` send is added, this effect needs a
-  // discriminator the frame contract cannot currently provide — which
-  // makes that day a server change, not a client one.
+  // **This is unambiguous only while the client sends one kind of message.**
+  // The error frame is `{code, message}` and cannot say which message was
+  // refused, so a second kind needs a discriminator from the server.
   const streamError = useUIStore((s) => s.lastStreamError)
   useEffect(() => {
     if (streamError?.code !== 'subscription_refused') return

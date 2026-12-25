@@ -55,24 +55,6 @@
  * Related, and recorded in `routes/ws.py`'s own docstring: the browser half
  * arms nothing on the watchdog. A tab opening or closing says nothing about
  * whether Alpaca is connected.
- *
- * ## Why this client does not send `subscribe` on connect
- *
- * `subscribe` is a delivery filter **on this connection only** — it does not
- * reach the vendor sockets, so it can never make anything stream that is not
- * streaming already. It can only *narrow* what this connection is delivered.
- * A fresh `Subscription` starts at `self._symbols = None`
- * (`corollary/api/fanout.py`), and `wants()` returns `True` for every frame
- * while it is `None`: **a client that never sends `subscribe` is delivered
- * every symbol the fan-out publishes**, which is already the set the engine's
- * prioritised budget chose. Sending `{"symbols": null}` on connect would ask
- * for precisely that and cost a round trip to say nothing; sending a concrete
- * list would mean maintaining a second copy of "what this app cares about"
- * — positions, chain rows, the Markets viewport — that goes out of date
- * silently, and a filter that has fallen behind drops a held position's mark
- * with no error anywhere (there is no acknowledgement frame, so silence is
- * success). The filter stays unset until something has an actual reason to
- * narrow it.
  */
 
 import { API_BASE, errorBodyOf } from './api'
@@ -80,7 +62,7 @@ import { orderable } from './quotes'
 import { useUIStore } from './store'
 import type {
   ApiErrorBody,
-  WsClientMessage,
+  WsMarketsVisibleMessage,
   WsQuote,
   WsTradeUpdate,
 } from './types'
@@ -367,7 +349,7 @@ export class LiveSocket {
    * reached the socket and nothing more: silence from the server means it
    * landed, and a refusal arrives as an ordinary `error` frame with code
    * `subscription_refused`, on a socket that stays open. */
-  send(message: WsClientMessage): boolean {
+  send(message: WsMarketsVisibleMessage): boolean {
     if (!this.connected || this.socket === null) return false
     try {
       this.socket.send(JSON.stringify(message))

@@ -2627,9 +2627,9 @@ def test_a_hint_the_transport_admits_and_the_engine_does_not_is_refused(
 ) -> None:
     """The gap between the two validators, which nothing covered.
 
-    ``ws.py``'s ``_SYMBOL`` admits 32 characters because it must also admit
-    an OCC contract for ``subscribe``; ``_EQUITY_TICKER`` admits 16, because
-    a viewport row is a ticker. Seventeen characters is therefore a value
+    ``ws.py``'s ``_SYMBOL`` admits 32 characters so that an OCC contract
+    reaches the refusal that names it as one; ``_EQUITY_TICKER`` admits 16,
+    because a viewport row is a ticker. Seventeen characters is therefore a value
     the transport passes and the engine refuses, and the answer is a stated
     refusal -- never a widened ticker, which would put an unvalidated
     17-character string on the equity socket.

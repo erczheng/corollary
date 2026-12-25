@@ -181,13 +181,11 @@ __all__ = [
     "WatchList",
     "WorkingOrder",
     "WorkingOrderType",
-    "WsClientFrame",
     "WsErrorFrame",
     "WsMarketsVisibleRequest",
     "WsQuote",
     "WsQuoteFrame",
     "WsServerFrame",
-    "WsSubscribeRequest",
     "WsTradeUpdate",
     "WsTradeUpdateFrame",
     "AuditRunStatus",
@@ -2511,32 +2509,6 @@ nullable field, and one of these kinds is about money.
 """
 
 
-class WsSubscribeRequest(ApiModel):
-    """The client naming the symbols whose **quotes** it wants.
-
-    A delivery filter on this connection and nothing more. It does **not**
-    reach the vendor sockets: which symbols Corollary streams from Alpaca is
-    decided by ``engine/stream.py``'s two budgets in priority order, and a
-    client-supplied list is admitted there at the lowest priority there is --
-    see :class:`WsMarketsVisibleRequest`, which is the message that feeds it.
-    A browser asking for a *delivery filter* has never been a reason to spend
-    a stream slot, and still is not.
-
-    ``symbols`` has **no default**, on the same reasoning
-    ``plan_stream_subscriptions`` gives for its two lists: an omitted list is
-    a silent choice. ``null`` means *every symbol the fan-out publishes* and
-    spells itself, which reads differently from a forgotten field.
-
-    Applied **whole or not at all**. One malformed symbol refuses the entire
-    message and leaves the previous filter in place, for the reason
-    ``stream.py`` refuses a partial subscription: the client would believe it
-    is watching a list it is not watching.
-    """
-
-    type: Literal["subscribe"] = "subscribe"
-    symbols: list[str] | None
-
-
 class WsMarketsVisibleRequest(ApiModel):
     """The Markets viewport hint: which rows the client says are on screen.
 
@@ -2565,10 +2537,10 @@ class WsMarketsVisibleRequest(ApiModel):
     length is bounded server-side at
     :data:`~corollary.engine.runtime.MAX_MARKETS_VISIBLE_SYMBOLS`; the bound
     is checked in ``routes/ws.py`` rather than here so that the refusal can
-    name it, the way ``subscribe``'s does.
+    name it.
 
-    Applied **whole or not at all**, like ``subscribe``: one bad entry
-    refuses the message and the previous hint stands.
+    Applied **whole or not at all**: one bad entry refuses the message and
+    the previous hint stands.
 
     **A refusal is always stated, and the client must handle it.** There is
     no acknowledgement frame -- the server frame contract has three kinds and
@@ -2578,7 +2550,7 @@ class WsMarketsVisibleRequest(ApiModel):
     not. Both validators can produce one: the transport's shape and bound
     checks here, and the engine's own, which are **narrower** (a viewport row
     is an equity ticker of at most 16 characters, while this endpoint's shape
-    filter must also admit a 21-character OCC contract for ``subscribe``). A
+    filter admits 32, so that a contract is refused as a contract). A
     client that treats no-reply as success will therefore be wrong about the
     band between them, which is why the engine's refusal is forwarded rather
     than logged and dropped.
@@ -2586,18 +2558,6 @@ class WsMarketsVisibleRequest(ApiModel):
 
     type: Literal["markets_visible"] = "markets_visible"
     symbols: list[str]
-
-
-WsClientFrame: TypeAlias = WsSubscribeRequest | WsMarketsVisibleRequest
-"""Everything a client may send. Two kinds: a delivery filter and a hint.
-
-An alias rather than a bare model, because the two are genuinely different
-questions. ``subscribe`` decides what this **connection** is delivered;
-``markets_visible`` is an input to what Corollary subscribes to **from the
-vendor**, at the lowest priority there is. The name is what the transport
-dispatches on, and conflating them would let scrolling the Markets page
-change what a position row receives.
-"""
 
 
 # --------------------------------------------------------------------------

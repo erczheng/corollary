@@ -6,18 +6,15 @@ What this module is
 The browser half of the transport, and only that half. It accepts a
 connection, registers it with the process-wide fan-out
 (:class:`corollary.api.fanout.Fanout`), writes frames to the socket as they
-are published, reads the two messages a client may send, and deregisters on
+are published, reads the one message a client may send, and deregisters on
 the way out. It opens no vendor connection and imports no vendor library:
 CLAUDE.md permits ``import alpaca`` in exactly two files,
 ``data/providers/alpaca.py`` and ``engine/execution/alpaca.py``, and neither
 of them is a route. The vendor sockets are a separate dispatch and they
 publish into the same fan-out.
 
-The two client messages, and the one that is not a filter
----------------------------------------------------------
-
-``subscribe`` decides what **this connection** is delivered. It is a filter
-over frames the fan-out already carries and it changes nothing upstream.
+The one client message
+----------------------
 
 ``markets_visible`` is the Markets **viewport hint** (decision 18), and it is
 the only thing a client may say about what Corollary subscribes to *from the
@@ -31,9 +28,8 @@ ticker, and :class:`~corollary.engine.runtime.EngineRuntime` re-validates all
 of it and stamps the priority itself. The hint is dropped when the connection
 that sent it goes: see :func:`_forget_viewport`.
 
-Keeping them separate is the point. Collapsing them would let scrolling the
-Markets page change what a position row is delivered, and let a delivery
-filter spend a stream slot.
+It is not a delivery filter: every connection is sent every published frame,
+so scrolling the Markets page cannot change what a position row receives.
 
 **Nothing here records watchdog activity, deliberately.** Rule 9's switch
 halts the engine when the *Alpaca* connection is lost, and a browser tab
@@ -105,13 +101,12 @@ from typing import Any, Final, Literal, TypeAlias
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
-from corollary.api.fanout import MAX_SUBSCRIBED_SYMBOLS, Fanout, Subscription
+from corollary.api.fanout import Fanout, Subscription
 from corollary.api.schemas import (
     ApiErrorBody,
     WsErrorFrame,
     WsMarketsVisibleRequest,
     WsServerFrame,
-    WsSubscribeRequest,
 )
 from corollary.engine.runtime import MAX_MARKETS_VISIBLE_SYMBOLS, EngineRuntime
 from corollary.engine.stream import Stream, stream_of
@@ -128,6 +123,8 @@ router = APIRouter(prefix="/api", tags=["stream"])
 #: that cannot be a symbol at all, and does not pretend to know which symbols
 #: exist. **Not upper-cased on the client's behalf**: silently accepting
 #: ``aapl`` here would make it work on this one surface and nowhere else.
+#: Wide enough for a contract so that one on the viewport hint reaches the
+#: refusal that says it is a contract.
 _SYMBOL: Final = re.compile(r"^[A-Z][A-Z0-9.]{0,31}$")
 
 #: How many entries of a refused client *list* are quoted back. A count, not
@@ -138,18 +135,6 @@ _ECHO_ITEMS: Final[int] = 5
 #: What stands in for an ``inputs`` value that is not a number. See
 #: :func:`_numbers_only`.
 _NON_NUMERIC: Final[str] = "<non-numeric input omitted>"
-
-#: Every client message, by its ``type`` tag. One table, so dispatch and
-#: validation cannot disagree about what is accepted: the refusal for an
-#: unknown tag names these keys, and the model that validates a message is
-#: the one filed under the tag it arrived with. A third kind is an entry and
-#: a handler, never a branch added to the parser.
-_CLIENT_FRAMES: Final[
-    Mapping[str, type[WsSubscribeRequest] | type[WsMarketsVisibleRequest]]
-] = {
-    "subscribe": WsSubscribeRequest,
-    "markets_visible": WsMarketsVisibleRequest,
-}
 
 #: Sent when the fan-out is missing, which means the app was constructed in a
 #: way no shipped path constructs it. 1011 is the WebSocket code for an
@@ -447,15 +432,14 @@ def _handle(websocket: WebSocket, subscription: Subscription, text: str) -> None
         return
 
     kind = payload.get("type")
-    model = _CLIENT_FRAMES.get(kind) if isinstance(kind, str) else None
-    if model is None:
+    if kind != "markets_visible":
         _refuse(
             websocket,
             subscription,
             code="invalid_request",
             message=(
                 f"Unknown frame type {_echo(kind)}. This socket accepts "
-                "`subscribe` and `markets_visible`."
+                "`markets_visible`."
             ),
             rule="an unrecognised client frame type is refused whole",
             # The tag itself is client-derived, so it goes in ``message``,
@@ -466,7 +450,7 @@ def _handle(websocket: WebSocket, subscription: Subscription, text: str) -> None
         return
 
     try:
-        request = model.model_validate(payload)
+        request = WsMarketsVisibleRequest.model_validate(payload)
     except ValidationError as error:
         _refuse(
             websocket,
@@ -478,98 +462,31 @@ def _handle(websocket: WebSocket, subscription: Subscription, text: str) -> None
         )
         return
 
-    if isinstance(request, WsMarketsVisibleRequest):
-        _apply_viewport(websocket, subscription, request)
-        return
-    _apply(websocket, subscription, request)
-
-
-def _apply(
-    websocket: WebSocket, subscription: Subscription, request: WsSubscribeRequest
-) -> None:
-    """Apply a validated ``subscribe`` -- whole, or not at all.
-
-    The filter decides what this **connection** is sent. It does not decide
-    what Corollary streams from the vendor: that is ``engine/stream.py``'s two
-    budgets in priority order, where a client-supplied list is admitted at the
-    lowest priority there is. :func:`_apply_viewport` is the message that
-    feeds *that* half, and the two are deliberately separate -- scrolling the
-    Markets page must not change what a position row is delivered.
-    """
-    if request.symbols is None:
-        subscription.filter_to(None)
-        logger.info(
-            "%s subscribed to every published symbol",
-            subscription.client_id,
-            extra={
-                "event": "ws_subscribed",
-                "client": subscription.client_id,
-                "symbols": None,
-            },
-        )
-        return
-
-    asked = _checked_symbols(
-        websocket,
-        subscription,
-        asked=request.symbols,
-        bound=MAX_SUBSCRIBED_SYMBOLS,
-        limit_clause="more than one connection may filter on",
-        unchanged=(
-            "The previous filter still stands -- a half-applied filter "
-            "watches a list nobody asked for."
-        ),
-    )
-    if asked is None:
-        return
-
-    subscription.filter_to(asked)
-    logger.info(
-        "%s subscribed to %d symbols",
-        subscription.client_id,
-        len(subscription.symbols or ()),
-        extra={
-            "event": "ws_subscribed",
-            "client": subscription.client_id,
-            "symbols": len(subscription.symbols or ()),
-        },
-    )
+    _apply_viewport(websocket, subscription, request)
 
 
 def _checked_symbols(
     websocket: WebSocket,
     subscription: Subscription,
-    *,
     asked: Sequence[str],
-    bound: int,
-    limit_clause: str,
-    unchanged: str,
 ) -> tuple[str, ...] | None:
     """Bound a client list and check every entry's shape. ``None`` if refused.
 
-    **One validator for both client messages**, because both are lists of
-    symbols arriving from a browser and both carry the same two rules: a
-    client-supplied list is bounded server-side, and the message is applied
-    whole or refused whole. Two copies would be two bounds to keep in step,
-    and the one that drifted would be the one nobody tested.
-
-    What differs between the callers is what the bound *is* and what stands
-    unchanged after a refusal, so those are the parameters and nothing else
-    is. Both strings are server-side constants: nothing client-derived is
-    ever passed in here except ``asked``, which reaches the client only
-    through ``message``, which is scrubbed.
+    Applied whole or refused whole. ``asked`` reaches the client only through
+    ``message``, which is scrubbed.
     """
-    if len(asked) > bound:
+    if len(asked) > MAX_MARKETS_VISIBLE_SYMBOLS:
         _refuse(
             websocket,
             subscription,
             code="subscription_refused",
             message=(
-                f"{len(asked)} symbols is {limit_clause}; the bound is "
-                f"{bound}. {unchanged}"
+                f"{len(asked)} symbols is more than a viewport may name; the "
+                f"bound is {MAX_MARKETS_VISIBLE_SYMBOLS}. The previous "
+                "viewport hint still stands."
             ),
             rule="a client-supplied list is bounded server-side",
-            inputs={"asked": len(asked), "bound": bound},
+            inputs={"asked": len(asked), "bound": MAX_MARKETS_VISIBLE_SYMBOLS},
         )
         return None
 
@@ -581,8 +498,8 @@ def _checked_symbols(
             code="subscription_refused",
             message=(
                 f"{len(malformed)} of {len(asked)} entries are not symbols: "
-                f"{_echo_all(malformed)}. The whole message is refused. "
-                f"{unchanged}"
+                f"{_echo_all(malformed)}. The whole message is refused. The "
+                "previous viewport hint still stands."
             ),
             rule="a client message is applied whole or refused whole",
             inputs={"asked": len(asked), "malformed": len(malformed)},
@@ -609,8 +526,7 @@ def _apply_viewport(
       passed here: the runtime stamps ``MARKETS_VISIBLE`` itself, so no call
       site exists at which a client symbol could be filed as a position
       underlying.
-    * It is bounded before it is allocated, by the shared
-      :func:`_checked_symbols`.
+    * It is bounded before it is allocated, by :func:`_checked_symbols`.
     * **An OCC symbol is refused.** The hint feeds the equity stream; a
       contract on it is a caller bug, the way a unit straddling both budgets
       is, and re-pointing this tier at chain rows is Phase 4 work (U7) with
@@ -646,14 +562,7 @@ def _apply_viewport(
         )
         return
 
-    asked = _checked_symbols(
-        websocket,
-        subscription,
-        asked=request.symbols,
-        bound=MAX_MARKETS_VISIBLE_SYMBOLS,
-        limit_clause="more than a viewport may name",
-        unchanged="The previous viewport hint still stands.",
-    )
+    asked = _checked_symbols(websocket, subscription, request.symbols)
     if asked is None:
         return
 
@@ -684,8 +593,8 @@ def _apply_viewport(
     refused_by = outcome.rule
     if refused_by is not None:
         # The engine refused what this transport admitted, which is a real
-        # gap and not a redundancy: ``_SYMBOL`` admits 32 characters because
-        # ``subscribe`` must also admit an OCC contract, and the engine's
+        # gap and not a redundancy: ``_SYMBOL`` admits 32 characters so that a
+        # contract reaches the refusal above, and the engine's
         # ``_EQUITY_TICKER`` admits 16 because a viewport row is a ticker. A
         # 17-character entry passes here and is refused there. Neither
         # validator widens to close it -- an unvalidated 17-character string
