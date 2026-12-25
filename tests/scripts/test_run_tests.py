@@ -252,6 +252,22 @@ def test_the_serial_lane_loads_only_the_files_that_use_the_marker(rt: ModuleType
     assert parallel[-1] == "not serial", "the parallel lane still loads everything"
 
 
+def test_an_option_never_takes_a_test_file_as_its_value(rt: ModuleType, tmp_path: Path) -> None:
+    # --debug's file name is optional: with a test file after it, pytest wrote
+    # its trace over the test file and the run stayed green.
+    root = _suite(tmp_path, test_a="@pytest.mark.serial\n")
+    _, serial = rt.commands(["-q", "--debug"], marker=None, workers="2", root=root)
+    assert serial[-3:] == ["tests/test_a.py", "-q", "--debug"]
+
+
+@pytest.mark.parametrize("rest", [["--ignore", "tests/api"], ["--ignore=tests/api"], ["--ignore-glob=tests/a*"]])
+def test_an_ignored_folder_is_ignored_in_the_serial_lane_too(rt: ModuleType, tmp_path: Path, rest: list[str]) -> None:
+    # pytest runs a file it is given by name whatever --ignore says.
+    root = _suite(tmp_path, api__test_b="@pytest.mark.serial\n")
+    _, serial = rt.commands(rest, marker=None, workers="2", root=root)
+    assert serial[-len(rest) - 1 :] == ["serial", *rest]
+
+
 @pytest.mark.parametrize("shared", ["conftest", "api__helpers"])
 def test_a_marker_in_a_shared_file_loads_the_whole_suite(rt: ModuleType, tmp_path: Path, shared: str) -> None:
     # Any test could take the marker from there, so no file can be left out.
