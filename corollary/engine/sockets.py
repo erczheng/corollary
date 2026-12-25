@@ -2,11 +2,8 @@
 
 Three sockets exist -- ``option_quotes`` and ``equity_quotes`` in
 ``data/providers/alpaca.py``, ``trade_updates`` in
-``engine/execution/alpaca.py`` -- and until this module they had no caller
-outside the tests. Every one of them records a message, a stream open and a
-stream close into the watchdog's per-socket liveness, so rule 9's connection
-condition was fully implemented and never fired in the running process. This
-is what starts them.
+``engine/execution/alpaca.py`` -- which feed the watchdog's per-socket
+liveness. This module starts them.
 
 Not to be confused with ``corollary/sockets.py``, which is **one** socket's
 lifecycle: connect, read, attribute the close, reconnect with backoff. This
@@ -22,11 +19,6 @@ the layering -- the engine would depend on the API instead of the other way
 about -- so this takes two plain callables and never learns what a frame is.
 ``api/app.py`` is the composition root that supplies them, along with the
 Paper broker (rule 5) and the one :class:`EngineRuntime`.
-
-``engine/scheduler.py`` is *not* the home for this. That module is PRD §6.5's
-pre-market build, fifteen-minute refresh and end-of-day roll -- Phase 4 -- and
-re-planning a subscription when the book changes belongs there, beside the
-position poll that would notice.
 
 The session gate, which is the load-bearing part
 ------------------------------------------------
@@ -85,23 +77,10 @@ whose answer cannot have moved. Deferred deliberately, not overlooked.
 **It does re-plan when the Markets viewport hint moves**, which is the one
 input that changes mid-session and the one that costs nothing to re-fold: the
 book's units are the ones already read, so a re-plan is arithmetic and not a
-broker call. What that re-plan may do is deliberately narrow.
-
-* It **never opens a socket**. The launch gate reads ``engine_subscribed``,
-  so a flat book re-planned around a viewport hint still holds no equity
-  socket -- the case this trigger newly makes reachable, and the one finding 1
-  was about.
-* It **never widens what the watchdog judges**. The hint is the lowest
-  priority and the cut is a strict prefix, so the engine-owned subset of a
-  re-plan is the engine-owned subset of the plan before it.
-* It **converges rather than resubscribes**: what left the plan is
-  unsubscribed, what arrived is subscribed, and what was already streaming is
-  left alone. Every resubscribe is a gap in the marks, and the symbols on
-  this socket are position underlyings.
-* It **does not touch the option stream**. An equity-only input cannot move
-  the option plan, so that plan object is carried across unchanged rather
-  than rebuilt -- a rebuild would re-emit its drop records once per viewport
-  settle, which is volume for a decision nobody took.
+broker call. See :meth:`SocketSupervisor._replan_for_viewport` for the rules;
+in particular, it **never widens what the watchdog judges**: the hint is the
+lowest priority and the cut is a strict prefix, so the engine-owned subset of
+a re-plan is the engine-owned subset of the plan before it.
 """
 
 import asyncio
@@ -187,7 +166,7 @@ Sleep = Callable[[float], Awaitable[None]]
 def subscription_units(
     result: GroupingResult,
 ) -> tuple[tuple[SubscriptionUnit, ...], tuple[SubscriptionUnit, ...]]:
-    """``(option units, equity units)`` for one book. Pure, and separately tested.
+    """``(option units, equity units)`` for one book. Pure.
 
     One unit per *logical* position, carrying every leg together, because the
     budget says yes or no to a unit whole: a four-leg condor half-subscribed
@@ -288,12 +267,10 @@ class SocketSupervisor:
         #: every tick -- a variable added to a reloaded environment should be
         #: picked up -- and the set is dropped with the session.
         self._unbuildable: set[str] = set()
-        #: Whether this session's broker failure has been stated. Same
-        #: argument as :attr:`_unbuildable` and the opposite treatment until
-        #: now: the likeliest trigger is the documented mistake of launching
-        #: the API without ``--env-file .env``, which is a standing condition,
-        #: and a warning every five seconds for a whole session buries the
-        #: record that is news. The plan is still retried on every tick.
+        #: Whether this session's broker failure has been stated once. The
+        #: likeliest standing cause is launching the API without
+        #: ``--env-file .env``, and a warning every five seconds buries news.
+        #: The plan is still retried on every tick.
         self._plan_failure_logged = False
         #: Whether *"the exchange is closed"* has been said since the last
         #: time anything was held open. Without it a correctly idle engine and
@@ -501,15 +478,9 @@ class SocketSupervisor:
                 "equity_engine_symbols": len(plans.equity.engine_subscribed),
                 "not_streamed": plans.not_streamed,
                 "viewport_not_streamed": plans.client_not_streamed,
-                # The banner, verbatim, so the log and the UI cannot disagree
-                # about how many symbols went unsubscribed. **Not** spelled
-                # ``message``: that key is reserved on a ``LogRecord`` and
-                # ``makeRecord`` raises ``KeyError`` on it. Invisible while
-                # nothing enables INFO -- ``Logger.info`` returns before it
-                # builds the record -- and the moment something does, this
-                # raises inside ``_plan``, the supervisor swallows it as a
-                # bad tick, and the quote sockets never open. Found by the
-                # first test to read these records at INFO.
+                # Not spelled ``message``: ``LogRecord`` reserves it, and the
+                # ``KeyError`` would abort ``_plan`` and keep the quote sockets
+                # shut once INFO is enabled.
                 "banner": plans.message,
                 "at": self._now().isoformat(),
             },
@@ -564,23 +535,12 @@ class SocketSupervisor:
         _, equities = units
         stream = self._streams.get(EQUITY_SOCKET)
         client = stream if isinstance(stream, AlpacaQuoteStream) else None
-        # The cap **in force**, which is not the account's budget once a 405
-        # has narrowed it. `plan_stream_subscriptions` plans at the budget,
-        # and `AlpacaQuoteStream.apply_plan` refuses a revision that would
-        # widen what the socket is holding -- so planning at the budget here
-        # would either be refused or, before that guard existed, put the
-        # symbols the correction dropped straight back on the wire, be
-        # refused again, and ratchet by halving. A `min` of the two, because
-        # this is a narrowing and never a widening: the client's figure is
-        # the server's, the plan's is the account's, and the lower one is
-        # the only one both agree we may spend.
+        # The lower of the plan's cap and the server's (never a widening).
         cap = plans.equity.cap
         if client is not None:
             cap = min(cap, client.plan.cap)
         revised = self._runtime.plan_stream_subscriptions(
-            # Deliberately empty, and discarded unread: this call exists to
-            # re-fold the hint into the *equity* list, which is the only list
-            # it feeds. See the docstring.
+            # Ignored: the option plan is carried across unchanged.
             option_units=(),
             equity_units=equities,
             equity_cap=cap,
@@ -589,10 +549,8 @@ class SocketSupervisor:
         after = revised.subscribed_set
         dispatched = False
         if client is not None:
-            # The same difference, computed again by the client for its own
-            # answer. Two set differences over the same two plans cannot
-            # disagree, and the alternative is a log record that says nothing
-            # when there is no socket to send on.
+            # Against the supervisor's last plan, so these counts exist even
+            # with no socket to send on.
             try:
                 dispatched = (await client.apply_plan(revised)).dispatched
             except ValueError as error:
@@ -812,11 +770,7 @@ class SocketSupervisor:
         A quote socket is expected only while it is held **and** carries a
         subscription the **engine** asked for -- an empty plan subscribes
         nothing and can never tick, so judging it would halt the engine for
-        holding no positions, and a plan whose only content is a client's
-        viewport hint is the same thing with a browser's name on it. Reading
-        ``subscribed`` here would arm rule 9's condition on symbols that
-        arrived over ``/api/ws``, so it reads
-        :attr:`~corollary.engine.stream.SubscriptionPlan.engine_subscribed`.
+        holding no positions; see :meth:`_open` for ``engine_subscribed``.
         ``trade_updates``\'s *silence* is never expected at all; its
         **handshake** is, for as long as it is held open without having been
         acknowledged. See the module docstring for why those are different
@@ -848,8 +802,7 @@ class SocketSupervisor:
     def _settle_handshake(self, at: datetime) -> None:
         """Does the order socket still owe us a handshake? Asked every tick.
 
-        The client\'s ``listening`` flag is the answer and this is the only
-        thing that reads it -- the evidence existed and nothing consulted it.
+        The client's ``listening`` flag is the answer.
         Re-asserting while still unconfirmed is a no-op in
         :meth:`Watchdog.expect_handshake`, so the floor stays at the tick that
         first found the socket held, and the withdrawal lands on the first
@@ -896,15 +849,9 @@ class SocketSupervisor:
         is the only bound on that wait, so the owner cancels rather than
         trusting either method.
 
-        **The withdrawals happen before the early return**, unconditionally. A
-        supervisor with nothing held has nothing to release, but an absent
-        expectation is not a withdrawn one: the watchdog reads a missing key
-        as *expected with no floor*, so a process booted after the bell used
-        to take the early return on its first tick and never say the
-        engine-wide expectation was off. Latent only while nothing calls
-        ``record_poll`` -- the moment one does, that is the nightly
-        ``socket: null`` halt arriving by the one path that skips the code
-        written to close it.
+        **The withdrawals happen before the early return**, unconditionally:
+        a missing expectation reads as *expected with no floor*, so returning
+        early would leave the engine-wide expectation armed.
         """
         for name in _SOCKET_ORDER:
             self._runtime.stop_expecting_feed(socket=name)

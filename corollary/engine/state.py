@@ -1,16 +1,9 @@
 """The ``engine_state`` singleton: the create-if-missing rule and the ``t0`` rule.
 
-These two helpers are persistence, not routing, and they used to live in
-``api/routes/engine.py``. ``EngineRuntime`` needs both, and ``corollary.api``
-imports ``app`` eagerly, which imports the runtime -- so reaching them from the
-runtime meant a deferred import inside every method that touched the row. Here
-they sit below both layers: the route module and the runtime each import them
-at module level, and there is still exactly **one** copy of each rule.
-
-That last part is the point of the move rather than a tidy-up. Two places
-deciding whether ``t0`` is rewritten is how the equity curve's marker starts
-walking forward, and two places deciding what a missing row means is how an
-absent state becomes evidence of a healthy engine.
+These two helpers are persistence, not routing. ``corollary.api`` imports
+``app``, which imports the runtime, so they must sit below both:
+``api/routes/engine.py`` and the runtime each import them at module level,
+giving one copy of the ``t0`` rule and of the missing-row rule.
 
 **Nothing here clears a halt, and nothing may.** ``POST /api/engine/resume``
 is the only thing in the codebase that does (rule 9), through the private

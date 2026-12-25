@@ -9,17 +9,6 @@ actually runs -- is 32 option symbols and at most eight underlyings. Each side
 of that fits its own cap with room to spare: 168 option quotes and 22 equity
 symbols go unspent.
 
-**This module was written against one cap of thirty, and that was wrong.** The
-arithmetic said an ordinary book was ten symbols over budget -- and ten over
-cost *twelve* unstreamed, because a unit is refused whole and spending stops at
-the first refusal, so four legs of a held spread took the eight underlyings
-behind it down as well. The plan dropped position *contracts*, reported
-*"12 symbols not streamed"* and left held positions marking at a last known
-price, while 170 option quotes sat unused beside them. The allocation was never
-the problem; the number handed to it was. Under-spending a budget is only the
-safe direction when the thing being rationed is optional, and a held contract's
-mark is not.
-
 So where is the scarcity now? On the equity stream, a Markets viewport wider
 than the ~22 slots a full book leaves. On the option stream, a chain view
 (Phase 4), whose rows are contracts by the hundred. And on Algo Trader Plus,
@@ -125,17 +114,16 @@ streaming takes no slot, so admitting it neither inverts the priority order nor
 makes the plan depend on the sizes of the units ahead of it -- the two things
 the prefix cut exists to prevent -- because it cannot deprive anything of a
 budget it does not touch. Refusing it would report a position whose every leg
-is marking live as *not streamed*, which is the module's opening failure
-pointed the other way. Two logical positions on one contract is an ordinary
-state: a roll in flight, or two lots of the same strike.
+is marking live as *not streamed*. Two logical positions on one contract is an
+ordinary state: a roll in flight, or two lots of the same strike.
 
 There are two caps, they are named for their streams, and ``cap`` has no default
 --------------------------------------------------------------------------------
 
 :data:`EQUITY_STREAM_SYMBOL_CAP` and :data:`OPTION_STREAM_QUOTE_CAP` are the
 only places 30 and 200 are written. There is deliberately **no unqualified
-``STREAM_SYMBOL_CAP``**: one name standing for two different budgets is the
-habitat the opening bug lived in, and a reader who sees ``cap`` at a call site
+``STREAM_SYMBOL_CAP``**: one name standing for two different budgets is how a
+caller mixes them up, and a reader who sees ``cap`` at a call site
 should have to say which stream they meant.
 
 For the same reason ``cap`` is a **required** argument of
@@ -155,25 +143,9 @@ deliberately ignorant of vendors, and it would turn one prefix cut with one
 about again. The symbol *shape* is read here for exactly one purpose, to refuse
 a unit that straddles both streams, and never to decide who gets a slot.
 
-Neither cap is read from the environment here, and they are not the same shape
-as the three feed-name variables: those are genuinely read from
-``ALPACA_OPTIONS_FEED`` / ``ALPACA_STOCK_FEED_HISTORICAL`` /
-``ALPACA_STOCK_FEED_REALTIME`` inside the provider, whereas these are literals
-the caller may override, and calling the two the same thing would claim a
-property this module does not have. Feed names are genuinely per-deployment;
-these are facts about a published price list, and a cap in the environment is a
-cap that can be raised by someone who has not paid -- with silent truncation as
-the failure.
-
-The account's plan of record is ``ALPACA_DATA_PLAN`` (see
-``api/routes/settings.py``), and **deriving both caps from it belongs to the
-caller** -- ``engine/runtime.py``, which owns the plan lookup and the
-environment. Whoever reads that caller: on Algo Trader Plus the equity limit
-does not exist at all, while the option stream rises to 1000 -- a higher
-ceiling, not the absence of one. Applying an "unlimited" sentinel to the option
-cap would subscribe past a limit the server enforces, which is this module's
-opening failure arriving from the other direction. This module cannot notice
-any of that, by design; it only knows the number it is handed.
+Neither cap is read from the environment: a cap in the environment can be
+raised by someone who has not paid, with silent truncation as the failure.
+``engine/runtime.py`` derives both caps from ``ALPACA_DATA_PLAN``.
 
 The audit record is the caller's clock and the caller's id
 ----------------------------------------------------------
@@ -252,26 +224,9 @@ OPTION_STREAM_QUOTE_CAP: Final[int] = 200
 #: OCC symbol is exactly sixteen characters -- ``A241220C00150000``, a
 #: single-letter root -- and so matches the equity shape.
 #:
-#: Which direction is dangerous is the other way round here, because this
-#: pattern *excludes*: matching **fewer** strings asks nothing of the client,
-#: and matching **more** is the change that needs the mirror moved in the same
-#: commit. :meth:`~corollary.engine.runtime.EngineRuntime.set_markets_visible`
-#: reads this through :func:`stream_of` and refuses a hint naming any
-#: contract, and a hint is applied whole or not at all -- so one symbol newly
-#: matched here, with the old client still sending it, refuses *every* hint
-#: that names it, and the client re-sends on refusal into the identical
-#: refusal. Whether the ``MARKETS_VISIBLE`` tier then holds **nothing** or
-#: something **stale** depends on how often the newly-matched shape is on
-#: screen: a refusal returns before the held hint is reassigned, so the
-#: previous one stands, and only a session in which every hint is refused
-#: leaves the tier genuinely empty. The intermittent case -- streaming rows
-#: nobody is looking at -- is the quieter of the two and the harder to
-#: notice. The asymmetry that hides both: this side is loud (rule 8 --
-#: :meth:`~corollary.engine.runtime.EngineRuntime.set_markets_visible`
-#: refuses through a helper that logs the rule, the inputs and the timestamp
-#: on every refusal) and the
-#: client side is silent, surfacing nothing and polling regardless, so the
-#: only symptom on screen is staleness.
+#: If this pattern matches more strings, change ``OCC_SYMBOL`` in
+#: ``web/src/lib/markets.ts`` in the same commit, because one matched contract
+#: refuses the whole hint.
 _OCC_SYMBOL: Final = re.compile(r"^[A-Z][A-Z0-9]{0,5}\d{6}[CP]\d{8}$")
 
 
@@ -291,12 +246,8 @@ class SubscriptionPriority(IntEnum):
     #: Phase 4. No producer yet; present so that wiring one is a new caller
     #: rather than a change to this module's logic.
     RECOMMENDED_TRADE = 3
-    #: The rows a client reports as visible on the Markets page -- a viewport
-    #: hint, debounced, over the websocket. **Lowest, and structurally so.**
-    #: The only tier whose input comes from the client, and a client that
-    #: could outrank a held contract could make a position mark stale by
-    #: scrolling. Churn here is harmless: every Markets row is polled anyway,
-    #: so losing the slot costs freshness and never a price.
+    #: Client-supplied Markets viewport hint, **lowest priority**. See the
+    #: module docstring.
     MARKETS_VISIBLE = 4
 
     @property
@@ -544,15 +495,8 @@ class SubscriptionPlan:
     def dropped_symbols(self) -> tuple[str, ...]:
         """Distinct symbols the **engine** asked for and is not streaming.
 
-        Client-supplied tiers are excluded, and that exclusion is the whole
-        meaning of the number above it: the reader's question is *"is
-        anything I hold unmarked?"*, and a Markets row losing its slot to the
-        cut is the design working rather than a fault -- every Markets row is
-        polled regardless, so it costs freshness and never a price. Measured
-        before the exclusion, eight held underlyings beside a full viewport
-        list reported *"42 symbols not streamed"* with every held symbol
-        marked live. A banner that is wrong is worse than no banner, because
-        the next real one gets ignored.
+        Client-supplied tiers are excluded: the row is polled anyway, and a
+        wrong banner gets the next real one ignored.
 
         What the viewport lost is :attr:`client_dropped_symbols`, which is
         counted, logged and kept out of the banner.
@@ -623,11 +567,7 @@ class SubscriptionPlan:
 
     @property
     def message(self) -> str | None:
-        """The sentence for the UI, or ``None`` when everything is streaming.
-
-        ``None`` rather than *"0 symbols not streamed"*: a banner that is
-        always present is a banner nobody reads.
-        """
+        """The sentence for the UI, or ``None`` when everything is streaming."""
         return not_streamed_message(self.not_streamed)
 
 
@@ -697,9 +637,7 @@ class AcknowledgedSubscription:
     def absent(self) -> tuple[str, ...]:
         """Subscribed, not acknowledged, and answerable. In the plan's order.
 
-        :attr:`in_flight` is excluded: those are unanswered, not absent, and
-        the difference is the difference between *"the server refused this"*
-        and *"we have not heard yet"*. :attr:`unanswered` carries them.
+        Excludes :attr:`in_flight`; see :attr:`unanswered`.
         """
         acked = self.acknowledged_set
         return tuple(
@@ -739,14 +677,7 @@ class AcknowledgedSubscription:
 
     @property
     def not_streamed(self) -> int:
-        """The N the UI renders, counting every cause.
-
-        Our own drops, the server's refusals, and the symbols still inside a
-        round trip: the reader's question is *"is anything I hold unmarked?"*
-        and a symbol we have not been told about is not marking yet. It drops
-        out of the figure when the reply arrives, which is the direction that
-        cannot show *"0 not streamed"* over a gap.
-        """
+        """The N the UI renders, counting every cause."""
         return self.plan.not_streamed + len(self.absent) + len(self.unanswered)
 
     @property
@@ -869,10 +800,8 @@ def plan_subscriptions(
     :attr:`Stream.OPTION` with :data:`OPTION_STREAM_QUOTE_CAP` and the equity
     units as :attr:`Stream.EQUITY` with :data:`EQUITY_STREAM_SYMBOL_CAP` -- or
     with whatever the account's plan allows, which ``engine/runtime.py``
-    derives. Neither ``cap`` nor ``stream`` has a default, because either
-    default would be a silent choice of which socket this is: a wrong ``cap``
-    under-spends a budget, and a wrong ``stream`` hands symbols to a socket
-    that will never quote them.
+    derives. Neither ``cap`` nor ``stream`` has a default (see the module
+    docstring).
 
     ``stream`` is checked, not trusted. Every unit's symbols must belong to
     it, so a list filed under the wrong socket is a refusal here rather than
@@ -885,29 +814,13 @@ def plan_subscriptions(
     a symbol already admitted costs nothing, and spending stops at the first
     refusal. The module docstring gives the reasoning for all three.
 
-    ``at`` is the moment the caller computed the plan, carried onto every
-    :class:`DroppedUnit` and into every log record. It is an argument rather
-    than a clock read so that identical inputs still give identical output, it
-    is required because rule 8 wants a timestamp on every refusal, and it must
-    be timezone-aware -- a naive datetime is refused rather than assumed to
-    mean anything.
-
-    ``correlation_id`` is the caller's handle for the decision that triggered
-    this plan, threaded through every record it emits so that N+1 lines read as
-    the one decision they are. Supplied rather than minted here for the same
-    reason as ``at``: an id this module invented would tie the plan to nothing
-    upstream of it.
+    ``at`` (timezone-aware) and ``correlation_id`` are supplied by the caller;
+    see the module docstring.
 
     Raises ``ValueError`` on a negative ``cap``, a naive ``at``, an empty
     ``correlation_id``, a unit with no symbols, an empty symbol string, a unit
     whose symbols straddle both streams, and a unit whose symbols belong to
-    the *other* stream. All seven are caller bugs that would otherwise fail
-    quietly -- an empty unit is admitted for free and streams nothing, an
-    empty symbol would be sent to the transport as a subscription, a mixed
-    unit would be half-admitted by one budget and half-dropped by the other,
-    which is the partly-marked position the all-or-nothing rule exists to
-    prevent, and a wrongly filed one is worse still: it fits, it is admitted,
-    and the plan reports nothing missing while the socket quotes none of it.
+    the *other* stream.
     """
     if cap < 0:
         raise ValueError(
@@ -933,19 +846,13 @@ def plan_subscriptions(
         remaining = cap - len(subscribed)
         wanted = _new_symbols(unit, subscribed)
         required = len(wanted)
-        # The unit's own size, not what is left of it. `required` shrinks when
-        # something ahead of this unit already streams a symbol it shares;
-        # `width` does not, and `width` is what EXCEEDS_CAP is decided on. A
-        # set is safe where a dict is used elsewhere because a count has no
-        # order to be nondeterministic about.
+        # ``width`` (not ``required``) decides EXCEEDS_CAP. A set is safe where
+        # a dict is used elsewhere because a count has no order to be
+        # nondeterministic about.
         width = len(set(unit.symbols))
 
         if required == 0:
-            # Every symbol is already streaming, so this spends nothing. It is
-            # admitted even behind a drop: it takes nothing from the budget,
-            # so it can neither invert priority nor make the plan depend on
-            # the sizes ahead of it, and refusing it would report a position
-            # whose every leg is marked live as not streamed.
+            # Already streaming: costs nothing, so admitted even behind a drop.
             admitted.append(unit)
             continue
 
@@ -1241,20 +1148,6 @@ def _log_out_of_step(
 ) -> None:
     """Rule 8 for what the server has **not** answered: loud, and counts only.
 
-    A ``subscription`` reply that lands while frames we sent are still owed
-    answers cannot tell *"refused"* from *"not processed yet"* for a symbol
-    those frames added. :attr:`AcknowledgedSubscription.absent` therefore
-    holds those symbols out, and this record exists so that holding them out
-    is not silence: it says the divergence happened, when, under which
-    correlation id, and how many symbols and frames it covers.
-
-    **It names no symbol, and that is the point twice over.** The honest
-    claim here is about our own round trip rather than about any one ticker
-    -- we are out of step with the server, which is not the same statement as
-    *"the server refused these"* -- and the list on the equity stream is
-    whatever the Markets viewport last asked for, which rule 6 keeps out of
-    the log because a ticker-shape filter admits a paper account number.
-
     ``WARNING`` rather than ``INFO`` because the ordinary revision never
     reaches here: its interim reply matches a state we asked for and is spent
     against it. Reaching this means the server's word and our model of the
@@ -1377,19 +1270,7 @@ def _log(plan: SubscriptionPlan) -> None:
 
 
 def _log_client_tier(plan: SubscriptionPlan) -> None:
-    """One INFO line for every client-supplied row the cut trimmed. Counts only.
-
-    Separate from the warnings above because it answers a different question
-    and deserves a different level: *"the viewport tail did not fit"* is the
-    budget behaving as designed, and the reader alerting on
-    ``stream_subscription_budget_exceeded`` must not be woken by it. Still
-    logged, because a tier that vanished with no record at all is the silent
-    truncation this module exists to prevent -- and a client that believes it
-    watches a list it does not watch is worth being able to reconstruct.
-
-    Nothing client-derived is in the record: units and symbols as numbers,
-    the stream, the cap, the correlation id and the timestamp.
-    """
+    """One INFO line for trimmed client-supplied rows. Counts only; see :func:`_log`."""
     trimmed = tuple(unit for unit in plan.dropped if unit.priority.client_supplied)
     if not trimmed:
         return

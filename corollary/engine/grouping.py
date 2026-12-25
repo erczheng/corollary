@@ -302,13 +302,7 @@ class PositionLeg:
 
 @dataclass(frozen=True, slots=True)
 class LogicalPosition:
-    """One position as a trader holds it: a single contract, or a structure.
-
-    The five fields Corollary would own — ``strategyId``,
-    ``openedByStrategyId``, ``managedExit``, ``attachedExit`` and
-    ``valueHistory`` — are **not here**, and that is correct for this phase
-    rather than a gap. See the module docstring.
-    """
+    """One position as a trader holds it: a single contract, or a structure."""
 
     kind: PositionKind
     legs: tuple[PositionLeg, ...]
@@ -772,12 +766,7 @@ def _whole_contracts(position: BrokerPosition) -> int:
 
 
 def _direction(net_price: Decimal | None) -> PositionSide | None:
-    """Debit long, credit short. ``None`` when the order does not say.
-
-    Zero is not a third direction, it is the absence of one: a costless
-    structure is neither a debit nor a credit, and naming it either would be
-    the substituted value that picks the risk class.
-    """
+    """Debit long, credit short. ``None`` when the order does not say."""
     if net_price is None or net_price == 0:
         return None
     return PositionSide.LONG if net_price > 0 else PositionSide.SHORT
