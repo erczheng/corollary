@@ -260,6 +260,11 @@ For each step in the approved spec's order of work:
      the step before it;
    - delete each nit from the file when its fix is approved.
 
+   Before you approve the last step, check each held nit against the code.
+   Delete any that no longer applies, and any you wouldn't fix (name those
+   in your report). If none are left, that step is the branch's last and
+   carries `open_pr`.
+
    Two reviews come too late to hold for: that unit's own, and any made
    once the branch has an open PR. If one finds only nits, approve the unit
    and list them in your report, unless they are the never-hold kind. If
