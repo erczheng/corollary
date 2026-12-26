@@ -143,11 +143,10 @@ Six more:
     SPY is zero by construction, which rule 5 would score wrong every time.
 14. **An off-watch label with no verdict on or before its reference
     session stays pending** (decision 25) -- no
-    record -- and is named in :attr:`AuditPlan.unverdicted_tickers`, with
-    its label count in :attr:`AuditPlan.unverdicted_label_counts`, for the
-    runner to surface. It waits until the run is more than
-    :data:`PRICE_UNAVAILABLE_AFTER` past the end of its last unwritten
-    window, and then every unwritten window is written -- amended by
+    record -- and is named, with its label count, in
+    :attr:`AuditPlan.unverdicted_label_counts`, for the runner to surface.
+    It waits until the run is more than :data:`PRICE_UNAVAILABLE_AFTER`
+    past the end of its last unwritten window, and then every unwritten window is written -- amended by
     decision 27 -- ``off_watch_unverdicted``, not ``off_watch_untradeable``:
     still out of every graded set, since it was never shown to pass the
     design's decision 21 filter, and a label left pending forever is
@@ -623,11 +622,10 @@ class AuditPlan:
     * ``bar_requests`` -- one per (symbol, session), sorted by
       ``(symbol, start)``.
     * ``discovery_capped_tickers`` -- for ``audit_run.detail``.
-    * ``unverdicted_tickers`` -- off-watch tickers with no tradeability
-      verdict among this run's considered labels (decision 14 above).
-    * ``unverdicted_label_counts`` -- ``(ticker, count)`` for the same
-      tickers, sorted by ticker: every considered label with no verdict,
-      including any written ``off_watch_unverdicted`` this run because its
+    * ``unverdicted_label_counts`` -- ``(ticker, count)`` for the off-watch
+      tickers with no tradeability verdict among this run's considered labels
+      (decision 14 above), sorted by ticker: every considered label with no
+      verdict, including any written ``off_watch_unverdicted`` this run because its
       wait ran out.
     * ``verdicts_needed`` -- the ``(ticker, reference session)`` of every
       considered off-watch label with no verdict on or before that session,
@@ -643,7 +641,6 @@ class AuditPlan:
     to_grade: tuple[GradingWindow, ...]
     bar_requests: tuple[BarRequest, ...]
     discovery_capped_tickers: tuple[str, ...]
-    unverdicted_tickers: tuple[str, ...]
     unverdicted_label_counts: tuple[tuple[str, int], ...]
     unschedulable_label_ids: tuple[int, ...]
     verdicts_needed: tuple[tuple[str, date], ...] = ()
@@ -1037,10 +1034,7 @@ def plan_audit(
             to_grade.extend(_grading_windows(entry, Scope.DISCOVERY))
     for ticker in capped:
         for entry in candidates[ticker]:
-            skipped.extend(
-                _skip(entry.label.label_id, w, SkipReason.DISCOVERY_CAP, None)
-                for w, _ in entry.unwritten
-            )
+            membership_skip(entry, SkipReason.DISCOVERY_CAP)
 
     to_grade.sort(key=lambda g: (g.label.label_id, g.window))
     skipped.sort(key=lambda r: (r.label_id, r.window))
@@ -1050,7 +1044,6 @@ def plan_audit(
         to_grade=tuple(to_grade),
         bar_requests=_bar_requests(to_grade),
         discovery_capped_tickers=tuple(sorted(capped)),
-        unverdicted_tickers=tuple(sorted(unverdicted)),
         unverdicted_label_counts=tuple(sorted(unverdicted.items())),
         unschedulable_label_ids=tuple(sorted(unschedulable)),
         verdicts_needed=tuple(sorted(needed, key=lambda pair: (pair[1], pair[0]))),

@@ -258,7 +258,6 @@ def test_repolling_is_idempotent(session: Session) -> None:
     assert second.inserted == 0
     assert second.updated == 0
     assert second.unchanged == 1
-    assert second.tags_added == 0
     assert len(all_rows(session)) == 1
     stored = row(session, "alpaca", "1")
     assert stored.ingested_at == NOW
@@ -270,7 +269,6 @@ def test_a_reseen_article_gains_new_tags_rather_than_being_skipped(session: Sess
     store(session, article("finnhub", "142", tickers=("NVDA",)))
     result = store(session, article("finnhub", "142", tickers=("TSLA",)))
     assert result.inserted == 0
-    assert result.tags_added == 1
     assert tickers(session, row(session, "finnhub", "142").id) == {"NVDA", "TSLA"}
 
 
@@ -351,14 +349,17 @@ def test_without_an_asset_directory_filtering_degrades_and_says_so(
 ) -> None:
     with caplog.at_level(logging.WARNING, logger="corollary.data.news.ingest"):
         result = store(session, article(tickers=("NVDA", "BTC/USD", "QQQQ")), assets=None)
-    assert result.degraded_tag_filter is True
     assert result.tags_dropped == 1
     assert tickers(session, row(session, "alpaca", "1").id) == {"NVDA", "QQQQ"}
     assert any("degraded" in record.getMessage() for record in caplog.records)
 
 
-def test_with_a_directory_filtering_is_not_degraded(session: Session) -> None:
-    assert store(session, article()).degraded_tag_filter is False
+def test_with_a_directory_filtering_is_not_degraded(
+    session: Session, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="corollary.data.news.ingest"):
+        store(session, article())
+    assert caplog.records == []
 
 
 # ---------------------------------------------------------------- cross-vendor dedupe
@@ -867,7 +868,6 @@ def test_recorded_page_repolls_idempotently(session: Session) -> None:
     assert first.inserted == len(articles)
     assert second.inserted == 0
     assert second.updated == 0
-    assert second.tags_added == 0
     assert second.unchanged == len(articles)
     for stored in all_rows(session):
         assert tickers(session, stored.id)  # every article carries a tag or MARKET

@@ -114,10 +114,10 @@ class AssetDirectoryHolder:
         require_aware(now, "now")
         return now - self._fetched_at
 
-    def is_stale(self, *, max_age: timedelta = MAX_DIRECTORY_AGE) -> bool:
-        """True with no directory at all, or one older than ``max_age``."""
+    def is_stale(self) -> bool:
+        """True with no directory at all, or one older than :data:`MAX_DIRECTORY_AGE`."""
         age = self.age()
-        return age is None or age > max_age
+        return age is None or age > MAX_DIRECTORY_AGE
 
     async def refresh(self, source: AssetSource) -> AssetDirectory:
         """Fetch the directory and hold it. Returns what is now held.

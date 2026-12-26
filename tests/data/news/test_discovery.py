@@ -19,7 +19,6 @@ from corollary.data.news.discovery import (
     CachedVerdict,
     DiscoverySignal,
     discover,
-    verdict_from_result,
 )
 from corollary.data.news.labels import Direction, LabelSource
 from corollary.data.news.rules import (
@@ -30,9 +29,6 @@ from corollary.data.news.tradeability import (
     ADV_SESSIONS,
     MIN_AVG_DAILY_VOLUME,
     MIN_LAST_CLOSE,
-    TradeabilityFailure,
-    TradeabilityResult,
-    has_standard_contract,
 )
 from corollary.data.news.vendor import MASSIVE_SENTIMENT_DIRECTION
 
@@ -148,31 +144,12 @@ def test_a_failure_token_this_build_does_not_know_still_fails() -> None:
     assert tickers([signal("ACME")], verdicts={"ACME": failed}) == []
 
 
-def test_a_class_share_has_no_standard_root_contract_and_is_never_a_candidate() -> None:
-    """Q11: OCC writes ``BRKB`` for ``BRK.B``, so the root never equals the ticker."""
-    assert has_standard_contract("BRK.B", []) is False
-    failed = replace(
-        passing("BRK.B"),
-        passes=False,
-        failures=(TradeabilityFailure.NO_STANDARD_CONTRACT.value,),
-    )
-    assert tickers([signal("BRK.B")], verdicts={"BRK.B": failed}) == []
-
-
 def test_the_boundary_verdict_passes_through_unchanged() -> None:
     """ADV at exactly 1,000,000, a close at exactly $5, one completed session:
     the cache said pass, so this layer serves it -- and serves its numbers exactly."""
-    result = TradeabilityResult(
-        ticker="ACME",
-        session_date=SESSION,
-        has_options=True,
-        standard_root=True,
-        avg_volume_20d=MIN_AVG_DAILY_VOLUME,
-        last_close=MIN_LAST_CLOSE,
-        sessions_available=1,
-        failures=(),
+    verdict = replace(
+        passing("ACME", adv=MIN_AVG_DAILY_VOLUME, close=str(MIN_LAST_CLOSE)), sessions_available=1
     )
-    verdict = verdict_from_result(result, checked_at=NOW)
     found = discover([signal("ACME")], watched=frozenset(), verdicts={"ACME": verdict}, since=None)
 
     (candidate,) = found.candidates

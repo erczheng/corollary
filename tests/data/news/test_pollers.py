@@ -540,7 +540,7 @@ async def test_a_cancelled_store_still_holds_off_the_next_one(
             first_inside.set()
             assert release_first.wait(5)
         order.append(f"exit:{batch[0].vendor_id}")
-        return IngestResult(0, 0, len(batch), 0, 0, 0, False)
+        return IngestResult(0, 0, len(batch), 0, 0)
 
     monkeypatch.setattr(pollers, "store_articles", slow_store)
     first = asyncio.create_task(store.store([article(NewsFeed.ALPACA_NEWS, "one")], now=NOW))

@@ -993,7 +993,6 @@ def test_an_off_watch_ticker_with_no_verdict_stays_pending_and_is_named() -> Non
     labels = [label(1, "UNSEEN", BULL, _TUESDAY_1015), label(2, "UNSEEN", NEUTRAL, _TUESDAY_1015)]
     plan, result = run(labels, [])
     assert result.records == ()
-    assert plan.unverdicted_tickers == ("UNSEEN",)
     assert plan.unverdicted_label_counts == (("UNSEEN", 2),)
 
 
@@ -1011,7 +1010,7 @@ def test_an_unverdicted_label_is_pending_until_seven_days_past_its_last_window()
     assert set(records) == {(1, "1h"), (1, "1d")}
     assert all(r.skip_reason is SkipReason.OFF_WATCH_UNVERDICTED for r in records.values())
     assert all(r.scope is None and r.reference_at is None for r in records.values())
-    assert plan.unverdicted_tickers == ("UNSEEN",)
+    assert plan.unverdicted_label_counts == (("UNSEEN", 1),)
     assert plan.bar_requests == ()
 
 
@@ -2009,7 +2008,7 @@ def test_verdicts_only_after_the_label_leave_it_unverdicted() -> None:
     labels = [label(1, "XYZ", BULL, _TUESDAY_1015)]
     plan, result = run(labels, [], tradeable={"XYZ": [(_FRIDAY, True)]})
     assert result.records == ()
-    assert plan.unverdicted_tickers == ("XYZ",)
+    assert plan.unverdicted_label_counts == (("XYZ", 1),)
     last_end = window_end(_TUESDAY_1015, "1d")
     after = last_end + PRICE_UNAVAILABLE_AFTER + timedelta(seconds=1)
     _, result = run(labels, [], tradeable={"XYZ": [(_FRIDAY, True)]}, run_at=after)

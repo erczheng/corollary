@@ -57,7 +57,6 @@ from typing import Final
 
 from corollary.data.news.labels import SOURCE_TIER, Direction, LabelSource, SentimentTier
 from corollary.data.news.rules import RULE_PATTERNS, RuleFamily, RulePattern
-from corollary.data.news.tradeability import TradeabilityResult
 from corollary.data.news.watchlist import MARKET_TICKER
 from corollary.wire import require_aware
 
@@ -74,7 +73,6 @@ __all__ = [
     "Reason",
     "discover",
     "qualifies",
-    "verdict_from_result",
 ]
 
 #: The two directions a discovery signal may carry. ``neutral`` never qualifies.
@@ -145,20 +143,6 @@ class CachedVerdict:
             # A pass with no ADV or close would serve a candidate with no
             # numbers; the filter cannot produce one (both are checked).
             raise ValueError(f"{self.ticker}: a passing verdict carries its ADV and last close")
-
-
-def verdict_from_result(result: TradeabilityResult, *, checked_at: datetime) -> CachedVerdict:
-    """The verdict a stored :class:`TradeabilityResult` reads back as."""
-    return CachedVerdict(
-        ticker=result.ticker,
-        session_date=result.session_date,
-        passes=result.passes,
-        avg_volume_20d=result.avg_volume_20d,
-        last_close=result.last_close,
-        sessions_available=result.sessions_available,
-        failures=tuple(failure.value for failure in result.failures),
-        checked_at=checked_at,
-    )
 
 
 @dataclass(frozen=True, slots=True)

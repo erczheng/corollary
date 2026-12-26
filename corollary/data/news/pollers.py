@@ -609,10 +609,6 @@ class WatchTierPoller:
         self._last_size = 0
 
     @property
-    def last_polled(self) -> str | None:
-        return self._last
-
-    @property
     def last_universe_size(self) -> int:
         """W as of the latest call: what the scheduler passes to :func:`watch_interval`."""
         return self._last_size

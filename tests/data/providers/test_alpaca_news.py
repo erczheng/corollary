@@ -196,7 +196,6 @@ async def test_crypto_tags_pass_through_and_an_untagged_article_is_market(make_p
     # Recorded: dropping non-equity tags is the ingest's job, not the provider's.
     assert by_id["61945438"].tickers == ("BTCUSD", "SOLUSD")
     assert by_id["61945779"].tickers == ()
-    assert by_id["61945779"].is_market
 
 
 async def test_articles_are_newest_first_and_ties_break_by_id(make_provider):

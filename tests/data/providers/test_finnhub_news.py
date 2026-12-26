@@ -394,7 +394,7 @@ async def test_an_empty_related_field_means_a_market_item(
     result = await provider.market_news(None)
 
     assert result.articles
-    assert all(a.is_market for a in result.articles)
+    assert all(not a.tickers for a in result.articles)
 
 
 @pytest.mark.asyncio

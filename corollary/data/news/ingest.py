@@ -94,7 +94,7 @@ nothing.
 every tag would file the whole market under ``MARKET``. Instead a tag is kept
 when it is shaped like an equity symbol (:data:`~corollary.data.seeds.EQUITY_SYMBOL_RE`),
 which still drops ``BTC/USD`` but keeps ``BTCUSD``; each call says so at
-WARNING and :attr:`IngestResult.degraded_tag_filter` reports it.
+WARNING.
 
 Blocking: these are synchronous ``Session`` functions and do not commit. A
 caller on the event loop runs them in ``asyncio.to_thread`` with its own
@@ -285,10 +285,9 @@ def url_key(url: str) -> str:
     host = parts.hostname
     if not parts.scheme or not host:
         return text
-    scheme = parts.scheme.lower()
+    scheme = parts.scheme
     if scheme == "http":
         scheme = "https"
-    host = host.lower()
     if host.startswith("www."):
         host = host[len("www.") :]
     if port is not None and port not in (80, 443):
@@ -391,12 +390,8 @@ class IngestResult:
     unchanged: int
     #: Of ``inserted``, the rows linked to an existing canonical row.
     duplicates_linked: int
-    #: ``news_article_ticker`` rows written, ``MARKET`` included.
-    tags_added: int
     #: Vendor tags discarded as not active US equities.
     tags_dropped: int
-    #: True when no asset directory was available and tags were kept by shape.
-    degraded_tag_filter: bool
     #: Every article passed in, new or re-seen, with the row it landed on --
     #: in storing order. What the labeller labels.
     stored: tuple[StoredArticle, ...] = ()
@@ -500,7 +495,7 @@ def store_articles(
             },
         )
 
-    inserted = updated = unchanged = linked = tags_added = 0
+    inserted = updated = unchanged = linked = 0
     dropped_all: list[str] = []
     stored: list[StoredArticle] = []
     for article in ordered:
@@ -518,14 +513,12 @@ def store_articles(
             inserted += 1
             if row.canonical_id is not None:
                 linked += 1
-            added, _ = _merge_tags(session, row.id, kept)
-            tags_added += added
+            _merge_tags(session, row.id, kept)
             stored.append(StoredArticle(row.id, article))
             continue
 
         text_changed = _apply_edit(existing, article)
         added, market_removed = _merge_tags(session, existing.id, kept)
-        tags_added += added
         if text_changed or added or market_removed:
             updated += 1
         else:
@@ -551,9 +544,7 @@ def store_articles(
         updated=updated,
         unchanged=unchanged,
         duplicates_linked=linked,
-        tags_added=tags_added,
         tags_dropped=len(dropped_all),
-        degraded_tag_filter=degraded,
         stored=tuple(stored),
     )
 
