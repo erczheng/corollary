@@ -1742,7 +1742,7 @@ export function News() {
             Market intelligence, sentiment and what is scheduled ahead.
           </p>
         </div>
-        <LiveStatus at={feedAt} kind="poll" />
+        <LiveStatus at={feedAt} kind="news" />
       </div>
 
       {/* The rail comes first in the source, so a screen reader and a narrow
