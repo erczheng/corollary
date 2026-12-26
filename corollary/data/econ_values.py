@@ -106,7 +106,6 @@ __all__ = [
     "ATTEMPT_DETAIL_MAX",
     "COMPUTED_FROM_FRED",
     "DETAILED_OUTCOMES",
-    "ERROR_DETAIL_MAX",
     "FETCH_OUTCOMES",
     "NOT_PUBLISHED_NOTE",
     "NOT_READ_PREFIX",
@@ -382,12 +381,8 @@ DETAILED_OUTCOMES: Final[frozenset[FetchOutcome]] = frozenset({"no_value", "refu
 #: characters past it (a refusal's message is bounded that way by the provider).
 ATTEMPT_DETAIL_MAX: Final = 1280
 
-#: An ``error`` attempt's bound. Short: the full text is in the log record.
-ERROR_DETAIL_MAX: Final = 300
-
-#: What ``vendor_detail`` is asked to keep of an error's text. With its
-#: truncation notice (at most 32 characters) that stays under
-#: :data:`ERROR_DETAIL_MAX`.
+#: What ``vendor_detail`` is asked to keep of an error's text, before its
+#: truncation notice. Short: the full text is in the log record.
 _ERROR_TEXT_LIMIT: Final = 256
 
 if STORED_DETAIL_MAX + 32 > ATTEMPT_DETAIL_MAX:  # pragma: no cover - a constant drifted

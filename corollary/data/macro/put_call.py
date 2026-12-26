@@ -66,7 +66,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
@@ -205,16 +205,7 @@ class PutCallCounts:
     call_volume: int
 
     def as_log(self) -> dict[str, int]:
-        return {
-            "contracts": self.contracts,
-            "unparsed": self.unparsed,
-            "adjusted": self.adjusted,
-            "no_daily_bar": self.no_daily_bar,
-            "dated_other_session": self.dated_other_session,
-            "dated_on_session": self.dated_on_session,
-            "put_volume": self.put_volume,
-            "call_volume": self.call_volume,
-        }
+        return asdict(self)
 
 
 @dataclass(frozen=True)
@@ -241,10 +232,6 @@ class PutCallRunReport:
     counts: PutCallCounts | None = None
     fetched_at: datetime | None = None
     no_value_rule: NoValueRule | None = None
-
-    @property
-    def written(self) -> bool:
-        return self.outcome is PutCallOutcome.WRITTEN
 
 
 @dataclass(frozen=True)
