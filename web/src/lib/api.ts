@@ -847,8 +847,7 @@ export interface SeriesChange {
 
 /** The change between two points of a series.
  *
- * The same arithmetic as `chart.ts#rangeChange`, over a series whose x may
- * be an instant rather than a day: indices arrive in whichever order the
+ * The series' x may be an instant or a day. Indices arrive in whichever order the
  * drag happened, a drag that never left its start is not a window, and a
  * zero starting value makes the percentage meaningless rather than merely
  * large.
