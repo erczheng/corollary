@@ -119,10 +119,10 @@ and the risk collect's output is held back. ``run_tests.py`` on its own has no
 such limit.
 
 Exit codes: 0 green, or nothing in scope; 1 a check failed (``--check``:
-not covered); 2 interrupted (Ctrl+C), no receipt; 4 usage error; 6 the tree
-changed during the run; 7 another run has the machine, nothing ran; 8 pytest
-hung and was stopped. Any other non-zero exit is a crash in the gate itself.
-Neither that nor 8 is a verdict on the tree.
+not covered); 2 interrupted (Ctrl+C), no receipt; 3 the gate itself crashed;
+4 usage error; 6 the tree changed during the run; 7 another run has the
+machine, nothing ran; 8 pytest hung and was stopped. Neither 3 nor 8 is a
+verdict on the tree.
 """
 
 from __future__ import annotations
@@ -144,6 +144,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, cast
@@ -160,6 +161,7 @@ PARTS = (BACKEND, WEB, DOCS)
 
 OK = 0
 FAILED = 1
+CRASHED = 3
 USAGE_ERROR = 4
 TREE_CHANGED = 6
 BUSY = suite_lock.BUSY
@@ -215,9 +217,14 @@ def parts_for(paths: Iterable[str]) -> list[str]:
     """Which parts of the gate these paths put in scope, in ``PARTS`` order."""
     found: set[str] = set()
     for raw in paths:
-        if normalize(raw).startswith(_WEB_PREFIX):
+        path = normalize(raw)
+        if path.startswith(_WEB_PREFIX):
             found.add(WEB)
-        found.add(BACKEND if reaches_the_backend(raw) else DOCS)
+        # A folder's name can't say which of its files changed, so any the backend reads counts.
+        holds_one = path.endswith("/") and any(
+            read.startswith(path) for read in (*_WEB_FILES_THE_BACKEND_READS, _WEB_SCRIPTS)
+        )
+        found.add(BACKEND if holds_one or reaches_the_backend(path) else DOCS)
     if BACKEND in found:
         found.discard(DOCS)  # the full suite holds every test the docs part runs
     return [part for part in PARTS if part in found]
@@ -1168,5 +1175,14 @@ def _report(
     return code
 
 
+def run(argv: Sequence[str]) -> int:
+    """:func:`main`, with a crash reported as one. Python's own exit for it is 1, a failed check."""
+    try:
+        return main(argv)
+    except Exception:  # noqa: BLE001 - every crash is no verdict
+        traceback.print_exc()
+        return CRASHED
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(run(sys.argv[1:]))
