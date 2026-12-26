@@ -244,6 +244,45 @@ async def test_a_response_of_only_gaps_leaves_the_fallback_in_place(
     assert rates.current() == FALLBACK_RISK_FREE_RATE
 
 
+@pytest.mark.parametrize("gaps", [0, 10])
+@pytest.mark.asyncio
+async def test_a_response_with_no_value_is_not_a_refresh_when_a_rate_is_stored(
+    sessions: Callable[[], Session], gaps: int
+) -> None:
+    older = FredObservation("DGS3MO", date(2026, 9, 1), Decimal("4.16"))
+    with sessions() as session:
+        store_observations(session, [older], fetched_at=FETCHED)
+        session.commit()
+    rates = RiskFreeRateSource()
+    seeded = seed_rate_source(sessions, rates)
+    empty = [replace(o, value=None) for o in recorded()[:gaps]]
+    outcome = await refresh_dgs3mo(
+        fred=FakeFred(empty), session_factory=sessions, rates=rates, now=_fetched
+    )
+    assert isinstance(outcome, NotRefreshed)
+    assert "no DGS3MO value" in outcome.reason
+    assert rates.current() == seeded
+
+
+@pytest.mark.asyncio
+async def test_a_response_that_only_retracts_the_newest_value_drops_it_from_use(
+    sessions: Callable[[], Session],
+) -> None:
+    """No new value is not a refresh, but a withdrawn rate must still stop being used."""
+    rates = RiskFreeRateSource()
+    await _stored_through_sep_22(sessions)
+    seed_rate_source(sessions, rates)
+    newest, previous = recorded()[:2]
+    outcome = await refresh_dgs3mo(
+        fred=FakeFred([replace(newest, value=None)]),
+        session_factory=sessions,
+        rates=rates,
+        now=_fetched,
+    )
+    assert isinstance(outcome, NotRefreshed)
+    assert rates.current().observation_date == previous.date
+
+
 @pytest.mark.asyncio
 async def test_catch_up_fetches_only_when_nothing_is_stored(
     sessions: Callable[[], Session],
