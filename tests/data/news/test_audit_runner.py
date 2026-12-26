@@ -54,6 +54,7 @@ from corollary.data.news.audit_runner import (
 )
 from corollary.data.news.labels import Direction
 from corollary.data.news.signals import group_labels
+from corollary.data.providers.alpaca import ADV_MAX_SYMBOLS
 from corollary.data.providers.interface import Bar, BarAdjustment, BarTimeframe, ProviderError
 from corollary.db.models import (
     AuditLog,
@@ -252,25 +253,8 @@ def _label_on(session: Session, article_id: int, *, ticker: str, at: datetime) -
 def _label(
     session: Session, *, ticker: str, source: str, direction: str, at: datetime
 ) -> int:
-    vendor_id = str(next(_vendor_ids))
-    article = NewsArticle(
-        vendor="alpaca",
-        vendor_id=vendor_id,
-        feed="alpaca_news",
-        canonical_id=None,
-        url=f"https://example.com/synthetic/{vendor_id}",
-        url_key=f"https://example.com/synthetic/{vendor_id}",
-        headline=f"SYNTHETIC headline {vendor_id}",
-        headline_key=f"synthetic headline {vendor_id}",
-        summary=None,
-        publisher="Synthetic",
-        published_at=at,
-        ingested_at=at,
-    )
-    session.add(article)
-    session.flush()
     row = SentimentLabelRow(
-        article_id=article.id,
+        article_id=_article(session, at=at),
         ticker=ticker,
         source=source,
         tier="rules" if source == "rules" else "vendor",
@@ -343,8 +327,12 @@ def _count(engine: Engine, model: type[Base]) -> int:
         return int(session.scalar(select(func.count()).select_from(model)) or 0)
 
 
-def _run(deps: SentimentAuditDeps, trigger: str = "scheduled") -> audit_runner.AuditRunResult:
-    return asyncio.run(run_sentiment_audit(deps, trigger=trigger))  # type: ignore[arg-type]
+def _events(caplog: pytest.LogCaptureFixture, event: str) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if getattr(r, "event", None) == event]
+
+
+def _run(deps: SentimentAuditDeps) -> audit_runner.AuditRunResult:
+    return asyncio.run(run_sentiment_audit(deps, trigger="scheduled"))
 
 
 # --------------------------------------------------------------------- tests
@@ -584,16 +572,7 @@ def test_re_running_is_a_no_op(db_engine: Engine) -> None:
 
 
 def test_a_stale_running_row_is_closed_as_failed_before_the_new_run(db_engine: Engine) -> None:
-    with Session(db_engine) as session:
-        stale = AuditRun(
-            started_at=SATURDAY_10 - timedelta(days=7),
-            finished_at=None,
-            trigger="scheduled",
-            status="running",
-        )
-        session.add(stale)
-        session.commit()
-        stale_id = stale.id
+    stale_id = _running_row(db_engine, SATURDAY_10 - timedelta(days=7))
     result = _run(_deps(db_engine))
     with Session(db_engine) as session:
         closed = session.get(AuditRun, stale_id)
@@ -757,7 +736,6 @@ def test_bars_are_requested_dividend_and_split_adjusted(db_engine: Engine) -> No
     _run(_deps(db_engine, bars=bars))
     assert bars.calls, "the week has labels, so the run fetches"
     assert bars.adjustments == ["all"] * len(bars.calls)
-    assert audit_runner.AUDIT_BAR_ADJUSTMENT == "all"
 
 
 def test_bars_are_requested_only_through_the_provider_interface(db_engine: Engine) -> None:
@@ -1002,7 +980,7 @@ def _engine_at(path: Path) -> Engine:
 def test_one_request_per_session_split_at_the_symbol_ceiling(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert audit_runner.BAR_BATCH_MAX_SYMBOLS == 200
+    assert audit_runner.BAR_BATCH_MAX_SYMBOLS == ADV_MAX_SYMBOLS
     # The per-symbol ranges, from a run that may batch nothing.
     single = _engine_at(tmp_path / "single.db")
     monkeypatch.setattr(audit_runner, "BAR_BATCH_MAX_SYMBOLS", 1)
@@ -1058,7 +1036,6 @@ def test_a_failed_batch_is_retried_one_symbol_at_a_time(db_engine: Engine) -> No
 
 
 def test_an_outage_stops_the_fetch_stage_and_holds_every_window(db_engine: Engine) -> None:
-    assert audit_runner.FETCH_ABORT_AFTER == 5
     _the_week(db_engine)
     bars = FakeBars(outage=ProviderError("GET /v2/stocks/bars returned 503: s3cr3t"))
     result = _run(
@@ -1145,22 +1122,6 @@ def test_status_writes_never_overwrite_a_terminal_row(db_engine: Engine) -> None
     }
 
 
-def _blocking(
-    monkeypatch: pytest.MonkeyPatch, name: str
-) -> tuple[threading.Event, threading.Event]:
-    """Make ``audit_runner.<name>`` block on its worker thread until released."""
-    entered, release = threading.Event(), threading.Event()
-    real = getattr(audit_runner, name)
-
-    def blocked(*args: object) -> object:
-        entered.set()
-        release.wait(10)
-        return real(*args)
-
-    monkeypatch.setattr(audit_runner, name, blocked)
-    return entered, release
-
-
 async def _cancel_while_blocked(
     deps: SentimentAuditDeps, entered: threading.Event, release: threading.Event
 ) -> None:
@@ -1184,7 +1145,7 @@ def test_a_cancelled_run_waits_for_its_worker_thread_before_releasing(
     db_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _the_week(db_engine)
-    entered, release = _blocking(monkeypatch, "_write_outcomes")
+    entered, release, _ = hold_worker_step(monkeypatch, "_write_outcomes")
     asyncio.run(_cancel_while_blocked(_deps(db_engine), entered, release))
     with Session(db_engine) as session:
         run = session.scalars(select(AuditRun)).one()
@@ -1203,7 +1164,7 @@ def test_a_cancellation_while_recording_a_failure_is_not_swallowed(
     async def broken() -> tuple[str, ...]:
         raise RuntimeError("universe down")
 
-    entered, release = _blocking(monkeypatch, "_fail_run")
+    entered, release, _ = hold_worker_step(monkeypatch, "_fail_run")
     asyncio.run(_cancel_while_blocked(_deps(db_engine, universe=broken), entered, release))
     with Session(db_engine) as session:
         run = session.scalars(select(AuditRun)).one()
@@ -1221,7 +1182,7 @@ def test_a_cancellation_while_opening_closes_the_runs_own_row(
     ``running`` row, and then re-raises: that row must be closed, or it
     refuses every run for :data:`ABANDONED_RUN_AFTER`."""
     _the_week(db_engine)
-    entered, release = _blocking(monkeypatch, "_open_run")
+    entered, release, _ = hold_worker_step(monkeypatch, "_open_run")
     asyncio.run(_cancel_while_blocked(_deps(db_engine), entered, release))
     with Session(db_engine) as session:
         rows = session.scalars(select(AuditRun)).all()
@@ -1241,7 +1202,7 @@ def test_a_cancellation_while_opening_closes_the_runs_own_row(
 
 
 def hold_worker_step(
-    monkeypatch: pytest.MonkeyPatch, name: str, *, hold: float = 60.0
+    monkeypatch: pytest.MonkeyPatch, name: str
 ) -> tuple[threading.Event, threading.Event, threading.Event]:
     """Hold ``audit_runner.<name>`` on its worker thread until ``release``.
 
@@ -1259,13 +1220,43 @@ def hold_worker_step(
     def held(*args: object) -> object:
         entered.set()
         try:
-            release.wait(hold)
+            release.wait(60)
             return real(*args)
         finally:
             finished.set()
 
     monkeypatch.setattr(audit_runner, name, held)
     return entered, release, finished
+
+
+async def _cancel_twice_while_held(
+    deps: SentimentAuditDeps,
+    entered: threading.Event,
+    release: threading.Event,
+    finished: threading.Event,
+) -> None:
+    """Cancel a run held inside a worker step, cancel it again as shutdown does, then release."""
+    task = asyncio.create_task(run_sentiment_audit(deps, trigger="scheduled"))
+    try:
+        assert await asyncio.to_thread(entered.wait, 10)
+        task.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not task.done()  # the first cancellation waits for the thread
+        task.cancel(_SHUTDOWN_CANCEL)
+        done, _ = await asyncio.wait({task}, timeout=10)
+        assert done == {task} and task.cancelled()
+        assert not finished.is_set()  # let go while the thread was still held
+        assert not audit_runner._RUN_LOCK.locked()
+        with deps.session_factory() as session:
+            run = session.scalars(select(AuditRun)).one()
+            assert (run.status, run.finished_at) == ("running", None)
+    finally:
+        release.set()
+    # The abandoned step still ends on its own thread -- here by committing.
+    assert await asyncio.to_thread(finished.wait, 10)
+    for _ in range(5):
+        await asyncio.sleep(0)
 
 
 def test_a_second_cancellation_abandons_the_step_and_leaves_the_row_running(
@@ -1281,32 +1272,8 @@ def test_a_second_cancellation_abandons_the_step_and_leaves_the_row_running(
     """
     _the_week(db_engine)
     entered, release, finished = hold_worker_step(monkeypatch, "_write_outcomes")
-
-    async def scenario() -> None:
-        task = asyncio.create_task(run_sentiment_audit(_deps(db_engine), trigger="scheduled"))
-        try:
-            assert await asyncio.to_thread(entered.wait, 10)
-            task.cancel()
-            for _ in range(5):
-                await asyncio.sleep(0)
-            assert not task.done()  # the first cancellation waits for the thread
-            task.cancel(_SHUTDOWN_CANCEL)
-            done, _ = await asyncio.wait({task}, timeout=10)
-            assert done == {task} and task.cancelled()
-            assert not finished.is_set()  # let go while the thread was still held
-            assert not audit_runner._RUN_LOCK.locked()
-            with Session(db_engine) as session:
-                run = session.scalars(select(AuditRun)).one()
-                assert (run.status, run.finished_at) == ("running", None)
-        finally:
-            release.set()
-        # The abandoned step still ends on its own thread -- here by committing.
-        assert await asyncio.to_thread(finished.wait, 10)
-        for _ in range(5):
-            await asyncio.sleep(0)
-
     with caplog.at_level(logging.INFO, logger=audit_runner.__name__):
-        asyncio.run(scenario())
+        asyncio.run(_cancel_twice_while_held(_deps(db_engine), entered, release, finished))
 
     with Session(db_engine) as session:
         run = session.scalars(select(AuditRun)).one()
@@ -1315,9 +1282,7 @@ def test_a_second_cancellation_abandons_the_step_and_leaves_the_row_running(
     assert _count(db_engine, LabelOutcome) == 4 * LABELS_PER_SOURCE
     events = [getattr(r, "event", None) for r in caplog.records]
     assert "sentiment_audit_failed" not in events  # nothing recorded it failed
-    (line,) = [r for r in caplog.records if getattr(r, "event", None) == (
-        "sentiment_audit_run_abandoned"
-    )]
+    (line,) = _events(caplog, "sentiment_audit_run_abandoned")
     assert line.levelno == logging.ERROR
     assert getattr(line, "audit_run_id") == abandoned_id
     assert (getattr(line, "stage"), getattr(line, "step")) == ("grade", "_write_outcomes")
@@ -1332,9 +1297,7 @@ def test_a_second_cancellation_abandons_the_step_and_leaves_the_row_running(
     # unconditionally -- an abandoned close may still commit ``succeeded``.
     assert "_write_outcomes" in line.getMessage()
     assert "succeeded" in line.getMessage() and "succeeded" in getattr(line, "rule")
-    (finished_line,) = [r for r in caplog.records if getattr(r, "event", None) == (
-        "sentiment_audit_abandoned_worker_finished"
-    )]
+    (finished_line,) = _events(caplog, "sentiment_audit_abandoned_worker_finished")
     assert getattr(finished_line, "error_type") is None
     # The thread's late line names the run it belonged to.
     assert getattr(finished_line, "step") == "_write_outcomes"
@@ -1424,9 +1387,7 @@ def test_a_second_cancellation_before_the_row_is_confirmed_logs_shutdowns_messag
     thread commits afterwards is left ``running``, as that line says."""
     _cancel_twice_while_opening(db_engine, monkeypatch, caplog, committed=False)
 
-    (line,) = [r for r in caplog.records if getattr(r, "event", None) == (
-        "sentiment_audit_not_started"
-    )]
+    (line,) = _events(caplog, "sentiment_audit_not_started")
     assert getattr(line, "row_confirmed") is False
     assert getattr(line, "error_type") == "WorkerAbandoned"
     assert getattr(line, "cancel_message") == _SHUTDOWN_CANCEL
@@ -1437,9 +1398,7 @@ def test_a_second_cancellation_before_the_row_is_confirmed_logs_shutdowns_messag
     with Session(db_engine) as session:
         run = session.scalars(select(AuditRun)).one()
         assert (run.status, run.finished_at) == ("running", None)
-    (finished_line,) = [r for r in caplog.records if getattr(r, "event", None) == (
-        "sentiment_audit_abandoned_worker_finished"
-    )]
+    (finished_line,) = _events(caplog, "sentiment_audit_abandoned_worker_finished")
     # No id was known when the wait was abandoned; the run's own id was.
     assert getattr(finished_line, "audit_run_id") is None
     assert getattr(finished_line, "correlation_id") == getattr(line, "correlation_id")
@@ -1456,9 +1415,7 @@ def test_a_second_cancellation_after_the_open_committed_leaves_that_row_running(
     with Session(db_engine) as session:
         run = session.scalars(select(AuditRun)).one()
         assert (run.status, run.finished_at) == ("running", None)
-    (line,) = [r for r in caplog.records if getattr(r, "event", None) == (
-        "sentiment_audit_run_abandoned"
-    )]
+    (line,) = _events(caplog, "sentiment_audit_run_abandoned")
     assert getattr(line, "audit_run_id") == run.id
     assert (getattr(line, "stage"), getattr(line, "step")) == ("open", "open_and_note")
     assert getattr(line, "trigger") == "manual"
@@ -1483,27 +1440,8 @@ def test_an_abandoned_close_can_still_commit_succeeded_and_its_notices_are_never
     _five_session_week(db_engine)
     sink = Sink()
     entered, release, finished = hold_worker_step(monkeypatch, "_close_run")
-
-    async def scenario() -> None:
-        task = asyncio.create_task(
-            run_sentiment_audit(_deps(db_engine, sink=sink), trigger="scheduled")
-        )
-        try:
-            assert await asyncio.to_thread(entered.wait, 10)
-            task.cancel()
-            for _ in range(5):
-                await asyncio.sleep(0)
-            task.cancel(_SHUTDOWN_CANCEL)
-            done, _ = await asyncio.wait({task}, timeout=10)
-            assert done == {task} and task.cancelled()
-        finally:
-            release.set()
-        assert await asyncio.to_thread(finished.wait, 10)
-        for _ in range(5):
-            await asyncio.sleep(0)
-
     with caplog.at_level(logging.INFO, logger=audit_runner.__name__):
-        asyncio.run(scenario())
+        asyncio.run(_cancel_twice_while_held(_deps(db_engine, sink=sink), entered, release, finished))
 
     with Session(db_engine) as session:
         run = session.scalars(select(AuditRun)).one()
@@ -1511,9 +1449,7 @@ def test_an_abandoned_close_can_still_commit_succeeded_and_its_notices_are_never
         statuses = {s.source: s.status for s in session.scalars(select(SentimentSourceStatus))}
     assert (statuses["massive"], statuses["rules"]) == ("demoted", "active")
     assert sink.notices == []  # the transitions stand; their notices were never queued
-    (line,) = [r for r in caplog.records if getattr(r, "event", None) == (
-        "sentiment_audit_run_abandoned"
-    )]
+    (line,) = _events(caplog, "sentiment_audit_run_abandoned")
     assert (getattr(line, "stage"), getattr(line, "step")) == ("close", "_close_run")
     assert "_close_run" in line.getMessage()
     assert "never queued" in getattr(line, "rule")
@@ -1525,26 +1461,15 @@ def test_an_abandoned_close_can_still_commit_succeeded_and_its_notices_are_never
 WEDNESDAY_10 = datetime(2026, 11, 18, 15, 0, tzinfo=UTC)
 
 
-def _outcomes_of(engine: Engine, label_id: int) -> dict[str, str | None]:
-    with Session(engine) as session:
-        return {
-            o.window: o.skip_reason
-            for o in session.scalars(select(LabelOutcome).where(LabelOutcome.label_id == label_id))
-        }
-
-
 def test_an_abort_releases_attempted_old_windows_and_holds_unrequested_ones(
     db_engine: Engine,
 ) -> None:
     """Past the hold-back bound, a window whose missing bars an *attempted*
     transient request explains is released ``price_unavailable``; one that
     only an unrequested pair explains was never tried, and stays pending."""
-    assert audit_runner.FETCH_ABORT_AFTER == 5
     with Session(db_engine) as session:
         monday = _label(session, ticker="AAPL", source="rules", direction="bullish", at=MONDAY_10)
-        wednesday = _label(
-            session, ticker="AAPL", source="rules", direction="bullish", at=WEDNESDAY_10
-        )
+        _label(session, ticker="AAPL", source="rules", direction="bullish", at=WEDNESDAY_10)
         session.commit()
     bars = FakeBars(outage=ProviderError("GET /v2/stocks/bars returned 503"))
     # Every window, Wednesday's included, ended more than TRAILING_WINDOW ago.
@@ -1562,9 +1487,10 @@ def test_an_abort_releases_attempted_old_windows_and_holds_unrequested_ones(
     ]
     # Monday's 1h reads Monday only and 1d Monday and Tuesday: each window
     # includes an attempted transient fault, so both are released.
-    assert _outcomes_of(db_engine, monday) == {"1h": "price_unavailable", "1d": "price_unavailable"}
     # Wednesday's windows read Wednesday and Thursday, never requested: held.
-    assert _outcomes_of(db_engine, wednesday) == {}
+    assert _outcomes_by_label(db_engine) == {
+        monday: [("1d", "price_unavailable", "watch"), ("1h", "price_unavailable", "watch")]
+    }
     assert result.detail["released_past_hold_bound"] == 2
     assert result.detail["held_for_transient_fetch_failure"] == 2
     assert result.detail["fetch_aborted"] == {

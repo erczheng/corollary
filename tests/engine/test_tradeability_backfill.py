@@ -52,9 +52,9 @@ from corollary.engine.scheduler import (
     context_jobs,
 )
 from tests.api.news_support import make_seed
-from tests.data.news.test_audit_backfill import _flips_on_monday, _liquid, _stored
+from tests.data.news.test_audit_backfill import _flips_on_monday, _stored
 from tests.data.news.test_audit_runner import MONDAY, MONDAY_10, SATURDAY_10, _label, _verdict
-from tests.data.news.test_tradeability_cache import directory
+from tests.data.news.test_tradeability_cache import directory, liquid
 from tests.engine.test_scheduler import (
     FakeAlpacaContext,
     FakeClock,
@@ -96,7 +96,7 @@ class RecordingAlpaca(FakeAlpacaContext):
         self.bar_calls.append((tuple(symbols), session_date))
         if self.latency is not None:
             await self.latency()
-        make = _flips_on_monday if self.flip else _liquid
+        make = _flips_on_monday if self.flip else liquid
         answer = {s: make(s, session_date) for s in symbols}
         if self.after_bars is not None:
             self.after_bars()

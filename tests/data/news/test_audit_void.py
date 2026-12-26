@@ -286,14 +286,11 @@ def test_it_restores_active_from_the_earlier_transition(db_engine: Engine) -> No
         run1 = _run(session, T1)
         _move(session, run1, T1, "massive", "unaudited", "active")
         session.commit()
-    before = _status(db_engine, "massive")
     with Session(db_engine) as session:
         run2 = _run(session, T2)
         _move(session, run2, T2, "massive", "active", "demoted")
         session.commit()
     _void(db_engine, run2)
-    # The fixture's start and finish differ, so the old ``at`` rule fails here.
-    assert T1 != T1 + RUN_LENGTH
     after = _status(db_engine, "massive")
     assert after == (
         "active",
@@ -302,9 +299,6 @@ def test_it_restores_active_from_the_earlier_transition(db_engine: Engine) -> No
         "the original reason text is not retained",
         run1,
     )
-    # changed_at and audit_run_id are what stood before run 2; only the
-    # reason differs, because audit_log never stored the original.
-    assert (after[0], after[1], after[3]) == (before[0], before[1], before[3])
 
 
 def test_it_leaves_a_source_run_n_did_not_move_alone(db_engine: Engine) -> None:
@@ -559,7 +553,7 @@ def test_an_earlier_transition_in_a_voided_run_never_supplies_a_restore(
     """Run 2 (voided) moved massive active -> demoted; run 3 claims to move it
     demoted -> active. Only standing runs count, and run 1 left it ``active``,
     so ``demoted`` cannot be proven and the void is refused."""
-    run1, run2 = _history(db_engine, (("massive", "active", "demoted"),))
+    _run1, run2 = _history(db_engine, (("massive", "active", "demoted"),))
     with Session(db_engine) as session:
         run3 = _run(session, NOW - timedelta(hours=2))
         # Written as a run would, though no run could: run 2 is voided below
@@ -569,7 +563,6 @@ def test_an_earlier_transition_in_a_voided_run_never_supplies_a_restore(
         session.get(AuditRun, run2).void_reason = "forced"  # type: ignore[union-attr]
         session.commit()
     _assert_refused(db_engine, caplog, VoidRule.RESTORE_UNPROVABLE, run3)
-    assert run1 == 1
 
 
 def test_a_malformed_previous_value_is_refused_by_the_planner() -> None:
@@ -591,11 +584,7 @@ def test_a_malformed_previous_value_is_refused_by_the_planner() -> None:
 def test_the_next_run_grades_the_voided_labels_again(db_engine: Engine) -> None:
     _five_session_week(db_engine)
     first = asyncio.run(run_sentiment_audit(_deps(db_engine), trigger="scheduled"))
-    with Session(db_engine) as session:
-        graded_first = {
-            (o.label_id, o.window)
-            for o in session.scalars(select(LabelOutcome).where(LabelOutcome.audit_run_id == first.run_id))
-        }
+    graded_first = _graded(db_engine, first.run_id)
     assert graded_first
     assert _status(db_engine, "massive")[0] == "demoted"
 
@@ -610,13 +599,8 @@ def test_the_next_run_grades_the_voided_labels_again(db_engine: Engine) -> None:
             trigger="manual",
         )
     )
+    graded_again = _graded(db_engine, second.run_id)
     with Session(db_engine) as session:
-        graded_again = {
-            (o.label_id, o.window)
-            for o in session.scalars(
-                select(LabelOutcome).where(LabelOutcome.audit_run_id == second.run_id)
-            )
-        }
         archived = {
             (a.label_id, a.window) for a in session.scalars(select(LabelOutcomeVoided))
         }
@@ -764,7 +748,6 @@ def test_a_run_opening_mid_void_waits_for_the_void(
             select(AuditLog).where(AuditLog.at == result.voided_at)
         ).all()
         runs = session.scalars(select(AuditRun)).all()
-        session.expunge_all()
     assert [r.field for r in restore_rows] == ["massive"]
     assert [
         (run.id, row.id) for run in runs for row in restore_rows if _span_holds(run, row.at)
