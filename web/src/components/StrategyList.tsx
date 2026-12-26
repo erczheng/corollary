@@ -54,7 +54,8 @@ export function StrategyList() {
           Strategies
         </h2>
         <span className="text-caption text-on-surface-variant">
-          {strategies.length} total · one active
+          {strategies.length} total ·{' '}
+          {strategies.some((s) => s.status === 'active') ? 'one active' : 'none active'}
         </span>
       </div>
 
