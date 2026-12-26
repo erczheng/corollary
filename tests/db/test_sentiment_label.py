@@ -156,7 +156,7 @@ def test_invalid_labels_are_refused(any_engine: Engine, overrides: dict[str, obj
     with Session(any_engine) as sess:
         article_id = _article(sess)
         sess.add(_label(article_id, **overrides))
-        with pytest.raises(IntegrityError, match=constraint):
+        with pytest.raises(IntegrityError, match=rf"{constraint}\b"):
             sess.commit()
 
 
