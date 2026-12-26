@@ -20,6 +20,9 @@ exits 1 with one line on stderr. For PostToolUse that is a non-blocking
 error: the tool call has already run and stands, and the line is visible
 rather than looking exactly like "no PR opened".
 
+A PR opened through Claude Code's PowerShell tool gets no note: the hook isn't
+wired for that tool.
+
 Run with ``python -I`` (no ``uv run``): it uses only the standard library,
 and it runs after every matching call, so startup time is the cost.
 """
@@ -41,7 +44,7 @@ PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/(\d+)")
 PR_URL_LINE = re.compile(r"^\s*(" + PR_URL.pattern + r")\s*$", re.MULTILINE)
 # When a PR is already open, gh's error ends with that PR's URL on its own
 # line, and a `2>&1 | tail` leaves the call looking successful.
-ALREADY_OPEN = "already exists"
+ALREADY_OPEN = re.compile(r"a pull request for branch .* already exists")
 # The drain script run as a command (``uv run python scripts/drain_queue.py``,
 # ``python -I scripts\drain_queue.py``), and the line it prints when it
 # opened a PR. Both must hold: a drain that found one open prints
@@ -74,7 +77,7 @@ def opened_pr(payload: dict[str, Any]) -> str | None:
             return drained.group(1) if drained else None
         if not CREATE_COMMAND.search(command):
             return None
-        if ALREADY_OPEN in output:
+        if ALREADY_OPEN.search(output):
             return None
         line = PR_URL_LINE.search(output)
         return line.group(1) if line else None
