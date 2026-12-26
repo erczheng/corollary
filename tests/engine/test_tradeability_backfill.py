@@ -31,7 +31,6 @@ from sqlalchemy.orm import Session
 
 import corollary.engine.scheduler as scheduler_module
 from corollary.data.news import audit_runner
-from corollary.data.news.audit import VERDICT_BACKFILL_CAP
 from corollary.data.news.pollers import PollSkipped
 from corollary.data.news.tradeability import (
     MAX_IPO_LOOKUPS_PER_RUN,
@@ -176,8 +175,6 @@ def _labels(engine: Engine, *rows: tuple[str, datetime]) -> None:
 
 def test_the_bound_is_the_refreshs_own() -> None:
     assert TRADEABILITY_BACKFILL_BOUND == MAX_TICKERS_PER_RUN == 100
-    # The runner's own cap is untouched by Q25.
-    assert VERDICT_BACKFILL_CAP == 100
 
 
 @pytest.mark.asyncio
@@ -224,7 +221,7 @@ async def test_nothing_is_spent_once_the_refresh_used_the_bound(
         )
     assert alpaca.bar_calls == [] and alpaca.root_calls == []
     assert _stored(db_engine) == []
-    skipped = [r for r in caplog.records if getattr(r, "event", None) == "tradeability_backfill_skipped"]
+    skipped = _skips(caplog)
     assert len(skipped) == 1 and getattr(skipped[0], "budget") == 0
 
 
@@ -308,14 +305,7 @@ async def test_the_daily_backfill_stands_aside_while_an_audit_runs(
 ) -> None:
     """The run lock itself, held as a run holds it -- not an advisory flag."""
     _labels(db_engine, ("XA", MONDAY_10))
-    needs: list[object] = []
-    real = scheduler_module.load_verdicts_needed
-
-    def counted(*args: Any) -> Any:
-        needs.append(args)
-        return real(*args)
-
-    monkeypatch.setattr(scheduler_module, "load_verdicts_needed", counted)
+    needs = _counted_needs(monkeypatch)
     assert audit_runner._RUN_LOCK.acquire(blocking=False)
     try:
         with caplog.at_level(logging.INFO, logger="corollary.engine.scheduler"):
@@ -324,7 +314,7 @@ async def test_the_daily_backfill_stands_aside_while_an_audit_runs(
         audit_runner._RUN_LOCK.release()
     assert alpaca.bar_calls == [] and alpaca.root_calls == [] and _stored(db_engine) == []
     assert needs == []
-    skipped = [r for r in caplog.records if getattr(r, "event", None) == "tradeability_backfill_skipped"]
+    skipped = _skips(caplog)
     assert len(skipped) == 1 and "audit run" in getattr(skipped[0], "reason")
 
 

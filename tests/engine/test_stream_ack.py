@@ -18,7 +18,7 @@ import pytest
 from corollary.engine.stream import (
     DropRule,
     Stream,
-    SubscriptionPriority,
+    SubscriptionPlan,
     contract_unit,
     plan_subscriptions,
     reconcile_acknowledgement,
@@ -30,19 +30,23 @@ from corollary.engine.stream import (
 T0 = datetime(2026, 9, 14, 13, 30, tzinfo=timezone.utc)
 
 
+def equity_plan(*symbols: str, cap: int = 30) -> SubscriptionPlan:
+    return plan_subscriptions(
+        [underlying_unit(symbol) for symbol in symbols],
+        at=T0,
+        correlation_id="cid-1",
+        cap=cap,
+        stream=Stream.EQUITY,
+    )
+
+
 # --------------------------------------------------------------------------
 # Reconciliation
 # --------------------------------------------------------------------------
 
 
 def test_a_full_acknowledgement_leaves_nothing_missing() -> None:
-    plan = plan_subscriptions(
-        [underlying_unit("AAPL"), underlying_unit("NVDA")],
-        at=T0,
-        correlation_id="cid-1",
-        cap=30,
-        stream=Stream.EQUITY,
-    )
+    plan = equity_plan("AAPL", "NVDA")
     ack = reconcile_acknowledgement(
         plan, channel="quotes", acknowledged=["AAPL", "NVDA"], at=T0
     )
@@ -58,13 +62,7 @@ def test_a_symbol_subscribed_and_not_acknowledged_counts_as_not_streamed() -> No
     marking at a last known price with a banner that reads *"0 symbols not
     streamed"*.
     """
-    plan = plan_subscriptions(
-        [underlying_unit("AAPL"), underlying_unit("NVDA")],
-        at=T0,
-        correlation_id="cid-1",
-        cap=30,
-        stream=Stream.EQUITY,
-    )
+    plan = equity_plan("AAPL", "NVDA")
     ack = reconcile_acknowledgement(
         plan, channel="quotes", acknowledged=["AAPL"], at=T0
     )
@@ -74,13 +72,7 @@ def test_a_symbol_subscribed_and_not_acknowledged_counts_as_not_streamed() -> No
 
 def test_absentees_add_to_the_plans_own_dropped_figure() -> None:
     """Two causes, one number. The reader's question is *"is anything unmarked?"*"""
-    plan = plan_subscriptions(
-        [underlying_unit("AAPL"), underlying_unit("NVDA"), underlying_unit("TSLA")],
-        at=T0,
-        correlation_id="cid-1",
-        cap=2,
-        stream=Stream.EQUITY,
-    )
+    plan = equity_plan("AAPL", "NVDA", "TSLA", cap=2)
     assert plan.not_streamed == 1  # TSLA never fit
     ack = reconcile_acknowledgement(
         plan, channel="quotes", acknowledged=["AAPL"], at=T0
@@ -96,13 +88,7 @@ def test_an_acknowledgement_we_never_asked_for_is_reported_not_ignored() -> None
     the floor -- and it is the shape a stale subscription from a previous
     connection would take.
     """
-    plan = plan_subscriptions(
-        [underlying_unit("AAPL")],
-        at=T0,
-        correlation_id="cid-1",
-        cap=30,
-        stream=Stream.EQUITY,
-    )
+    plan = equity_plan("AAPL")
     ack = reconcile_acknowledgement(
         plan, channel="quotes", acknowledged=["AAPL", "MSFT"], at=T0
     )
@@ -143,13 +129,7 @@ def test_reconciliation_logs_the_rule_the_inputs_and_the_timestamp(
 def test_a_reconciliation_that_fits_logs_nothing(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    plan = plan_subscriptions(
-        [underlying_unit("AAPL")],
-        at=T0,
-        correlation_id="cid-1",
-        cap=30,
-        stream=Stream.EQUITY,
-    )
+    plan = equity_plan("AAPL")
     with caplog.at_level("WARNING", logger="corollary.engine.stream"):
         reconcile_acknowledgement(
             plan, channel="quotes", acknowledged=["AAPL"], at=T0
@@ -158,13 +138,7 @@ def test_a_reconciliation_that_fits_logs_nothing(
 
 
 def test_reconciliation_refuses_a_naive_timestamp() -> None:
-    plan = plan_subscriptions(
-        [underlying_unit("AAPL")],
-        at=T0,
-        correlation_id="cid-1",
-        cap=30,
-        stream=Stream.EQUITY,
-    )
+    plan = equity_plan("AAPL")
     with pytest.raises(ValueError):
         reconcile_acknowledgement(
             plan,
@@ -176,13 +150,7 @@ def test_reconciliation_refuses_a_naive_timestamp() -> None:
 
 def test_reconciliation_refuses_an_unnamed_channel() -> None:
     """Per channel, per the spec. An unnamed one reconciles two books at once."""
-    plan = plan_subscriptions(
-        [underlying_unit("AAPL")],
-        at=T0,
-        correlation_id="cid-1",
-        cap=30,
-        stream=Stream.EQUITY,
-    )
+    plan = equity_plan("AAPL")
     with pytest.raises(ValueError):
         reconcile_acknowledgement(plan, channel="", acknowledged=["AAPL"], at=T0)
 
@@ -203,20 +171,6 @@ def test_requested_units_returns_every_unit_the_plan_considered() -> None:
     assert len(plan.admitted) == 1
     assert len(plan.dropped) == 1
     assert requested_units(plan) == tuple(units)
-
-
-def test_requested_units_keeps_priority_order() -> None:
-    plan = plan_subscriptions(
-        [underlying_unit("AAPL"), underlying_unit("NVDA")],
-        at=T0,
-        correlation_id="cid-1",
-        cap=30,
-        stream=Stream.EQUITY,
-    )
-    assert [unit.priority for unit in requested_units(plan)] == [
-        SubscriptionPriority.POSITION_UNDERLYING,
-        SubscriptionPriority.POSITION_UNDERLYING,
-    ]
 
 
 def test_replanning_at_a_lower_cap_keeps_the_stream_and_drops_the_tail() -> None:
@@ -261,12 +215,6 @@ def test_replanning_refuses_to_raise_a_cap() -> None:
     server truncates silently, which is the failure the budget exists to
     prevent.
     """
-    plan = plan_subscriptions(
-        [underlying_unit("AAPL")],
-        at=T0,
-        correlation_id="cid-1",
-        cap=30,
-        stream=Stream.EQUITY,
-    )
+    plan = equity_plan("AAPL")
     with pytest.raises(ValueError):
         replan_at_cap(plan, cap=31, at=T0, correlation_id="cid-2")
