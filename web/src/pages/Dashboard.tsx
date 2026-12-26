@@ -31,6 +31,7 @@ import {
   usePositions,
   useResumeEngine,
 } from '../lib/queries'
+import { entryGate } from '../lib/entryGate'
 import {
   isAccountUnavailable,
   isApiError,
@@ -254,7 +255,11 @@ export function Dashboard() {
   // the halt itself comes off the wire — the dead-man's switch can set it
   // while nobody is looking (rule 9).
   const isAuto = executionMode === 'auto'
-  const engineHalted = engine?.halted ?? false
+  // Through `entryGate`, so a read that failed is *unavailable* and never "not
+  // halted" — including when an earlier read said running and is still cached.
+  const gate = entryGate(engineQuery)
+  const engineState = gate.open ? 'running' : gate.kind
+  const engineHalted = engineState === 'halted'
 
   const readAt = oldestRead([
     accountQuery.dataUpdatedAt,
@@ -284,9 +289,9 @@ export function Dashboard() {
             "Trading On" is reserved for Auto, because that is the only state
             in which the engine acts unattended. In Manual it says Manual.
 
-            While the engine's state is still in flight it says so instead of
-            guessing: a pill reading "Trading On" for one render because
-            nothing has answered yet is the one wrong answer here.
+            While the engine's state is still in flight, or could not be
+            read, it says so instead of guessing: a pill reading "Trading On"
+            when nothing has answered is the one wrong answer here.
 
             The status dot uses the *-container semantics rather than bare
             `bullish`/`caution`/`neutral`, which sit at nearly the same
@@ -294,21 +299,25 @@ export function Dashboard() {
         <span className="flex items-center gap-2 whitespace-nowrap rounded-full bg-primary px-4 py-2 text-label-md text-on-primary">
           <span
             className={`h-2 w-2 shrink-0 rounded-full ${
-              engineQuery.isPending || !isAuto
+              engineState === 'reading' || !isAuto
                 ? 'bg-neutral-container'
-                : engineHalted
-                  ? 'bg-caution-container'
-                  : 'bg-bullish-container'
+                : engineState === 'unavailable'
+                  ? 'bg-error-container'
+                  : engineHalted
+                    ? 'bg-caution-container'
+                    : 'bg-bullish-container'
             }`}
             aria-hidden="true"
           />
-          {engineQuery.isPending
+          {engineState === 'reading'
             ? 'Reading engine state'
             : !isAuto
               ? 'Manual'
-              : engineHalted
-                ? 'Halted'
-                : 'Trading On'}{' '}
+              : engineState === 'unavailable'
+                ? 'Engine state unknown'
+                : engineHalted
+                  ? 'Halted'
+                  : 'Trading On'}{' '}
           ({accountMode === 'cash' ? 'Cash' : 'Paper'})
         </span>
       </div>
@@ -390,8 +399,9 @@ export function Dashboard() {
               connection. They are no longer gated on Auto: the switch can
               halt the engine while this page sits in Manual, and rule 9's
               explicit human resume must not be reachable only by first
-              flipping an unrelated toggle. */}
-          {engineQuery.isPending ? null : engineHalted ? (
+              flipping an unrelated toggle. A failed read offers Halt, the
+              safe one of the pair, as the command palette does. */}
+          {engineState === 'reading' ? null : engineHalted ? (
             <button
               type="button"
               onClick={() => resume.mutate()}

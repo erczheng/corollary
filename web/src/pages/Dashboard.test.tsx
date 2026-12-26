@@ -3,6 +3,7 @@ import { render, screen, within, fireEvent, waitFor } from '@testing-library/rea
 import App from '../App'
 import { equityCurve, oldestRead, realizedWinRate } from './Dashboard'
 import { queryClient } from '../lib/queryClient'
+import { queryKeys } from '../lib/queries'
 import { useUIStore } from '../lib/store'
 import { formatUsd } from '../lib/format'
 import type {
@@ -559,6 +560,35 @@ describe('Trading-state pill', () => {
     render(<App />)
 
     expect(screen.getByText(/^Reading engine state \(Paper\)$/)).toBeInTheDocument()
+    expect(screen.queryByText(/Trading On/)).not.toBeInTheDocument()
+  })
+
+  /** "Trading On" is an answer only the engine can give, so a failed read is
+   * not one. The same rule `entryGate` holds Execute to. */
+  it('says the state is unknown when the engine could not be read', async () => {
+    stubFetch({ engine: jsonResponse(500, {}) })
+    await renderDashboard()
+    fireEvent.click(screen.getByRole('button', { name: 'Auto' }))
+
+    // One retry of a 5xx, a second apart, comes first.
+    expect(
+      await screen.findByText(/^Engine state unknown \(Paper\)$/, {}, { timeout: 4000 }),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Trading On/)).not.toBeInTheDocument()
+  })
+
+  it('stops saying Trading On when a later read fails', async () => {
+    stubFetch({ engine: RUNNING })
+    await renderDashboard()
+    fireEvent.click(screen.getByRole('button', { name: 'Auto' }))
+    expect(await screen.findByText(/^Trading On \(Paper\)$/)).toBeInTheDocument()
+
+    stubFetch({ engine: jsonResponse(500, {}) })
+    void queryClient.refetchQueries({ queryKey: queryKeys.engineState() })
+
+    expect(
+      await screen.findByText(/^Engine state unknown \(Paper\)$/, {}, { timeout: 4000 }),
+    ).toBeInTheDocument()
     expect(screen.queryByText(/Trading On/)).not.toBeInTheDocument()
   })
 })
