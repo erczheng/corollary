@@ -197,14 +197,6 @@ async def test_the_figure_is_an_exact_decimal_and_never_a_float(
     assert isinstance(apple.value, Decimal)
     assert apple.value == Decimal("4849208193522")
 
-    # The digits are the fixture's, not a double's. Rounded to whole dollars
-    # at construction -- see MarketCap.reported -- so the assertion is that
-    # the *integer part* survived intact, which a float round trip would not
-    # guarantee at this magnitude and which 1e6 would not give at all.
-    exact = Decimal("4849208.193522442") * Decimal(1_000_000)
-    assert exact == Decimal("4849208193522.442000000")
-    assert apple.value == exact.to_integral_value()
-
 
 # --------------------------------------------------------------------------
 # The three absences

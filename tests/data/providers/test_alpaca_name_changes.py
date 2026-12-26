@@ -11,18 +11,17 @@ read-only GET on 2026-11-02, untrimmed. Every other body is synthesised here
 and says so.
 """
 
-import json
 from datetime import date
-from typing import Any
 
 import pytest
 
 from corollary.data.providers.interface import CusipChange, ProviderError, RateLimitedError
 from corollary.ratelimit import ALPACA_DATA_HOST
-from tests.data.providers.conftest import TEST_CREDENTIALS, load_fixture
+from tests.data.providers.conftest import TEST_CREDENTIALS, literal, single
 
 pytestmark = pytest.mark.asyncio
 
+NAME_CHANGES = "p4_corporate_actions_name_change_xom_oke"
 XOM_OLD, XOM_NEW = "30231G102", "30233Q108"
 OKE_OLD, OKE_NEW = "682680103", "30609A109"
 START, END = date(2026, 6, 30), date(2026, 11, 2)
@@ -30,17 +29,8 @@ START, END = date(2026, 6, 30), date(2026, 11, 2)
 ACTION_ID = "00000000-0000-4000-8000-000000000001"
 
 
-def recorded() -> tuple[int, str]:
-    fixture = load_fixture("p4_corporate_actions_name_change_xom_oke")
-    return (fixture["status_code"], json.dumps(fixture["body"]))
-
-
-def literal(body: Any, status: int = 200) -> tuple[int, str]:
-    return (status, body if isinstance(body, str) else json.dumps(body))
-
-
 async def test_the_recorded_name_changes_are_read_from_one_data_host_request(make_provider):
-    provider, transport = make_provider(lambda _r: recorded())
+    provider, transport = make_provider(single(NAME_CHANGES))
 
     changes = await provider.cusip_name_changes(XOM_OLD, start=START, end=END)
 
@@ -69,21 +59,21 @@ async def test_the_recorded_name_changes_are_read_from_one_data_host_request(mak
 
 
 async def test_the_cusip_is_trimmed_and_upper_cased_before_the_request(make_provider):
-    provider, transport = make_provider(lambda _r: recorded())
+    provider, transport = make_provider(single(NAME_CHANGES))
     await provider.cusip_name_changes(" 30231g102 ", start=START, end=END)
     assert dict(transport.requests[0].url.params)["cusips"] == XOM_OLD
 
 
 @pytest.mark.parametrize("bad", ["", "XOM", "30231G10", "30231G10X", "000000000", "3023/G102"])
 async def test_a_value_that_is_not_a_cusip_raises_before_any_request(make_provider, bad):
-    provider, transport = make_provider(lambda _r: recorded())
+    provider, transport = make_provider(single(NAME_CHANGES))
     with pytest.raises(ValueError):
         await provider.cusip_name_changes(bad, start=START, end=END)
     assert transport.requests == []
 
 
 async def test_an_end_before_the_start_raises_before_any_request(make_provider):
-    provider, transport = make_provider(lambda _r: recorded())
+    provider, transport = make_provider(single(NAME_CHANGES))
     with pytest.raises(ValueError):
         await provider.cusip_name_changes(XOM_OLD, start=END, end=START)
     assert transport.requests == []

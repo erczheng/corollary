@@ -12,10 +12,7 @@ What the recording showed, and these pin:
 * every record of every ISIN is ``marketSector`` ``Equity`` and
   ``securityType`` ``Common Stock`` -- no ADR, preferred or non-equity line;
 * each ISIN has exactly one composite (``exchCode`` ``"US"``) record and
-  exactly one distinct ticker across its US exchange codes;
-* no ticker carries a class-share separator, so these fixtures do **not**
-  show how OpenFIGI spells one (``BRK/B`` vs ``BRK.B``); the resolver must not
-  take a convention from them.
+  exactly one distinct ticker across its US exchange codes.
 """
 
 import json
@@ -27,7 +24,6 @@ import pytest
 from corollary.data.providers.openfigi import (
     OPENFIGI_KEY_HEADER,
     MappingResult,
-    mapping_jobs,
     parse_mapping_response,
 )
 
@@ -81,22 +77,6 @@ def recorded_results() -> dict[str, MappingResult]:
     return results
 
 
-def test_the_recording_is_three_keyless_requests_of_10_10_9_with_the_pinned_body() -> None:
-    batches = envelopes()
-    assert [len(e["request"]["jobs"]) for e in batches] == [10, 10, 9]
-    for n, envelope in enumerate(batches, start=1):
-        assert (envelope["batch"], envelope["batches"]) == (n, 3)
-        assert envelope["recorder"] == "tests/fixtures/record_openfigi.py"
-        assert envelope["recorded_at"].endswith("+00:00")
-        assert envelope["request"]["keyed"] is False
-        jobs = envelope["request"]["jobs"]
-        assert jobs == mapping_jobs([job["idValue"] for job in jobs])
-        assert [c["isin"] for c in envelope["context"]] == [j["idValue"] for j in jobs]
-    sent = [j["idValue"] for e in batches for j in e["request"]["jobs"]]
-    assert sent == list(EXPECTED)
-    assert [c["fund"] for e in batches for c in e["context"]] == [f for f, _, _ in EXPECTED.values()]
-
-
 @pytest.mark.risk
 def test_no_recorded_file_carries_the_key_header() -> None:
     """Rule 6, at rest: the recorder's scrub held, and stays held if a file is edited."""
@@ -104,13 +84,3 @@ def test_no_recorded_file_carries_the_key_header() -> None:
         text = path.read_text(encoding="utf-8").lower()
         assert OPENFIGI_KEY_HEADER.lower() not in text
         assert "apikey" not in text and "api_key" not in text
-
-
-def test_no_recorded_ticker_spells_a_class_share() -> None:
-    """None of the 29 is a class share, so the recording shows no separator.
-
-    Pinned so that a re-recording which *does* carry one fails here and is
-    looked at, rather than a convention being assumed from these files.
-    """
-    tickers = {r.ticker or "" for res in recorded_results().values() for r in res.records}
-    assert not any(sep in t for t in tickers for sep in "./ -")

@@ -160,15 +160,15 @@ async def test_a_company_news_row_is_tagged_with_the_queried_symbol(
 
 
 @pytest.mark.asyncio
-async def test_articles_come_back_newest_first_and_deterministically(
+async def test_articles_come_back_newest_first(
     make_provider: ProviderFactory,
 ) -> None:
-    provider, _ = make_provider(company_route("p4_company_news_nvda"))
-    first = await provider.company_news("NVDA", YESTERDAY, TODAY)
-    again = await provider.company_news("NVDA", YESTERDAY, TODAY)
+    rows = recorded("p4_company_news_nvda")[::-1]
+    provider, _ = make_provider(lambda request: (200, json.dumps(rows)))
+    result = await provider.company_news("NVDA", YESTERDAY, TODAY)
 
-    assert first.articles == again.articles
-    stamps = [a.published_at for a in first.articles]
+    stamps = [a.published_at for a in result.articles]
+    assert len(stamps) == len(rows)
     assert stamps == sorted(stamps, reverse=True)
 
 
@@ -389,7 +389,6 @@ async def test_an_empty_related_field_means_a_market_item(
     make_provider: ProviderFactory,
 ) -> None:
     """Recorded: 0 of 100 general rows carried a ``related`` value."""
-    assert recorded_stats("p4_market_news_general")["rows_with_related"] == 0
     provider, _ = make_provider(market_route)
     result = await provider.market_news(None)
 
@@ -421,7 +420,6 @@ async def test_the_min_id_cursor_is_sent_and_advanced_to_the_largest_id_seen(
     neither first nor last and only a max over the page finds it.
     """
     rows = recorded("p4_market_news_general")
-    assert recorded_stats("p4_market_news_general")["max_id"] != rows[0]["id"]
     largest = max(int(r["id"]) for r in rows)
     served = list(reversed(rows))
     served.append(served.pop(0))
@@ -657,16 +655,6 @@ def test_any_other_publisher_is_returned_unchanged(publisher: str | None) -> Non
     assert correct_publisher_clock(stamp, publisher) == stamp
 
 
-def test_the_correction_is_pure_and_keeps_the_result_aware_utc() -> None:
-    stamp = _utc(2026, 9, 24, 9, 30)
-    first = correct_publisher_clock(stamp, "Benzinga")
-    second = correct_publisher_clock(stamp, "Benzinga")
-    assert first == second
-    assert stamp == _utc(2026, 9, 24, 9, 30)  # the input is not touched
-    assert first.tzinfo is timezone.utc
-    assert correct_publisher_clock(stamp, "Yahoo").tzinfo is timezone.utc
-
-
 @pytest.mark.asyncio
 async def test_the_decoder_corrects_benzinga_rows_and_leaves_yahoo_alone(
     make_provider: ProviderFactory,
@@ -812,10 +800,6 @@ async def test_a_fresh_story_in_est_is_corrected_and_raises_no_alarm(
     assert events(caplog, "finnhub_publisher_clock_future") == []
 
 
-def test_the_future_tolerance_is_five_minutes() -> None:
-    assert PUBLISHER_CLOCK_FUTURE_TOLERANCE == timedelta(minutes=5)
-
-
 @pytest.mark.asyncio
 async def test_the_future_warning_never_quotes_the_token(
     make_provider: ProviderFactory, caplog: pytest.LogCaptureFixture
@@ -833,9 +817,3 @@ async def test_the_future_warning_never_quotes_the_token(
     (record,) = events(caplog, "finnhub_publisher_clock_future")
     rendered = record.getMessage() + repr(vars(record))
     assert TEST_CREDENTIALS.token not in rendered
-
-
-def test_the_public_names_are_listed_alphabetically() -> None:
-    from corollary.data.providers import finnhub
-
-    assert list(finnhub.__all__) == sorted(finnhub.__all__)

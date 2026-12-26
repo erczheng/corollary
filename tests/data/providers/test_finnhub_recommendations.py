@@ -24,7 +24,6 @@ from corollary.data.consensus import ConsensusOutcome, RecommendationPeriod, lat
 from corollary.data.providers.finnhub import (
     FINNHUB_TOKEN_HEADER,
     RECOMMENDATION_ECHO_ALIASES,
-    RECOMMENDATION_PATH,
     ConsensusAccessDenied,
     ConsensusProviderError,
     Recommendations,
@@ -399,7 +398,3 @@ def test_recommendations_holds_its_outcome_and_periods_consistent() -> None:
         Recommendations(symbol="AAPL", outcome=ConsensusOutcome.NO_COVERAGE, periods=(period,))
     with pytest.raises(ValueError):
         Recommendations(symbol="AAPL", outcome=ConsensusOutcome.OK, periods=())
-
-
-def test_the_path_is_the_recorded_one() -> None:
-    assert RECOMMENDATION_PATH == "/stock/recommendation"

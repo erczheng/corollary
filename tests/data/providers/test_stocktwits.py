@@ -362,6 +362,19 @@ def test_the_default_limiter_is_the_process_wide_one() -> None:
 # ------------------------------------------------------------------- errors
 
 
+def assert_names_the_answer_and_never_its_body(error: StockTwitsError) -> None:
+    """Rule 8, U1: the message names the status, the content type and the
+    symbol, so a stalled walk is diagnosable from its log line alone; it never
+    quotes the body, which is third-party users' content (S2)."""
+    text = str(error)
+    assert BODY_SENTINEL not in text
+    assert all(BODY_SENTINEL not in str(arg) for arg in error.args)
+    assert error.__cause__ is None or BODY_SENTINEL not in str(error.__cause__)
+    assert error.symbol in text
+    assert str(error.status) in text
+    assert str(error.content_type) in text
+
+
 @pytest.mark.asyncio
 async def test_a_404_symbol_not_found_raises_unknown_symbol() -> None:
     async with make(serve("hand_u1_symbol_not_found.json")) as provider:
@@ -370,6 +383,7 @@ async def test_a_404_symbol_not_found_raises_unknown_symbol() -> None:
     assert caught.value.symbol == "ZZZZQ"
     assert caught.value.status == 404
     assert caught.value.content_type == "application/json; charset=utf-8"
+    assert_names_the_answer_and_never_its_body(caught.value)
 
 
 @pytest.mark.parametrize(
@@ -393,12 +407,13 @@ async def test_a_refusal_raises_refused(status: int, content_type: str | None, b
     assert caught.value.status == status
     assert caught.value.content_type == content_type
     assert caught.value.symbol == "NVDA"
+    assert_names_the_answer_and_never_its_body(caught.value)
 
 
 @pytest.mark.parametrize(
     ("status", "content_type", "body"),
     [
-        (200, "application/json", '{"cursor": {"more": tr'),
+        (200, "application/json", '{"x": "' + BODY_SENTINEL),
         (200, "application/json", "[]"),
         (200, "application/json", json.dumps({"cursor": {"more": False, "since": None, "max": None}})),
         (200, "application/json", json.dumps({"cursor": {"more": False}, "messages": None})),
@@ -457,6 +472,7 @@ async def test_anything_else_raises_the_shape_error(
             await provider.stream("NVDA")
     assert caught.value.status == status
     assert caught.value.symbol == "NVDA"
+    assert_names_the_answer_and_never_its_body(caught.value)
 
 
 #: Each must surface as ``ShapeError``, or a per-symbol job that catches
@@ -525,42 +541,6 @@ async def test_a_transport_failure_raises_a_stocktwits_error_without_a_status() 
     assert caught.value.status is None
     assert caught.value.symbol == "NVDA"
     assert BODY_SENTINEL not in str(caught.value)
-
-
-def _error_cases() -> Iterator[tuple[Handler, type[StockTwitsError]]]:
-    sentinel_json = json.dumps({"errors": [{"message": BODY_SENTINEL}]})
-    yield raw(429, sentinel_json, "application/json"), Refused
-    yield raw(403, sentinel_json, "application/json"), Refused
-    yield raw(200, f"<html>{BODY_SENTINEL}</html>", "text/html"), Refused
-    yield raw(404, sentinel_json, "application/json"), ShapeError
-    yield raw(500, sentinel_json, "application/json"), ShapeError
-    yield raw(200, '{"x": "' + BODY_SENTINEL, "application/json"), ShapeError
-    yield raw(
-        200,
-        json.dumps({"cursor": {"more": False, "since": 2, "max": 2},
-                    "messages": [{"id": 2, "created_at": BODY_SENTINEL}]}),
-        "application/json",
-    ), ShapeError
-    yield serve("hand_u1_symbol_not_found.json"), UnknownSymbol
-
-
-@pytest.mark.asyncio
-async def test_every_error_carries_status_content_type_and_symbol_and_never_a_body() -> None:
-    """Rule 8, U1: the message names the status, the content type and the
-    symbol, so a stalled walk is diagnosable from its log line alone; it never
-    quotes the body, which is third-party users' content (S2)."""
-    for handler, expected in _error_cases():
-        async with make(handler) as provider:
-            with pytest.raises(expected) as caught:
-                await provider.stream("NVDA" if expected is not UnknownSymbol else "ZZZZQ")
-        error = caught.value
-        text = str(error)
-        assert BODY_SENTINEL not in text
-        assert all(BODY_SENTINEL not in str(arg) for arg in error.args)
-        assert error.__cause__ is None or BODY_SENTINEL not in str(error.__cause__)
-        assert error.symbol in text
-        assert str(error.status) in text
-        assert str(error.content_type) in text
 
 
 # -------------------------------------------------------- module boundaries

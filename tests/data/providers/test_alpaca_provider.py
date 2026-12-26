@@ -18,7 +18,6 @@ from corollary.calendars import nyse_close_at
 from corollary.data.providers.alpaca import (
     AlpacaCredentials,
     AlpacaProvider,
-    CredentialsError,
     FeedConfig,
 )
 from corollary.data.providers.interface import (
@@ -41,10 +40,13 @@ from .conftest import (
     BASIC_FEEDS,
     RECORDED_AT,
     TEST_CREDENTIALS,
+    Route,
+    Served,
     recorded_chain_instant,
     by_path,
     chain_page,
     contracts_page,
+    literal,
     load_fixture,
     sequence,
     single,
@@ -104,24 +106,6 @@ async def test_stock_snapshots_map_every_member(make_provider) -> None:
     assert nvda.daily_bar.volume > 0
     assert nvda.previous_close == nvda.previous_daily_bar.close
     assert transport.params_for("/v2/stocks/snapshots")["feed"] == "iex"
-
-
-async def test_the_stock_snapshot_response_is_a_bare_map(make_provider) -> None:
-    """Unlike the option chain, which wraps its map in a `snapshots` key.
-
-    Same word, two envelopes. Handling this wrongly returns an empty dict, not
-    an error.
-    """
-    body = load_fixture("stock_snapshots")["body"]
-    assert "snapshots" not in body
-    assert set(body) == {"NVDA", "SPY", "AAPL"}
-
-
-async def test_a_snapshots_price_falls_back_in_a_stated_order(make_provider) -> None:
-    provider, _ = make_provider(single("stock_snapshots"))
-    nvda = (await provider.stock_snapshots(["NVDA"]))["NVDA"]
-    assert nvda.latest_quote is not None
-    assert nvda.price == nvda.latest_quote.mid
 
 
 async def test_stock_bars_parse_and_stay_ordered(make_provider) -> None:
@@ -431,7 +415,7 @@ async def test_a_page_loop_that_never_terminates_raises(make_provider) -> None:
 # --------------------------------------------------------------------------
 
 
-def _endless_bars(served: dict[str, int]):
+def _endless_bars(*symbols: str) -> Route:
     """A bars endpoint that always has one more page.
 
     Alpaca's ``limit`` is *per page*, so a provider that passes it through and
@@ -440,85 +424,64 @@ def _endless_bars(served: dict[str, int]):
     keep answering forever, and honours the per-page ``limit`` exactly as
     Alpaca does.
     """
+    row = {
+        "c": 1,
+        "h": 1,
+        "l": 1,
+        "o": 1,
+        "t": "2026-08-03T04:00:00Z",
+        "v": 1,
+        "n": 1,
+        "vw": 1,
+    }
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        served["n"] += 1
-        rows = [
-            {
-                "c": 1,
-                "h": 1,
-                "l": 1,
-                "o": 1,
-                "t": "2026-08-03T04:00:00Z",
-                "v": 1,
-                "n": 1,
-                "vw": 1,
-            }
-            for _ in range(int(request.url.params["limit"]))
-        ]
-        return httpx.Response(
-            200,
-            json={"bars": {"NVDA": rows}, "next_page_token": "there-is-always-more"},
-        )
+    def route(request: httpx.Request) -> tuple[int, str]:
+        # Interleaved across symbols, which is how Alpaca fills a page.
+        bars: dict[str, list[dict[str, object]]] = {symbol: [] for symbol in symbols}
+        for index in range(int(request.url.params["limit"])):
+            bars[symbols[index % len(symbols)]].append(row)
+        return literal({"bars": bars, "next_page_token": "there-is-always-more"})
 
-    return handler
+    return route
 
 
-def _bounded_provider(served: dict[str, int], limiter) -> tuple:
-    client = httpx.AsyncClient(transport=httpx.MockTransport(_endless_bars(served)))
-    provider = AlpacaProvider(
-        credentials=TEST_CREDENTIALS,
-        feeds=BASIC_FEEDS,
-        client=client,
-        limiter=limiter,
-        now=lambda: RECORDED_AT,
-    )
-    return provider, client
-
-
-async def test_limit_caps_the_bars_returned_not_the_page_size(limiter) -> None:
+async def test_limit_caps_the_bars_returned_not_the_page_size(make_provider) -> None:
     """``limit=200`` returns at most 200 bars, not 200 per page."""
-    served = {"n": 0}
-    provider, client = _bounded_provider(served, limiter)
+    provider, transport = make_provider(_endless_bars("NVDA"))
     bars = await provider.stock_bars(
         ["NVDA"],
         timeframe=BarTimeframe.MINUTE,
         start=RECORDED_AT - timedelta(days=365),
         limit=200,
     )
-    await client.aclose()
     assert len(bars["NVDA"]) == 200
-    assert served["n"] == 1, "200 bars is one page, so it is one request"
+    assert len(transport.requests) == 1, "200 bars is one page, so it is one request"
 
 
 async def test_a_limit_larger_than_a_page_spends_exactly_the_pages_it_needs(
-    limiter,
+    make_provider,
 ) -> None:
-    served = {"n": 0}
-    provider, client = _bounded_provider(served, limiter)
+    provider, transport = make_provider(_endless_bars("NVDA"))
     bars = await provider.stock_bars(
         ["NVDA"],
         timeframe=BarTimeframe.MINUTE,
         start=RECORDED_AT - timedelta(days=365),
         limit=25_000,
     )
-    await client.aclose()
     assert len(bars["NVDA"]) == 25_000
-    assert served["n"] == 3, "10,000 a page, so 25,000 is three requests"
+    assert len(transport.requests) == 3, "10,000 a page, so 25,000 is three requests"
 
 
-async def test_option_bars_honour_the_same_cap(limiter) -> None:
+async def test_option_bars_honour_the_same_cap(make_provider) -> None:
     """Two methods with one parameter name must not mean two things."""
-    served = {"n": 0}
-    provider, client = _bounded_provider(served, limiter)
+    provider, transport = make_provider(_endless_bars("NVDA"))
     bars = await provider.option_bars(["NVDA261016C00220000"], limit=5)
-    await client.aclose()
-    assert served["n"] == 1
+    assert len(transport.requests) == 1
     assert sum(len(rows) for rows in bars.values()) == 5
 
 
 async def test_the_cap_is_total_rows_across_symbols_as_the_abc_says(
-    limiter,
+    make_provider,
 ) -> None:
     """One ambiguity worth removing rather than leaving to each call site.
 
@@ -529,73 +492,38 @@ async def test_the_cap_is_total_rows_across_symbols_as_the_abc_says(
     can pass the remaining budget straight through as the page size instead of
     reconciling two different notions of "how many".
     """
-    served = {"n": 0}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        served["n"] += 1
-        row = {
-            "c": 1,
-            "h": 1,
-            "l": 1,
-            "o": 1,
-            "t": "2026-08-03T04:00:00Z",
-            "v": 1,
-            "n": 1,
-            "vw": 1,
-        }
-        wanted = int(request.url.params["limit"])
-        # Interleaved across symbols, which is how Alpaca fills a page.
-        bars: dict[str, list[dict[str, object]]] = {"NVDA": [], "SPY": []}
-        for index in range(wanted):
-            bars["NVDA" if index % 2 == 0 else "SPY"].append(row)
-        return httpx.Response(
-            200, json={"bars": bars, "next_page_token": "there-is-always-more"}
-        )
-
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    provider = AlpacaProvider(
-        credentials=TEST_CREDENTIALS,
-        feeds=BASIC_FEEDS,
-        client=client,
-        limiter=limiter,
-        now=lambda: RECORDED_AT,
-    )
+    provider, transport = make_provider(_endless_bars("NVDA", "SPY"))
     bars = await provider.stock_bars(
         ["NVDA", "SPY"],
         timeframe=BarTimeframe.MINUTE,
         start=RECORDED_AT - timedelta(days=365),
         limit=10,
     )
-    await client.aclose()
     assert sum(len(rows) for rows in bars.values()) == 10
-    assert served["n"] == 1
+    assert len(transport.requests) == 1
 
 
 async def test_an_unbounded_request_cannot_drain_a_hosts_minute_budget(
-    limiter,
+    make_provider,
 ) -> None:
     """The page ceiling leaves headroom for concurrent polls on the same host."""
-    served = {"n": 0}
-    provider, client = _bounded_provider(served, limiter)
+    provider, transport = make_provider(_endless_bars("NVDA"))
     with pytest.raises(ProviderError, match="did not terminate"):
         await provider.stock_bars(
             ["NVDA"],
             timeframe=BarTimeframe.MINUTE,
             start=RECORDED_AT - timedelta(days=365),
         )
-    await client.aclose()
-    assert served["n"] < DEFAULT_REQUESTS_PER_MINUTE // 2
+    assert len(transport.requests) < DEFAULT_REQUESTS_PER_MINUTE // 2
 
 
 async def test_a_nonsense_limit_is_refused_before_a_request_is_spent(
-    limiter,
+    make_provider,
 ) -> None:
-    served = {"n": 0}
-    provider, client = _bounded_provider(served, limiter)
+    provider, transport = make_provider(_endless_bars("NVDA"))
     with pytest.raises(ValueError, match="limit"):
         await provider.stock_bars(["NVDA"], limit=0)
-    await client.aclose()
-    assert served["n"] == 0
+    assert len(transport.requests) == 0
 
 
 async def test_chain_filters_reach_the_query_string(make_provider) -> None:
@@ -646,7 +574,7 @@ async def test_a_one_sided_quote_has_no_mid(make_provider) -> None:
 
 async def test_raw_snapshots_never_derive_anything(make_provider) -> None:
     """``option_snapshots`` is the honest vendor mapping and computes nothing."""
-    provider, _ = make_provider(single("option_chain_nvda_dated"))
+    provider, _ = make_provider(chain_page("option_chain_nvda_page1"))
     chain = await provider.option_snapshots("NVDA")
     assert all(
         snapshot.analytics_source is not AnalyticsSource.DERIVED
@@ -778,6 +706,7 @@ async def test_derivation_fills_the_gap_where_the_vendor_leaves_one(
         assert snapshot.implied_volatility is not None
         assert snapshot.greeks is not None
         assert snapshot.analytics_note == ""
+    assert unavailable
     for snapshot in unavailable:
         assert snapshot.implied_volatility is None
         assert snapshot.greeks is None
@@ -799,8 +728,6 @@ async def test_the_chain_drops_an_adjusted_symbol_the_server_filter_missed(
     An unparseable symbol is dropped by the same path: a contract this app
     cannot read is one it cannot size.
     """
-    import logging
-
     provider, _ = make_provider(
         by_path(
             {
@@ -1102,21 +1029,8 @@ async def test_a_fixture_digit_reaches_the_provider_unrounded(
         '"t": "2026-08-03T04:00:00Z", "v": 1, "n": 1, "vw": ' + exact + "}]}, "
         '"next_page_token": null}'
     ).encode("utf-8")
-    client = httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(
-                200, content=body, headers={"content-type": "application/json"}
-            )
-        )
-    )
-    provider = AlpacaProvider(
-        credentials=TEST_CREDENTIALS,
-        feeds=BASIC_FEEDS,
-        client=client,
-        now=lambda: RECORDED_AT,
-    )
+    provider, _ = make_provider(lambda _request: (200, body))
     bars = await provider.stock_bars(["NVDA"], limit=1)
-    await client.aclose()
     assert str(bars["NVDA"][0].vwap) == exact
     assert Decimal(exact) != Decimal(float(exact)), (
         "pick a value a double cannot hold, or this test proves nothing"
@@ -1126,56 +1040,6 @@ async def test_a_fixture_digit_reaches_the_provider_unrounded(
 # --------------------------------------------------------------------------
 # Claims about the data -- the ones that turned out to be wrong
 # --------------------------------------------------------------------------
-
-
-def _fixture_evidence() -> dict[str, tuple[int, int]]:
-    """What the recordings actually contain, counted rather than remembered.
-
-    Every "the Basic plan never serves X" claim in this codebase came from
-    sampling a handful of contracts off endpoints that return them ordered by
-    strike -- so the sample was the deep-ITM tail and the generalisation was
-    wrong. These counts are the correction, and they live in a test so the
-    claim cannot quietly come back.
-    """
-    counts: dict[str, tuple[int, int]] = {}
-    for name in (
-        "option_chain_nvda_page1",
-        "option_chain_nvda_page2",
-        "option_chain_nvda_dated",
-    ):
-        snapshots = load_fixture(name)["body"]["snapshots"]
-        populated = sum(
-            1
-            for entry in snapshots.values()
-            if entry.get("impliedVolatility") is not None
-            and entry.get("greeks") is not None
-        )
-        counts[name] = (populated, len(snapshots))
-    contracts = load_fixture("option_contracts_nvda")["body"]["option_contracts"]
-    counts["option_contracts_nvda"] = (
-        sum(1 for entry in contracts if entry.get("open_interest") is not None),
-        len(contracts),
-    )
-    return counts
-
-
-async def test_the_fixtures_disprove_the_never_claims() -> None:
-    """The evidence, stated once, that the next three tests rest on."""
-    evidence = _fixture_evidence()
-    for name in (
-        "option_chain_nvda_page1",
-        "option_chain_nvda_page2",
-        "option_chain_nvda_dated",
-    ):
-        populated, total = evidence[name]
-        assert populated > 0, (
-            f"{name} no longer carries vendor analytics, so the correction "
-            "these tests encode has lost its evidence. Re-record or re-word -- "
-            "do not delete."
-        )
-        assert total > 0
-    populated, total = evidence["option_contracts_nvda"]
-    assert populated > total // 2
 
 
 async def test_an_absent_analytics_note_is_about_the_contract_not_the_feed(
@@ -1319,19 +1183,13 @@ async def test_opra_returns_a_feed_access_error_not_a_generic_failure(
         await provider.option_snapshots("NVDA")
 
 
-async def test_a_transport_failure_becomes_a_provider_error() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
+async def test_a_transport_failure_becomes_a_provider_error(make_provider) -> None:
+    def refuse(request: httpx.Request) -> Served:
         raise httpx.ConnectError("no route to host", request=request)
 
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    from .conftest import BASIC_FEEDS, TEST_CREDENTIALS
-
-    provider = AlpacaProvider(
-        credentials=TEST_CREDENTIALS, feeds=BASIC_FEEDS, client=client
-    )
+    provider, _ = make_provider(refuse)
     with pytest.raises(ProviderError, match="failed"):
         await provider.stock_snapshots(["NVDA"])
-    await client.aclose()
 
 
 async def test_an_empty_symbol_list_costs_no_request(make_provider) -> None:

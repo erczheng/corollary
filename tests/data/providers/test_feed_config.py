@@ -11,8 +11,8 @@ So: **a missing variable raises.** Not a warning, not a fallback.
 """
 
 import ast
-import os
 from collections.abc import Mapping
+from pathlib import Path
 
 import pytest
 
@@ -23,6 +23,8 @@ from corollary.data.providers.alpaca import (
     FeedConfig,
     FeedConfigError,
 )
+
+REPO = Path(__file__).resolve().parents[3]
 
 #: What CLAUDE.md documents for the Basic plan.
 BASIC_PLAN: Mapping[str, str] = {
@@ -183,11 +185,7 @@ def test_the_names_are_all_present_in_env_example() -> None:
     ``.claude/settings.json`` denies reading the real ``.env``, so
     ``.env.example`` is the only map anyone has.
     """
-    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__)
-    ))))
-    with open(os.path.join(root, ".env.example"), encoding="utf-8") as handle:
-        example = handle.read()
+    example = (REPO / ".env.example").read_text(encoding="utf-8")
     for name in BASIC_PLAN:
         assert f"{name}=" in example
 
@@ -197,12 +195,7 @@ def test_the_recorder_resolves_feeds_the_same_way_the_provider_does() -> None:
 
     Checked over the parsed source, so a comment may still name one.
     """
-    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__)
-    ))))
-    path = os.path.join(root, "tests", "fixtures", "record_alpaca.py")
-    with open(path, encoding="utf-8") as handle:
-        source = handle.read()
+    source = (REPO / "tests" / "fixtures" / "record_alpaca.py").read_text(encoding="utf-8")
 
     assert "FeedConfig.from_env()" in source
     tree = ast.parse(source)

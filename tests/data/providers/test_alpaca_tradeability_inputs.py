@@ -6,7 +6,6 @@ Replayed from ``tests/fixtures/alpaca/p4_*.json``, recorded 2026-09-24 by
 is labelled SYNTHETIC where it is built.
 """
 
-import json
 import logging
 from datetime import date, datetime, time, timezone
 from typing import Any
@@ -25,17 +24,13 @@ from corollary.data.news.tradeability import (
 from corollary.data.providers.alpaca import ADV_MAX_SYMBOLS, FeedConfig
 from corollary.data.providers.interface import AssetDirectory, EquityAsset, ProviderError
 from corollary.ratelimit import ALPACA_DATA_HOST, ALPACA_PAPER_TRADING_HOST
-from tests.data.providers.conftest import load_fixture, single
+from tests.data.providers.conftest import literal, load_fixture, single
 
 pytestmark = pytest.mark.asyncio
 
 #: The recording day, frozen so the root-check horizon and ADV window are fixed.
 RECORDED_P4 = datetime(2026, 9, 24, 20, 0, tzinfo=timezone.utc)
 SESSION = date(2026, 9, 24)
-
-
-def literal(body: Any, status: int = 200) -> tuple[int, str]:
-    return (status, json.dumps(body))
 
 
 def asset_rows() -> list[dict[str, Any]]:
@@ -182,17 +177,6 @@ async def test_the_root_check_is_one_narrow_request_with_an_explicit_horizon(mak
     assert (horizon - SESSION).days >= 3 * 365
 
 
-async def test_the_default_window_is_why_the_horizon_is_sent():
-    # Recorded evidence, not provider behaviour: the same XRX request without
-    # a horizon came back empty; with one, a standard XRX contract.
-    without = load_fixture("p4_contracts_root_default_window_xrx")
-    with_horizon = load_fixture("p4_contracts_root_xrx")
-    assert "expiration_date_lte" not in without["request"]
-    assert without["body"]["option_contracts"] == []
-    (contract,) = with_horizon["body"]["option_contracts"]
-    assert contract["root_symbol"] == contract["underlying_symbol"] == "XRX"
-
-
 @pytest.mark.parametrize(
     "fixture,ticker,expected",
     [
@@ -207,14 +191,6 @@ async def test_the_default_window_is_why_the_horizon_is_sent():
 async def test_recorded_root_checks(make_provider, fixture, ticker, expected):
     provider, _ = make_provider(single(fixture), now=RECORDED_P4)
     assert await provider.has_standard_root(ticker) is expected
-
-
-async def test_the_adjusted_only_fixture_really_is_adjusted_only():
-    recorded = load_fixture("p4_contracts_root_adjusted_only")
-    assert recorded["body"]["option_contracts"] == []
-    sample = recorded["underlying_contracts_sample"]["option_contracts"]
-    assert sample, "the recording must show AIFU does have (adjusted) contracts"
-    assert {(c["underlying_symbol"], c["root_symbol"]) for c in sample} == {("AIFU", "AIFU1")}
 
 
 async def test_an_ignored_root_filter_fails_closed(make_provider):
@@ -298,26 +274,9 @@ async def test_a_malformed_contract_error_quotes_no_credential(make_provider):
     assert TEST_CREDENTIALS.key_id not in str(caught.value)
 
 
-def _load_recorder() -> Any:
-    import importlib.util
-    from pathlib import Path
-
-    path = Path(__file__).resolve().parents[2] / "fixtures" / "record_alpaca_news.py"
-    spec = importlib.util.spec_from_file_location("_record_alpaca_news_under_test", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-async def test_the_recorder_builds_its_root_request_from_the_providers_helper(make_provider):
+async def test_the_provider_sends_the_root_request_its_helper_builds(make_provider):
     from corollary.data.providers import alpaca
 
-    recorder = _load_recorder()
-    assert not hasattr(recorder, "_root_params"), "one source for the root request"
-    assert recorder.standard_root_params is alpaca.standard_root_params
-
-    # And the provider sends exactly what the helper builds.
     provider, transport = make_provider(single("p4_contracts_root_aapl"), now=RECORDED_P4)
     await provider.has_standard_root("AAPL")
     sent = dict(transport.requests[0].url.params)

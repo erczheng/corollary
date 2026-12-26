@@ -101,7 +101,9 @@ def _everything_logged(caplog: pytest.LogCaptureFixture) -> str:
 
 
 def test_the_recorded_dgs3mo_observations_parse_to_exact_decimals() -> None:
-    observations = parse_observations("DGS3MO", dgs3mo_body())
+    body = dgs3mo_body()
+    body["observations"].reverse()
+    observations = parse_observations("DGS3MO", body)
     assert len(observations) == 10
     newest = observations[0]
     assert newest == FredObservation(
