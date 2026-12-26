@@ -3,9 +3,8 @@ import { useUIStore } from '../lib/store'
 
 /** Drives the news poll while the News page is open.
  *
- * A sibling of `useLiveTick` and `useMarketPoll` rather than a parameter on
- * either, for the same reason those two are separate from each other: they
- * stand in for three different Alpaca mechanisms. The websockets are capped
+ * A sibling of `useMarketPoll` rather than a parameter on it: they stand in
+ * for different Alpaca mechanisms. The websockets are capped
  * per asset class — 30 equity symbols, 200 option quotes — and spent on
  * open positions, snapshot requests are bounded by a request budget and
  * cover the chains, and the news endpoint is neither — it is not per-symbol
