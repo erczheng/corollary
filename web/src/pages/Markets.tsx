@@ -50,6 +50,7 @@ import {
   type StockSortKey,
   type VolumeBasis,
 } from '../lib/markets'
+import { type OptionContract } from '../lib/types'
 import {
   formatCompactNumber,
   formatExpiry,
