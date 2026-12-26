@@ -735,8 +735,8 @@ def test_the_folds_are_python_over_loaded_rows() -> None:
 
 
 def test_biggest_loser_is_a_python_sort_and_not_a_lexicographic_one() -> None:
-    """``ORDER BY pnl`` over TEXT gives ``'-41' < '-7'``; Decimal does not."""
-    rows = [a_trade("120"), a_trade("-7"), a_trade("-41")]
+    """``ORDER BY pnl`` over TEXT gives ``'-41' < '-700'``; Decimal does not."""
+    rows = [a_trade("120"), a_trade("-41"), a_trade("-700")]
     assert biggest_loser(rows) is rows[2]
     assert biggest_loser([rows[0]]) is None
     assert biggest_loser([]) is None

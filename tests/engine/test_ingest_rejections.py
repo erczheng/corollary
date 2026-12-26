@@ -385,7 +385,8 @@ async def test_a_refusal_the_pass_never_looked_at_is_left_alone(
         source="ledger",
         rule=RejectionRule.UNKNOWN_MULTIPLIER.value,
         fingerprint="an-older-pass",
-        symbol="AAPL261218C00250000",
+        # A symbol the pass does hold, so only the activity id protects the row.
+        symbol=NVDA_OTM_CALL,
         order_id=None,
         activity_ids=["20260101000000000::not-in-this-history"],
         detail="a refusal from a pass whose activities this one never pulled",
