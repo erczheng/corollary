@@ -519,7 +519,7 @@ function LiveFeed({
 
       {data ? (
         <p className="mt-2 text-caption text-on-surface-variant">
-          <span className="font-mono tabular-nums">{data.total.toLocaleString('en-US')}</span>{' '}
+          <span className="font-mono tabular-nums">{formatInteger(data.total)}</span>{' '}
           {data.total === 1 ? 'headline' : 'headlines'}
           {data.scope === 'watch' ? ' on your watch list' : ' across every name'}
           {data.since !== null ? `, since ${formatDateTimeET(data.since)}` : ''}
@@ -1728,7 +1728,6 @@ export function News() {
   // reports the feed's last successful read and nothing else. The rail's
   // panels poll their own stored reads and say their own as-of dates.
   const [feedAt, setFeedAt] = useState<string | null>(null)
-  const onFeedUpdated = useCallback((at: string | null) => setFeedAt(at), [])
   // One lookback for the feed and the movers panel (decision 21: the panel
   // follows the page's control).
   const [lookback, setLookback] = useState<NewsLookback>(DEFAULT_NEWS_FILTER.lookback)
@@ -1764,7 +1763,7 @@ export function News() {
             <LiveFeed
               lookback={lookback}
               onLookbackChange={setLookback}
-              onUpdatedAt={onFeedUpdated}
+              onUpdatedAt={setFeedAt}
             />
             <MoversInTheNews lookback={lookback} />
           </div>
