@@ -982,12 +982,19 @@ def test_the_owner_hears_that_a_halt_was_never_recorded_once_the_stream_is_back(
 
 
 @pytest.mark.risk
-def test_two_drops_in_one_tick_are_each_alerted_while_no_halt_can_be_recorded(
-    db_engine: Engine, clock: Clock, notifier: SpyNotifier
+@pytest.mark.parametrize("ticks_between", [0, 1])
+def test_a_halt_that_could_not_be_recorded_is_given_up_with_every_stream_named(
+    db_engine: Engine, clock: Clock, notifier: SpyNotifier, ticks_between: int
 ) -> None:
-    runtime, _ = refusing_runtime(db_engine, clock, notifier)
+    """One alert for them all, or each give-up would start on the next one."""
+    runtime, sessions = refusing_runtime(db_engine, clock, notifier)
     for socket in ("option_quotes", "trade_updates"):
         runtime.record_stream_closed(socket=socket, detail="1006")
+        for _ in range(ticks_between):
+            runtime.check_watchdog()
+            runtime.record_stream_open(socket=socket)
+            clock.advance(WATCHDOG_INTERVAL_SECONDS)
+            runtime.check_watchdog()
     runtime.check_watchdog()
     for socket in ("option_quotes", "trade_updates"):
         runtime.record_stream_open(socket=socket)
@@ -997,12 +1004,40 @@ def test_two_drops_in_one_tick_are_each_alerted_while_no_halt_can_be_recorded(
             runtime.record_message(socket=socket)
         runtime.check_watchdog()
 
-    assert [n.title for n in notifier.sent] == [
-        "Engine halted",
-        "Engine halt could not be recorded",
-    ] * 2
-    assert "option_quotes" in notifier.sent[0].body
-    assert "trade_updates" in notifier.sent[2].body
+    given_up = "Engine halt could not be recorded"
+    assert [n.title for n in notifier.sent] == (
+        ["Engine halted"] * (1 + ticks_between) + [given_up]
+    )
+    assert "option_quotes" in notifier.sent[-1].body
+    assert "trade_updates" in notifier.sent[-1].body
+
+    sessions.writable = True
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    assert runtime.check_watchdog() is None
+
+
+@pytest.mark.risk
+def test_a_stream_still_down_after_a_resume_is_named_in_the_next_halt(
+    runtime: EngineRuntime, db_engine: Engine, clock: Clock, notifier: SpyNotifier
+) -> None:
+    """The halt it was named in is over, and the new one is about another stream."""
+    runtime.start()
+    runtime.record_stream_closed(socket="trade_updates", detail="1006")
+    assert runtime.check_watchdog() is not None
+    runtime.record_stream_closed(socket="option_quotes", detail="1006")
+    runtime.record_stream_open(socket="option_quotes")
+    resume_engine(db_engine)
+
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    halted = runtime.check_watchdog()
+    assert halted is not None
+    assert halted.inputs["socket"] == "option_quotes"
+    for _ in range(3):
+        clock.advance(WATCHDOG_INTERVAL_SECONDS)
+        assert runtime.check_watchdog() is None
+    assert "trade_updates" in (read_state(db_engine).halted_reason or "")
+    assert [n.title for n in notifier.sent] == ["Engine halted"] * 2 + ["Another stream closed"]
+    assert "trade_updates" in notifier.sent[-1].body
 
 
 @pytest.mark.risk
