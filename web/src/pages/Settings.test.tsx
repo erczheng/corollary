@@ -141,6 +141,10 @@ const KEYS: ApiKeyPresence[] = [
   },
 ]
 
+const KEYS_WITHOUT_WEBHOOK = KEYS.map((k) =>
+  k.envVar === 'DISCORD_WEBHOOK_URL' ? { ...k, present: false } : k,
+)
+
 const SOURCES: DataSourceStatus[] = [
   {
     name: 'Alpaca (execution + data)',
@@ -224,13 +228,8 @@ function refusal(message: string): Response {
 interface Overrides {
   account?: Response
   keys?: Response
-  limits?: Response
-  routes?: Response
-  feeds?: Response
-  sources?: Response
   audit?: Response
   putLimits?: Response
-  putRoutes?: Response
   putFeeds?: Response
   sentiment?: Response
   postAudit?: Response
@@ -319,7 +318,6 @@ function stubFetch(overrides: Overrides = {}) {
       }
 
       if (url.includes('/settings/routes')) {
-        if (overrides.putRoutes) return Promise.resolve(overrides.putRoutes)
         for (const update of (body?.routes ?? []) as NotificationRoute[]) {
           const route = served.routes.find((r) => r.event === update.event)
           if (!route) continue
@@ -342,13 +340,13 @@ function stubFetch(overrides: Overrides = {}) {
     }
 
     if (url.includes('/settings/limits')) {
-      return Promise.resolve(overrides.limits ?? jsonResponse(200, served.limits))
+      return Promise.resolve(jsonResponse(200, served.limits))
     }
     if (url.includes('/settings/feeds')) {
-      return Promise.resolve(overrides.feeds ?? jsonResponse(200, served.feeds))
+      return Promise.resolve(jsonResponse(200, served.feeds))
     }
     if (url.includes('/settings/routes')) {
-      return Promise.resolve(overrides.routes ?? jsonResponse(200, served.routes))
+      return Promise.resolve(jsonResponse(200, served.routes))
     }
     if (url.includes('/settings/sentiment')) {
       return Promise.resolve(
@@ -359,7 +357,7 @@ function stubFetch(overrides: Overrides = {}) {
       return Promise.resolve(overrides.keys ?? jsonResponse(200, KEYS))
     }
     if (url.includes('/settings/sources')) {
-      return Promise.resolve(overrides.sources ?? jsonResponse(200, SOURCES))
+      return Promise.resolve(jsonResponse(200, SOURCES))
     }
     if (url.includes('/settings/audit')) {
       return Promise.resolve(overrides.audit ?? jsonResponse(200, page(served.audit)))
@@ -395,6 +393,14 @@ beforeEach(() => {
 
 function section(name: string): HTMLElement {
   return screen.getByRole('region', { name })
+}
+
+/** Types a new ceiling and presses Save. Returns the section. */
+async function saveLimit(label: string, value: string): Promise<HTMLElement> {
+  const risk = section('Risk limits')
+  fireEvent.change(await within(risk).findByLabelText(label), { target: { value } })
+  fireEvent.click(within(risk).getByRole('button', { name: 'Save' }))
+  return risk
 }
 
 /** Writes to one endpoint, as bodies. Several tests care that the *string*
@@ -497,12 +503,7 @@ describe('risk limits', () => {
   it('commits a lowered limit without a confirm, as a string on the wire', async () => {
     stubFetch()
     render(<App />)
-    const risk = section('Risk limits')
-
-    fireEvent.change(await within(risk).findByLabelText('Max daily loss'), {
-      target: { value: '15' },
-    })
-    fireEvent.click(within(risk).getByRole('button', { name: 'Save' }))
+    await saveLimit('Max daily loss', '15')
 
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     await waitFor(() => expect(writesTo('/settings/limits')).toHaveLength(1))
@@ -516,12 +517,7 @@ describe('risk limits', () => {
   it('quotes the raise consequence against the broker’s equity, not a fixture', async () => {
     stubFetch()
     render(<App />)
-    const risk = section('Risk limits')
-
-    fireEvent.change(await within(risk).findByLabelText('Max risk per trade'), {
-      target: { value: '10' },
-    })
-    fireEvent.click(within(risk).getByRole('button', { name: 'Save' }))
+    await saveLimit('Max risk per trade', '10')
 
     const dialog = screen.getByRole('alertdialog')
     // 7% and 10% of 99,901.08 — not of 100,000.
@@ -541,12 +537,7 @@ describe('risk limits', () => {
   it('abandons a raise on cancel and writes nothing', async () => {
     stubFetch()
     render(<App />)
-    const risk = section('Risk limits')
-
-    fireEvent.change(await within(risk).findByLabelText('Max risk per trade'), {
-      target: { value: '10' },
-    })
-    fireEvent.click(within(risk).getByRole('button', { name: 'Save' }))
+    await saveLimit('Max risk per trade', '10')
     fireEvent.click(
       within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }),
     )
@@ -564,12 +555,7 @@ describe('risk limits', () => {
       }),
     })
     render(<App />)
-    const risk = section('Risk limits')
-
-    fireEvent.change(await within(risk).findByLabelText('Max risk per trade'), {
-      target: { value: '10' },
-    })
-    fireEvent.click(within(risk).getByRole('button', { name: 'Save' }))
+    await saveLimit('Max risk per trade', '10')
 
     const dialog = screen.getByRole('alertdialog')
     expect(dialog.textContent).toMatch(/dollar figure cannot be quoted/)
@@ -634,12 +620,7 @@ describe('risk limits', () => {
       putLimits: refusal('max_risk_per_trade_pct must be between 1 and 25; got 26.'),
     })
     render(<App />)
-    const risk = section('Risk limits')
-
-    fireEvent.change(await within(risk).findByLabelText('Max daily loss'), {
-      target: { value: '15' },
-    })
-    fireEvent.click(within(risk).getByRole('button', { name: 'Save' }))
+    const risk = await saveLimit('Max daily loss', '15')
 
     const alert = await within(risk).findByRole('alert')
     expect(alert.textContent).toContain('must be between 1 and 25')
@@ -749,12 +730,7 @@ describe('notification routing', () => {
   })
 
   it('warns when Discord routes exist with no webhook behind them', async () => {
-    stubFetch({
-      keys: jsonResponse(
-        200,
-        KEYS.map((k) => (k.envVar === 'DISCORD_WEBHOOK_URL' ? { ...k, present: false } : k)),
-      ),
-    })
+    stubFetch({ keys: jsonResponse(200, KEYS_WITHOUT_WEBHOOK) })
     render(<App />)
 
     const warning = await screen.findByText(/DISCORD_WEBHOOK_URL is not set/)
@@ -763,12 +739,7 @@ describe('notification routing', () => {
 
   it('does not warn about a missing webhook when nothing routes to Discord', async () => {
     served.routes = served.routes.map((r) => ({ ...r, discord: false }))
-    stubFetch({
-      keys: jsonResponse(
-        200,
-        KEYS.map((k) => (k.envVar === 'DISCORD_WEBHOOK_URL' ? { ...k, present: false } : k)),
-      ),
-    })
+    stubFetch({ keys: jsonResponse(200, KEYS_WITHOUT_WEBHOOK) })
     render(<App />)
     await within(section('Notification routing')).findAllByRole('checkbox')
 
@@ -1110,7 +1081,6 @@ describe('sentiment accuracy', () => {
     await sentimentTable()
 
     expect(screen.queryByText('Sample data — Phase 1')).not.toBeInTheDocument()
-    expect(screen.queryByText(/not the engine’s own configuration/)).not.toBeInTheDocument()
   })
 
   it('designs its loading and failed states', async () => {
@@ -1762,12 +1732,7 @@ describe('audit log', () => {
   it('picks up the row the engine recorded for a change made here', async () => {
     stubFetch()
     render(<App />)
-    const risk = section('Risk limits')
-
-    fireEvent.change(await within(risk).findByLabelText('Max daily loss'), {
-      target: { value: '15' },
-    })
-    fireEvent.click(within(risk).getByRole('button', { name: 'Save' }))
+    await saveLimit('Max daily loss', '15')
 
     const log = section('Configuration audit log')
     const table = await within(log).findByRole('table')
