@@ -16,4 +16,11 @@ describe('the design tokens', () => {
     expect(css).toMatch(/\.rounded \{\s*border-radius: var\(--radius\);/)
     expect(css).toMatch(/--radius: 0\.5rem;/)
   })
+
+  it('draws native controls in the theme the app is showing', async () => {
+    const css = await build([])
+    expect(css).toMatch(/:root \{[^}]*color-scheme: light;/)
+    expect(css).toMatch(/\.dark \{[^}]*color-scheme: dark;/)
+    expect(css).not.toMatch(/color-scheme: light dark/)
+  })
 })

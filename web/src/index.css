@@ -20,6 +20,7 @@
  * ---------------------------------------------------------------------- */
 
 :root {
+  color-scheme: light;
   /* colors — light */
   --surface: #fbfae7;
   --surface-dim: #dbdbc8;
@@ -96,6 +97,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   /* colorsDark */
   --surface: #13140d;
   --surface-dim: #13140d;
@@ -424,7 +426,6 @@
 @layer base {
   body {
     @apply bg-surface text-on-surface text-body-md;
-    color-scheme: light dark;
     font-synthesis: none;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
