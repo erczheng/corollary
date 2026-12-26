@@ -238,7 +238,8 @@ interface Answers {
 }
 
 function isResponse(value: unknown): value is Response {
-  return typeof value === 'object' && value !== null && 'json' in value
+  // A held-open answer is a promise, and has no `json` to look for.
+  return value instanceof Promise || (typeof value === 'object' && value !== null && 'json' in value)
 }
 
 /** Answer by URL. Order matters — `/account/history` is checked before
@@ -297,8 +298,7 @@ function stubFetch(answers: Answers = {}) {
       return Promise.resolve(isResponse(engineState) ? engineState : jsonResponse(200, engineState))
     }
     if (url.includes('/account')) {
-      if (cash) return Promise.resolve(answers.account ?? UNAVAILABLE)
-      return Promise.resolve(jsonResponse(200, PAPER))
+      return Promise.resolve(answers.account ?? (cash ? UNAVAILABLE : jsonResponse(200, PAPER)))
     }
     return Promise.resolve(jsonResponse(200, {}))
   })
@@ -440,10 +440,13 @@ describe('Header stats come off the broker, not the rows on screen', () => {
   it('renders skeletons while the balance is in flight, not zeroes', async () => {
     stubFetch({ account: pending() })
     render(<App />)
+    // The other requests have answered.
+    await screen.findByText('50%')
 
     expect(await screen.findByText('Loading total balance')).toBeInTheDocument()
     expect(screen.getByText("Loading the day's change")).toBeInTheDocument()
-    expect(screen.queryByText('$0.00')).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Total balance' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Day change' })).not.toBeInTheDocument()
   })
 
   it('states when the figures were read and offers a refresh, rather than claiming Live', async () => {
@@ -765,7 +768,7 @@ describe('Recent Executions', () => {
     stubFetch({ ledger: pending() })
     render(<App />)
 
-    expect(await screen.findByText('Loading recent executions')).toBeInTheDocument()
+    expect(screen.getByText('Loading recent executions')).toBeInTheDocument()
   })
 })
 
