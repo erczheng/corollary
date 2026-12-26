@@ -597,7 +597,7 @@ export function Settings() {
             <>
               {SILENCE_CONSEQUENCE[silencing.route.event] ??
                 'You will receive no notification of this event on any channel.'}{' '}
-              It will still be recorded in the activity ledger.
+              The engine still stores the alert, but the bell will not show it.
             </>
           ) : (
             ''
