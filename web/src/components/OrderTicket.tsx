@@ -82,40 +82,51 @@ export function OrderTicket({
 
   const types = availableOrderTypes(position)
 
-  const [quantity, setQuantity] = useState(String(position.quantity))
+  // Fixed when the action starts: a background read must not resize the order.
+  const startingQuantity = mode === 'add' ? '1' : String(position.quantity)
+  const [quantity, setQuantity] = useState(startingQuantity)
   const [orderType, setOrderType] = useState<OrderType>(types[0])
-  const [limitPrice, setLimitPrice] = useState(String(midPrice(orderQuote(position))))
+  // Null is a field not typed in. It shows a default that follows the position,
+  // so a background read moves the default and never what was typed.
+  const [typedLimit, setLimitPrice] = useState<string | null>(null)
   const [stopPrice, setStopPrice] = useState('')
   const [timeInForce, setTimeInForce] = useState<TimeInForce>('day')
   const [confirming, setConfirming] = useState(false)
 
   const existing = position.attachedExit
-  const [takeProfit, setTakeProfit] = useState(existing ? String(existing.takeProfit) : '')
-  const [exitStop, setExitStop] = useState(existing ? String(existing.stopPrice) : '')
-  const [exitStopLimit, setExitStopLimit] = useState(
-    existing?.stopLimitPrice != null ? String(existing.stopLimitPrice) : '',
-  )
-  const [exitTif, setExitTif] = useState<TimeInForce>(existing?.timeInForce ?? 'gtc')
+  const [typedTakeProfit, setTakeProfit] = useState<string | null>(null)
+  const [typedExitStop, setExitStop] = useState<string | null>(null)
+  const [typedExitStopLimit, setExitStopLimit] = useState<string | null>(null)
+  const [chosenExitTif, setExitTif] = useState<TimeInForce | null>(null)
 
-  // Switching rows reuses this component, so the draft has to follow the
-  // position rather than persist across it — otherwise you inherit the
-  // last position's quantity and prices without noticing.
-  useEffect(() => {
-    setQuantity(String(position.quantity))
-    setOrderType(availableOrderTypes(position)[0])
-    setLimitPrice(String(midPrice(orderQuote(position))))
+  const limitPrice = typedLimit ?? String(midPrice(orderQuote(position)))
+  const takeProfit = typedTakeProfit ?? String(existing?.takeProfit ?? '')
+  const exitStop = typedExitStop ?? String(existing?.stopPrice ?? '')
+  const exitStopLimit = typedExitStopLimit ?? String(existing?.stopLimitPrice ?? '')
+  const exitTif = chosenExitTif ?? existing?.timeInForce ?? 'gtc'
+
+  function resetDraft() {
+    setQuantity(startingQuantity)
+    setOrderType(types[0])
+    setLimitPrice(null)
     setStopPrice('')
-    const attached = position.attachedExit
-    setTakeProfit(attached ? String(attached.takeProfit) : '')
-    setExitStop(attached ? String(attached.stopPrice) : '')
-    setExitStopLimit(attached?.stopLimitPrice != null ? String(attached.stopLimitPrice) : '')
-    setExitTif(attached?.timeInForce ?? 'gtc')
-  }, [position])
+    setTakeProfit(null)
+    setExitStop(null)
+    setExitStopLimit(null)
+    setExitTif(null)
+  }
+
+  // A draft belongs to one position. Otherwise the next one inherits its
+  // quantity and prices without anyone noticing.
+  useEffect(() => {
+    resetDraft()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [position.id])
 
   useEffect(() => {
-    if (mode === 'close') setQuantity(String(position.quantity))
-    if (mode === 'add') setQuantity('1')
-  }, [mode, position.quantity])
+    setQuantity(startingQuantity)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode])
 
   const orderMode = mode === 'exit' ? 'close' : mode
   const draft: OrderDraft = {
@@ -175,6 +186,7 @@ export function OrderTicket({
     setConfirming(false)
   }
 
+    resetDraft()
   return (
     <form
       // A real form, so Enter in any field opens the confirm — the same
@@ -416,7 +428,10 @@ export function OrderTicket({
         {mode === 'exit' && existing && submitUnavailableReason === undefined && (
           <button
             type="button"
-            onClick={() => cancelExit(position.id)}
+            onClick={() => {
+              cancelExit(position.id)
+              resetDraft()
+            }}
             className="rounded border border-error px-4 py-2 text-label-md text-error transition-colors duration-base ease-standard hover:bg-error-container"
           >
             Cancel exit

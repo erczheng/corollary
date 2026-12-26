@@ -1088,6 +1088,82 @@ describe('A live credit spread', () => {
   })
 })
 
+describe('The ticket draft', () => {
+  const TEN: Position = { ...LONG_CALL, quantity: 10 }
+  const MOVED: Position = { ...TEN, bid: 17.0, ask: 17.2, last: 17.1, value: 17100 }
+
+  /** Reads the positions again with a moved quote, as a refocus does. */
+  async function refetchMoved(answers: Answers, panel: HTMLElement) {
+    answers.positions = [MOVED]
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh the ledger' }))
+    await waitFor(() => expect(figure(panel, 'Bid / ask')).toBe('$17.00 / $17.20'))
+  }
+
+  it('survives a positions refetch', async () => {
+    const answers: Answers = { positions: [TEN] }
+    stubFetch(answers)
+    const panel = await openDetails(TEN)
+    fireEvent.click(within(panel).getByRole('button', { name: 'Add' }))
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(1)
+    fireEvent.change(within(panel).getByLabelText('Order type'), { target: { value: 'limit' } })
+    fireEvent.change(within(panel).getByLabelText('Limit price'), { target: { value: '14.5' } })
+
+    await refetchMoved(answers, panel)
+
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(1)
+    expect(within(panel).getByLabelText('Order type')).toHaveValue('limit')
+    expect(within(panel).getByLabelText('Limit price')).toHaveValue(14.5)
+  })
+
+  it('keeps the quantity a close started with', async () => {
+    const answers: Answers = { positions: [TEN] }
+    stubFetch(answers)
+    const panel = await openDetails(TEN)
+
+    answers.positions = [{ ...MOVED, quantity: 12 }]
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh the ledger' }))
+    await waitFor(() => expect(figure(panel, 'Bid / ask')).toBe('$17.00 / $17.20'))
+
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(10)
+  })
+
+  it('lets an untouched limit follow the quote', async () => {
+    const answers: Answers = { positions: [TEN] }
+    stubFetch(answers)
+    const panel = await openDetails(TEN)
+    fireEvent.change(within(panel).getByLabelText('Order type'), { target: { value: 'limit' } })
+
+    await refetchMoved(answers, panel)
+
+    expect(within(panel).getByLabelText('Limit price')).toHaveValue(17.1)
+  })
+
+  it('keeps a half-typed exit through a refetch', async () => {
+    const answers: Answers = { positions: [TEN] }
+    stubFetch(answers)
+    const panel = await openDetails(TEN)
+    fireEvent.click(within(panel).getByRole('button', { name: 'Attach exit', pressed: false }))
+    fireEvent.change(within(panel).getByLabelText('Take profit'), { target: { value: '20' } })
+
+    answers.positions = [MOVED]
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh the ledger' }))
+    await screen.findByText('$17,100.00')
+
+    expect(within(panel).getByLabelText('Take profit')).toHaveValue(20)
+  })
+
+  it('starts the quantity over when the action changes', async () => {
+    stubFetch({ positions: [TEN] })
+    const panel = await openDetails(TEN)
+    fireEvent.change(within(panel).getByLabelText('Quantity'), { target: { value: '4' } })
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Add' }))
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(1)
+    fireEvent.click(within(panel).getByRole('button', { name: 'Close' }))
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(10)
+  })
+})
+
 describe('The underlying behind a live position', () => {
   it('states the server’s price and a day measured from the served close', async () => {
     stubFetch()
