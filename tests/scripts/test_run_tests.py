@@ -204,6 +204,9 @@ def test_a_run_that_stops_early_keeps_the_scheduler_that_can(
         (["-rA", "tests/api"], True),
         (["--lf", "-q", "tests/api"], True),
         (["-xvs", "--disable-warnings", "tests/api"], True),
+        (["--sw-skip", "tests/api"], True),
+        (["--strict-config", "tests/api"], True),
+        (["--debug", "tests/api"], False),  # pytest takes the path as its log file
         (["tests/api"], True),
         (["-x", "tests/api"], True),
         (["tests/api/test_a.py::test_one[x]"], True),

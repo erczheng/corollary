@@ -128,14 +128,17 @@ _LONG_FLAGS = frozenset(
     {"--cache-clear", "--co", "--collect-only", "--disable-warnings", "--exitfirst", "--failed-first", "--ff"}
     | {"--full-trace", "--last-failed", "--lf", "--new-first", "--nf", "--no-header", "--no-summary", "--pdb"}
     | {"--quiet", "--runxfail", "--setup-show", "--showlocals", "--stepwise", "--sw", "--trace", "--verbose"}
+    | {"--stepwise-reset", "--stepwise-skip", "--sw-reset", "--sw-skip"}
+    | {"--strict", "--strict-config", "--strict-markers"}
 )
 
 
 def _owns_the_next_argument(option: str) -> bool:
     """Whether ``option``'s value is the argument after it.
 
-    A long option this doesn't know is assumed to take one: getting that wrong
-    costs a wait, not an overlapping run.
+    A long option this doesn't know is assumed to take one. Getting that wrong
+    costs a wait for the lock, and runs the serial tests outside the named path
+    too. It never lets two full runs overlap.
     """
     if option.startswith("--"):
         return "=" not in option and option not in _LONG_FLAGS

@@ -638,6 +638,21 @@ def test_the_scripts_own_log_appends(
     assert json.loads(lines[-1])["event"] == "this_week"
 
 
+def test_a_client_that_cannot_be_built_is_logged_as_a_crash(
+    wa: ModuleType, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``httpx.Client()`` raises when ``SSL_CERT_FILE`` names a missing file."""
+
+    def no_client() -> None:
+        raise FileNotFoundError("SECRET path")
+
+    monkeypatch.setattr(wa, "configure_logging", lambda: None)
+    monkeypatch.setattr(wa.httpx, "Client", no_client)
+    caplog.set_level(logging.INFO, logger="weekly_audit")
+    assert wa.main() == int(wa.Exit.SERVER_FAILED)
+    assert _events(caplog) == ["crashed"]
+
+
 # ------------------------------------------------- a log config that cannot load
 
 

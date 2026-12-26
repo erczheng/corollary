@@ -90,7 +90,7 @@ Exit 0 is clean, 1 is hits, 4 is a path not in the repo (report the path;
 it means the file list you were given is wrong). **Report every hit as a
 finding**, high severity for the rules marked money below, with the hit's
 `path:line` and the rule id. A hit is a hit: the lint parses Python with
-`ast`, and blanks comments (and, for identifier rules, strings) in TypeScript with the TypeScript parser and in CSS, so it does not fire on prose. A `LINT-UNREADABLE` hit means a TS file could not be parsed for blanking: report it, it is not a pass. If you
+`ast`, and blanks comments (and, for identifier rules, strings) in TypeScript with the TypeScript parser and in CSS, so it does not fire on prose. A `LINT-UNREADABLE` hit means a Python or TS file could not be parsed: report it, it is not a pass. If you
 believe one is a false positive, report it anyway as `PLAUSIBLE` with your
 reason. Never quietly drop it, and never suggest an allowlist entry: the
 allowlist is for pre-existing hits, and adding to it is the owner's call.
