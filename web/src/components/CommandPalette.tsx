@@ -94,14 +94,16 @@ function messageOf(error: unknown): string {
 
 /** A write that did not land. `error`, not `caution`: this one is a fault.
  *
- * It names what the engine's state is *not*, because the hazard of a failed
- * halt is believing you took it. */
+ * It asserts no engine state: a lost response can hide a write that landed.
+ * It warns against the assumption that would hurt, which for a failed halt is
+ * believing you took it. */
 function writeFailed(action: 'halt' | 'resume', error: unknown): Notice {
   return {
     title: action === 'halt' ? 'Halt request failed' : 'Resume request failed',
     body:
-      `${messageOf(error)} The engine state is unchanged — it is still ` +
-      `${action === 'halt' ? 'running' : 'halted'}. Check the Dashboard before assuming otherwise.`,
+      `${messageOf(error)} Do not assume ` +
+      `${action === 'halt' ? 'trading is halted' : 'the engine is still halted'}: ` +
+      'check the engine state on the Dashboard.',
     tone: 'error',
   }
 }
