@@ -8,7 +8,6 @@ with a cache it can't read. One runs the real mypy, whose format this relies on.
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import os
 import sqlite3
 import subprocess
@@ -19,17 +18,12 @@ from types import ModuleType
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "mypy_cache.py"
+from tests.scripts.loading import load_script
 
 
 @pytest.fixture()
 def mc(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
-    spec = importlib.util.spec_from_file_location("mypy_cache", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, "mypy_cache", module)
-    spec.loader.exec_module(module)
-    yield module
+    yield load_script("mypy_cache", monkeypatch)
 
 
 @pytest.fixture()
