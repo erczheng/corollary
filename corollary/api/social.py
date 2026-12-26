@@ -587,11 +587,14 @@ def _after(night: PanelOvernight) -> date:
 
 
 def _clock(instant: datetime, now: datetime) -> str:
-    """``09:12`` today in ET, ``Sat 09:58`` on another day."""
+    """``09:12`` today in ET, ``Sat 09:58`` within a week, else ``Tue Dec 8 09:12``."""
     local = instant.astimezone(EASTERN)
-    if local.date() == now.astimezone(EASTERN).date():
+    days_away = abs((local.date() - now.astimezone(EASTERN).date()).days)
+    if days_away == 0:
         return f"{local:%H:%M}"
-    return f"{local:%a %H:%M}"
+    if days_away < 7:
+        return f"{local:%a %H:%M}"
+    return f"{_day(local.date())} {local:%H:%M}"
 
 
 def _latest_open(now: datetime, calendar: SessionCalendar) -> datetime | None:
