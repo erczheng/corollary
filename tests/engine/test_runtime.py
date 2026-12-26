@@ -564,6 +564,91 @@ def test_resuming_while_the_stream_is_still_closed_re_halts(
     assert len(notifier.sent) == 2
 
 
+def end_session(runtime: EngineRuntime, socket: str) -> None:
+    """What ``SocketSupervisor._stop`` tells the runtime at the bell."""
+    runtime.stop_expecting_feed(socket=socket)
+    runtime.release_socket(socket=socket)
+    runtime.stop_expecting_feed()
+
+
+@pytest.mark.risk
+def test_a_close_hidden_by_a_manual_halt_still_halts_once_after_the_bell(
+    runtime: EngineRuntime, db_engine: Engine, notifier: SpyNotifier, clock: Clock
+) -> None:
+    """The order stream drops while the owner's own halt is in force.
+
+    That halt says nothing about the stream, so nobody has been told of it.
+    The bell must not discard it: the resume is what finally halts for it, and
+    that halt is the last.
+    """
+    runtime.start()
+    halt_engine(db_engine, "adjusting limits")
+    runtime.record_stream_closed(socket="trade_updates", detail="1006")
+    assert runtime.check_watchdog() is None
+    assert notifier.sent == []
+
+    end_session(runtime, "trade_updates")
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    assert runtime.check_watchdog() is None
+
+    resume_engine(db_engine)
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    halted = runtime.check_watchdog()
+    assert halted is not None
+    assert halted.rule is HaltRule.STREAM_CLOSED
+    assert halted.inputs["socket"] == "trade_updates"
+    assert len(notifier.sent) == 1
+
+    resume_engine(db_engine)
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    assert runtime.check_watchdog() is None
+    assert read_state(db_engine).halted is False
+
+
+@pytest.mark.risk
+def test_a_failed_reconnect_before_the_bell_is_not_a_second_lost_connection(
+    runtime: EngineRuntime, db_engine: Engine, notifier: SpyNotifier, clock: Clock
+) -> None:
+    """Every failed attempt records a close, and the engine halted for the first."""
+    runtime.start()
+    runtime.record_stream_closed(socket="trade_updates", detail="1006")
+    assert runtime.check_watchdog() is not None
+    clock.advance(1)
+    runtime.record_stream_closed(socket="trade_updates", detail="connect refused")
+
+    end_session(runtime, "trade_updates")
+    resume_engine(db_engine)
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+
+    assert runtime.check_watchdog() is None
+    assert read_state(db_engine).halted is False
+    assert len(notifier.sent) == 1
+
+
+@pytest.mark.risk
+def test_a_drop_after_a_reconnect_is_a_new_lost_connection(
+    runtime: EngineRuntime, db_engine: Engine, notifier: SpyNotifier, clock: Clock
+) -> None:
+    """Halted for the first drop, back up, then down again as the bell goes."""
+    runtime.start()
+    runtime.record_stream_closed(socket="trade_updates", detail="1006")
+    assert runtime.check_watchdog() is not None
+    clock.advance(1)
+    runtime.record_stream_closed(socket="trade_updates", detail="connect refused")
+    runtime.record_stream_open(socket="trade_updates")
+    clock.advance(1)
+    runtime.record_stream_closed(socket="trade_updates", detail="1006 again")
+
+    end_session(runtime, "trade_updates")
+    resume_engine(db_engine)
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+
+    halted = runtime.check_watchdog()
+    assert halted is not None
+    assert "1006 again" in halted.reason
+    assert len(notifier.sent) == 2
+
+
 @pytest.mark.risk
 def test_resuming_while_the_feed_is_still_silent_re_halts(
     runtime: EngineRuntime, db_engine: Engine, notifier: SpyNotifier, clock: Clock

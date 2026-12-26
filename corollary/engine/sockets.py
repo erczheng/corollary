@@ -855,6 +855,7 @@ class SocketSupervisor:
         """
         for name in _SOCKET_ORDER:
             self._runtime.stop_expecting_feed(socket=name)
+            self._runtime.release_socket(socket=name)
         self._runtime.stop_expecting_feed()
         self._runtime.stop_expecting_handshake(socket=TRADE_SOCKET)
         if not self._streams and self._plans is None and not self._unbuildable:

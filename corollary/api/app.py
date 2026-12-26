@@ -49,7 +49,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Final, cast, get_args
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from fastapi.responses import JSONResponse, Response
@@ -59,6 +59,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from corollary.api.cross_site import refuse_other_pages
 from corollary.api.deps import (
     AccountMode,
     ApiError,
@@ -1437,6 +1438,7 @@ def create_app(
         title="Corollary",
         summary="Single-user equity options trading terminal.",
         lifespan=lifespan,
+        dependencies=[Depends(refuse_other_pages)],
     )
     app.state.registry = registry
     app.state.db_engine = db_engine

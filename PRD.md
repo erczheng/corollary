@@ -408,7 +408,7 @@ Replaces "Wallet." Alpaca is the source of truth, and **Corollary keeps no ledge
 
 ### 8.7 Settings
 
-Replaces the user menu. No authentication while bound to `127.0.0.1`.
+Replaces the user menu. No authentication while bound to `127.0.0.1`. **Amended 2026-12-25:** a browser still sends the API requests from any page that is open, so every request that changes state, and the live feed, is refused to a page that is not this app's own. Without that, another site's page could end a halt (§4).
 
 - API keys (stored in env, never in the repo). **Presence only** — no value, no mask, no last-four. There is no field on the page that could contain key material.
 - Risk limits (§4), editable, with the three definitions of "risk" stated on the page — a percentage ceiling is uninterpretable without them. Raising a limit confirms and quotes the consequence in dollars against current equity; lowering one does not. The engine still enforces; this edits what is stored.

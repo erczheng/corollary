@@ -5,6 +5,7 @@ import { queryClient } from '../lib/queryClient'
 import { queryKeys } from '../lib/queries'
 import { useUIStore } from '../lib/store'
 import { RECOMMENDATIONS, recommendationTitle } from '../lib/mockData'
+import { visibleRecommendations } from '../lib/research'
 import type { EngineStateResponse } from '../lib/types'
 import { filterCommands, type Command } from './CommandPalette'
 
@@ -485,5 +486,95 @@ describe('recommendation actions', () => {
       expect(within(dialog).queryByText(`Execute ${title}`)).not.toBeInTheDocument()
       expect(within(dialog).getByText(`Dismiss ${title}`)).toBeInTheDocument()
     })
+  })
+})
+
+/** The engine is polled every 15 s, so commands come and go while the palette
+ * is open. The highlight belongs to a command, not to a row number: a keystroke
+ * must never run something that slid under it. */
+describe('when the engine changes state while the palette is open', () => {
+  const open = visibleRecommendations(RECOMMENDATIONS, {})
+  const first = open[0]
+  const last = open[open.length - 1]
+
+  /** Scoped: the page underneath has a `<select>`, whose options match too. */
+  const list = () => within(screen.getByRole('listbox', { name: 'Commands' }))
+  const highlighted = () => list().queryByRole('option', { selected: true })
+  const press = (key: string) => fireEvent.keyDown(input(), { key })
+
+  function moveTo(label: string) {
+    const rows = list().getAllByRole('option').length
+    for (let i = 0; i < rows && !highlighted()?.textContent?.includes(label); i += 1) {
+      press('ArrowDown')
+    }
+    expect(highlighted()).toHaveTextContent(label)
+  }
+
+  /** The poll landing: Execute rows, and Halt or Resume, follow it. */
+  async function engineBecomes(state: EngineStateResponse) {
+    act(() => queryClient.setQueryData(queryKeys.engineState(), state))
+    await list().findByRole('option', { name: state.halted ? /Resume trading/ : /Halt trading/ })
+  }
+
+  it('keeps Dismiss highlighted when Execute rows appear above it', async () => {
+    fetchMock = stubFetch(HALTED)
+    await openPalette()
+    moveTo(`Dismiss ${recommendationTitle(first)}`)
+
+    await engineBecomes(RUNNING)
+    press('Enter')
+
+    expect(useUIStore.getState().dispositions[first.id]).toBe('dismissed')
+  })
+
+  it('never puts Resume under Enter when a halt lands', async () => {
+    await openPalette()
+    moveTo(`Dismiss ${recommendationTitle(last)}`)
+
+    await engineBecomes(HALTED)
+    press('Enter')
+
+    expect(useUIStore.getState().dispositions[last.id]).toBe('dismissed')
+    expect(writes(fetchMock)).toEqual([])
+  })
+
+  it('keeps the match a query highlighted, for the same reason', async () => {
+    fetchMock = stubFetch(HALTED)
+    await openPalette()
+    fireEvent.change(input(), { target: { value: recommendationTitle(first) } })
+    expect(highlighted()).toHaveTextContent('Dismiss')
+
+    await act(async () => queryClient.setQueryData(queryKeys.engineState(), RUNNING))
+    await list().findByRole('option', { name: /Execute/ })
+    press('Enter')
+
+    expect(useUIStore.getState().dispositions[first.id]).toBe('dismissed')
+  })
+
+  it('runs nothing when the highlighted command itself is withdrawn', async () => {
+    await openPalette()
+    moveTo('Halt trading')
+
+    await engineBecomes(HALTED)
+    expect(highlighted()).toBeNull()
+    press('Enter')
+
+    expect(writes(fetchMock)).toEqual([])
+    expect(screen.getByRole('dialog', { name: 'Command palette' })).toBeInTheDocument()
+
+    press('ArrowDown')
+    expect(highlighted()).not.toBeNull()
+  })
+
+  /** Rows sliding under a still pointer fire `mouseenter` with no movement. */
+  it('follows the pointer only when the pointer moves', async () => {
+    const palette = await openPalette()
+    const row = within(palette).getByRole('option', { name: /Go to Markets/ })
+
+    fireEvent.mouseEnter(row)
+    expect(row).toHaveAttribute('aria-selected', 'false')
+
+    fireEvent.mouseMove(row)
+    expect(row).toHaveAttribute('aria-selected', 'true')
   })
 })
