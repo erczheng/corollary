@@ -549,7 +549,7 @@ def _log_outcome(
     abandoned: "list[WorkerAbandoned]",
     task: "asyncio.Task[AuditRunResult]",
     *,
-    cancels: "list[str | None] | None" = None,
+    cancels: "list[str | None]",
 ) -> None:
     """The background run's end, whichever way it went. Retrieves the exception,
     so asyncio never reports one as never retrieved."""

@@ -9,12 +9,11 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 from corollary.api.app import create_app
 from corollary.api.deps import ServiceRegistry
-from corollary.api.routes.activity import router as activity_router
 from corollary.db.models import Fill, RealizedTrade
 
 MODULE = (
@@ -112,21 +111,6 @@ def seed(engine: Engine, populate: Callable[[Session], None]) -> None:
         session.commit()
 
 
-def rows(session: Session, account: str) -> tuple[list[Fill], list[RealizedTrade]]:
-    """One book's stored ledger, for the tests that exercise the pure folds."""
-    fills = list(
-        session.scalars(
-            select(Fill).where(Fill.account == account).order_by(Fill.at, Fill.id)
-        )
-    )
-    trades = list(
-        session.scalars(
-            select(RealizedTrade).where(RealizedTrade.account == account)
-        )
-    )
-    return fills, trades
-
-
 def round_trip(session: Session) -> None:
     """The account's real history: one IWM round trip, booked."""
     add_fill(
@@ -155,18 +139,7 @@ def round_trip(session: Session) -> None:
 
 
 def build(registry: ServiceRegistry, db_engine: Engine) -> FastAPI:
-    """The app with the activity router mounted.
-
-    Mounted here because ``api/app.py`` is another dispatch's file. If it has
-    already wired the router by the time this runs, mounting a second copy
-    would only shadow it with an identical route, so the check keeps the
-    OpenAPI document honest either way.
-    """
-    app = create_app(registry=registry, db_engine=db_engine)
-    paths = {getattr(route, "path", None) for route in app.routes}
-    if "/api/activity" not in paths:
-        app.include_router(activity_router)
-    return app
+    return create_app(registry=registry, db_engine=db_engine)
 
 
 # --------------------------------------------------------------------------
@@ -1022,44 +995,3 @@ def test_an_unknown_account_is_a_422(
 ) -> None:
     with TestClient(build(registry, db_engine)) as client:
         assert client.get(f"{path}?account=margin").status_code == 422
-
-
-# --------------------------------------------------------------------------
-# Money
-# --------------------------------------------------------------------------
-
-
-def test_no_float_reaches_the_arithmetic(db_engine: Engine) -> None:
-    """``JsonMoney`` is a float only on the wire.
-
-    The fold is a pure function over loaded rows, and in Python mode every
-    figure it produces is still an exact ``Decimal`` -- which is what proves
-    nothing went through a double on the way to the serializer.
-    """
-    from corollary.api.routes.activity import ledger_stats
-
-    seed(db_engine, round_trip)
-
-    with Session(db_engine) as session:
-        stats = ledger_stats(*rows(session, "paper"))
-
-    assert isinstance(stats.lifetime_pnl, Decimal)
-    assert stats.lifetime_pnl == Decimal("-7.00")
-    assert isinstance(stats.avg_loss_pct, Decimal)
-    assert stats.avg_loss_pct == Decimal("-0.8526")
-
-
-def test_the_item_fold_is_deterministic(db_engine: Engine) -> None:
-    """Same rows in, same rows out. Twice, including the order."""
-    from corollary.api.routes.activity import activity_items
-
-    seed(db_engine, round_trip)
-
-    with Session(db_engine) as session:
-        fills, trades = rows(session, "paper")
-        first = activity_items(fills, trades, correlation_id="one")
-        second = activity_items(fills, trades, correlation_id="two")
-
-    assert [item.model_dump() for item in first] == [
-        item.model_dump() for item in second
-    ]

@@ -34,7 +34,6 @@ MIRRORED: Mapping[str, type[ApiModel]] = {
     "AuditLogEntry": schemas.AuditLogEntry,
     "CalendarEvent": schemas.CalendarEventItem,
     "CalendarNotices": schemas.CalendarNotices,
-    "ChainSpec": schemas.ChainSpec,
     # Phase 3 step 9, U9: GET /api/news/consensus (SectorConsensus below).
     "ConsensusLeader": schemas.ConsensusLeader,
     "ConsensusSector": schemas.ConsensusSector,
@@ -46,6 +45,7 @@ MIRRORED: Mapping[str, type[ApiModel]] = {
     "IntradayPoint": schemas.IntradayPoint,
     "ManagedExit": schemas.ManagedExit,
     # Phase 3 step 5: the feed's labels and decision 21's movers panel.
+    "NewsItem": schemas.NewsItem,
     "NewsLabel": schemas.NewsLabel,
     "NewsMover": schemas.NewsMover,
     "AuditRunSummary": schemas.AuditRunSummary,
@@ -69,6 +69,12 @@ MIRRORED: Mapping[str, type[ApiModel]] = {
     "PricePoint": schemas.PricePoint,
     "RiskLimit": schemas.RiskLimit,
     "SectorConsensus": schemas.SectorConsensus,
+    "SocialAttention": schemas.SocialAttention,
+    "SocialBaseline": schemas.SocialBaseline,
+    "SocialOvernight": schemas.SocialOvernight,
+    "SocialRow": schemas.SocialRow,
+    "SocialToday": schemas.SocialToday,
+    "SocialWindow": schemas.SocialWindow,
     "StockQuote": schemas.StockQuote,
     "Trend": schemas.Trend,
     "UnderlyingQuote": schemas.UnderlyingQuote,
@@ -92,12 +98,6 @@ DELIBERATE_ADDITIONS: Mapping[str, frozenset[str]] = {
     ),
 }
 
-#: Fields ``types.ts`` still declares that the server has deliberately
-#: stopped sending, with the reason -- the mirror of DELIBERATE_ADDITIONS for
-#: a retirement that lands server-side first. Same rule: listed, not
-#: tolerated, and the listing fails once ``types.ts`` drops the field.
-DELIBERATE_RETIREMENTS: Mapping[str, frozenset[str]] = {}
-
 #: Named TS unions this API reproduces. Values, not just names -- a dropped
 #: member is a value the server can send that the client will not narrow.
 MIRRORED_UNIONS: Mapping[str, object] = {
@@ -117,6 +117,8 @@ MIRRORED_UNIONS: Mapping[str, object] = {
     "NewsLabelSource": schemas.NewsLabelSource,
     "NewsSourceStatus": schemas.NewsSourceStatus,
     "NewsAttribution": schemas.NewsAttribution,
+    "Sentiment": schemas.NewsSentiment,
+    "SentimentTier": schemas.NewsSentimentTier,
     "NewsLookback": schemas.NewsLookback,
     "DiscoveryFeedName": schemas.DiscoveryFeedName,
     "MoverRankGroup": schemas.MoverRankGroup,
@@ -130,6 +132,10 @@ MIRRORED_UNIONS: Mapping[str, object] = {
     "CalendarValueState": schemas.CalendarValueState,
     # Phase 3 step 9, U9.
     "ConsensusExcludedReason": schemas.ConsensusExcludedReason,
+    "SocialIncompleteReason": schemas.SocialIncompleteReason,
+    "SocialReason": schemas.SocialReason,
+    "SocialWindowStatus": schemas.SocialWindowStatus,
+    "SocialWindowUnit": schemas.SocialWindowUnit,
 }
 
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
@@ -154,9 +160,7 @@ def ts_interface_fields(name: str) -> frozenset[str]:
     start = source.index(opener) + len(opener)
     end = source.index("\n}", start)
     body = source[start:end]
-    return frozenset(
-        match.group(1) for match in _FIELD.finditer(body) if match.group(1)
-    )
+    return frozenset(_FIELD.findall(body))
 
 
 def ts_union_members(name: str) -> frozenset[str]:

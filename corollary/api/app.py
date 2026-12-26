@@ -211,14 +211,8 @@ _ACCEPTED_FEEDS: Final[dict[str, frozenset[str]]] = {
 
 _HTTP_CODES: Final[dict[int, str]] = {
     400: "bad_request",
-    401: "unauthorized",
-    403: "forbidden",
     404: "not_found",
     405: "method_not_allowed",
-    409: "conflict",
-    429: "rate_limited",
-    500: "internal_error",
-    503: "unavailable",
 }
 
 _DATABASE_MESSAGE: Final = (
@@ -955,7 +949,7 @@ def _cusip_source(provider: AlpacaContextSource | None) -> CusipResolver | None:
 CONTEXT_NOTICE_INTERVAL_SECONDS: Final = 1.0
 
 
-def flush_context_notices(notices: ContextNotices, runtime: EngineRuntime | None) -> int:
+def flush_context_notices(notices: ContextNotices, runtime: EngineRuntime | None) -> None:
     """Hand every queued context notice to the one notification path. **Never raises.**
 
     Each becomes an :class:`~corollary.engine.runtime.OperatorNotice` for
@@ -963,9 +957,7 @@ def flush_context_notices(notices: ContextNotices, runtime: EngineRuntime | None
     ``EngineRuntime.notify_operator_action`` -- the same ``_channels_for``
     routing gate and the same fan-out (bell row and Discord) as every other
     notice, decision 14's one path. A missing runtime is a log line there.
-    Returns how many were handed on.
     """
-    handed = 0
     for queued in notices.drain():
         try:
             deliver_notice(
@@ -980,7 +972,6 @@ def flush_context_notices(notices: ContextNotices, runtime: EngineRuntime | None
                     account=queued.account,
                 ),
             )
-            handed += 1
         except Exception as exc:
             logger.error(
                 "a context notice could not be handed to the runtime",
@@ -991,14 +982,11 @@ def flush_context_notices(notices: ContextNotices, runtime: EngineRuntime | None
                     "error_type": type(exc).__name__,
                 },
             )
-    return handed
 
 
 async def deliver_context_notices(
     notices: ContextNotices,
     runtime: EngineRuntime | None,
-    *,
-    interval: float = CONTEXT_NOTICE_INTERVAL_SECONDS,
 ) -> None:
     """The lifespan's loop over :func:`flush_context_notices`, until cancelled.
 
@@ -1006,7 +994,7 @@ async def deliver_context_notices(
     which is exactly what :class:`ContextServices` must not reach.
     """
     while True:
-        await asyncio.sleep(interval)
+        await asyncio.sleep(CONTEXT_NOTICE_INTERVAL_SECONDS)
         flush_context_notices(notices, runtime)
 
 

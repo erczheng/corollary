@@ -55,10 +55,10 @@ from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Final, NamedTuple, Protocol
-from zoneinfo import ZoneInfo
 
 from fastapi import BackgroundTasks, Request
 
+from corollary.calendars import NYSE_TZ
 from corollary.engine.runtime import OperatorNotice
 
 __all__ = [
@@ -77,8 +77,6 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
-
-EASTERN: Final = ZoneInfo("America/New_York")
 
 
 class OperatorEvent(StrEnum):
@@ -140,7 +138,7 @@ class NoticeSink(Protocol):
 
 def _eastern(moment: datetime) -> str:
     """``2026-09-24 10:31:05 EDT`` -- stored UTC, displayed in New York."""
-    return moment.astimezone(EASTERN).strftime("%Y-%m-%d %H:%M:%S %Z")
+    return moment.astimezone(NYSE_TZ).strftime("%Y-%m-%d %H:%M:%S %Z")
 
 
 def change_line(change: AuditChange) -> str:

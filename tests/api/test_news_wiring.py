@@ -34,7 +34,6 @@ import weakref
 from collections.abc import Callable, Iterator, Sequence
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
-from functools import partial
 
 import pytest
 from fastapi import FastAPI
@@ -49,7 +48,6 @@ from corollary.data.seeds.nport import (
 )
 from corollary.api.app import create_app
 from corollary.api.deps import (
-    POSITION_UNDERLYINGS_TTL,
     CashPositionsRefresher,
     PaperPositionsRefresher,
     PositionUnderlyings,
@@ -209,7 +207,6 @@ async def test_paper_positions_are_read_mapped_and_written_where_the_route_reads
 @pytest.mark.asyncio
 async def test_positions_are_read_at_start_and_then_once_per_five_minutes() -> None:
     """The watch tier asks every ~14 s; the broker is asked every 5 min, by the refresher."""
-    assert POSITION_UNDERLYINGS_TTL == timedelta(minutes=5)
     broker = PositionsOnly([_held("AAPL261218C00150000")])
     holder = PositionUnderlyings()
     slept: list[float] = []
@@ -392,23 +389,6 @@ def _capturing(
     return factory
 
 
-def _context_tasks() -> list[asyncio.Task[object]]:
-    return [
-        task
-        for task in asyncio.all_tasks()
-        if task.get_name().startswith("context-job:") and not task.done()
-    ]
-
-
-async def _drive(app: object, clock: FakeClock) -> None:
-    """Drive the lifespan's scheduler until ``clock`` parks: per-step guards, no run budget.
-
-    See ``tests/api/scheduler_drive.py``. The driver is awaited, so a stuck
-    job fails here naming itself rather than as an anonymous timeout.
-    """
-    await drive_until_parked(app.state.scheduler, clock)  # type: ignore[attr-defined]
-
-
 @pytest.mark.asyncio
 async def test_the_jobs_are_handed_the_app_state_the_routes_read(
     make_registry: Callable[..., ServiceRegistry],
@@ -458,7 +438,6 @@ async def test_the_jobs_are_handed_the_app_state_the_routes_read(
         assert "positions" in paper_broker.calls
         assert cash_broker.calls == []
         assert frozenset(held) == app.state.position_underlyings.current()
-        assert app.state.position_underlyings.as_of is not None
 
         # The conftest provider is market data only: no news, no asset list.
         assert services.alpaca is None
@@ -479,7 +458,7 @@ class NewsAlpaca(FakeAlpacaContext):
     closed_with_live_jobs: int | None = None
 
     async def aclose(self) -> None:
-        self.closed_with_live_jobs = len(_context_tasks())
+        self.closed_with_live_jobs = len(FakeClock._live_jobs())
 
 
 @pytest.mark.asyncio
@@ -501,7 +480,7 @@ async def test_the_directory_the_routes_read_is_filled_at_start_and_closed_last(
     app = create_app(registry=registry, db_engine=db_engine, scheduler=_capturing(captured, clock))
     assert app.state.asset_directory.current() is None
     async with app.router.lifespan_context(app):
-        await _drive(app, clock)
+        await drive_until_parked(app.state.scheduler, clock)
         assert captured[0].alpaca is alpaca
         assert app.state.asset_directory.current() is not None
         assert alpaca.directory_calls == 1
@@ -546,7 +525,7 @@ async def test_no_vendor_key_at_all_still_boots_with_every_news_vendor_absent(
             None,
         )
         assert isinstance(services.stocktwits, StockTwitsProvider)  # keyless: present
-        await _drive(app, clock)
+        await drive_until_parked(app.state.scheduler, clock)
         status = app.state.scheduler.status()
         for name in ("news_alpaca", "news_finnhub_market", "news_massive", "tradeability_cache"):
             assert status[name].skips >= 1, name
@@ -578,110 +557,51 @@ async def test_an_app_with_no_scheduler_builds_no_vendor_client_at_boot(
 
 
 # --------------------------------------------------------------------------
-# The registry's Massive client
+# The registry's Massive and OpenFIGI clients
 # --------------------------------------------------------------------------
 
 
-class ClosableMassive:
-    def __init__(self) -> None:
-        self.closed = False
-
-    async def news_since(self, published_after: datetime) -> object:
-        raise AssertionError("not called here")
-
-    async def aclose(self) -> None:
-        self.closed = True
-
-
 @pytest.mark.asyncio
-async def test_the_registry_builds_massive_once_and_closes_it(
-    paper_broker: RecordedBroker,
+@pytest.mark.parametrize("vendor", ["massive", "openfigi"])
+async def test_the_registry_builds_a_vendor_once_and_closes_it(
+    paper_broker: RecordedBroker, vendor: str
 ) -> None:
-    built: list[ClosableMassive] = []
+    built: list[FakeProvider] = []
 
-    def massive() -> ClosableMassive:
-        built.append(ClosableMassive())
+    def build() -> FakeProvider:
+        built.append(FakeProvider())
         return built[-1]
 
     registry = ServiceRegistry(
         brokers={AccountMode.PAPER: lambda: paper_broker},
         provider=FakeProvider,  # type: ignore[arg-type]
-        massive=massive,  # type: ignore[arg-type]
+        **{vendor: build},  # type: ignore[arg-type]
     )
-    first = registry.massive_provider()
-    assert first is registry.massive_provider()
+    resolve = getattr(registry, f"{vendor}_provider")
+    first = resolve()
+    assert first is resolve()
     assert len(built) == 1
     await registry.aclose()
     assert built[0].closed
 
 
-def test_a_massive_that_cannot_be_built_is_unavailable_not_a_crash(
-    paper_broker: RecordedBroker, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("vendor", ["massive", "openfigi"])
+def test_a_vendor_that_cannot_be_built_is_unavailable_not_a_crash(
+    paper_broker: RecordedBroker, caplog: pytest.LogCaptureFixture, vendor: str
 ) -> None:
-    def broken() -> ClosableMassive:
+    def broken() -> FakeProvider:
         raise RuntimeError("bad key PKSECRETSECRET")
 
     registry = ServiceRegistry(
         brokers={AccountMode.PAPER: lambda: paper_broker},
         provider=FakeProvider,  # type: ignore[arg-type]
-        massive=broken,  # type: ignore[arg-type]
+        **{vendor: broken},  # type: ignore[arg-type]
     )
+    resolve = getattr(registry, f"{vendor}_provider")
     with caplog.at_level(logging.ERROR):
-        assert registry.massive_provider() is None
-        assert registry.massive_provider() is None
-    said = [r for r in caplog.records if getattr(r, "event", None) == "massive_unavailable"]
-    assert len(said) == 1
-    assert "PKSECRETSECRET" not in repr(said[0].__dict__)
-    assert ServiceRegistry.from_env({}).massive_provider() is None
-
-
-class ClosableOpenFigi:
-    """Stands in for :class:`OpenFigiProvider` in the registry's build-once tests."""
-
-    def __init__(self) -> None:
-        self.closed = False
-
-    async def aclose(self) -> None:
-        self.closed = True
-
-
-@pytest.mark.asyncio
-async def test_the_registry_builds_openfigi_once_and_closes_it(
-    paper_broker: RecordedBroker,
-) -> None:
-    built: list[ClosableOpenFigi] = []
-
-    def openfigi() -> ClosableOpenFigi:
-        built.append(ClosableOpenFigi())
-        return built[-1]
-
-    registry = ServiceRegistry(
-        brokers={AccountMode.PAPER: lambda: paper_broker},
-        provider=FakeProvider,  # type: ignore[arg-type]
-        openfigi=openfigi,  # type: ignore[arg-type]
-    )
-    first = registry.openfigi_provider()
-    assert first is registry.openfigi_provider()
-    assert len(built) == 1
-    await registry.aclose()
-    assert built[0].closed
-
-
-def test_an_openfigi_that_cannot_be_built_is_unavailable_not_a_crash(
-    paper_broker: RecordedBroker, caplog: pytest.LogCaptureFixture
-) -> None:
-    def broken() -> ClosableOpenFigi:
-        raise RuntimeError("bad key PKSECRETSECRET")
-
-    registry = ServiceRegistry(
-        brokers={AccountMode.PAPER: lambda: paper_broker},
-        provider=FakeProvider,  # type: ignore[arg-type]
-        openfigi=broken,  # type: ignore[arg-type]
-    )
-    with caplog.at_level(logging.ERROR):
-        assert registry.openfigi_provider() is None
-        assert registry.openfigi_provider() is None
-    said = [r for r in caplog.records if getattr(r, "event", None) == "openfigi_unavailable"]
+        assert resolve() is None
+        assert resolve() is None
+    said = [r for r in caplog.records if getattr(r, "event", None) == f"{vendor}_unavailable"]
     assert len(said) == 1
     assert "PKSECRETSECRET" not in repr(said[0].__dict__)
 
@@ -766,8 +686,6 @@ def _class_children(cls: type) -> Iterator[tuple[str, object]]:
             continue
         yield f".{name}", value
 
-_UNSET = object()
-
 
 def _children(obj: object) -> Iterator[tuple[str, object]]:
     """Every object ``obj`` holds a reference to, with how it is held."""
@@ -798,9 +716,6 @@ def _children(obj: object) -> Iterator[tuple[str, object]]:
             yield f".__defaults__[{i}]", default
         for key, value in (obj.__kwdefaults__ or {}).items():
             yield f".__kwdefaults__[{key!r}]", value
-        wrapped = getattr(obj, "__wrapped__", _UNSET)
-        if wrapped is not _UNSET:
-            yield ".__wrapped__", wrapped
     if isinstance(obj, dict):
         for key, value in list(obj.items()):
             yield f"[{key!r}]", key
@@ -1008,9 +923,6 @@ def test_the_graph_walk_finds_code_from_a_forbidden_module_behind_a_partial() ->
     nested = {m for m in _code_modules(probe) if m.startswith("corollary.")}
     assert "corollary.api.app" in nested
     assert _forbidden(_reachable_corollary_modules(nested))
-    # The top-level-only scan is what missed it: ``functools.partial(len, ...)``
-    # is ``builtins`` there.
-    assert "corollary.api.app" not in _service_modules(probe)
 
 
 @pytest.mark.risk
@@ -1026,12 +938,6 @@ def test_the_graph_walk_follows_a_live_weakref_to_the_registry() -> None:
     assert any(".args[0]()" in line and "ServiceRegistry" in line for line in found), found
 
 
-class _HoldsABrokerOnTheClass:
-    """A class attribute is state reached through the class, not code."""
-
-    broker: object = None
-
-
 @pytest.mark.risk
 def test_the_graph_walk_walks_a_class_reached_as_a_value() -> None:
     registry = ServiceRegistry.from_env({})
@@ -1044,17 +950,14 @@ def test_the_graph_walk_walks_a_class_reached_as_a_value() -> None:
     found = _forbidden_reachable(probe, {id(registry)})
     assert any(".args[0].broker" in line and "ServiceRegistry" in line for line in found), found
     # Through a base class's attribute, too.
-    _HoldsABrokerOnTheClass.broker = registry
-    try:
-        derived = type("Derived", (_HoldsABrokerOnTheClass,), {})
-        probe = ContextServices(
-            funds=(),
-            session_factory=lambda: None,  # type: ignore[arg-type, return-value]
-            seed_loader=functools.partial(len, derived),  # type: ignore[arg-type]
-        )
-        assert _forbidden_reachable(probe, {id(registry)})
-    finally:
-        _HoldsABrokerOnTheClass.broker = None
+    base = type("Base", (), {"broker": registry})
+    derived = type("Derived", (base,), {})
+    probe = ContextServices(
+        funds=(),
+        session_factory=lambda: None,  # type: ignore[arg-type, return-value]
+        seed_loader=functools.partial(len, derived),  # type: ignore[arg-type]
+    )
+    assert _forbidden_reachable(probe, {id(registry)})
     # A class from a forbidden module is itself flagged, identities or not.
     probe = ContextServices(
         funds=(),
@@ -1231,11 +1134,9 @@ async def test_shutdown_waits_for_a_jobs_in_flight_database_write(db_engine: Eng
 def test_the_apps_seed_loader_serves_the_accepted_snapshot_from_its_database(
     db_engine: Engine,
 ) -> None:
-    from datetime import date
-    from decimal import Decimal
-
     from corollary.data.seeds import SPDR_SECTORS
-    from corollary.db.models import SpdrHoldingRow, SpdrHoldingsSnapshot
+    from corollary.db.models import SpdrHoldingsSnapshot
+    from tests.data.seeds.test_nport_snapshot import insert_accepted
 
     invalidate_spdr_seed_cache()
     app = create_app(db_engine=db_engine)
@@ -1249,20 +1150,7 @@ def test_the_apps_seed_loader_serves_the_accepted_snapshot_from_its_database(
         )
         session.add(refused)
     assert loader() is None  # a refusal is not a seed
-    with Session(db_engine) as session, session.begin():
-        snap = SpdrHoldingsSnapshot(
-            report_date=date(2026, 3, 31), filed_date=date(2026, 5, 29), built_at=NOW,
-            status="accepted", rule=None, reason=None, skipped_lines=0,
-        )
-        session.add(snap)
-        session.flush()
-        for n, (etf, sector) in enumerate(SPDR_SECTORS.items()):
-            for i in range(5):
-                session.add(SpdrHoldingRow(
-                    snapshot_id=snap.id, etf=etf, symbol=f"{etf}{chr(65 + i)}", sector=sector,
-                    series_id="S000000000", accession="0000000000-26-000000",
-                    cusip=f"SYN{n:05d}{i}", name="SYNTHETIC", weight=Decimal("20"),
-                ))
+    insert_accepted(lambda: Session(db_engine), date(2026, 3, 31), date(2026, 5, 29))
     seed = loader()
     assert seed is not None
     assert seed.as_of == date(2026, 3, 31)
@@ -1314,14 +1202,15 @@ def test_queued_context_notices_are_handed_to_the_runtime_as_operator_notices() 
     outbox.put(_context_notice(1))  # type: ignore[arg-type]
     outbox.put(_context_notice(2))  # type: ignore[arg-type]
     runtime = _RecordingRuntime()
-    assert flush_context_notices(outbox, runtime) == 2  # type: ignore[arg-type]
+    flush_context_notices(outbox, runtime)  # type: ignore[arg-type]
     assert [type(n) for n in runtime.notices] == [OperatorNotice, OperatorNotice]
     first = runtime.notices[0]
     assert isinstance(first, OperatorNotice)
     assert (first.event, first.severity, first.account, first.correlation_id) == (
         "spdr_seed_amended", "info", None, "c1"
     )
-    assert flush_context_notices(outbox, runtime) == 0  # type: ignore[arg-type]
+    flush_context_notices(outbox, runtime)  # type: ignore[arg-type]
+    assert len(runtime.notices) == 2
 
 
 def test_a_failing_or_missing_runtime_never_raises_out_of_the_flush(

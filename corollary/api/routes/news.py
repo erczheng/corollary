@@ -47,7 +47,7 @@ import logging
 import threading
 import uuid
 from collections.abc import Iterable, Mapping
-from datetime import date, datetime, time, timedelta
+from datetime import datetime
 from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request
@@ -111,7 +111,6 @@ from corollary.data.news.discovery import Candidate, discover
 from corollary.data.news.labels import SOURCE_TIER, Direction, LabelSource, SentimentTier
 from corollary.data.news.signals import (
     EASTERN,
-    LOOKBACK_DAYS,
     group_labels,
     latest_verdicts,
     lookback_start,
@@ -141,14 +140,12 @@ from corollary.engine.scheduler import JobStatus
 
 __all__ = [
     "DISCOVERY_FEED_JOBS",
-    "LOOKBACK_DAYS",
     "MACRO_SECTOR",
     "NOT_WATCHED",
     "OTHER_SECTOR",
     "STALE_AFTER_SLOTS",
     "TRADEABILITY_JOB",
     "WATCHED",
-    "lookback_start",
     "read_source_statuses",
     "request_now",
     "router",
@@ -162,10 +159,6 @@ router = APIRouter(prefix="/api/news", tags=["news"])
 MACRO_SECTOR: Final = "Macro"
 #: Decision 3: a ticker outside the seed, or any ticker with no seed.
 OTHER_SECTOR: Final = "Other"
-
-#: ``LOOKBACK_DAYS`` and :func:`lookback_start` live in
-#: :mod:`corollary.data.news.signals`, which the tradeability refresh reads
-#: too; re-exported here for the route's callers.
 
 #: Decision 4: no source labelled the item for that ticker.
 _UNLABELLED: Final[NewsSentiment] = "unclassified"
