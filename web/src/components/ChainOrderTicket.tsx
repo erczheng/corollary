@@ -116,6 +116,7 @@ export function ChainOrderTicket({
   /* From the server, not the store. */
   const riskLimitsQuery = useRiskLimits()
   const maxRiskPct = riskLimitFor(riskLimitsQuery.data ?? [], 'max_risk_per_trade_pct')
+  const limitsRead = riskLimitsQuery.data !== undefined
 
   const [side, setSide] = useState<OpenSide>('BTO')
   const [quantity, setQuantity] = useState('1')
@@ -344,7 +345,15 @@ export function ChainOrderTicket({
         </p>
       )}
 
-      {risk.kind === 'defined' && equity !== null && maxRiskPct === null && (
+      {risk.kind === 'defined' && equity !== null && !limitsRead && (
+        <p className="mt-2 max-w-prose text-caption text-caution">
+          The per-trade risk ceiling{' '}
+          {riskLimitsQuery.isPending ? 'is still being read' : 'could not be read'}, so this page
+          cannot say whether the order is over it. The engine enforces it either way.
+        </p>
+      )}
+
+      {risk.kind === 'defined' && equity !== null && limitsRead && maxRiskPct === null && (
         <p className="mt-2 max-w-prose text-caption text-on-surface-variant">
           No per-trade risk ceiling is configured, so there is nothing here to be over. Set one in
           Settings — the engine enforces it, this page only reports it.

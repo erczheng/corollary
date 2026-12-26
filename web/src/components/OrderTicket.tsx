@@ -155,8 +155,9 @@ export function OrderTicket({
 
   const risk = addedRisk(position, { ...draft, mode: 'add' }, equity)
   /* Read from the server so it matches Settings; null means none is configured
-     and is said in words below. */
-  const riskCeiling = riskLimitFor(riskLimitsQuery.data ?? [], 'max_risk_per_trade_pct')
+     and is said in words below. Undefined until the limits have been read. */
+  const riskCeiling =
+    riskLimitsQuery.data && riskLimitFor(riskLimitsQuery.data, 'max_risk_per_trade_pct')
 
   const dte = daysToExpiry(position.expiry, marketToday())
   /* A GTC order cannot outlive the contract it is written on — the
@@ -405,9 +406,13 @@ export function OrderTicket({
                     : risk.pct === null
                       ? 'This account has no equity to measure the added risk against'
                       : `Adds an estimated ${formatPct(risk.pct)} of equity${
-                          riskCeiling === null
-                            ? '. No per-trade ceiling is configured'
-                            : ` against a ${riskCeiling}% per-trade ceiling`
+                          riskCeiling === undefined
+                            ? riskLimitsQuery.isPending
+                              ? '. The per-trade ceiling is still being read'
+                              : '. The per-trade ceiling could not be read'
+                            : riskCeiling === null
+                              ? '. No per-trade ceiling is configured'
+                              : ` against a ${riskCeiling}% per-trade ceiling`
                         }`}
               . The risk manager decides; this is an estimate.
             </p>
