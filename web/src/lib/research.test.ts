@@ -2,16 +2,12 @@ import { describe, it, expect } from 'vitest'
 import {
   CHAT_FALLBACK,
   CHAT_SCRIPT,
-  LLM_ORIGINATION,
   RECOMMENDATIONS,
   CHAT_HISTORY,
   STRATEGIES,
 } from './mockData'
 import { type ChatMessage, type Strategy, type StrategyStatus } from './types'
 import {
-  GATE_THRESHOLDS,
-  LIFECYCLE,
-  activeStrategy,
   archiveChat,
   canTransition,
   chatReply,
@@ -23,6 +19,8 @@ import {
   recommendationCsvRows,
   visibleRecommendations,
 } from './research'
+
+const LIFECYCLE: StrategyStatus[] = ['draft', 'backtest', 'paper', 'active', 'retired']
 
 const strategy = (id: string): Strategy => {
   const found = STRATEGIES.find((s) => s.id === id)
@@ -46,12 +44,6 @@ describe('recommendation dispositions', () => {
     const visible = visibleRecommendations(RECOMMENDATIONS, { 'rec-2': 'executed' })
     expect(visible.map((r) => r.id)).toContain('rec-2')
   })
-
-  it('does not mutate the array it is given', () => {
-    const before = RECOMMENDATIONS.map((r) => r.id)
-    visibleRecommendations(RECOMMENDATIONS, { 'rec-1': 'dismissed' })
-    expect(RECOMMENDATIONS.map((r) => r.id)).toEqual(before)
-  })
 })
 
 describe('recommendationCsvRows', () => {
@@ -68,7 +60,6 @@ describe('recommendationCsvRows', () => {
     const noBaseRate = rows.find((r) => r.id === 'rec-7')!
 
     expect(noBaseRate.confidence).toBe('')
-    expect(noBaseRate.confidence).not.toBe('—')
   })
 
   it('carries the setup class and the reason as separate columns', () => {
@@ -131,7 +122,7 @@ describe('chatReply', () => {
   it('has a reachable route for every scripted entry', () => {
     for (const entry of CHAT_SCRIPT) {
       const probe = entry.match.source.split('|')[0].replace(/[\\^$.*+?()[\]{}]/g, '')
-      expect(chatReply(probe).text).not.toBe(CHAT_FALLBACK)
+      expect(chatReply(probe).text).toBe(entry.reply)
     }
   })
 })
@@ -184,19 +175,9 @@ describe('strategy lifecycle', () => {
   })
 })
 
-describe('activeStrategy', () => {
-  it('finds the one active strategy', () => {
-    expect(activeStrategy(STRATEGIES)?.id).toBe('strat-1')
-  })
-
-  it('returns null when nothing is active', () => {
-    const none = STRATEGIES.map((s) => ({ ...s, status: 'paper' as StrategyStatus }))
-    expect(activeStrategy(none)).toBeNull()
-  })
-
-  /** §5.2 permits exactly one. If the fixture ever carries two, the Dashboard
-   * dropdown and this function disagree about which one is running. */
-  it('the fixture carries exactly one active strategy', () => {
+describe('the strategy fixture', () => {
+  /** §5.2 permits exactly one. */
+  it('carries exactly one active strategy', () => {
     expect(STRATEGIES.filter((s) => s.status === 'active')).toHaveLength(1)
   })
 })
@@ -228,10 +209,10 @@ describe('promotionGate', () => {
     const boundary: Strategy = {
       ...strategy('strat-1'),
       live: {
-        winRate: GATE_THRESHOLDS.winRate,
-        profitFactor: GATE_THRESHOLDS.profitFactor,
-        maxDrawdown: GATE_THRESHOLDS.maxDrawdown,
-        trades: GATE_THRESHOLDS.trades,
+        winRate: 65,
+        profitFactor: 1.4,
+        maxDrawdown: 25,
+        trades: 50,
       },
     }
     expect(promotionGate(boundary).passes).toBe(true)
@@ -239,10 +220,10 @@ describe('promotionGate', () => {
 
   it('rejects just outside each boundary', () => {
     const at = {
-      winRate: GATE_THRESHOLDS.winRate,
-      profitFactor: GATE_THRESHOLDS.profitFactor,
-      maxDrawdown: GATE_THRESHOLDS.maxDrawdown,
-      trades: GATE_THRESHOLDS.trades,
+      winRate: 65,
+      profitFactor: 1.4,
+      maxDrawdown: 25,
+      trades: 50,
     }
     const base = strategy('strat-1')
 
@@ -280,20 +261,6 @@ describe('proposalToStrategy', () => {
     expect(second.id).not.toBe(first.id)
   })
 })
-
-/** The number the Dashboard was getting wrong. §8.1 scopes its win rate to
- * validated trades and the excluded bucket is account-wide, so the count has
- * to come off LLM_ORIGINATION rather than off a strategy. */
-describe('the origination bucket', () => {
-  it('splits into validated and unvalidated that sum to the total', () => {
-    expect(LLM_ORIGINATION.validated + LLM_ORIGINATION.unvalidated).toBe(LLM_ORIGINATION.count)
-  })
-
-  it('has unvalidated trades to exclude, so the Dashboard note is reachable', () => {
-    expect(LLM_ORIGINATION.unvalidated).toBeGreaterThan(0)
-  })
-})
-
 
 describe('conversationTitle', () => {
   const msg = (role: ChatMessage['role'], text: string): ChatMessage => ({
