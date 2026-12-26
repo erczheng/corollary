@@ -921,6 +921,40 @@ describe('the viewport hint', () => {
     expect(sendMarketsVisible).toHaveBeenLastCalledWith(['NVDA'])
   })
 
+  /** The socket remembers a hint it could not send and replays it when it
+   * reopens, so the engine may hold one this page never saw delivered. */
+  it('withdraws an undelivered hint on leaving the page', async () => {
+    serve()
+    const { unmount } = render(<App />)
+    await screen.findByText('NVIDIA Corp.')
+
+    sendMarketsVisible.mockReturnValue(false)
+    onScreen(['NVDA'])
+    await settleViewport()
+    expect(sendMarketsVisible).toHaveBeenCalledTimes(1)
+
+    unmount()
+    expect(sendMarketsVisible).toHaveBeenLastCalledWith([])
+  })
+
+  it('replaces an undelivered hint when the viewport returns to the last delivered one', async () => {
+    serve()
+    render(<App />)
+    await screen.findByText('NVIDIA Corp.')
+    onScreen(['NVDA'])
+    await settleViewport()
+
+    sendMarketsVisible.mockReturnValue(false)
+    onScreen(['SPY'])
+    await settleViewport()
+
+    sendMarketsVisible.mockReturnValue(true)
+    onScreen(['NVDA'])
+    await settleViewport()
+    expect(sendMarketsVisible).toHaveBeenCalledTimes(3)
+    expect(sendMarketsVisible).toHaveBeenLastCalledWith(['NVDA'])
+  })
+
   it('never names a contract, and never watches the chain table', async () => {
     serve()
     render(<App />)

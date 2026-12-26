@@ -623,6 +623,10 @@ function useViewportHint(
    * on a delivered send, so a hint the socket could not take never
    * displaces it. */
   const previouslySent = useRef<string[] | null>(null)
+  /** The newest hint found no open socket. The socket replays it when it
+   * reopens, so the engine may come to hold a hint {@link sent} does not
+   * show, and the next one is sent whatever the diff says. */
+  const undelivered = useRef(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** **Does an observer owe us a first answer?** True from the moment a
    * fresh observer starts watching rows until its first callback, and
@@ -645,14 +649,15 @@ function useViewportHint(
   const awaitingObserver = useRef(false)
 
   const flush = useCallback((symbols: string[]) => {
-    if (!marketsVisibleDiffers(sent.current, symbols)) return
+    if (!undelivered.current && !marketsVisibleDiffers(sent.current, symbols)) return
     // There is no acknowledgement frame, so `true` means only that the
     // message reached the socket; silence from the server is what says it
     // landed. `false` means there was no open socket to say it on — not
     // delivered, so it is not recorded as sent and the next settle says it
     // again. A duplicate is cheap: the server answers an identical list
     // UNCHANGED, which triggers no re-plan and so costs no marks.
-    if (sendMarketsVisible(symbols)) {
+    undelivered.current = !sendMarketsVisible(symbols)
+    if (!undelivered.current) {
       // Both records move together, and only on a delivered message: what
       // the server held a moment ago is exactly what this send replaced.
       previouslySent.current = sent.current
