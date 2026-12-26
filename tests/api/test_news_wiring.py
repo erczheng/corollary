@@ -174,6 +174,9 @@ def _source(
         # An adjusted root: the news is about the company, AAPL. (Sizing never
         # reads this -- it is the watch universe's membership, nothing else.)
         ("AAPL1261218C00150000", "AAPL"),
+        # OCC writes a class share's root without its dot.
+        ("BRKB261016C00500000", "BRK.B"),
+        ("BFB261016P00030000", "BF.B"),
         ("MSFT", "MSFT"),
         # Not an equity symbol: passed through, and watch_universe skips it
         # with its reason rather than this guessing.
