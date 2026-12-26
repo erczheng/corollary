@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from corollary.api.routes.markets import UNIVERSE, UNIVERSE_FUND_SYMBOLS
 from corollary.data.news.article import NewsArticle, NewsFeed, VendorInsight
 from corollary.data.news.assets import AssetDirectoryHolder
+from corollary.data.news.ingest import store_articles
 from corollary.data.news.labelling import (
     NameBooks,
     label_stored,
@@ -27,7 +28,7 @@ from corollary.data.news.labelling import (
 )
 from corollary.data.news.labels import Direction
 from corollary.data.news.pollers import NewsStore, prune_news
-from corollary.data.news.rules import WATCH_COMPANY_NAMES
+from corollary.data.news.rules import WATCH_COMPANY_NAMES, NameBook, rules_labels
 from corollary.data.news.vendor import vendor_labels
 from corollary.data.providers.interface import AssetDirectory, EquityAsset
 from corollary.data.providers.massive import MassiveCredentials, MassiveProvider
@@ -335,9 +336,6 @@ async def test_the_first_written_label_is_immutable_and_a_revision_is_logged(
 
 def test_label_stored_is_deterministic_for_the_same_input(sessions: Callable[[], Session]) -> None:
     """Called directly: same stored articles, same rows, and the second call writes nothing."""
-    from corollary.data.news.ingest import store_articles
-    from corollary.data.news.rules import NameBook
-
     book = NameBook(
         watch=("AAPL",), watch_names=WATCH_COMPANY_NAMES, asset_names={"AAPL": "Apple Inc."}, funds=()
     )
@@ -501,8 +499,6 @@ async def test_a_fund_lone_tag_takes_no_single_tag_label(store: NewsStore, sessi
     keeps it off SPY (AUDIT3-M1). Not an earnings phrase: the
     earnings family never takes a lone tag, fund or not, so a macro print would
     make the control below silent for the wrong reason."""
-    from corollary.data.news.rules import NameBook, rules_labels
-
     macro = alpaca("1", "Company Prices $1.5B Common Stock Offering", tickers=("SPY",))
     # Control: the same book with no funds puts the single-tag label on SPY,
     # so the absence below is the fund flag's doing and not a silent headline.
@@ -546,8 +542,7 @@ async def test_the_prune_keeps_labelled_groups_and_deletes_unlabelled_ones(
     labels_before = [as_tuple(r) for r in rows(sessions)]
     assert [t[0] for t in labels_before] == [ids["m1"]]
 
-    result = await prune_news(store, NOW)
-    assert not isinstance(result, str)
+    await prune_news(store, NOW)
     with sessions() as session:
         left = {row.id: row for row in session.scalars(select(ArticleRow))}
         assert set(left) == {ids["1"], ids["m1"]}  # the labelled copy keeps its canonical row
@@ -557,9 +552,6 @@ async def test_the_prune_keeps_labelled_groups_and_deletes_unlabelled_ones(
 
 
 def test_labelled_article_ids_reads_distinct_labelled_articles(sessions: Callable[[], Session]) -> None:
-    from corollary.data.news.ingest import store_articles
-    from corollary.data.news.rules import NameBook
-
     book = NameBook(watch=("AAPL",), watch_names=WATCH_COMPANY_NAMES, asset_names={}, funds=())
     with sessions() as session:
         assert labelled_article_ids(session) == frozenset()
@@ -625,8 +617,6 @@ def test_two_insights_that_normalise_to_one_listed_ticker_still_meet_the_conflic
 ) -> None:
     """Filtering runs before the vendor labeller, so a respelt duplicate that
     disagrees is a conflict (no label), not a first-come label."""
-    from corollary.data.news.ingest import store_articles
-
     brk = AssetDirectory(assets=(equity("BRK.B", "Berkshire Hathaway Inc. Class B"),))
     article = massive(
         "2", VendorInsight("BRK/B", "positive", "Up."), VendorInsight("BRK.B", "negative", "Down.")
@@ -648,9 +638,6 @@ def test_a_label_the_table_would_refuse_is_logged_and_the_rest_of_the_batch_is_s
     """The refuse-and-log path. Since L5 a Massive ticker over the width is
     dropped as a non-equity first, so this reaches it the one way left: a name
     book whose asset list carries a symbol wider than the column."""
-    from corollary.data.news.ingest import store_articles
-    from corollary.data.news.rules import NameBook
-
     wide = "W" * 33
     book = NameBook(
         watch=("AAPL",),

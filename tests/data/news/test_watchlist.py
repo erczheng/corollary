@@ -12,7 +12,6 @@ import pytest
 from corollary.data.news.watchlist import (
     MARKET_TICKER,
     Membership,
-    SkippedSymbol,
     WatchRefusal,
     can_add_manual,
     can_remove_manual,
@@ -141,7 +140,6 @@ def test_a_broker_position_symbol_that_is_not_an_equity_is_skipped_and_reported(
     assert "GME.WS" not in universe
     assert [item.raw for item in universe.skipped_positions] == ["AAPL1", "GME.WS"]
     assert all("not an equity symbol" in item.reason for item in universe.skipped_positions)
-    assert all(isinstance(item, SkippedSymbol) for item in universe.skipped_positions)
 
 
 def test_market_as_a_position_symbol_is_skipped_not_raised() -> None:

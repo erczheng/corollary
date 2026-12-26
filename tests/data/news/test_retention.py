@@ -18,7 +18,7 @@ The group-as-a-unit delete leans on the self-FK having **no** delete action.
 """
 
 import logging
-from collections.abc import Iterator, Set
+from collections.abc import Callable, Iterator, Set
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -90,18 +90,9 @@ def add(
     return article.id
 
 
-def labels(*ids: int) -> "LabelSet":
-    return LabelSet(frozenset(ids))
-
-
-class LabelSet:
+def labels(*ids: int) -> Callable[[Session], Set[int]]:
     """An injected ``labelled_article_ids`` predicate over a fixed id set."""
-
-    def __init__(self, ids: frozenset[int]) -> None:
-        self.ids = ids
-
-    def __call__(self, session: Session) -> Set[int]:
-        return self.ids
+    return lambda _session: frozenset(ids)
 
 
 def ids_in_table(session: Session) -> set[int]:
@@ -118,7 +109,6 @@ def run(session: Session, **kwargs: object) -> PruneResult:
     kwargs.setdefault("labelled_article_ids", no_labels)
     result = prune(session, now=NOW, **kwargs)  # type: ignore[arg-type]
     session.commit()
-    session.expire_all()
     return result
 
 
@@ -370,7 +360,6 @@ def test_the_prune_does_not_commit(session: Session) -> None:
 
     prune(session, labelled_article_ids=no_labels, now=NOW)
     session.rollback()
-    session.expire_all()
 
     assert len(ids_in_table(session)) == 1
 
@@ -455,8 +444,17 @@ def test_summaries_nulled_counts_every_row_it_nulled_even_one_then_deleted(
     assert result.articles_deleted == 2
 
 
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "A summary.",
+        # The opening UPDATE matches nothing here (the old article never had a
+        # summary); the lock must still be taken before labels are read.
+        None,
+    ],
+)
 def test_the_write_lock_is_held_while_labels_and_groups_are_read(
-    session: Session, engine: Engine
+    session: Session, engine: Engine, summary: str | None
 ) -> None:
     # The race this closes: ingest adds a duplicate to a group between the
     # prune reading it and deleting it, and the one-statement group delete
@@ -464,7 +462,7 @@ def test_the_write_lock_is_held_while_labels_and_groups_are_read(
     # already decided to delete). The prune takes SQLite's write lock with its
     # first statement, before it reads labels, so a second writer cannot land
     # anything in between. Proved from inside the injected predicate.
-    canonical = add(session, OLD)
+    canonical = add(session, OLD, summary=summary)
     session.commit()
     other = create_engine(engine.url, connect_args={"timeout": 0.1})
     attempts: list[str] = []
@@ -497,6 +495,7 @@ def test_the_write_lock_is_held_while_labels_and_groups_are_read(
         other.dispose()
 
     assert attempts == ["refused"]
+    assert result.summaries_nulled == (summary is not None)
     assert result.articles_deleted == 1
     assert ids_in_table(session) == set()
 
@@ -509,32 +508,3 @@ def test_the_label_predicate_has_no_default() -> None:
     parameter = inspect.signature(prune).parameters["labelled_article_ids"]
     assert parameter.default is inspect.Parameter.empty
     assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
-
-
-def test_the_write_lock_holds_when_no_summary_needed_nulling(
-    session: Session, engine: Engine
-) -> None:
-    # The opening UPDATE matches nothing here (the old article never had a
-    # summary); the lock must still be taken before labels are read.
-    add(session, OLD, summary=None)
-    session.commit()
-    other = create_engine(engine.url, connect_args={"timeout": 0.1})
-    attempts: list[str] = []
-
-    def labelled_while_a_second_writer_tries(sess: Session) -> Set[int]:
-        with pytest.raises(OperationalError, match="locked"):
-            with other.begin() as conn:
-                conn.execute(
-                    NewsArticle.__table__.update().values(headline="changed")
-                )
-        attempts.append("refused")
-        return frozenset()
-
-    try:
-        result = run(session, labelled_article_ids=labelled_while_a_second_writer_tries)
-    finally:
-        other.dispose()
-
-    assert attempts == ["refused"]
-    assert result.summaries_nulled == 0
-    assert result.articles_deleted == 1

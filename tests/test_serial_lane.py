@@ -70,7 +70,6 @@ PARALLEL_DESPITE_THE_CLOCK: dict[str, str] = {
 #: that calls it.
 HELPERS_DESPITE_THE_CLOCK: dict[str, str] = {
     "api/test_sentiment_routes.py::_wait_for_run": "a 10 s hang guard on a background task",
-    "data/news/test_pollers.py::wait_for": "a 5 s hang guard on a worker thread",
 }
 
 #: ``serial`` tests that read no clock directly.

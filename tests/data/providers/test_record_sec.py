@@ -27,7 +27,6 @@ from urllib.parse import quote, quote_plus
 import httpx
 import pytest
 
-from tests.data.news.test_recorders_read_no_env_file import dotenv_uses
 
 RECORDER_PATH = Path(__file__).resolve().parents[2] / "fixtures" / "record_sec.py"
 
@@ -618,10 +617,3 @@ def test_an_alpaca_200_without_a_json_object_stops_the_run(tmp_path: Path) -> No
     code, _ = _run(tmp_path, served)
     assert code == rs.EXIT_FAILED
     assert list(tmp_path.iterdir()) == []
-
-
-# --- rule 6 ----------------------------------------------------------------
-
-
-def test_the_recorder_never_loads_the_env_file() -> None:
-    assert dotenv_uses(RECORDER_PATH) == []

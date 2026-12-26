@@ -12,6 +12,7 @@ All data here is SYNTHETIC; no test makes a network request.
 """
 
 import asyncio
+from collections.abc import Callable
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
@@ -43,7 +44,7 @@ from tests.data.news.test_audit_runner import (
     _verdict,
     db_engine,
 )
-from tests.data.news.test_tradeability_cache import directory
+from tests.data.news.test_tradeability_cache import FakeIpoDates, directory
 
 __all__ = ["db_engine"]  # the fixture, re-exported so pytest finds it here
 
@@ -67,7 +68,13 @@ def _three_labels(engine: Engine) -> None:
         session.commit()
 
 
-def _fill(engine: Engine, inputs: FakeInputs, *, max_pairs: int) -> audit_runner.VerdictBackfillOutcome:
+def _fill(
+    engine: Engine,
+    inputs: FakeInputs,
+    *,
+    max_pairs: int,
+    stop: Callable[[], str | None] | None = None,
+) -> audit_runner.VerdictBackfillOutcome:
     needed = load_verdicts_needed(_sessions(engine), WATCH, SATURDAY_10, "test")
     return asyncio.run(
         backfill_verdicts(
@@ -78,6 +85,7 @@ def _fill(engine: Engine, inputs: FakeInputs, *, max_pairs: int) -> audit_runner
             max_pairs=max_pairs,
             caller="test",
             correlation_id="test",
+            stop=stop,
         )
     )
 
@@ -163,17 +171,6 @@ def test_a_bound_below_one_attempts_nothing(db_engine: Engine) -> None:
     assert (outcome.attempted, len(outcome.held)) == (0, 3)
 
 
-class _CountingIpo:
-    """An IPO-date source that counts what it was asked and knows no date."""
-
-    def __init__(self) -> None:
-        self.calls: list[str] = []
-
-    async def ipo_date(self, symbol: str) -> date | None:
-        self.calls.append(symbol)
-        return None
-
-
 def test_the_ipo_bound_holds_when_a_sessions_refresh_raises(
     db_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -183,7 +180,7 @@ def test_the_ipo_bound_holds_when_a_sessions_refresh_raises(
     ``RefreshResult``; Tuesday may ask only the 5 left of 20, not 20 again.
     """
     _three_labels(db_engine)
-    ipo = _CountingIpo()
+    ipo = FakeIpoDates()
     granted: dict[date, int] = {}
 
     async def refresh(**kwargs: Any) -> Any:
@@ -228,19 +225,7 @@ def test_a_stop_check_ends_the_call_before_the_next_session(db_engine: Engine) -
         asked.append(len(inputs.bar_calls))
         return "the regular session of 2026-11-23 opened" if inputs.bar_calls else None
 
-    needed = load_verdicts_needed(_sessions(db_engine), WATCH, SATURDAY_10, "test")
-    outcome = asyncio.run(
-        backfill_verdicts(
-            _backfill(inputs),
-            needed,
-            session_factory=_sessions(db_engine),
-            clock=lambda: SATURDAY_10,
-            max_pairs=10,
-            caller="test",
-            correlation_id="test",
-            stop=stop,
-        )
-    )
+    outcome = _fill(db_engine, inputs, max_pairs=10, stop=stop)
     assert [day for _, day in inputs.bar_calls] == [MONDAY]
     assert asked == [0, 1]
     assert outcome.stopped == "the regular session of 2026-11-23 opened"
