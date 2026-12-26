@@ -15,7 +15,7 @@ from corollary.data.providers.interface import (
     OptionContract,
     ProviderError,
 )
-from corollary.db.models import RealizedTrade, RejectionRecord
+from corollary.db.models import Fill, RealizedTrade, RejectionRecord
 from corollary.db.session import session_scope
 from corollary.engine.execution.interface import Activity, PositionIntent
 from corollary.engine.ingest import (
@@ -976,3 +976,33 @@ def test_a_row_an_older_build_left_in_the_vendor_spelling_still_clears(
 
     assert (written, cleared) == (0, 1)
     assert rejection_rows(engine) == []
+
+
+@pytest.mark.risk
+@pytest.mark.asyncio
+async def test_a_known_intent_survives_a_pass_that_cannot_see_its_order(
+    engine: Engine,
+) -> None:
+    """A ``buy`` with no intent leaves the Activity page, so an intent once
+    joined is not given up because a later response left its order out."""
+    provider = FakeProvider(standard_terms([NVDA_OTM_CALL]))
+    await service(engine, provider).run()
+
+    def intents() -> dict[str, str | None]:
+        with Session(engine) as session:
+            return {
+                row.activity_id: row.position_intent
+                for row in session.scalars(select(Fill))
+            }
+
+    joined = intents()
+    assert PositionIntent.BUY_TO_OPEN.value in joined.values()
+
+    blind = FakeBroker(expiry_history(), [], honour_since_id=False)
+    result = await service(engine, provider, broker=blind).run()
+
+    assert RejectionRule.UNKNOWN_INTENT.value in {
+        row.rule for row in rejection_rows(engine)
+    }
+    assert intents() == joined
+    assert result.fills_updated == 0

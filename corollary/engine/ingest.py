@@ -1375,6 +1375,9 @@ class IngestService:
         appeared carries a NULL ``position_intent``, and the run that finally
         joins it should fill that in rather than leaving the table permanently
         less certain than the process is.
+
+        The other direction is refused: a pass that could not see the order
+        knows no intent and no group, and that does not unsay the stored ones.
         """
         desired = self._fill_values(ledger)
         existing = {
@@ -1393,6 +1396,8 @@ class IngestService:
                 continue
             changed = False
             for column, value in values.items():
+                if value is None and column in ("position_intent", "group_id"):
+                    continue
                 if getattr(row, column) != value:
                     setattr(row, column, value)
                     changed = True
