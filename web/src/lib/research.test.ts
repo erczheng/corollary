@@ -114,6 +114,14 @@ describe('chatReply', () => {
     expect(chatReply('how is my risk configured?')).toEqual(chatReply('how is my risk configured?'))
   })
 
+  it('quotes no ceiling or market level, which are served elsewhere and change', () => {
+    for (const question of ['How is my risk configured?', 'what is the VIX?']) {
+      const { text } = chatReply(question)
+      expect(text).not.toBe(CHAT_FALLBACK)
+      expect(text).not.toMatch(/\d+(\.\d+)?%|VIX is \d/)
+    }
+  })
+
   it('admits it is a shell rather than improvising', () => {
     const reply = chatReply('what is the capital of France?')
     expect(reply.text).toBe(CHAT_FALLBACK)
