@@ -120,6 +120,20 @@ PY_FORBIDDEN = {
 }
 
 
+def test_yield_turned_into_yield_from_is_reported(guard: ModuleType, repo: Path) -> None:
+    code, lines = _run(guard, repo, "x.py", "def f(x):\n    yield x\n", "def f(x):\n    yield from x\n")
+    assert code == guard.CHANGED
+    assert "x.py: removed yield" in lines and "x.py: added yield from" in lines
+
+
+@pytest.mark.parametrize("word", ["except", "except*"])
+def test_a_public_name_bound_in_an_except_handler_is_compared(guard: ModuleType, repo: Path, word: str) -> None:
+    before = f"try:\n    from fast import Y\n{word} ImportError:\n    Y = None\n"
+    code, lines = _run(guard, repo, "x.py", before, before.replace("Y = None", "Z = None"))
+    assert code == guard.CHANGED, lines
+    assert "x.py: removed public name Y: Y (assigned)" in lines
+
+
 @pytest.mark.parametrize("change", list(PY_FORBIDDEN), ids=list(PY_FORBIDDEN))
 def test_python_behavior_edit_is_caught(guard: ModuleType, repo: Path, change: str) -> None:
     old, new = PY_FORBIDDEN[change]
