@@ -265,6 +265,7 @@ corollary/
 │   ├── deps.py              # DI: provider, broker, session, engine handle
 │   ├── schemas.py           # Pydantic response models — the API contract
 │   ├── composite.py         # the one stored-composite reader both News and Pulse serve
+│   ├── cross_site.py        # every state change and `/api/ws` refuse a web page that is not this app's
 │   ├── fanout.py            # one published frame to every connected browser
 │   ├── ledger_ingest.py     # the loop over engine/ingest.py: at start, then every minute; Cash only while confirmed
 │   ├── operator.py          # every operator action notifies once after its commit; routed per PRD §10, most to Discord only (decision 20)
