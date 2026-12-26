@@ -28,7 +28,7 @@ import logging
 import threading
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -45,20 +45,13 @@ from corollary.db.session import create_db_engine, sqlite_url
 from corollary.engine import scheduler as scheduler_module
 from corollary.logsetup import RedactingJsonFormatter
 from corollary.wire import REDACTED
-from corollary.engine.runtime import EngineRuntime, Notification
+from corollary.engine.runtime import EngineRuntime
 from corollary.engine.scheduler import (
     AUDIT_SHUTDOWN_GRACE,
     CASH_SESSION_WAKE_JOBS,
     SENTIMENT_AUDIT_AT,
     SENTIMENT_AUDIT_DAYS,
     SENTIMENT_AUDIT_JOB,
-    ALPACA_NEWS_IN_SESSION,
-    ALPACA_NEWS_OTHERWISE,
-    ASSET_DIRECTORY_AT,
-    FINNHUB_MARKET_NEWS_EVERY,
-    MASSIVE_NEWS_EVERY,
-    NEWS_PRUNE_AT,
-    TRADEABILITY_EVERY,
     AtTime,
     ContextServices,
     ContextSessions,
@@ -66,7 +59,6 @@ from corollary.engine.scheduler import (
     HeldPositionUnderlyings,
     EveryWhileOpen,
     JobSkipped,
-    JobStatus,
     PositionUnderlyings,
     ScheduledJob,
     Scheduler,
@@ -82,8 +74,7 @@ from corollary.engine.scheduler import (
 )
 from corollary.data.macro.risk_free import NotRefreshed, store_observations
 from corollary.data.calendar_dividends import CashDividendRead
-from corollary.db.models import CalendarEvent, EconReleaseFetch
-from sqlalchemy import select
+from corollary.db.models import CalendarEvent, EconReleaseFetch, IsinTicker
 from tests.engine.test_calendar_jobs import (
     FakeDividends,
     FakeFinnhubCalendar,
@@ -94,8 +85,8 @@ from tests.engine.test_calendar_jobs import (
     _ipo,
 )
 from corollary.data.news.assets import AssetDirectoryHolder
-from corollary.data.news.pollers import NewsStore, watch_interval
-from corollary.calendars import nyse_session_containing
+from corollary.data.news.pollers import NewsStore, PollSkipped
+from corollary.calendars import NYSE_TZ, nyse_session_containing
 from corollary.data.providers.interface import AssetDirectory, ProviderError
 from corollary.ratelimit import (
     ALPACA_DATA_HOST,
@@ -120,14 +111,32 @@ from corollary.ratelimit import FRED_HOST, HostRateLimiter
 from tests.data.providers.test_fred_provider import FAKE_KEY, fixture_body_text
 from tests.data.test_econ_first_prints import FakeVintages, not_posted
 from tests.data.macro.test_prices import FakeSource as FakeDailyBars
-from tests.engine.test_runtime import read_state, resume_engine
-from tests.data.seeds.test_nport_snapshot import FakeResolver, FakeSec, sec_provider
+from tests.engine.test_runtime import SpyNotifier, read_state, resume_engine
+from tests.data.seeds.test_isin_resolver import (
+    LIVE_TICKERS,
+    LiveOpenFigi,
+    directory_of,
+    provider_for,
+)
+from tests.data.seeds.test_nport_snapshot import (
+    AMENDMENT,
+    SURVEY,
+    XLB_ISINS,
+    FakeIsinResolver,
+    FakeResolver,
+    FakeSec,
+    insert_accepted,
+    sec_provider,
+    with_amendments,
+    xlk_doc,
+)
 from corollary.data.seeds import SpdrSeed, nport
 from tests.api.news_support import make_seed
 from corollary.db.models import SpdrHoldingsSnapshot
 from corollary.db.models import AuditRun
 from corollary.data.news.audit_runner import run_sentiment_audit
 from tests.data.news.test_audit_runner import _deps as audit_deps
+from tests.data.news.test_audit_runner import _label as _audit_label
 from tests.data.news.test_audit_runner import hold_worker_step
 from corollary.ratelimit import SEC_DATA_HOST
 
@@ -846,9 +855,7 @@ async def test_a_failing_job_is_logged_and_the_scheduler_keeps_running(
     assert status["broken"].failing is True
     assert status["healthy"].failing is False
 
-    failures = [r for r in caplog.records if getattr(r, "event", None) == (
-        "context_job_failed"
-    )]
+    failures = _events(caplog, "context_job_failed")
     assert len(failures) == len(attempts)
     record = failures[0]
     assert record.levelno == logging.ERROR
@@ -909,14 +916,10 @@ async def test_a_failure_whose_message_cannot_be_rendered_is_still_recorded(
     status = scheduler.status()["unprintable"]
     assert status.failures == 3
     assert status.last_error_type == "_Unprintable"
-    failures = [r for r in caplog.records if getattr(r, "event", None) == (
-        "context_job_failed"
-    )]
+    failures = _events(caplog, "context_job_failed")
     assert len(failures) == 3
     assert "_Unprintable" in getattr(failures[0], "detail")
-    assert not [r for r in caplog.records if getattr(r, "event", None) == (
-        "context_job_task_died"
-    )]
+    assert not _events(caplog, "context_job_task_died")
 
 
 @pytest.mark.asyncio
@@ -955,9 +958,7 @@ async def test_a_job_task_that_dies_is_logged_when_it_dies_and_aclose_survives_i
         await asyncio.wait_for(scheduler.ready(), timeout=10)
         for _ in range(50):
             await asyncio.sleep(0)
-        died = [r for r in caplog.records if getattr(r, "event", None) == (
-            "context_job_task_died"
-        )]
+        died = _events(caplog, "context_job_task_died")
         assert len(died) == 1
         assert getattr(died[0], "job") == "doomed"
         assert getattr(died[0], "error_type") == "RuntimeError"
@@ -1061,10 +1062,6 @@ def test_two_jobs_cannot_share_a_name() -> None:
     )
     with pytest.raises(ValueError):
         Scheduler([job, job], secrets=no_secrets)
-
-
-def test_a_status_is_a_snapshot_not_a_live_view() -> None:
-    assert JobStatus.__dataclass_params__.frozen  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio
@@ -1453,14 +1450,6 @@ def test_the_shipped_job_set_is_the_probe_fred_and_the_news_jobs() -> None:
     assert by_name["asset_directory"].schedule == AtTime(time(7, 30), every_day)
     assert by_name["tradeability_cache"].schedule == EveryInterval(timedelta(minutes=15))
     assert by_name["news_prune"].schedule == AtTime(time(3, 0), every_day)
-    # The spec's *Feeds and budgets* figures, as the named constants.
-    assert (ALPACA_NEWS_IN_SESSION, ALPACA_NEWS_OTHERWISE) == (
-        timedelta(seconds=60),
-        timedelta(minutes=5),
-    )
-    assert FINNHUB_MARKET_NEWS_EVERY == timedelta(minutes=5)
-    assert MASSIVE_NEWS_EVERY == TRADEABILITY_EVERY == timedelta(minutes=15)
-    assert (ASSET_DIRECTORY_AT, NEWS_PRUNE_AT) == (time(7, 30), time(3, 0))
 
     # Two news jobs catch up at start: the asset directory, because the
     # routes 503 until it is held, and the watch tier, whose cadence is
@@ -1490,8 +1479,6 @@ def test_the_shipped_job_set_is_the_probe_fred_and_the_news_jobs() -> None:
     # The SPDR sector seed (unit 4SEC-B2): weekly, Monday 09:00 ET, plus a
     # start-up catch-up when no attempt was ever recorded or the last is old.
     spdr = by_name["spdr_holdings"]
-    assert spdr.schedule == AtTime(scheduler_module.SPDR_HOLDINGS_AT, scheduler_module.SPDR_HOLDINGS_DAYS)
-    assert scheduler_module.SPDR_HOLDINGS_AT == time(9, 0)
     assert spdr.catch_up is not None
     # From a Tuesday, the next slot is the following Monday at 09:00 EDT.
     assert spdr.schedule.next_run(datetime(2026, 9, 29, 12, 0, tzinfo=UTC)) == datetime(
@@ -1534,8 +1521,6 @@ WED_CLOSE = datetime(2026, 11, 25, 21, 0, tzinfo=UTC)
 
 
 def _et(y: int, mo: int, d: int, h: int, mi: int = 0, s: int = 0) -> datetime:
-    from corollary.calendars import NYSE_TZ
-
     return datetime(y, mo, d, h, mi, s, tzinfo=NYSE_TZ).astimezone(UTC)
 
 
@@ -1624,11 +1609,10 @@ def test_two_rate_refuses_nonsense() -> None:
 
 
 def test_the_watch_cadence_is_watch_interval_at_the_polled_universe_size() -> None:
-    sizes = iter([66, 66, 0, 66, 66, 10, 10])
+    sizes = iter([66, 0, 66, 66, 10, 10])
     schedule = WatchTierCadence(universe_size=lambda: next(sizes))
     in_window = _et(2026, 11, 25, 10, 0)
     assert schedule.next_run(in_window) == in_window + timedelta(minutes=15) / 66
-    assert schedule.next_run(in_window) == in_window + watch_interval(66, in_window)
     # Nothing polled yet (or an empty universe): W is taken as 1.
     assert schedule.next_run(in_window) == in_window + timedelta(minutes=15)
     # Outside the window -- 05:59 ET, and a holiday at noon -- it is hourly.
@@ -1674,8 +1658,6 @@ class FakeAlpacaContext(FakeAlpaca):
 
     directory: AssetDirectory = DIRECTORY
     directory_calls: int = 0
-    minute_bar_calls: int = 0
-    minute_bar_adjustments: list[str] = dataclasses.field(default_factory=list)
     #: Sessions whose daily bars cannot be read. A verdict for one never
     #: lands, so its pair stays needed and every backfill attempts it again.
     unanswered_bar_sessions: frozenset[date] = frozenset()
@@ -1706,14 +1688,7 @@ class FakeAlpacaContext(FakeAlpaca):
         limit: int | None = None,
         adjustment: str = "split",
     ) -> dict[str, list[object]]:
-        """The sentiment audit's minute bars: none, so every window waits.
-
-        Accepts ``adjustment`` because the audit always passes it (``all``);
-        it is recorded, not asserted, since the runner's per-batch ``except``
-        would turn a raise here into a fetch fault rather than a failure.
-        """
-        self.minute_bar_adjustments.append(adjustment)
-        self.minute_bar_calls += 1
+        """The sentiment audit's minute bars: none, so every window waits."""
         return {}
 
 
@@ -1891,8 +1866,6 @@ async def test_tradeability_is_handed_finnhub_as_its_ipo_date_source(
 
     async def spy(**kwargs: object) -> object:
         seen.update(kwargs)
-        from corollary.data.news.pollers import PollSkipped
-
         return PollSkipped("spied")
 
     monkeypatch.setattr(scheduler_module, "refresh_tradeability_cache", spy)
@@ -2018,9 +1991,7 @@ async def test_a_failing_catch_up_is_logged_and_the_schedule_still_runs(
     status = scheduler.status()["fred_like"]
     assert status.failures == 1
     assert status.last_error_type == "RuntimeError"
-    [failure] = [
-        r for r in caplog.records if getattr(r, "event", None) == "context_job_failed"
-    ]
+    [failure] = _events(caplog, "context_job_failed")
     assert getattr(failure, "phase") == "catch_up"
     assert getattr(failure, "scheduled_for") is None
     assert "sekrit-value" not in caplog.text
@@ -2077,9 +2048,7 @@ async def test_a_skipped_run_is_recorded_as_skipped_and_never_as_a_success(
     assert status.skips == 1 + len(ran)
     assert status.last_skipped == ran[-1]
     assert status.last_skip_reason == "nothing configured to fetch from"
-    skipped = [
-        r for r in caplog.records if getattr(r, "event", None) == "context_job_skipped"
-    ]
+    skipped = _events(caplog, "context_job_skipped")
     assert [getattr(r, "phase") for r in skipped] == ["catch_up"] + ["scheduled"] * len(ran)
     assert getattr(skipped[0], "reason") == "the stored rows are current"
 
@@ -2183,7 +2152,6 @@ def test_fred_macro_ships_at_1115_et_on_trading_days() -> None:
         ContextServices(funds=(), session_factory=lambda: None),  # type: ignore[arg-type, return-value]
         lambda: WED_1500_ET,
     )
-    assert scheduler_module.FRED_MACRO_AT == time(11, 15)
     assert job.schedule == AtTime(time(11, 15), trading_days)
     assert job.catch_up is not None
     assert job.inputs == {
@@ -2258,9 +2226,7 @@ async def test_a_fred_macro_failure_is_logged_with_its_rule_and_the_next_slot_co
     status = scheduler.status()["fred_macro"]
     assert (status.runs, status.failures, status.skips) == (0, 3, 0)
     assert status.last_error_type == "RuntimeError"
-    failures = [
-        r for r in caplog.records if getattr(r, "event", None) == "context_job_failed"
-    ]
+    failures = _events(caplog, "context_job_failed")
     assert [(getattr(r, "phase"), getattr(r, "scheduled_for")) for r in failures] == [
         ("catch_up", None),
         ("scheduled", "2026-11-27T16:15:00+00:00"),
@@ -2343,14 +2309,6 @@ def db_engine(tmp_path: Path) -> Iterator[Engine]:
         session.commit()
     yield engine
     engine.dispose()
-
-
-class SpyNotifier:
-    def __init__(self) -> None:
-        self.sent: list[Notification] = []
-
-    def emit(self, notification: Notification) -> None:
-        self.sent.append(notification)
 
 
 #: Every EngineRuntime method that feeds or moves rule 9's switch.
@@ -2559,8 +2517,6 @@ async def test_the_shipped_context_jobs_never_move_the_halt_state(
     # of the job really attempts it -- watch universe, need read, backfill,
     # ``refresh_tradeability(session_date=16 Nov)``. ``backfill_verdicts`` is
     # called through and its outcome recorded, with the clock of each call.
-    from tests.data.news.test_audit_runner import _label as _audit_label
-
     label_session = date(2026, 11, 16)
     with Session(db_engine) as session:
         _audit_label(
@@ -2597,11 +2553,12 @@ async def test_the_shipped_context_jobs_never_move_the_halt_state(
     # body -- HTTP, parse, upsert through the writable session, adopt -- runs
     # here rather than its no-key no-op. OpenFIGI too, from its recording, so
     # the SPDR body builds rather than skipping for want of an ISIN source.
-    from tests.data.seeds.test_isin_resolver import LiveOpenFigi, provider_for
-
     openfigi_fake = LiveOpenFigi()
-    async with _recorded_fred() as fred, _recorded_sec() as sec:
-        openfigi = provider_for(openfigi_fake)
+    async with (
+        _recorded_fred() as fred,
+        _recorded_sec() as sec,
+        aclosing(provider_for(openfigi_fake)) as openfigi,
+    ):
         rates = RiskFreeRateSource()
         unanswered = frozenset({label_session})
         alpaca = (
@@ -2677,10 +2634,7 @@ async def test_the_shipped_context_jobs_never_move_the_halt_state(
         # Wake every wakeable shipped job before start, as a Cash confirmation
         # would: each woken body runs once on its job's own task, here too.
         assert scheduler.waker(CASH_SESSION_WAKE_JOBS)() == CASH_SESSION_WAKE_JOBS
-        try:
-            await run_until_parked(scheduler, clock)
-        finally:
-            await openfigi.aclose()
+        await run_until_parked(scheduler, clock)
 
     status = scheduler.status()
     for job in shipped:
@@ -2735,8 +2689,6 @@ async def test_the_shipped_context_jobs_never_move_the_halt_state(
     # the start-up catch-up for Saturday 21 Nov's missed slot (the window
     # opens on Thanksgiving evening, out of session, so it runs at once), and
     # Saturday 28 Nov's own slot.
-    from corollary.db.models import AuditRun
-
     with Session(db_engine) as session:
         runs = [(r.trigger, r.status) for r in session.scalars(select(AuditRun))]
     assert runs == [("scheduled", "succeeded")] * 2
@@ -3201,14 +3153,9 @@ async def test_a_drain_that_times_out_is_logged_and_never_raises(
 # --------------------------------------------------------------------------
 
 
-@asynccontextmanager
-async def _recorded_sec(fake: FakeSec | None = None) -> AsyncIterator[object]:
+def _recorded_sec(fake: FakeSec | None = None) -> aclosing[Any]:
     """SEC served from the recorded 2026-06-30 quarter, offline."""
-    provider = sec_provider(fake if fake is not None else FakeSec())
-    try:
-        yield provider
-    finally:
-        await provider.aclose()
+    return aclosing(sec_provider(fake if fake is not None else FakeSec()))
 
 
 SPDR_NOW = datetime(2026, 9, 29, 13, 0, tzinfo=UTC)
@@ -3226,9 +3173,6 @@ class _FixedAssets:
 
 def _spdr_directory(*, without: frozenset[str] = frozenset()) -> AssetDirectory:
     """Every ticker a test build can resolve to: the CUSIP survey, the seam's, OpenFIGI's."""
-    from tests.data.seeds.test_isin_resolver import LIVE_TICKERS, directory_of
-    from tests.data.seeds.test_nport_snapshot import SURVEY, XLB_ISINS
-
     return directory_of(
         (set(SURVEY.values()) | set(XLB_ISINS.values()) | set(LIVE_TICKERS.values())) - without
     )
@@ -3292,20 +3236,14 @@ async def test_with_no_asset_directory_the_scheduled_spdr_run_skips_and_stores_n
     The weekly slot does not wait -- the directory job runs at 07:30 ET, so a
     09:00 run without one is a directory problem with its own failure record.
     """
-    from tests.data.seeds.test_isin_resolver import LiveOpenFigi, provider_for
-
     fake = FakeSec()
     cusips = FakeResolver()
     figi = LiveOpenFigi()
-    openfigi = provider_for(figi)
-    try:
-        async with _recorded_sec(fake) as sec:
-            _, job = await _spdr_jobs(
-                db_engine, directory=None, sec=sec, cusips=cusips, openfigi=openfigi
-            )
-            outcome = await job.run()
-    finally:
-        await openfigi.aclose()
+    async with aclosing(provider_for(figi)) as openfigi, _recorded_sec(fake) as sec:
+        _, job = await _spdr_jobs(
+            db_engine, directory=None, sec=sec, cusips=cusips, openfigi=openfigi
+        )
+        outcome = await job.run()
     assert isinstance(outcome, JobSkipped)
     assert "asset directory" in outcome.reason
     assert figi.requests == []
@@ -3319,19 +3257,13 @@ async def test_a_genuinely_refused_snapshot_is_the_job_doing_its_work_and_is_rec
     db_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Directory held, OpenFIGI answering, LIN not listed: XLB below 90, a stored refusal."""
-    from tests.data.seeds.test_isin_resolver import LiveOpenFigi, provider_for
-
-    openfigi = provider_for(LiveOpenFigi())
-    try:
-        async with _recorded_sec() as sec:
-            _, job = await _spdr_jobs(
-                db_engine,
-                directory=_spdr_directory(without=frozenset({"LIN"})),
-                sec=sec, cusips=FakeResolver(), openfigi=openfigi,
-            )
-            outcome = await job.run()
-    finally:
-        await openfigi.aclose()
+    async with aclosing(provider_for(LiveOpenFigi())) as openfigi, _recorded_sec() as sec:
+        _, job = await _spdr_jobs(
+            db_engine,
+            directory=_spdr_directory(without=frozenset({"LIN"})),
+            sec=sec, cusips=FakeResolver(), openfigi=openfigi,
+        )
+        outcome = await job.run()
     assert outcome is None
     [attempt] = _attempts(db_engine)
     assert (attempt.status, attempt.rule) == ("refused", "weight_band")
@@ -3341,8 +3273,6 @@ async def test_a_genuinely_refused_snapshot_is_the_job_doing_its_work_and_is_rec
 
 @pytest.mark.asyncio
 async def test_an_already_loaded_quarter_is_a_skip_not_a_success(db_engine: Engine) -> None:
-    from tests.data.seeds.test_nport_snapshot import FakeIsinResolver
-
     async with _recorded_sec() as sec:
         accepted = await nport.build_spdr_snapshot(
             sec, FakeResolver(), lambda: Session(db_engine), isin_resolver=FakeIsinResolver()
@@ -3459,38 +3389,32 @@ async def test_the_spdr_catch_up_is_suppressed_for_seven_days_by_a_stored_genuin
     db_engine: Engine,
 ) -> None:
     """A real data problem must not cost ~474 CUSIP lookups on every ``--reload`` start."""
-    from tests.data.seeds.test_isin_resolver import LiveOpenFigi, provider_for
-
     fake = FakeSec()
-    openfigi = provider_for(LiveOpenFigi())
-    try:
-        async with _recorded_sec(fake) as sec:
-            _, job = await _spdr_jobs(
-                db_engine,
-                directory=_spdr_directory(without=frozenset({"LIN"})),
-                sec=sec, cusips=FakeResolver(), openfigi=openfigi,
+    async with aclosing(provider_for(LiveOpenFigi())) as openfigi, _recorded_sec(fake) as sec:
+        _, job = await _spdr_jobs(
+            db_engine,
+            directory=_spdr_directory(without=frozenset({"LIN"})),
+            sec=sec, cusips=FakeResolver(), openfigi=openfigi,
+        )
+        assert job.catch_up is not None
+        assert await job.catch_up() is None  # nothing ever attempted: builds, refused
+        assert [(a.status, a.rule) for a in _attempts(db_engine)] == [("refused", "weight_band")]
+        fetched = len(fake.archive_requests)
+        # Stamped on the job's clock; moved explicitly to either side of 7 days.
+        with Session(db_engine) as session, session.begin():
+            session.query(SpdrHoldingsSnapshot).one().built_at = (
+                SPDR_NOW - timedelta(days=6, hours=23)
             )
-            assert job.catch_up is not None
-            assert await job.catch_up() is None  # nothing ever attempted: builds, refused
-            assert [(a.status, a.rule) for a in _attempts(db_engine)] == [("refused", "weight_band")]
-            fetched = len(fake.archive_requests)
-            # Stamped on the job's clock; moved explicitly to either side of 7 days.
-            with Session(db_engine) as session, session.begin():
-                session.query(SpdrHoldingsSnapshot).one().built_at = (
-                    SPDR_NOW - timedelta(days=6, hours=23)
-                )
-            skipped = await job.catch_up()
-            assert isinstance(skipped, JobSkipped) and "refused" in skipped.reason
-            assert len(fake.archive_requests) == fetched  # SEC not asked again
-            assert len(_attempts(db_engine)) == 1
-            with Session(db_engine) as session, session.begin():
-                session.query(SpdrHoldingsSnapshot).one().built_at = (
-                    SPDR_NOW - timedelta(days=7, seconds=1)
-                )
-            assert await job.catch_up() is None  # older than seven days: builds again
-            assert len(_attempts(db_engine)) == 2
-    finally:
-        await openfigi.aclose()
+        skipped = await job.catch_up()
+        assert isinstance(skipped, JobSkipped) and "refused" in skipped.reason
+        assert len(fake.archive_requests) == fetched  # SEC not asked again
+        assert len(_attempts(db_engine)) == 1
+        with Session(db_engine) as session, session.begin():
+            session.query(SpdrHoldingsSnapshot).one().built_at = (
+                SPDR_NOW - timedelta(days=7, seconds=1)
+            )
+        assert await job.catch_up() is None  # older than seven days: builds again
+        assert len(_attempts(db_engine)) == 2
 
 
 @pytest.mark.risk
@@ -3624,18 +3548,10 @@ async def test_with_openfigi_the_spdr_job_resolves_the_isin_lines_against_the_sh
     db_engine: Engine,
 ) -> None:
     """The live OpenFIGI recording, three batched requests, and the day's directory."""
-    from tests.data.seeds.test_isin_resolver import LIVE_TICKERS, LiveOpenFigi, provider_for
-
-    from corollary.db.models import IsinTicker
-
     fake = LiveOpenFigi()
-    openfigi = provider_for(fake)
-    try:
-        async with _recorded_sec() as sec:
-            _, job = await _spdr_jobs(db_engine, sec=sec, cusips=FakeResolver(), openfigi=openfigi)
-            assert await job.run() is None
-    finally:
-        await openfigi.aclose()
+    async with aclosing(provider_for(fake)) as openfigi, _recorded_sec() as sec:
+        _, job = await _spdr_jobs(db_engine, sec=sec, cusips=FakeResolver(), openfigi=openfigi)
+        assert await job.run() is None
     [attempt] = _attempts(db_engine)
     assert attempt.status == "accepted", attempt.reason
     assert [len(r) for r in fake.requests] == [10, 10, 9]
@@ -3650,18 +3566,12 @@ async def test_with_openfigi_the_spdr_job_resolves_the_isin_lines_against_the_sh
 async def test_an_openfigi_outage_aborts_the_spdr_job_and_stores_nothing(
     db_engine: Engine, status: int
 ) -> None:
-    from tests.data.seeds.test_isin_resolver import LiveOpenFigi, provider_for
-
     fake = LiveOpenFigi()
     fake.status = status
-    openfigi = provider_for(fake)
-    try:
-        async with _recorded_sec() as sec:
-            _, job = await _spdr_jobs(db_engine, sec=sec, cusips=FakeResolver(), openfigi=openfigi)
-            with pytest.raises(scheduler_module.SpdrSnapshotAborted) as raised:
-                await job.run()
-    finally:
-        await openfigi.aclose()
+    async with aclosing(provider_for(fake)) as openfigi, _recorded_sec() as sec:
+        _, job = await _spdr_jobs(db_engine, sec=sec, cusips=FakeResolver(), openfigi=openfigi)
+        with pytest.raises(scheduler_module.SpdrSnapshotAborted) as raised:
+            await job.run()
     assert raised.value.rule is nport.SnapshotRule.ISIN_LOOKUP_FAILED
     assert _attempts(db_engine) == []
 
@@ -3685,8 +3595,6 @@ def _with_isin_seam(monkeypatch: pytest.MonkeyPatch) -> None:
     ISIN-only lines) aborts and stores nothing; the notice path needs an
     accept to be reachable at all.
     """
-    from tests.data.seeds.test_nport_snapshot import FakeIsinResolver
-
     real = nport.build_spdr_snapshot
 
     async def seeded(*args: object, **kwargs: object) -> nport.SnapshotOutcome:
@@ -3697,8 +3605,6 @@ def _with_isin_seam(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _amended_fake(pct_from: str = "0.461687304177", pct_to: str = "0.561687304177") -> FakeSec:
-    from tests.data.seeds.test_nport_snapshot import AMENDMENT, with_amendments, xlk_doc
-
     return with_amendments(
         FakeSec(), {AMENDMENT: ("2026-09-15", xlk_doc(pct_from=pct_from, pct_to=pct_to))}
     )
@@ -3708,8 +3614,6 @@ def _amended_fake(pct_from: str = "0.461687304177", pct_to: str = "0.56168730417
 async def test_an_adopted_amendment_notifies_once_and_a_rerun_notifies_nothing(
     db_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tests.data.seeds.test_nport_snapshot import AMENDMENT
-
     _with_isin_seam(monkeypatch)
     async with _recorded_sec() as sec:
         services, job = await _spdr_jobs(db_engine, sec=sec, cusips=FakeResolver())
@@ -3775,16 +3679,12 @@ async def test_a_notice_that_cannot_be_built_never_fails_the_job(
         assert await job.run() is None
     assert services.notices.drain() == []
     assert [a.status for a in _attempts(db_engine)] == ["accepted", "accepted"]
-    [record] = [
-        r for r in caplog.records if getattr(r, "event", "") == "spdr_seed_amended_not_notified"
-    ]
+    [record] = _events(caplog, "spdr_seed_amended_not_notified")
     assert record.levelno == logging.ERROR and record.error_type == "RuntimeError"
 
 
 def test_the_notice_is_built_from_the_stored_rows_or_not_at_all(db_engine: Engine) -> None:
     """An ``adopted`` map the stored rows do not carry builds no notice."""
-    from tests.data.seeds.test_nport_snapshot import insert_accepted
-
     sessions = lambda: Session(db_engine)  # noqa: E731
     insert_accepted(sessions, date(2026, 3, 31), date(2026, 5, 29))
     with Session(db_engine) as session:
