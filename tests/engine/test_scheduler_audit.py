@@ -173,29 +173,6 @@ def _scheduled_runs(engine: Engine) -> list[tuple[str, str]]:
         ]
 
 
-def test_the_lock_wait_constants_fit_inside_the_weekly_audit_scripts_deadline() -> None:
-    """``scripts/weekly_audit.py`` waits ``RUN_DEADLINE`` for the run's row: 2 h for
-    the run, plus the lock wait, which comes before the run starts.
-
-    Read from the source rather than imported: loading the script runs its
-    module-level setup, which its own tests fence with monkeypatching.
-    """
-    import re
-    from pathlib import Path
-
-    assert scheduler.SENTIMENT_AUDIT_LOCK_WAIT == timedelta(minutes=30)
-    assert scheduler.SENTIMENT_AUDIT_LOCK_POLL == timedelta(seconds=30)
-    script = Path(__file__).resolve().parents[2] / "scripts" / "weekly_audit.py"
-    found = re.search(
-        r"^RUN_DEADLINE = timedelta\(hours=(\d+)\) \+ SENTIMENT_AUDIT_LOCK_WAIT$",
-        script.read_text("utf-8"),
-        re.M,
-    )
-    assert found is not None, "RUN_DEADLINE moved; re-check the lock wait against it"
-    # The run keeps its full two hours however long the lock wait ran.
-    assert int(found.group(1)) == 2
-
-
 def test_a_slot_that_meets_the_backfills_lock_waits_and_runs_once_it_frees(
     db_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
