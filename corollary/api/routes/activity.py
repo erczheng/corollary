@@ -50,9 +50,9 @@ reachable from here even by accident.
 
 import logging
 import uuid
-from collections import Counter
+from collections import deque
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Annotated, Final
@@ -232,52 +232,68 @@ def _close_key(fill: Fill) -> _CloseKey:
     return (fill.symbol, fill.at, fill.price)
 
 
+@dataclass(frozen=True, slots=True)
+class _Slice:
+    """The part of one booked trade that one closing fill realized."""
+
+    qty: int
+    open_price: Decimal
+    pnl: Decimal
+    pnl_pct: Decimal | None
+
+
 def _slices_by_close(
     trades: Sequence[RealizedTrade],
-) -> dict[_CloseKey, list[RealizedTrade]]:
-    index: dict[_CloseKey, list[RealizedTrade]] = {}
-    for trade in trades:
-        index.setdefault(
-            (trade.symbol, trade.closed_at, trade.close_price), []
-        ).append(trade)
+) -> dict[_CloseKey, deque[_Slice]]:
+    """The booked trades under each close's key, oldest lot first."""
+    index: dict[_CloseKey, deque[_Slice]] = {}
+    for trade in sorted(trades, key=lambda trade: (trade.opened_at, trade.id)):
+        index.setdefault((trade.symbol, trade.closed_at, trade.close_price), deque()).append(
+            _Slice(trade.qty, trade.open_price, trade.pnl, trade.pnl_pct)
+        )
     return index
 
 
 def _slices_by_fill(
     fills: Sequence[Fill], trades: Sequence[RealizedTrade]
-) -> dict[str, list[RealizedTrade]]:
-    """Each closing fill's own slices, by activity id. No slice is shared.
+) -> dict[str, list[_Slice]]:
+    """Each closing fill's own slices, by activity id. No contract is counted twice.
 
-    Two fills can carry one key. Each takes the slices that fit its quantity,
-    and the last takes whatever is left, so every booked slice is on one row.
-    Both are walked in the order the matcher booked them, oldest close and
-    oldest lot first: in any other order a close can take another's slice.
+    Fills can share a key, and then split its trades first in, first out. The
+    rows don't record which close booked which trade, so a trade that spans two
+    closes is cut: its P&L is the same on every contract. The last close takes
+    whatever is left, so everything booked is on some row.
     """
-    closes = sorted(
-        (fill for fill in fills if _action_for(fill) in _CLOSING_ACTIONS),
-        key=lambda fill: fill.id,
-    )
-    unserved = Counter(_close_key(fill) for fill in closes)
-    left = _slices_by_close(sorted(trades, key=lambda trade: (trade.opened_at, trade.id)))
-    owned: dict[str, list[RealizedTrade]] = {}
-    for fill in closes:
-        key = _close_key(fill)
-        unserved[key] -= 1
-        room = fill.qty
-        taken: list[RealizedTrade] = []
-        passed_on: list[RealizedTrade] = []
-        for trade in left.get(key, ()):
-            if unserved[key] == 0 or trade.qty <= room:
-                taken.append(trade)
-                room -= trade.qty
-            else:
-                passed_on.append(trade)
-        left[key] = passed_on
-        owned[fill.activity_id] = taken
+    closes: dict[_CloseKey, list[Fill]] = {}
+    for fill in sorted(fills, key=lambda fill: fill.id):
+        if _action_for(fill) in _CLOSING_ACTIONS:
+            closes.setdefault(_close_key(fill), []).append(fill)
+    booked = _slices_by_close(trades)
+
+    owned: dict[str, list[_Slice]] = {}
+    for key, sharing in closes.items():
+        left = booked.get(key, deque())
+        for fill in sharing[:-1]:
+            owned[fill.activity_id] = _take(left, fill.qty)
+        owned[sharing[-1].activity_id] = list(left)
     return owned
 
 
-def _weighted_pct(slices: Sequence[RealizedTrade]) -> Decimal | None:
+def _take(left: deque[_Slice], qty: int) -> list[_Slice]:
+    """Remove up to ``qty`` contracts from the front, cutting the last slice to fit."""
+    taken: list[_Slice] = []
+    while left and qty > 0:
+        head = left.popleft()
+        if head.qty > qty:
+            part = replace(head, qty=qty, pnl=head.pnl * qty / head.qty)
+            left.appendleft(replace(head, qty=head.qty - qty, pnl=head.pnl - part.pnl))
+            head = part
+        taken.append(head)
+        qty -= head.qty
+    return taken
+
+
+def _weighted_pct(slices: Sequence[_Slice]) -> Decimal | None:
     """Return on cost basis across every slice one close realized.
 
     A mean of the slices' percentages would be wrong whenever their bases
@@ -298,13 +314,13 @@ def _weighted_pct(slices: Sequence[RealizedTrade]) -> Decimal | None:
     """
     numerator = Decimal(0)
     weight = Decimal(0)
-    for trade in slices:
-        if trade.pnl_pct is None:
+    for part in slices:
+        if part.pnl_pct is None:
             continue
-        basis = trade.open_price * trade.qty
+        basis = part.open_price * part.qty
         if basis == 0:
             continue
-        numerator += trade.pnl_pct * basis
+        numerator += part.pnl_pct * basis
         weight += basis
     if weight == 0:
         return None
@@ -384,7 +400,7 @@ def ledger_rows(
         pnl: Decimal | None = None
         pnl_pct: Decimal | None = None
         if slices:
-            pnl = sum((trade.pnl for trade in slices), Decimal(0))
+            pnl = sum((part.pnl for part in slices), Decimal(0))
             pnl_pct = _weighted_pct(slices)
         rows.append(
             LedgerRow(
@@ -407,7 +423,7 @@ def ledger_rows(
                 symbol=fill.symbol,
                 action=action,
                 qty=fill.qty,
-                booked=sum(trade.qty for trade in slices),
+                booked=sum(part.qty for part in slices),
             )
         )
     return rows
