@@ -383,6 +383,12 @@ def _order(payload: Any) -> Order:
     )
 
 
+def _without_stray_legs(found: Mapping[str, Order]) -> list[Order]:
+    """The orders, less any leg a page returned apart from its parent."""
+    legs = {leg.id for order in found.values() for leg in order.legs}
+    return [order for order in found.values() if order.id not in legs]
+
+
 def _first_not_none(value: Decimal | None, fallback: Decimal) -> Decimal:
     """``value`` unless it is absent. **Not** ``or`` -- zero is a value."""
     return fallback if value is None else value
@@ -756,19 +762,26 @@ class AlpacaBroker(BrokerAccount):
             payload = await self._get("/v2/orders", {**base, "after": rfc3339(after)})
             rows = [_order(row) for row in _array(payload, "the order list")]
             known = len(found)
-            # Pages overlap, so an order can come twice: the later copy wins.
-            found.update((order.id, order) for order in rows)
+            # Pages overlap, so an order can come twice. The later copy wins,
+            # unless the page began between its legs and is missing some.
+            for order in rows:
+                seen = found.get(order.id)
+                if seen is None or len(order.legs) >= len(seen.legs):
+                    found[order.id] = order
 
-            # Alpaca does not say whether `limit` counts nested legs. Counting
-            # them here can only cost one extra request.
-            if sum(1 + len(order.legs) for order in rows) < page:
-                return list(found.values())
+            size = sum(1 + len(order.legs) for order in rows)
             if limit is not None:
-                logger.warning(
-                    "order history filled the page; newer orders may be missing",
-                    extra={"returned": len(rows), "limit": page},
-                )
-                return list(found.values())
+                if size >= page:
+                    logger.warning(
+                        "order history filled the page; newer orders may be missing",
+                        extra={"returned": len(rows), "limit": page},
+                    )
+                return _without_stray_legs(found)
+            # Alpaca does not say whether `limit` counts nested legs, and if it
+            # does a full page can hold a few rows fewer than `page`. Half is
+            # safely short of full; reading on past it costs one request.
+            if size < page // 2:
+                return _without_stray_legs(found)
 
             submitted_at = rows[-1].submitted_at
             if submitted_at is None or len(found) == known:
@@ -777,10 +790,9 @@ class AlpacaBroker(BrokerAccount):
                     page_size=len(rows),
                     submitted_at=submitted_at,
                 )
-            # `after` is exclusive and orders can share a stamp, so step back
-            # to read the last instant again. One microsecond is the finest
-            # step there is, and it also covers the nanoseconds parsing drops.
-            after = submitted_at - timedelta(microseconds=1)
+            # `after` is exclusive, orders can share a stamp, and a leg can be
+            # stamped just before its parent, so read the last second again.
+            after = submitted_at - timedelta(seconds=1)
         raise BrokerError(
             f"GET /v2/orders did not terminate within {_MAX_PAGES} pages. "
             "Refusing to return a partial history: the orders missing from it "
