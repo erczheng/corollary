@@ -2856,8 +2856,8 @@ class PulseTopSector(ApiModel):
 
     Ranked by the Markets table's change rule; ties by symbol. ``answered``
     is how many of ``of`` funds had a price and a previous close.
-    ``session_date`` is the session of the winning fund's daily bar (``None``
-    if its snapshot carried none). ``feed`` is the configured snapshot feed
+    ``session_date`` is the session of the winning fund's price (``None`` if
+    its snapshot carried no daily bar). ``feed`` is the configured snapshot feed
     the provider reports, never a literal; ``None`` from a provider that does
     not report one.
     """

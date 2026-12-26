@@ -591,6 +591,31 @@ def test_ties_are_broken_by_symbol(make_app: Callable[..., Any]) -> None:
     assert top["sessionDate"] == "2026-11-24"
 
 
+def test_before_the_open_the_top_sector_is_measured_from_the_last_close(
+    make_app: Callable[..., Any],
+) -> None:
+    def bar(day: str, close: int) -> dict[str, Any]:
+        return {"t": f"{day}T05:00:00Z", "o": close, "h": close, "l": close,
+                "c": close, "v": 1, "n": 1, "vw": close}
+
+    def snapshot(price: int, last: int, before: int) -> dict[str, Any]:
+        return {
+            "latestTrade": {"p": price, "s": 1, "t": "2026-11-30T14:00:00Z"},
+            "dailyBar": bar("2026-11-27", last),
+            "prevDailyBar": bar("2026-11-25", before),
+        }
+
+    # XLB rose on Friday; XLK leads this morning.
+    body = {"XLB": snapshot(110, 110, 100), "XLK": snapshot(102, 100, 100)}
+    client, _, _ = make_app(_sector_route((200, json.dumps(body))))
+
+    top = _pulse(client)["topSector"]
+
+    assert top["etf"] == "XLK"
+    assert Decimal(str(top["changePct"])) == Decimal("2.00")
+    assert top["sessionDate"] == "2026-11-30"
+
+
 def test_the_sixty_second_cache_makes_one_request_for_two_calls(
     make_app: Callable[..., Any],
 ) -> None:

@@ -197,6 +197,59 @@ def test_the_previous_close_is_yesterdays_settle_not_a_point_of_the_series(
     assert "changePct" not in row
 
 
+def snapshot_around_thanksgiving(daily: str, previous: str, quoted_at: str) -> str:
+    """Closed at 100, then at 105 on ``daily``, and quoted at 106 since."""
+
+    def bar(day: str, close: int) -> dict[str, Any]:
+        return {
+            "t": f"{day}T05:00:00Z", "o": close, "h": close, "l": close,
+            "c": close, "v": 1, "n": 1, "vw": close,
+        }
+
+    return json.dumps(
+        {
+            "NVDA": {
+                "latestQuote": {"bp": 105.99, "ap": 106.01, "bs": 1, "as": 1, "t": quoted_at},
+                "dailyBar": bar(daily, 105),
+                "prevDailyBar": bar(previous, 100),
+            }
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("daily", "previous", "quoted_at", "expected"),
+    [
+        pytest.param("2026-11-30", "2026-11-27", "2026-12-01T13:00:00Z", 105, id="morning"),
+        pytest.param("2026-11-27", "2026-11-25", "2026-11-30T14:00:00Z", 105, id="monday"),
+        pytest.param(
+            "2026-11-25", "2026-11-24", "2026-11-27T14:00:00Z", 105, id="after-a-holiday"
+        ),
+        pytest.param("2026-11-30", "2026-11-27", "2026-11-30T16:00:00Z", 100, id="in-session"),
+        pytest.param("2026-11-30", "2026-11-27", "2026-11-30T22:30:00Z", 100, id="after-close"),
+        pytest.param("2026-11-27", "2026-11-25", "2026-11-27T21:00:00Z", 100, id="weekend"),
+        pytest.param("2026-11-27", "2026-11-25", "2026-11-29T23:06:00Z", 100, id="sunday-quote"),
+    ],
+)
+@pytest.mark.parametrize("path", ["/api/markets/stocks", "/api/markets/underlyings"])
+def test_the_move_is_measured_from_the_last_session_before_the_price(
+    make_market_client: MarketClient,
+    path: str,
+    daily: str,
+    previous: str,
+    quoted_at: str,
+    expected: int,
+) -> None:
+    """The daily bar is still the last session's until the market opens, so a
+    pre-market price is measured from that bar and not the one before it."""
+    body = snapshot_around_thanksgiving(daily, previous, quoted_at)
+    client, _ = make_market_client(synthetic_snapshot(body), now=as_datetime(quoted_at))
+
+    row = by_symbol(rows(client, path, symbols="NVDA"))["NVDA"]
+
+    assert row["previousClose"] == expected
+
+
 def test_average_volume_counts_completed_sessions_only(
     make_market_client: MarketClient,
 ) -> None:
@@ -1537,6 +1590,77 @@ def test_the_chain_carries_the_contract_terms_from_the_occ_symbol(
     assert Decimal(str(row["strike"])) == Decimal(50)
     assert row["expiration"] == "2026-09-11"
     assert row["type"] == "call"
+
+
+@pytest.mark.parametrize(
+    ("now", "session"),
+    [
+        pytest.param(MARKET_DATA_RECORDED_AT, "2026-09-10", id="in-session"),
+        pytest.param(
+            datetime(2026, 9, 11, 1, 0, tzinfo=timezone.utc), "2026-09-10", id="after-close"
+        ),
+        pytest.param(
+            datetime(2026, 9, 11, 12, 0, tzinfo=timezone.utc), "2026-09-10", id="before-open"
+        ),
+        pytest.param(
+            datetime(2026, 9, 11, 15, 0, tzinfo=timezone.utc), "2026-09-11", id="next-session"
+        ),
+    ],
+)
+def test_the_chain_serves_volume_and_change_of_the_latest_session_only(
+    make_market_client: MarketClient, now: datetime, session: str
+) -> None:
+    """A contract's daily bar is its last *traded* session, however old."""
+    client, _ = make_market_client(nvda_chain(), now=now)
+    recorded = fixture("option_chain_nvda_page1")["snapshots"]
+
+    chain = by_symbol(rows(client, "/api/markets/chain/NVDA"))
+
+    for symbol, row in chain.items():
+        bar = recorded[symbol].get("dailyBar")
+        before = recorded[symbol].get("prevDailyBar")
+        if bar is not None and bar["t"].startswith(session):
+            assert row["volume"] == bar["v"], symbol
+            assert (row["change"] is None) == (before is None), symbol
+            continue
+        assert row["volume"] is None, symbol
+        assert row["change"] is None, symbol
+        assert row["changePct"] is None, symbol
+        if bar is not None:
+            assert Decimal(str(row["previousClose"])) == Decimal(str(bar["c"])), symbol
+
+
+def test_a_weekend_chain_keeps_the_last_sessions_volume(
+    make_market_client: MarketClient,
+) -> None:
+    body = json.dumps(
+        {
+            "next_page_token": None,
+            "snapshots": {
+                symbol: {
+                    "dailyBar": {
+                        "t": f"{day}T05:00:00Z", "o": 1, "h": 1, "l": 1, "c": 1,
+                        "v": 4712, "n": 1, "vw": 1,
+                    }
+                }
+                for symbol, day in {
+                    "NVDA261204C00200000": "2026-11-27",
+                    "NVDA261204C00210000": "2026-11-20",
+                }.items()
+            },
+        }
+    )
+    client, _ = make_market_client(
+        market_data_routes(
+            chain=lambda _request: (200, body), contracts=single("option_contracts_end")
+        ),
+        now=datetime(2026, 11, 28, 17, 0, tzinfo=timezone.utc),
+    )
+
+    chain = by_symbol(rows(client, "/api/markets/chain/NVDA"))
+
+    assert chain["NVDA261204C00200000"]["volume"] == 4712
+    assert chain["NVDA261204C00210000"]["volume"] is None
 
 
 def test_a_vendor_implied_volatility_passes_through_labelled_vendor(
