@@ -149,13 +149,8 @@ def test_a_reopen_on_one_socket_does_not_mark_anothers_close_reconnected() -> No
     assert "has since reconnected" not in decision.reason
 
 
-def test_a_sockets_own_reopen_still_ends_its_close_on_the_observation() -> None:
-    """The close-observation invariant, held per socket.
-
-    No close is ever forgotten without having been reported at least once:
-    the reopen marks it recovered, the first ``evaluate`` reports it, and that
-    observation -- not the reopen -- is what clears it.
-    """
+def test_a_sockets_own_reopen_ends_its_close_once_somebody_was_told() -> None:
+    """No close is ever forgotten without somebody having been told of it."""
     watchdog = Watchdog(started_at=T0)
     watchdog.record_message(T0, socket=TRADES)
     watchdog.record_stream_closed(T0 + seconds(1), socket=TRADES, detail="1006")
@@ -166,7 +161,7 @@ def test_a_sockets_own_reopen_still_ends_its_close_on_the_observation() -> None:
     assert decision.rule is HaltRule.STREAM_CLOSED
     assert decision.inputs["reconnected"] is True
     assert "has since reconnected" in decision.reason
-    # Observed once, and one close is one halt.
+    watchdog.record_announced(decision)
     assert watchdog.evaluate(T0 + seconds(10)) is None
 
 
@@ -188,10 +183,56 @@ def test_two_closed_sockets_are_both_reported_before_either_is_forgotten() -> No
     first = watchdog.evaluate(T0 + seconds(5))
     assert first is not None
     assert first.inputs["socket"] == TRADES
+    watchdog.record_announced(first)
     second = watchdog.evaluate(T0 + seconds(6))
     assert second is not None
     assert second.inputs["socket"] == QUOTES
+    watchdog.record_announced(second)
     assert watchdog.evaluate(T0 + seconds(7)) is None
+
+
+def test_a_socket_that_stays_down_does_not_hide_a_later_close() -> None:
+    watchdog = Watchdog(started_at=T0)
+    watchdog.record_stream_closed(T0 + seconds(1), socket=QUOTES, detail="1006")
+    first = watchdog.evaluate(T0 + seconds(5))
+    assert first is not None
+    watchdog.record_announced(first)
+    watchdog.record_stream_closed(T0 + seconds(6), socket=TRADES, detail="1006 fills")
+
+    second = watchdog.evaluate(T0 + seconds(10))
+    assert second is not None
+    assert second.inputs["socket"] == TRADES
+    watchdog.record_announced(second)
+
+    ongoing = watchdog.evaluate(T0 + seconds(15))
+    assert ongoing is not None
+    assert ongoing.inputs["socket"] == QUOTES
+
+
+def test_a_failed_reconnect_does_not_move_the_time_of_the_drop() -> None:
+    watchdog = Watchdog(started_at=T0)
+    watchdog.record_stream_closed(T0 + seconds(1), socket=TRADES, detail="1006")
+    watchdog.record_stream_closed(T0 + seconds(31), socket=TRADES, detail="refused")
+    down = watchdog.evaluate(T0 + seconds(35))
+    assert down is not None
+    assert down.inputs["closed_at"] == (T0 + seconds(1)).isoformat()
+    assert down.inputs["detail"] == "refused"
+
+    watchdog.record_stream_open(T0 + seconds(40), socket=TRADES)
+    watchdog.record_stream_closed(T0 + seconds(50), socket=TRADES, detail="1006")
+    again = watchdog.evaluate(T0 + seconds(55))
+    assert again is not None
+    assert again.inputs["closed_at"] == (T0 + seconds(50)).isoformat()
+
+
+def test_a_drop_after_the_bell_released_the_last_one_has_its_own_time() -> None:
+    watchdog = Watchdog(started_at=T0)
+    watchdog.record_stream_closed(T0 + seconds(1), socket=TRADES, detail="1006")
+    watchdog.release_socket(socket=TRADES)
+    watchdog.record_stream_closed(T0 + seconds(60_000), socket=TRADES, detail="refused")
+    morning = watchdog.evaluate(T0 + seconds(60_005))
+    assert morning is not None
+    assert morning.inputs["elapsed_seconds"] == 5
 
 
 def test_a_socket_still_shut_keeps_being_reported() -> None:

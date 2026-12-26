@@ -336,7 +336,9 @@ def test_a_poll_does_not_end_a_stream_close() -> None:
     watchdog = Watchdog(started_at=T0)
     watchdog.record_message(T0)
     watchdog.record_stream_closed(T0, detail="1006")
-    assert watchdog.evaluate(T0) is not None
+    decision = watchdog.evaluate(T0)
+    assert decision is not None
+    watchdog.record_announced(decision)
 
     watchdog.record_poll(T0 + timedelta(seconds=5))
     still_shut = watchdog.evaluate(T0 + timedelta(seconds=5))
@@ -350,11 +352,11 @@ def test_a_poll_does_not_end_a_stream_close() -> None:
 
 
 @pytest.mark.risk
-def test_a_close_no_tick_observed_survives_the_reopen() -> None:
+def test_a_close_nobody_was_told_of_survives_the_reopen() -> None:
     """The close-to-reopen window is shorter than the supervisor period.
 
     A reconnect takes about 1s and the tick is 5s, so a close stays pending
-    until seen.
+    until somebody is told.
     """
     watchdog = Watchdog(started_at=T0)
     watchdog.record_message(T0)
@@ -369,24 +371,25 @@ def test_a_close_no_tick_observed_survives_the_reopen() -> None:
 
 
 @pytest.mark.risk
-def test_an_observed_close_that_has_reopened_is_not_reported_twice() -> None:
-    """One close, one halt. The observation is what ends the condition."""
+def test_a_close_that_was_told_and_has_reopened_is_not_reported_again() -> None:
+    """One close, one halt. Seeing it is not enough: a halt may be hiding it."""
     watchdog = Watchdog(started_at=T0)
     watchdog.record_message(T0)
     watchdog.record_stream_closed(T0 + timedelta(seconds=1), detail="1006")
     watchdog.record_stream_open(T0 + timedelta(seconds=2))
     assert watchdog.evaluate(T0 + timedelta(seconds=5)) is not None
-    assert watchdog.evaluate(T0 + timedelta(seconds=10)) is None
+    decision = watchdog.evaluate(T0 + timedelta(seconds=10))
+    assert decision is not None
+
+    watchdog.record_announced(decision)
     assert watchdog.evaluate(T0 + timedelta(seconds=15)) is None
 
 
 @pytest.mark.risk
-def test_a_second_close_inside_one_unobserved_window_is_still_pending() -> None:
-    """Two drops between two ticks report the *second* one, and report it once.
+def test_a_second_close_between_two_ticks_is_the_one_reported() -> None:
+    """A flapping feed can close, reopen and close again inside one tick.
 
-    A flapping feed can close, reopen and close again inside one supervisor
-    period. The condition that matters is the latest close, and it is still
-    unobserved, so the tick has to see it.
+    The latest close is the condition that matters.
     """
     watchdog = Watchdog(started_at=T0)
     watchdog.record_message(T0)
@@ -647,6 +650,475 @@ def test_a_drop_after_a_reconnect_is_a_new_lost_connection(
     assert halted is not None
     assert "1006 again" in halted.reason
     assert len(notifier.sent) == 2
+
+
+@pytest.mark.risk
+def test_a_drop_that_reconnected_behind_a_manual_halt_halts_the_resume(
+    runtime: EngineRuntime, db_engine: Engine, notifier: SpyNotifier, clock: Clock
+) -> None:
+    """Fills may have been missed, and the owner's own halt says nothing of it.
+
+    So the resume is what the owner is told on, once, however many ticks saw
+    the drop meanwhile.
+    """
+    runtime.start()
+    halt_engine(db_engine, "adjusting limits")
+    runtime.record_stream_closed(socket="trade_updates", detail="1006")
+    assert runtime.check_watchdog() is None
+    clock.advance(1)
+    runtime.record_stream_open(socket="trade_updates")
+    for _ in range(3):
+        clock.advance(WATCHDOG_INTERVAL_SECONDS)
+        assert runtime.check_watchdog() is None
+    assert notifier.sent == []
+
+    resume_engine(db_engine)
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    halted = runtime.check_watchdog()
+    assert halted is not None
+    assert halted.inputs["socket"] == "trade_updates"
+    assert "has since reconnected" in halted.reason
+    assert len(notifier.sent) == 1
+
+    resume_engine(db_engine)
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    assert runtime.check_watchdog() is None
+    assert read_state(db_engine).halted is False
+
+
+@pytest.mark.risk
+@pytest.mark.parametrize("comes_back", [True, False])
+def test_another_stream_closing_under_this_engines_own_halt_is_told_at_once(
+    runtime: EngineRuntime,
+    db_engine: Engine,
+    notifier: SpyNotifier,
+    clock: Clock,
+    comes_back: bool,
+) -> None:
+    """The halt names the quotes. The fills stream dropped too, and that matters more.
+
+    It is told while the halt stands, so the resume answers for both.
+    """
+    runtime.start()
+    runtime.record_stream_closed(socket="option_quotes", detail="a long reason " * 30)
+    assert runtime.check_watchdog() is not None
+    runtime.record_stream_closed(socket="trade_updates", detail="1006 fills")
+    if comes_back:
+        runtime.record_stream_open(socket="trade_updates")
+
+    for _ in range(3):
+        clock.advance(WATCHDOG_INTERVAL_SECONDS)
+        assert runtime.check_watchdog() is None
+    assert [n.title for n in notifier.sent] == ["Engine halted", "Another stream closed"]
+    assert "trade_updates" in notifier.sent[1].body
+    assert ("halts again" in notifier.sent[1].body) is not comes_back
+    reason = read_state(db_engine).halted_reason or ""
+    assert "option_quotes" in reason
+    assert "trade_updates" in reason
+
+    for socket in ("option_quotes", "trade_updates"):
+        runtime.record_stream_open(socket=socket)
+    resume_engine(db_engine)
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    assert runtime.check_watchdog() is None
+    assert read_state(db_engine).halted is False
+
+
+@pytest.mark.risk
+def test_a_flapping_stream_is_told_once_per_halt(
+    runtime: EngineRuntime, notifier: SpyNotifier, clock: Clock
+) -> None:
+    runtime.start()
+    runtime.record_stream_closed(socket="option_quotes", detail="1006")
+    assert runtime.check_watchdog() is not None
+
+    for _ in range(6):
+        for socket in ("option_quotes", "trade_updates"):
+            runtime.record_stream_open(socket=socket)
+            runtime.record_stream_closed(socket=socket, detail="1006 again")
+            clock.advance(WATCHDOG_INTERVAL_SECONDS)
+            assert runtime.check_watchdog() is None
+
+    assert [n.title for n in notifier.sent] == ["Engine halted", "Another stream closed"]
+
+
+@pytest.mark.risk
+def test_an_outage_behind_a_manual_halt_costs_one_more_resume_not_one_per_stream(
+    runtime: EngineRuntime, db_engine: Engine, notifier: SpyNotifier, clock: Clock
+) -> None:
+    sockets = ("equity_quotes", "option_quotes", "trade_updates")
+    runtime.start()
+    halt_engine(db_engine, "adjusting limits")
+    for socket in sockets:
+        runtime.record_stream_closed(socket=socket, detail="1006")
+    assert runtime.check_watchdog() is None
+    for socket in sockets:
+        end_session(runtime, socket)
+
+    resume_engine(db_engine)
+    assert runtime.check_watchdog() is not None
+    for _ in range(4):
+        clock.advance(WATCHDOG_INTERVAL_SECONDS)
+        assert runtime.check_watchdog() is None
+    told = " ".join(n.body for n in notifier.sent)
+    assert len(notifier.sent) == 3
+    assert all(socket in told for socket in sockets)
+
+    resume_engine(db_engine)
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    assert runtime.check_watchdog() is None
+    assert read_state(db_engine).halted is False
+
+
+@pytest.mark.risk
+def test_a_resume_that_beats_the_record_of_another_close_is_halted_again(
+    db_engine: Engine, clock: Clock, notifier: SpyNotifier
+) -> None:
+    """The owner resumed before the halt could say that the fills stream dropped."""
+    opened: list[None] = []
+    resume_before: int | None = None
+
+    def sessions() -> Session:
+        opened.append(None)
+        if len(opened) == resume_before:
+            resume_engine(db_engine)
+        return Session(db_engine)
+
+    runtime = EngineRuntime(
+        session_factory=sessions, now=clock, notifier=notifier, env={}
+    )
+    runtime.start()
+    runtime.record_stream_closed(socket="option_quotes", detail="1006")
+    assert runtime.check_watchdog() is not None
+    for socket in ("option_quotes", "trade_updates"):
+        runtime.record_stream_closed(socket=socket, detail="1006")
+        runtime.record_stream_open(socket=socket)
+
+    # The tick's first session reads the halt, and its second adds to it.
+    resume_before = len(opened) + 2
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    assert runtime.check_watchdog() is None
+    assert read_state(db_engine).halted is False
+    assert len(notifier.sent) == 1
+
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    halted = runtime.check_watchdog()
+    assert halted is not None
+    assert halted.inputs["socket"] == "trade_updates"
+    assert read_state(db_engine).halted is True
+
+
+@pytest.mark.risk
+def test_another_close_the_database_refuses_is_kept_until_it_is_recorded(
+    db_engine: Engine, clock: Clock, notifier: SpyNotifier
+) -> None:
+    """A notice can be lost with the write, so only the record counts as told."""
+    sessions = FlakyWrites(db_engine, writable=True)
+    runtime = EngineRuntime(
+        session_factory=sessions, now=clock, notifier=notifier, env={}
+    )
+    runtime.start()
+    runtime.record_stream_closed(socket="option_quotes", detail="1006")
+    assert runtime.check_watchdog() is not None
+    runtime.record_stream_open(socket="option_quotes")
+    runtime.record_stream_closed(socket="trade_updates", detail="1006")
+    end_session(runtime, "trade_updates")
+
+    sessions.writable = False
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    assert runtime.check_watchdog() is None
+    assert "trade_updates" not in (read_state(db_engine).halted_reason or "")
+
+    sessions.writable = True
+    for _ in range(3):
+        clock.advance(WATCHDOG_INTERVAL_SECONDS)
+        assert runtime.check_watchdog() is None
+    assert "trade_updates" in (read_state(db_engine).halted_reason or "")
+    assert [n.title for n in notifier.sent] == ["Engine halted", "Another stream closed"]
+
+
+@pytest.mark.risk
+def test_a_refused_halt_is_still_recorded_when_a_second_stream_was_down_at_the_bell(
+    db_engine: Engine, clock: Clock, notifier: SpyNotifier
+) -> None:
+    sessions = FlakyWrites(db_engine, writable=True)
+    runtime = EngineRuntime(
+        session_factory=sessions, now=clock, notifier=notifier, env={}
+    )
+    runtime.start()
+    resume_engine(db_engine)
+    sessions.writable = False
+    for socket in ("option_quotes", "trade_updates"):
+        runtime.record_stream_closed(socket=socket, detail="1006")
+    assert runtime.check_watchdog() is not None
+    for socket in ("option_quotes", "trade_updates"):
+        end_session(runtime, socket)
+
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    assert runtime.check_watchdog() is None
+    assert read_state(db_engine).halted is False
+
+    sessions.writable = True
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    assert runtime.check_watchdog() is None
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    assert runtime.check_watchdog() is None
+    state = read_state(db_engine)
+    assert state.halted is True
+    assert (state.halted_reason or "").startswith(
+        "The trade_updates stream closed too. Recorded late at "
+    )
+    assert "option_quotes" in (state.halted_reason or "")
+    assert [n.title for n in notifier.sent] == [
+        "Engine halted",
+        "Engine halted (recorded late)",
+        "Another stream closed",
+    ]
+
+    resume_engine(db_engine)
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    assert runtime.check_watchdog() is None
+
+
+def refusing_runtime(
+    db_engine: Engine, clock: Clock, notifier: SpyNotifier
+) -> tuple[EngineRuntime, FlakyWrites]:
+    """A running engine whose database takes reads and refuses writes."""
+    sessions = FlakyWrites(db_engine, writable=True)
+    runtime = EngineRuntime(
+        session_factory=sessions, now=clock, notifier=notifier, env={}
+    )
+    runtime.start()
+    resume_engine(db_engine)
+    sessions.writable = False
+    return runtime, sessions
+
+
+@pytest.mark.risk
+@pytest.mark.parametrize("healthy_ticks", [0, 1])
+def test_a_drop_whose_halt_was_refused_is_named_by_the_next_halt(
+    db_engine: Engine, clock: Clock, notifier: SpyNotifier, healthy_ticks: int
+) -> None:
+    """Its alert can be lost with the write, and the stream is soon back."""
+    runtime, sessions = refusing_runtime(db_engine, clock, notifier)
+    runtime.record_stream_closed(socket="trade_updates", detail="1006")
+    assert runtime.check_watchdog() is not None
+    runtime.record_stream_open(socket="trade_updates")
+    for _ in range(healthy_ticks):
+        clock.advance(WATCHDOG_INTERVAL_SECONDS)
+        assert runtime.check_watchdog() is None
+    runtime.record_stream_closed(socket="option_quotes", detail="1006")
+
+    sessions.writable = True
+    for _ in range(3):
+        clock.advance(WATCHDOG_INTERVAL_SECONDS)
+        runtime.check_watchdog()
+    state = read_state(db_engine)
+    assert state.halted is True
+    assert "trade_updates" in (state.halted_reason or "")
+    assert "option_quotes" in (state.halted_reason or "")
+    assert notifier.sent[-1].title == "Another stream closed"
+
+
+@pytest.mark.risk
+def test_a_drop_while_the_database_is_away_is_told_after_the_resume(
+    db_engine: Engine, clock: Clock, notifier: SpyNotifier
+) -> None:
+    """The halt in force is this engine's, but it can no longer tell."""
+    away = False
+
+    def sessions() -> Session:
+        if away:
+            raise OperationalError("SELECT 1", {}, Exception("database is locked"))
+        return Session(db_engine)
+
+    runtime = EngineRuntime(
+        session_factory=sessions, now=clock, notifier=notifier, env={}
+    )
+    runtime.start()
+    resume_engine(db_engine)
+    runtime.record_stream_closed(socket="option_quotes", detail="1006")
+    assert runtime.check_watchdog() is not None
+    runtime.record_stream_open(socket="option_quotes")
+
+    away = True
+    runtime.record_stream_closed(socket="trade_updates", detail="1006")
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    runtime.check_watchdog()
+    runtime.record_stream_open(socket="trade_updates")
+    away = False
+    for _ in range(3):
+        clock.advance(WATCHDOG_INTERVAL_SECONDS)
+        assert runtime.check_watchdog() is None
+
+    resume_engine(db_engine)
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    halted = runtime.check_watchdog()
+    assert halted is not None
+    assert halted.inputs["socket"] == "trade_updates"
+    resume_engine(db_engine)
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    assert runtime.check_watchdog() is None
+
+
+@pytest.mark.risk
+def test_the_owner_hears_that_a_halt_was_never_recorded_once_the_stream_is_back(
+    db_engine: Engine, clock: Clock, notifier: SpyNotifier
+) -> None:
+    """``engine_state`` says running, and only this alert says otherwise."""
+    runtime, _ = refusing_runtime(db_engine, clock, notifier)
+    runtime.record_stream_closed(socket="trade_updates", detail="1006")
+    runtime.check_watchdog()
+    runtime.record_stream_open(socket="trade_updates")
+    for _ in range(REPAIR_MAX_ATTEMPTS * 3):
+        clock.advance(WATCHDOG_INTERVAL_SECONDS)
+        runtime.record_message(socket="trade_updates")
+        runtime.check_watchdog()
+
+    assert [n.title for n in notifier.sent] == [
+        "Engine halted",
+        "Engine halt could not be recorded",
+    ]
+
+
+@pytest.mark.risk
+@pytest.mark.parametrize("ticks_between", [0, 1])
+def test_a_halt_that_could_not_be_recorded_is_given_up_with_every_stream_named(
+    db_engine: Engine, clock: Clock, notifier: SpyNotifier, ticks_between: int
+) -> None:
+    """One alert for them all, or each give-up would start on the next one."""
+    runtime, sessions = refusing_runtime(db_engine, clock, notifier)
+    for socket in ("option_quotes", "trade_updates"):
+        runtime.record_stream_closed(socket=socket, detail="1006")
+        for _ in range(ticks_between):
+            runtime.check_watchdog()
+            runtime.record_stream_open(socket=socket)
+            clock.advance(WATCHDOG_INTERVAL_SECONDS)
+            runtime.check_watchdog()
+    runtime.check_watchdog()
+    for socket in ("option_quotes", "trade_updates"):
+        runtime.record_stream_open(socket=socket)
+    for _ in range(REPAIR_MAX_ATTEMPTS * 4):
+        clock.advance(WATCHDOG_INTERVAL_SECONDS)
+        for socket in ("option_quotes", "trade_updates"):
+            runtime.record_message(socket=socket)
+        runtime.check_watchdog()
+
+    given_up = "Engine halt could not be recorded"
+    assert [n.title for n in notifier.sent] == (
+        ["Engine halted"] * (1 + ticks_between) + [given_up]
+    )
+    assert "option_quotes" in notifier.sent[-1].body
+    assert "trade_updates" in notifier.sent[-1].body
+
+    sessions.writable = True
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    assert runtime.check_watchdog() is None
+
+
+@pytest.mark.risk
+def test_a_stream_still_down_after_a_resume_is_named_in_the_next_halt(
+    runtime: EngineRuntime, db_engine: Engine, clock: Clock, notifier: SpyNotifier
+) -> None:
+    """The halt it was named in is over, and the new one is about another stream."""
+    runtime.start()
+    runtime.record_stream_closed(socket="trade_updates", detail="1006")
+    assert runtime.check_watchdog() is not None
+    runtime.record_stream_closed(socket="option_quotes", detail="1006")
+    runtime.record_stream_open(socket="option_quotes")
+    resume_engine(db_engine)
+
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    halted = runtime.check_watchdog()
+    assert halted is not None
+    assert halted.inputs["socket"] == "option_quotes"
+    for _ in range(3):
+        clock.advance(WATCHDOG_INTERVAL_SECONDS)
+        assert runtime.check_watchdog() is None
+    assert "trade_updates" in (read_state(db_engine).halted_reason or "")
+    assert [n.title for n in notifier.sent] == ["Engine halted"] * 2 + ["Another stream closed"]
+    assert "trade_updates" in notifier.sent[-1].body
+
+
+@pytest.mark.risk
+@pytest.mark.parametrize(
+    ("fault", "socket"),
+    [
+        ("closed", "trade_updates"),
+        ("silent", "equity_quotes"),
+        ("closed and back", "option_quotes"),
+    ],
+)
+def test_a_refused_halt_does_not_hide_a_later_fault(
+    db_engine: Engine, clock: Clock, notifier: SpyNotifier, fault: str, socket: str
+) -> None:
+    runtime, _ = refusing_runtime(db_engine, clock, notifier)
+    runtime.record_stream_closed(socket="option_quotes", detail="1006")
+    runtime.check_watchdog()
+    runtime.record_stream_open(socket="option_quotes")
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    assert runtime.check_watchdog() is None
+
+    if fault == "silent":
+        runtime.expect_feed(socket=socket)
+        clock.advance(WATCHDOG_TIMEOUT_SECONDS)
+        runtime.record_message(socket="option_quotes")
+    else:
+        runtime.record_stream_closed(socket=socket, detail="1006")
+    if fault == "closed and back":
+        runtime.record_stream_open(socket=socket)
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    halted = runtime.check_watchdog()
+    assert halted is not None
+    assert halted.inputs["socket"] == socket
+    assert [n.title for n in notifier.sent] == ["Engine halted"] * 2
+
+
+@pytest.mark.risk
+def test_every_drop_is_logged_once_with_its_own_time(
+    runtime: EngineRuntime,
+    db_engine: Engine,
+    clock: Clock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The halt after a manual one names only the latest drop of a stream."""
+    runtime.start()
+    halt_engine(db_engine, "adjusting limits")
+    with caplog.at_level("INFO", logger="corollary.engine.runtime"):
+        for _ in range(3):
+            runtime.record_stream_closed(socket="option_quotes", detail="1006")
+            clock.advance(WATCHDOG_INTERVAL_SECONDS)
+            runtime.check_watchdog()
+        runtime.record_stream_closed(socket="trade_updates", detail="1006")
+
+    dropped = [r for r in caplog.records if getattr(r, "event", "") == "engine_stream_closed"]
+    assert [(r.levelname, r.socket) for r in dropped] == [
+        ("WARNING", "option_quotes"),
+        ("WARNING", "trade_updates"),
+    ]
+    assert dropped[1].at == clock().isoformat()
+
+
+@pytest.mark.risk
+def test_a_drop_hidden_for_hours_is_logged_once(
+    runtime: EngineRuntime, db_engine: Engine, clock: Clock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The first line says when it happened. A failed reconnect is not news."""
+    runtime.start()
+    halt_engine(db_engine, "adjusting limits")
+
+    with caplog.at_level("DEBUG", logger="corollary.engine.runtime"):
+        for _ in range(4):
+            runtime.record_stream_closed(socket="trade_updates", detail="1006")
+            runtime.check_watchdog()
+            clock.advance(WATCHDOG_INTERVAL_SECONDS)
+        runtime.record_stream_open(socket="trade_updates")
+        runtime.record_stream_closed(socket="trade_updates", detail="1006 again")
+        runtime.check_watchdog()
+
+    ongoing = [r for r in caplog.records if getattr(r, "event", "") == "engine_halt_ongoing"]
+    assert [r.levelname for r in ongoing] == ["WARNING", "DEBUG", "DEBUG", "DEBUG", "WARNING"]
+    assert "trade_updates" in ongoing[0].reason
 
 
 @pytest.mark.risk
@@ -2026,11 +2498,11 @@ def test_a_malformed_hint_symbol_is_refused_whole(
     """The engine validates its own input even behind a validating transport."""
     caplog.set_level(logging.WARNING)
 
-    for asked in (["NVDA", ""], ["NVDA", "nvda"], ["NVDA", "N V D A"]):
+    for asked in (["NVDA", ""], ["NVDA", "nvda"], ["NVDA", "N V D A"], ["NVDA\n"]):
         assert runtime.set_markets_visible(asked).status is MarketsVisibleStatus.REFUSED
         assert runtime.markets_visible == ()
 
-    assert len(hint_refusals(caplog)) == 3
+    assert len(hint_refusals(caplog)) == 4
 
 
 def test_an_unchanged_hint_reports_no_change(runtime: EngineRuntime) -> None:

@@ -45,7 +45,13 @@ from corollary.sockets import (
     SocketClosed,
     StreamActivityRecorder,
 )
-from tests.engine.test_runtime import Clock, SpyNotifier, read_state, resume_engine
+from tests.engine.test_runtime import (
+    Clock,
+    FlakyWrites,
+    SpyNotifier,
+    read_state,
+    resume_engine,
+)
 from tests.sockets_support import T0, FakeConnect, FakeSocket, SpySleep
 
 pytestmark = pytest.mark.risk
@@ -405,15 +411,18 @@ async def test_a_close_and_a_reconnect_between_two_ticks_still_halts(
 
 @pytest.mark.asyncio
 async def test_a_reconnect_after_a_repaired_halt_still_leaves_it_halted(
-    runtime: EngineRuntime, db_engine: Engine, clock: Clock
+    db_engine: Engine, clock: Clock, notifier: SpyNotifier
 ) -> None:
-    """The repair path and the reconnect path do not interact.
+    """The halt is announced, the database refuses it, and the feed comes back.
 
-    ``bea4190`` made the runtime repair an announced halt the row never took,
-    bounded at twelve attempts. A reconnect must not be able to land between
-    the announcement and the repair and leave the engine running -- so this
-    drives the two in that order and reads the row.
+    The reconnect lands between the announcement and the repair, and must not
+    leave the engine running.
     """
+    resume_engine(db_engine)
+    sessions = FlakyWrites(db_engine)
+    runtime = EngineRuntime(
+        session_factory=sessions, now=clock, notifier=notifier, env={}
+    )
     first, _ = client(
         [CONNECTED, AUTHENTICATED, SUBSCRIBED, SocketClosed("1006")],
         runtime=runtime,
@@ -422,6 +431,7 @@ async def test_a_reconnect_after_a_repaired_halt_still_leaves_it_halted(
     with pytest.raises(SocketClosed):
         await first.run_session()
     assert runtime.check_watchdog() is not None
+    assert read_state(db_engine).halted is False
 
     clock.advance(1)
     second, socket = client(
@@ -430,12 +440,17 @@ async def test_a_reconnect_after_a_repaired_halt_still_leaves_it_halted(
     socket.push(lambda: second.begin_close())
     await second.run_session()
 
-    # Several healthy ticks, which is what the repair rides on.
-    for _ in range(3):
-        clock.advance(5)
-        runtime.check_watchdog()
+    clock.advance(5)
+    assert runtime.check_watchdog() is None
+    assert read_state(db_engine).halted is False
+    sessions.writable = True
+    clock.advance(5)
+    assert runtime.check_watchdog() is None
 
-    assert read_state(db_engine).halted is True
+    state = read_state(db_engine)
+    assert state.halted is True
+    assert (state.halted_reason or "").startswith("Recorded late")
+    assert notifier.sent[-1].title == "Engine halted (recorded late)"
 
 
 # --------------------------------------------------------------------------
