@@ -259,11 +259,32 @@ For each step in the approved spec's order of work:
    decide.
 
    **Only a real nit is held.** An auditor finding, a red check and an
-   Important finding always get their round. So does a nit about anything
-   the nine hard rules cover (orders, limits, the account mode, halts and
-   the heartbeat, credentials, logging a rejection), or one that could show
-   or use a wrong number: it was mislabeled, so treat it as Important. When
-   unsure, it is not a nit.
+   Important finding always get their round. So does a nit that:
+   - is about anything the nine hard rules cover (orders, limits, the
+     account mode, halts and the heartbeat, credentials, logging a
+     rejection);
+   - could show or use a wrong number; or
+   - says the code does something wrong: a wrong result, status or message,
+     or work that is lost, repeated or refused. On 2026-12-09 a PR review
+     marked "permanently rejects a valid approval" as a nit.
+
+   Such a nit was mislabeled, so treat it as Important. When unsure, it is
+   not a nit.
+
+   **An old bug or a Question doesn't block the step.** It goes in your
+   report for the owner. Copy it, verbatim with its `path:line`, into
+   `.claude/scratch/held-nits.md` as well, under the branch's name and a
+   `For the owner` heading, so it survives a run that is cut off. Nothing
+   under that heading is dispatched; repeat it in each report until the
+   owner has answered. Two kinds do stop the step:
+   - an old bug that this step makes reachable or worse. Send it back like
+     any real finding;
+   - a Question you can't answer from the spec or the code, when it is about
+     anything the nine hard rules cover, an order type, an exit, or a number
+     that could be wrong. The step is blocked until the owner answers.
+
+   If your answer to a Question shows this step is wrong, that is a real
+   finding too.
 
    **Break a tie on Fable.** Some disagreements cannot be settled by
    reading the code yourself:
@@ -309,7 +330,8 @@ For each step in the approved spec's order of work:
 
    The new fingerprint becomes the reviewed tree for the next round.
 5. **Approve.** Only when all three gates are clean, apart from nits you have
-   written down as held, write the commit approval (see below).
+   written down as held and the old bugs and Questions step 4 sends to your
+   report, write the commit approval (see below).
 
 ## Running a seat on Gemini Helium
 
@@ -545,7 +567,8 @@ number:
    one is Important. Real nits, and any still held, go in that same round,
    each to the implementer its path belongs to, or in your report when
    there is none: they never start one. Pre-existing findings and Questions
-   go in your report for the owner, not into a fix dispatch.
+   follow step 4's rule: they go in your report for the owner, not into a
+   fix dispatch, apart from the two kinds it names.
 4. Once the fix is committed and pushed, dispatch `pr-reviewer` on the
    same PR again, with the same `scope: interactions`, `risk_counted:
    true`, floor and model, and `gated` recomputed as in step 2. It sees its earlier review and reviews only the new commits.
@@ -738,5 +761,5 @@ back under a concurrent writer is its own hazard.
 ## Output
 
 Report what landed, what is queued for commit, what is blocked and on what,
-and every nit still held, with its `path:line`. Name file paths. Do not paste
-diffs — they were reviewed already.
+and every nit still held, old bug and open Question, with its `path:line`.
+Name file paths. Do not paste diffs — they were reviewed already.
