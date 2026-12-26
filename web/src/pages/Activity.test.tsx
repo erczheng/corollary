@@ -870,6 +870,17 @@ describe('Open Positions', () => {
     expect(loser.className).not.toContain('text-error')
   })
 
+  it('signs a short’s mark, basis and value, which are all negative', async () => {
+    stubFetch()
+    await renderActivity()
+
+    const panel = section('Open Positions')
+    const row = (await within(panel).findByText(/Put Credit Spread/)).closest('tr')!
+    expect(within(row).getByText('−$4.16')).toBeInTheDocument()
+    expect(within(row).getByText('−$340.00')).toBeInTheDocument()
+    expect(within(row).getByText('−$615.00')).toBeInTheDocument()
+  })
+
   it('explains an empty book rather than showing a bare table', async () => {
     stubFetch({ positions: [] })
     await renderActivity()
@@ -901,6 +912,21 @@ describe('Working Orders', () => {
     const panel = section('Working Orders')
     expect(await within(panel).findByText(WORKING.contract)).toBeInTheDocument()
     expect(within(panel).getByText('1 working in Paper')).toBeInTheDocument()
+  })
+
+  it('states a credit order’s price unsigned, since its side carries the direction', async () => {
+    const credit: WorkingOrder = {
+      ...WORKING,
+      contract: 'AMD $470/$460 Put Credit Spread Jan 15',
+      side: 'STO',
+      limitPrice: -3.4,
+    }
+    stubFetch({ working: [credit] })
+    await renderActivity()
+
+    const panel = section('Working Orders')
+    const row = (await within(panel).findByText(credit.contract)).closest('tr')!
+    expect(within(row).getByText('$3.40')).toBeInTheDocument()
   })
 
   /** A cancel would be the first broker write in this codebase and would

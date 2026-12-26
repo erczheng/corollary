@@ -345,6 +345,17 @@ describe('total equity', () => {
     expect(within(p).getByText(/not a term in the equity above/)).toBeInTheDocument()
   })
 
+  it('keeps the minus on a margin debit and on a book that is net short', async () => {
+    stubFetch({
+      paper: jsonResponse(200, { ...PAPER, cash: -200, netPositionValue: -500 }),
+    })
+    await renderAccount()
+    const p = panel('Total equity')
+
+    expect(within(p).getByText('−$200.00')).toBeInTheDocument()
+    expect(within(p).getByText('−$500.00')).toBeInTheDocument()
+  })
+
   it('counts the open positions from the positions endpoint', async () => {
     stubFetch()
     await renderAccount()
