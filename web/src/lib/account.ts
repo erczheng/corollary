@@ -1,5 +1,5 @@
 import { isOrderAction } from './mockData'
-import { type ActivityItem, type Position } from './types'
+import { type ActivityItem } from './types'
 
 /** The Account page's arithmetic, as pure functions with no React in them —
  * the arrangement `orders.ts` and `markets.ts` already use.
@@ -7,8 +7,7 @@ import { type ActivityItem, type Position } from './types'
  * PRD.md §8.6 is emphatic that **Alpaca is the source of truth and Corollary
  * keeps no ledger**, and nothing here contradicts that: these functions
  * derive figures from what the broker reported, they do not maintain a
- * parallel book. `totalEquity` is a sum of two numbers Alpaca gave us, not a
- * running balance Corollary updates.
+ * parallel book.
  */
 
 /** Cash movements only — deposits and withdrawals, never orders.
@@ -35,39 +34,6 @@ export function netTransfers(transfers: ActivityItem[]): number {
   return transfers
     .filter((t) => t.status === 'filled')
     .reduce((sum, t) => sum + (t.amount ?? 0), 0)
-}
-
-/** Market value of everything held.
- *
- * **Phase 2 note.** The Account page no longer calls this: `GET /api/account`
- * publishes `netPositionValue` (long + short) and the broker's own `equity`,
- * and where the server has a figure the page reads it rather than deriving a
- * second one — two derivations that disagreed would have no way to say which
- * is right. This and `totalEquity` stay for `Settings.tsx`, which still sizes
- * risk ceilings against fixture equity and is a later step's migration. Any
- * new caller wanting *the* equity figure wants `useAccount()`.
- *
- * Sums `Position.value`, which is the **contract's** price × quantity × 100 —
- * not the underlying's. The two live in different fields for exactly this
- * reason, and summing `underlying` here would quote a number roughly fifty
- * times too large with no obvious sign that anything was wrong. */
-export function positionsValue(positions: Position[]): number {
-  return positions.reduce((sum, p) => sum + p.value, 0)
-}
-
-/** Cash plus the market value of open positions.
- *
- * `cash` is the account's **total** cash whatever its settlement state, so
- * this figure can include money that is not yet spendable. That is the right
- * choice for an equity number — the proceeds are yours either way — and the
- * page points at buying power for what can actually be deployed, since
- * Alpaca reports that figure but never its composition.
- *
- * Ticks with the position stream, since `Position.value` is re-marked on
- * every tick. That is why the page skeletons this line until the first price
- * arrives instead of briefly showing cost basis as though it were equity. */
-export function totalEquity(cash: number, positions: Position[]): number {
-  return cash + positionsValue(positions)
 }
 
 /** Cash the broker does not count in buying power: `cash − buyingPower`,

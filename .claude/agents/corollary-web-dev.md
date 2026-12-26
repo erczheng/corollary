@@ -34,9 +34,9 @@ disagreeing:
   raises confirm; nagging on the safe direction trains people to dismiss the
   dialog that matters. **`riskLimitFor` returns `number | null`, and null
   means "no ceiling configured"** — say so, never substitute a number.
-- `account.ts` — `positionsValue` sums `Position.value`, the contract's
-  market value. Summing `underlying` is wrong by roughly the multiplier with
-  nothing to show it.
+- `account.ts` — `cashTransfers`, `netTransfers` (completed transfers only)
+  and `cashOutsideBuyingPower`. Equity and the value of what is held are the
+  broker's own figures, never summed here.
 - `notifications.ts` — `stop_loss_hit` is a **warning, not an error** (a stop
   firing is a loss behaving correctly). `account: null` belongs to no book
   and shows in **both**. The routing gate is applied when an event is

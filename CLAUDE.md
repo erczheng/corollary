@@ -485,9 +485,9 @@ expect.** Every item below produced working-looking code that was wrong:
   thresholds, pinned equal by `tests/api/test_schema_contract.py`.
 - `web/src/lib/account.ts` — the Account page's arithmetic: `cashTransfers`
   (deposits and withdrawals are not orders — filter through `isOrderAction`),
-  `netTransfers`, `positionsValue`, `totalEquity`. `positionsValue` sums
-  `Position.value`, the **contract's** market value; summing `underlying`
-  would be wrong by roughly the multiplier with nothing to show it.
+  `netTransfers`, which counts only the transfers that completed, and
+  `cashOutsideBuyingPower`. Equity and the value of what is held are the
+  broker's own figures, read from `GET /api/account` and never summed here.
 - `web/src/lib/notifications.ts` — severity, account scoping, unread
   counting, and notification construction. Two things to keep straight:
   `stop_loss_hit` is a **warning, not an error** (a stop firing is a loss
