@@ -287,6 +287,7 @@ interface Answers {
   stats?: ActivityStats | Response
   positions?: Position[] | Response
   working?: WorkingOrder[] | Response
+  account?: Response
   paper?: Response
   underlyings?: UnderlyingQuote[] | Response
   /** Called with the parsed query of every `/api/activity` request, so a
@@ -330,7 +331,7 @@ function stubFetch(answers: Answers = {}) {
       return Promise.resolve(isResponse(underlyings) ? underlyings : jsonResponse(200, underlyings))
     }
     if (url.includes('/account')) {
-      if (url.includes('account=cash')) return Promise.resolve(UNAVAILABLE)
+      if (url.includes('account=cash')) return Promise.resolve(answers.account ?? UNAVAILABLE)
       return Promise.resolve(answers.paper ?? jsonResponse(200, PAPER))
     }
     return Promise.resolve(jsonResponse(200, {}))

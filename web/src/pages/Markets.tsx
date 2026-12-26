@@ -346,11 +346,11 @@ function OptionsChains({
   }
   // A re-read can rank the row under an open ticket onto another page, which
   // would drop the ticket and everything typed in it. The page follows it.
-  const ticketOnPage = pageItems.some((c) => contractKeyOf(c) === expanded)
+  const ticketOnPage = pageItems.some((c) => c.symbol === expanded)
   const [shown, setShown] = useState({ read: chainQuery.data, ticketOnPage })
   if (shown.read !== chainQuery.data || shown.ticketOnPage !== ticketOnPage) {
     if (shown.read !== chainQuery.data && shown.ticketOnPage && !ticketOnPage) {
-      const at = rows.findIndex((c) => contractKeyOf(c) === expanded)
+      const at = rows.findIndex((c) => c.symbol === expanded)
       if (at !== -1) setPage(Math.floor(at / PAGE_SIZE) + 1)
     }
     setShown({ read: chainQuery.data, ticketOnPage })
