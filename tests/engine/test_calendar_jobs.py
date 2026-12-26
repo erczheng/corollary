@@ -66,7 +66,6 @@ from corollary.engine.scheduler import (
     AtTime,
     ContextServices,
     HeldPositionUnderlyings,
-    JobBody,
     PositionUnderlyings,
     JobSkipped,
     ScheduledJob,

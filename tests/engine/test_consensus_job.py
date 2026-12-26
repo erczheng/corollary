@@ -21,7 +21,6 @@ import pytest
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
-from corollary.calendars import NYSE_TZ
 from corollary.data.consensus_store import (
     CONSENSUS_INPUTS,
     CONSENSUS_RULE,
@@ -51,13 +50,9 @@ from corollary.engine.scheduler import (
     trading_days,
 )
 from tests.data.test_consensus_store import SEED, SEED_LEADERS, _ok
-from tests.engine.test_scheduler import FakeClock, no_secrets, run_until_parked
+from tests.engine.test_scheduler import FakeClock, _et as et, no_secrets, run_until_parked
 
 SUMMARY = "analyst_consensus_run"
-
-
-def et(y: int, mo: int, d: int, h: int, mi: int = 0, s: int = 0) -> datetime:
-    return datetime(y, mo, d, h, mi, s, tzinfo=NYSE_TZ).astimezone(UTC)
 
 
 TUE_0700 = et(2026, 12, 15, 7, 0)

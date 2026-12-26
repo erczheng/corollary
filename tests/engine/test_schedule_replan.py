@@ -23,8 +23,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from corollary.engine.scheduler import (
-    JobBody,
-    JobSkipped,
     JobWake,
     ReleaseAttemptPlan,
     ScheduledJob,
@@ -34,6 +32,7 @@ from tests.engine.test_scheduler import (
     WED_1500_ET,
     FakeClock,
     Recorder,
+    _events,
     no_secrets,
     run_until_parked,
 )
@@ -60,16 +59,10 @@ class Slots:
 def _doing(name: str, at: datetime, action: Callable[[], None]) -> ScheduledJob:
     """A job that runs ``action`` once, at ``at``: how a test edits a schedule mid-run."""
 
-    async def body() -> JobSkipped | None:
+    async def run() -> None:
         action()
-        return None
 
-    run: JobBody = body
     return ScheduledJob(name=name, schedule=Slots(at), run=run, rule="test")
-
-
-def _events(caplog: pytest.LogCaptureFixture, event: str) -> list[logging.LogRecord]:
-    return [r for r in caplog.records if getattr(r, "event", None) == event]
 
 
 @pytest.mark.asyncio
