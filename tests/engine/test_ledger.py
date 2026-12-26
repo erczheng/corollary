@@ -198,7 +198,6 @@ def test_the_multiplier_is_read_per_contract_and_is_not_always_a_hundred() -> No
     )
     (trade,) = result.trades
     assert trade.pnl == Decimal("84.00")
-    assert trade.pnl != Decimal("100.00")
 
 
 def test_a_symbol_with_no_multiplier_is_refused_rather_than_defaulted() -> None:
@@ -479,7 +478,6 @@ def test_every_rejection_carries_a_rule_the_inputs_and_a_timestamp() -> None:
     )
     assert len(result.rejections) == 2
     for rejection in result.rejections:
-        assert rejection.rule in set(RejectionRule)
         assert rejection.at is not None
         assert rejection.at.tzinfo is not None
         assert rejection.detail

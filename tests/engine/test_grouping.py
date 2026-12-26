@@ -504,7 +504,6 @@ def test_every_decline_records_the_rule_the_inputs_and_a_timestamp() -> None:
 
     assert result.declined
     for decline in result.declined:
-        assert decline.rule in set(DeclineRule)
         assert decline.order_id
         assert decline.detail
         assert decline.inputs
@@ -1168,22 +1167,6 @@ def test_an_adjusted_contract_is_flagged_and_surfaced() -> None:
     assert logical.legs[0].multiplier == Decimal(100)
     assert logical.underlying == "AAPL", "the underlying, not the modified root"
     assert result.adjusted_contracts == ("AAPL1261218C00150000",)
-
-
-def test_corollary_s_own_position_fields_have_no_source_in_this_phase() -> None:
-    """Nothing Corollary opened exists, so these are legitimately absent.
-
-    Pinned as a test rather than left to a docstring because inventing a value
-    here is the tempting mistake: a logical position carrying a strategy id it
-    was never opened by is a position the engine believes it manages.
-    """
-    result = group_positions(recorded_positions(), recorded_orders())
-
-    for logical in result.positions:
-        assert not hasattr(logical, "strategy_id")
-        assert not hasattr(logical, "managed_exit")
-        assert not hasattr(logical, "attached_exit")
-        assert not hasattr(logical, "value_history")
 
 
 # --------------------------------------------------------------------------

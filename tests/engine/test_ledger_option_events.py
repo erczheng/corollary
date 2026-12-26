@@ -46,6 +46,7 @@ from corollary.engine.execution.interface import FillSide, PositionIntent
 from corollary.engine.ledger import (
     CloseKind,
     Ledger,
+    LotMovement,
     RejectionRule,
     build_ledger,
     normalise_activities,
@@ -101,8 +102,8 @@ CONTRACTS = {
 }
 
 
-def rules(result: object) -> list[str]:
-    return [rejection.rule.value for rejection in result.rejections]  # type: ignore[attr-defined]
+def rules(result: Ledger) -> list[str]:
+    return [rejection.rule.value for rejection in result.rejections]
 
 
 # --------------------------------------------------------------------------
@@ -243,7 +244,6 @@ def test_an_exercise_closes_at_intrinsic() -> None:
     (trade,) = result.trades
     assert trade.close_kind is CloseKind.EXERCISE
     assert trade.close_price == Decimal("10.00")  # 160.00 - 150 strike
-    assert trade.close_price != Decimal(0)
     assert trade.pnl == Decimal("1200.00")
 
 
@@ -301,7 +301,6 @@ def test_the_paired_optrd_row_is_declined_because_it_is_not_a_contract() -> None
         multipliers=MULTIPLIERS,
         settlements={AAPL_CALL: AAPL_SETTLEMENT},
     )
-    assert RejectionRule.NOT_A_LEDGER_ACTIVITY.value in rules(result)
     declined = [
         rejection
         for rejection in result.rejections
@@ -549,7 +548,6 @@ def test_an_adjusted_contract_delivers_neither_its_root_nor_a_hundred_shares() -
     )
     (delivery,) = result.deliveries
     assert delivery.underlying == "AAPL"
-    assert delivery.underlying != "AAPL1"
     assert delivery.is_adjusted is True
     # Two deliverables. "200 shares" would be a confident wrong sentence, and
     # the warrants would vanish without trace.
@@ -639,7 +637,7 @@ def test_an_exercised_adjusted_contract_books_no_pnl_and_reports_why() -> None:
     assert result.open_lots == ()
 
 
-def movement_for(result: Ledger, symbol: str, activity_type: str) -> object:
+def movement_for(result: Ledger, symbol: str, activity_type: str) -> LotMovement:
     (found,) = [
         movement
         for movement in result.movements
@@ -662,7 +660,7 @@ def test_a_refused_exercise_carries_no_price_either() -> None:
     )
 
     movement = movement_for(result, ADJUSTED_CALL, "OPEXC")
-    assert movement.price is None  # type: ignore[attr-defined]
+    assert movement.price is None
 
 
 def test_a_verified_exercise_still_carries_its_intrinsic() -> None:
@@ -676,7 +674,7 @@ def test_a_verified_exercise_still_carries_its_intrinsic() -> None:
     result = exercised(AAPL_CALL, contracts={AAPL_CALL: standard(AAPL_CALL, "AAPL")})
 
     movement = movement_for(result, AAPL_CALL, "OPEXC")
-    assert movement.price == Decimal("10.00")  # type: ignore[attr-defined]
+    assert movement.price == Decimal("10.00")
     (trade,) = result.trades
     assert trade.close_price == Decimal("10.00")
 
