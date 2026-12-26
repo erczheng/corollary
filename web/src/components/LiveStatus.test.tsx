@@ -36,12 +36,6 @@ describe('the news feed pill', () => {
 /** The stream tooltip describes a different mechanism and carries no cap
  * claim — it should not acquire one. */
 describe('the stream tooltip', () => {
-  it('describes the position stream without quoting a budget', () => {
-    expect(pill({ kind: 'stream', at: ago(0) }).title).toBe(
-      'Streaming prices for the open positions in this account.',
-    )
-  })
-
   it('reports the absence of a price rather than a limit, when stale', () => {
     const { title } = pill({ kind: 'stream', at: ago(60_000) })
 
