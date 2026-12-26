@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ConfirmDialog } from './ConfirmDialog'
 import { useUIStore } from '../lib/store'
 import {
@@ -153,10 +153,7 @@ export function OrderTicket({
   const side = resolvedSide(position, orderMode)
   const quote = orderQuote(position)
 
-  const risk = useMemo(
-    () => addedRisk(position, draft.quantity, equity),
-    [position, draft.quantity, equity],
-  )
+  const risk = addedRisk(position, { ...draft, mode: 'add' }, equity)
   /* Read from the server so it matches Settings; null means none is configured
      and is said in words below. */
   const riskCeiling = riskLimitFor(riskLimitsQuery.data ?? [], 'max_risk_per_trade_pct')
@@ -397,8 +394,8 @@ export function OrderTicket({
               }`}
             >
               {risk.kind === 'undefined'
-                ? 'An uncovered short is an undefined-risk position, so this ticket cannot state a maximum loss. ' +
-                  `The engine sizes it against a ±2σ stress loss on ${position.symbol}’s 20-day realized volatility`
+                ? 'An uncovered short is an undefined-risk position. The engine sizes it against a ±2σ stress loss ' +
+                  `on ${position.symbol}’s 20-day realized volatility, which this ticket does not have`
                 : risk.kind === 'mixed_expiries'
                   ? 'The legs expire on different dates, so this ticket cannot state a maximum loss'
                   : equity === null
@@ -498,6 +495,8 @@ export function OrderTicket({
         }
         onConfirm={submit}
         onCancel={() => setConfirming(false)}
+        // A background read can shrink the position while this is open.
+        confirmDisabled={errors.length > 0}
       />
     </form>
   )

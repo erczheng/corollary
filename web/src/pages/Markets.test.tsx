@@ -428,6 +428,56 @@ describe('the chain is fetched for one underlying at a time', () => {
     await waitFor(() => expect(chainCalls).toHaveLength(2))
   })
 
+  it('follows an open ticket to the page a re-read moves its row to', async () => {
+    let first = 100
+    const ladder = () =>
+      Array.from({ length: 20 }, (_, i) => ({
+        ...CHAIN[0],
+        symbol: `NVDA260914C00${200 + i}000`,
+        strike: 200 + i,
+        // Ranked by volume, 214 is last on page 1 until 219 overtakes it.
+        volume: i === 19 ? first : 1_000 - i,
+      }))
+    serve({ chain: () => jsonResponse(200, ladder()) })
+    render(<App />)
+    await screen.findByText('NVIDIA Corp.')
+    await openChain('NVDA')
+    fireEvent.change(await screen.findByLabelText('Rank chain by'), { target: { value: 'volume' } })
+    fireEvent.click(await screen.findByRole('button', { name: /^Trade NVDA260914C00214000/ }))
+    fireEvent.change(screen.getByLabelText('Contracts'), { target: { value: '9' } })
+
+    first = 5_000
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh market snapshots' }))
+
+    expect(await screen.findByText('Page 2 of 2')).toBeInTheDocument()
+    expect(screen.getByLabelText('Contracts')).toHaveValue(9)
+  })
+
+  it('stays on the page being read when a re-read moves a ticket left behind', async () => {
+    let extra = 0
+    const ladder = () =>
+      Array.from({ length: 40 }, (_, i) => ({
+        ...CHAIN[0],
+        symbol: `NVDA260914C00${200 + i}000`,
+        strike: 200 + i,
+        volume: 1_000 - i + extra,
+      }))
+    serve({ chain: () => jsonResponse(200, ladder()) })
+    render(<App />)
+    await screen.findByText('NVIDIA Corp.')
+    await openChain('NVDA')
+    const chains = within(section('Options chains'))
+    fireEvent.click(await chains.findByRole('button', { name: /^Trade NVDA260914C00200000/ }))
+    fireEvent.click(chains.getByRole('button', { name: 'Next' }))
+
+    extra = 1
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh market snapshots' }))
+    await waitFor(() => expect(chainCalls).toHaveLength(2))
+    // Strike 215 on page 2, with the re-read's own volume.
+    expect(await chains.findByText('986')).toBeInTheDocument()
+    expect(chains.getByText('Page 2 of 3')).toBeInTheDocument()
+  })
+
   it('opens another chain on its first page, whichever control chose it', async () => {
     const ladder = Array.from({ length: 20 }, (_, i) => ({
       ...CHAIN[0],
