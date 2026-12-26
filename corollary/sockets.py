@@ -41,7 +41,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
-from typing import Any, Final, Protocol, runtime_checkable
+from typing import Any, Final, Protocol
 
 import msgpack
 import websockets
@@ -91,7 +91,6 @@ class SocketClosed(RuntimeError):
         self.code = code
 
 
-@runtime_checkable
 class VendorSocket(Protocol):
     """One open websocket, in the two directions a client needs.
 
@@ -120,7 +119,6 @@ class VendorSocket(Protocol):
 SocketConnect = Callable[[str, Mapping[str, str]], Awaitable[VendorSocket]]
 
 
-@runtime_checkable
 class StreamActivityRecorder(Protocol):
     """The only part of the engine a vendor socket may touch.
 

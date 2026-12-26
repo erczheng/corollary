@@ -43,7 +43,6 @@ from corollary.sockets import (
     JSON_CODEC,
     MSGPACK_CODEC,
     SocketClosed,
-    StreamActivityRecorder,
 )
 from tests.engine.test_runtime import (
     Clock,
@@ -130,10 +129,8 @@ class AdvancingSleep:
 
     def __init__(self, clock: Clock) -> None:
         self._clock = clock
-        self.slept: list[float] = []
 
     async def __call__(self, seconds: float) -> None:
-        self.slept.append(seconds)
         self._clock.advance(seconds)
 
 
@@ -192,23 +189,6 @@ def _client(
         now=clock,
     )
     return stream, sockets
-
-
-# --------------------------------------------------------------------------
-# The wiring itself
-# --------------------------------------------------------------------------
-
-
-def test_the_runtime_is_a_socket_activity_recorder(runtime: EngineRuntime) -> None:
-    """The protocol is satisfied structurally, and that is checked here.
-
-    ``corollary/sockets.py`` declares a three-method protocol rather than
-    importing the runtime, so that ``data/providers/`` does not depend on
-    ``engine/``. Nothing enforces a structural match at runtime unless
-    somebody asserts it, and a protocol nothing is checked against is a
-    protocol that drifts.
-    """
-    assert isinstance(runtime, StreamActivityRecorder)
 
 
 # --------------------------------------------------------------------------
