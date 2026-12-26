@@ -35,6 +35,11 @@ import { formatIv, formatPct, formatUsd } from '../lib/format'
  * where protecting a position you already hold is the whole point. */
 export const OPEN_ORDER_TYPES: OrderType[] = ['market', 'limit']
 
+/** Why no order can be reviewed here yet. */
+const OPEN_UNAVAILABLE_REASON =
+  'Corollary is read-only in this phase — no order reaches the broker. The bid, ask and ' +
+  'estimate here are for reading only; placing the order is not wired up yet.'
+
 const FIELD =
   'w-full rounded border border-outline bg-surface px-2 py-2 text-data-md text-on-surface focus:border-primary'
 const LABEL = 'block text-label-md text-on-surface-variant'
@@ -77,6 +82,8 @@ interface ChainOrderTicketProps {
   /** Why it is null, in one bit: the selected book is not configured. */
   equityUnavailable: boolean
   onDone: () => void
+  /** Why the ticket cannot submit, or null once it can. */
+  submitUnavailableReason?: string | null
 }
 
 /** Opens a position from a chain row.
@@ -98,6 +105,7 @@ export function ChainOrderTicket({
   equity,
   equityUnavailable,
   onDone,
+  submitUnavailableReason = OPEN_UNAVAILABLE_REASON,
 }: ChainOrderTicketProps) {
   const submitOpenOrder = useUIStore((s) => s.submitOpenOrder)
   /* The engine's halt; closed while unknown. */
@@ -353,6 +361,10 @@ export function ChainOrderTicket({
         </ul>
       )}
 
+      {submitUnavailableReason !== null && (
+        <p className="mt-3 max-w-prose text-caption text-caution">{submitUnavailableReason}</p>
+      )}
+
       {!gate.open && (
         <p role="status" className={`mt-3 text-caption ${ENTRY_BLOCK_CLASS[gate.kind]}`}>
           {gate.reason}
@@ -362,7 +374,7 @@ export function ChainOrderTicket({
       <div className="mt-4 flex gap-2">
         <button
           type="button"
-          disabled={errors.length > 0 || !gate.open}
+          disabled={errors.length > 0 || !gate.open || submitUnavailableReason !== null}
           onClick={() => setConfirming(true)}
           className="rounded bg-primary px-4 py-2 text-label-md text-on-primary transition-colors duration-base ease-standard hover:bg-primary-container hover:text-on-primary-container disabled:pointer-events-none disabled:bg-surface-container-high disabled:text-on-surface-variant"
         >
@@ -388,26 +400,26 @@ export function ChainOrderTicket({
           // money, and what happens if it doesn't fill straight away.
           consequence={
             <>
-              <p>
+              <span className="block">
                 {side === 'BTO' ? 'Buying' : 'Selling'} {draft.quantity} contract
                 {draft.quantity === 1 ? '' : 's'} of <strong>{name}</strong>
                 {orderType === 'market'
                   ? ` at market, ${side === 'BTO' ? 'lifting the ask' : 'hitting the bid'} near ${formatUsd(crossing)}.`
                   : ` at a ${formatUsd(draft.limitPrice ?? 0)} limit, ${TIME_IN_FORCE_LABEL[timeInForce].toLowerCase()}.`}
-              </p>
-              <p className="mt-2">
+              </span>
+              <span className="mt-2 block">
                 {est.kind === 'cost' ? 'Estimated cost' : 'Estimated credit'} {formatUsd(est.amount)}
                 {risk.kind === 'undefined'
                   ? '. Maximum loss is undefined on a short.'
                   : equity === null
                     ? `, risking ${formatUsd(risk.amount)} — a share of this account that could not be computed.`
                     : `, risking ${formatUsd(risk.amount)} — ${formatPct(risk.pct)} of this account.`}
-              </p>
+              </span>
               {orderType === 'limit' && (
-                <p className="mt-2">
+                <span className="mt-2 block">
                   A limit order rests until the contract reaches it. It appears under Working Orders
                   on Activity until then.
-                </p>
+                </span>
               )}
               {!gate.open && (
                 <span className={`mt-2 block ${ENTRY_BLOCK_CLASS[gate.kind]}`}>{gate.reason}</span>
