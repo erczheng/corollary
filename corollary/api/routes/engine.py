@@ -83,10 +83,10 @@ class _EndedHalt(NamedTuple):
     previous_at: datetime | None
 
 
-def _response(state: EngineState) -> EngineStateResponse:
+def _response(request: Request, state: EngineState) -> EngineStateResponse:
     return EngineStateResponse(
         halted=state.halted,
-        halted_reason=state.halted_reason,
+        halted_reason=_scrubbed_stored_reason(request, state.halted_reason),
         halted_at=state.halted_at,
         t0=state.t0,
     )
@@ -187,8 +187,8 @@ def _scrubbed_stored_reason(request: Request, stored: str | None) -> str | None:
 
 
 @router.get("/state", summary="Halt state and the t0 marker")
-def read_state(session: SessionDep) -> EngineStateResponse:
-    return _response(engine_state(session))
+def read_state(session: SessionDep, request: Request) -> EngineStateResponse:
+    return _response(request, engine_state(session))
 
 
 @router.post("/halt", summary="Stop new entries, with a stated reason")
@@ -284,7 +284,7 @@ def halt(
             correlation_id=correlation_id,
         ),
     )
-    return _response(state)
+    return _response(request, state)
 
 
 @router.post("/resume", summary="End a halt -- the only way one ends")
@@ -322,4 +322,4 @@ def resume(
             correlation_id=correlation_id,
         ),
     )
-    return _response(state)
+    return _response(request, state)

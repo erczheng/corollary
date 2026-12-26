@@ -320,8 +320,12 @@ def test_the_read_side_scrub_leaves_the_stored_row_as_found(
     assert _stored_reason(db_engine) == "a new cause"
     # And nothing on the read side touches a row it only displays.
     _seed_stored_reason(db_engine)
-    assert halt_client.get("/api/engine/state").status_code == 200
+    served = halt_client.get("/api/engine/state")
+    assert served.status_code == 200
     assert _stored_reason(db_engine) == STORED_UNSCRUBBED
+    # The Dashboard prints this one, so it is scrubbed like the rest.
+    _assert_scrubbed([served.text], "GET /api/engine/state")
+    assert REDACTED in served.json()["haltedReason"]
 
 
 @pytest.mark.risk
