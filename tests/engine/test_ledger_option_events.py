@@ -38,6 +38,7 @@ alongside them, or find the trades quietly missing rather than wrong.
 """
 
 from collections.abc import Mapping
+from dataclasses import replace
 from decimal import Decimal
 
 from corollary.data.providers.interface import OptionContract, OptionDeliverable
@@ -797,3 +798,14 @@ def test_an_otm_expiry_of_an_adjusted_contract_is_not_refused() -> None:
     assert trade.close_kind is CloseKind.EXPIRY
     assert trade.pnl == Decimal("-800.00")
     assert RejectionRule.UNVERIFIED_DELIVERABLE.value not in rules(result)
+
+
+def test_an_event_with_no_timestamp_is_refused_for_the_timestamp() -> None:
+    """The rule is what a reader counts and filters on, so it names the field."""
+    undated = replace(
+        option_event("OPEXP", "IWM261218P00280000", -1, when=at(20)),
+        created_at=None,
+        activity_date=None,
+    )
+    ledger = build_ledger([undated], account="paper", intents={}, multipliers={})
+    assert rules(ledger) == ["missing_event_timestamp"]
