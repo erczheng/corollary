@@ -8,8 +8,6 @@ import type {
 import { NOTIFICATION_EVENT_LABEL } from './types'
 import type { NotificationChannel } from './settings'
 
-export type { NotificationSeverity }
-
 /** Everything the bell needs, as pure functions with no React in them.
  *
  * Separate from `settings.ts` because the two answer different questions.
