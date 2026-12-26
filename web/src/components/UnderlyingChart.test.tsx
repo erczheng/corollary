@@ -259,8 +259,8 @@ describe('UnderlyingChart', () => {
   /** A stale server answers with `history` and no `intraday` key; these
    * tests pass that payload directly. */
   describe('a response that does not carry both series fields', () => {
-    it('draws the series it did get rather than throwing', async () => {
-      // `history` populated, `intraday` absent — the live skew today.
+    // `history` populated, `intraday` absent — the live skew today.
+    function stubHistoryOnly() {
       stubUnderlyings(() =>
         jsonResponse(200, [
           {
@@ -271,6 +271,10 @@ describe('UnderlyingChart', () => {
           },
         ]),
       )
+    }
+
+    it('draws the series it did get rather than throwing', async () => {
+      stubHistoryOnly()
       renderChart()
 
       // The price renders only once the quote has arrived, so it cannot
@@ -288,16 +292,7 @@ describe('UnderlyingChart', () => {
     /** On the five daily ranges a stale server's `1D` bars match the
      * requested resolution; the missing `intraday` key is what flags it. */
     it('withholds the window figure on a daily range, where the resolution matches', async () => {
-      stubUnderlyings(() =>
-        jsonResponse(200, [
-          {
-            symbol: 'NVDA',
-            price: 184.2,
-            previousClose: 181,
-            history: closes(20),
-          },
-        ]),
-      )
+      stubHistoryOnly()
       renderChart()
       await settled()
 
@@ -312,16 +307,7 @@ describe('UnderlyingChart', () => {
     })
 
     it('keeps saying so on the other daily ranges, not just the one it opened on', async () => {
-      stubUnderlyings(() =>
-        jsonResponse(200, [
-          {
-            symbol: 'NVDA',
-            price: 184.2,
-            previousClose: 181,
-            history: closes(20),
-          },
-        ]),
-      )
+      stubHistoryOnly()
       renderChart()
       await settled()
 
