@@ -11,10 +11,17 @@ import asyncio
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
+from corollary.api.deps import (
+    broker_for_account,
+    fundamentals_data,
+    market_data,
+    service_registry,
+)
 from corollary.data.news.assets import AssetDirectoryHolder
 from corollary.data.providers.interface import AssetDirectory, EquityAsset
 from corollary.data.seeds import SPDR_SECTORS, SpdrHolding, SpdrSeed
@@ -46,6 +53,17 @@ _HOLDINGS: dict[str, tuple[tuple[str, str], ...]] = {
 }
 
 SEED_AS_OF = date(2026, 9, 22)
+
+
+VENDOR_DEPENDENCIES = {broker_for_account, market_data, fundamentals_data, service_registry}
+
+
+def calls(dependant: Any) -> set[Any]:
+    """Every callable a route depends on, however deep."""
+    found = {dependant.call}
+    for child in dependant.dependencies:
+        found |= calls(child)
+    return found
 
 
 def make_seed() -> SpdrSeed:
@@ -161,7 +179,6 @@ def add_label(
     direction: str,
     rule_id: str | None = None,
     reasoning: str | None = None,
-    labeled_at: datetime | None = None,
 ) -> None:
     """One ``sentiment_label`` row, written directly (the labeller has its own suite)."""
     tier = {"rules": "rules", "massive": "vendor"}[source]
@@ -175,7 +192,7 @@ def add_label(
                 direction=direction,
                 reasoning=reasoning,
                 rule_id=rule_id if source == "rules" else None,
-                labeled_at=labeled_at or datetime(2026, 9, 26, 12, 0, tzinfo=timezone.utc),
+                labeled_at=datetime(2026, 9, 26, 12, 0, tzinfo=timezone.utc),
             )
         )
         session.commit()
@@ -303,7 +320,6 @@ def set_source_status(
     *,
     at: datetime,
     run_id: int | None = None,
-    reason: str = "test transition",
 ) -> int:
     """Move one ``sentiment_source_status`` row as a run would; returns the run id.
 
@@ -318,7 +334,7 @@ def set_source_status(
         assert row is not None, f"no seeded sentiment_source_status row for {source}"
         row.status = status
         row.changed_at = at
-        row.reason = reason
+        row.reason = "test transition"
         row.audit_run_id = run_id
         session.commit()
     return run_id

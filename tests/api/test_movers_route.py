@@ -23,7 +23,6 @@ from sqlalchemy import Engine
 from corollary.api.deps import scheduler_status
 from corollary.api.routes.news import (
     DISCOVERY_FEED_JOBS,
-    STALE_AFTER_SLOTS,
     TRADEABILITY_JOB,
     request_now,
 )
@@ -43,6 +42,7 @@ from .news_support import (
     make_seed,
     set_source_status,
 )
+from .test_calendar_routes import job as job_status
 
 UTC = timezone.utc
 #: Saturday 2026-09-26, 11:00 EDT.
@@ -57,21 +57,13 @@ FIVE_MINUTES = EveryInterval(timedelta(minutes=5))
 
 
 def job(name: str, **fields: Any) -> JobStatus:
-    base: dict[str, Any] = {
-        "name": name,
-        "rule": "test",
-        "schedule": "test",
+    healthy_run: dict[str, Any] = {
         "cadence": FIVE_MINUTES,
         "next_run": NOW + timedelta(minutes=1),
-        "last_started": None,
         "last_success": NOW - timedelta(minutes=1),
-        "last_failure": None,
-        "last_error_type": None,
         "runs": 1,
-        "failures": 0,
     }
-    base.update(fields)
-    return JobStatus(**base)
+    return job_status(name, **(healthy_run | fields))
 
 
 def healthy() -> dict[str, JobStatus]:
@@ -423,10 +415,6 @@ def test_a_job_not_yet_scheduled_is_not_stale_for_that_alone(app: FastAPI) -> No
     its schedule; only a *stopped* job's ``None`` means it will never run."""
     feed = _feed(app, "news_alpaca", next_run=None, stopped=False)
     assert feed["stale"] is False
-
-
-def test_the_staleness_multiple_is_three_slots() -> None:
-    assert STALE_AFTER_SLOTS == 3
 
 
 def test_a_feed_is_fresh_until_three_of_its_slots_have_passed_since_its_last_delivery(
