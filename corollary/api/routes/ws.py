@@ -125,7 +125,7 @@ router = APIRouter(prefix="/api", tags=["stream"])
 #: ``aapl`` here would make it work on this one surface and nowhere else.
 #: Wide enough for a contract so that one on the viewport hint reaches the
 #: refusal that says it is a contract.
-_SYMBOL: Final = re.compile(r"^[A-Z][A-Z0-9.]{0,31}$")
+_SYMBOL: Final = re.compile(r"[A-Z][A-Z0-9.]{0,31}")
 
 #: How many entries of a refused client *list* are quoted back. A count only;
 #: width is bounded by :func:`_scrub` after redaction.
@@ -480,7 +480,7 @@ def _checked_symbols(
         )
         return None
 
-    malformed = tuple(symbol for symbol in asked if not _SYMBOL.match(symbol))
+    malformed = tuple(symbol for symbol in asked if not _SYMBOL.fullmatch(symbol))
     if malformed:
         _refuse(
             websocket,
@@ -712,8 +712,11 @@ def _scrub(websocket: WebSocket, text: str) -> str:
     """Bound and de-identify text before it becomes a frame.
 
     ``limit`` is passed although it equals the default so the bound reads at
-    the call site next to the text it applies to.
+    the call site next to the text it applies to. A lone surrogate, which JSON
+    can carry and UTF-8 cannot, becomes ``?``: a frame that cannot be encoded
+    ends the writer.
     """
+    text = text.encode("utf-8", "replace").decode("utf-8")
     provider = getattr(websocket.app.state, "secret_values", None)
     secrets: Sequence[str] = provider() if callable(provider) else ()
     return vendor_detail(text, secrets=secrets, limit=ERROR_BODY_MAX)
