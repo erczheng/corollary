@@ -2093,7 +2093,7 @@ class EngineRuntime:
                 inputs={"asked": len(asked), "refused": contracts},
             )
 
-        malformed = sum(1 for symbol in asked if not _EQUITY_TICKER.match(symbol))
+        malformed = sum(1 for symbol in asked if not _EQUITY_TICKER.fullmatch(symbol))
         if malformed:
             return self._refuse_markets_visible(
                 rule=(

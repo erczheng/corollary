@@ -2026,11 +2026,11 @@ def test_a_malformed_hint_symbol_is_refused_whole(
     """The engine validates its own input even behind a validating transport."""
     caplog.set_level(logging.WARNING)
 
-    for asked in (["NVDA", ""], ["NVDA", "nvda"], ["NVDA", "N V D A"]):
+    for asked in (["NVDA", ""], ["NVDA", "nvda"], ["NVDA", "N V D A"], ["NVDA\n"]):
         assert runtime.set_markets_visible(asked).status is MarketsVisibleStatus.REFUSED
         assert runtime.markets_visible == ()
 
-    assert len(hint_refusals(caplog)) == 3
+    assert len(hint_refusals(caplog)) == 4
 
 
 def test_an_unchanged_hint_reports_no_change(runtime: EngineRuntime) -> None:
