@@ -24,10 +24,9 @@ from tests.api.conftest import VendorLookupGuard
 VENDOR = "vendor.invalid"
 
 
-def test_every_api_test_runs_with_the_guard_installed(
-    no_vendor_network: VendorLookupGuard,
-) -> None:
-    assert socket.getaddrinfo is no_vendor_network
+def test_every_api_test_runs_with_the_guard_installed() -> None:
+    """Names no fixture: asking for the guard would install it."""
+    assert isinstance(socket.getaddrinfo, VendorLookupGuard)
 
 
 def test_a_vendor_lookup_is_refused_and_recorded(
