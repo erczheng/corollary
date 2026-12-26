@@ -578,7 +578,7 @@ async def _contract_terms(
     *,
     correlation_id: str,
 ) -> dict[str, OptionContract]:
-    """Reference data per held contract, queried by underlying and expiry.
+    """Reference data per held contract, queried by OCC root and expiry.
 
     ``include_adjusted=True`` because a held adjusted contract must come back
     *with* its terms; excluding it would leave the one contract whose
@@ -588,56 +588,42 @@ async def _contract_terms(
     if not held:
         return terms
 
-    async def fetch(root_of: Mapping[str, str], outstanding: Sequence[str]) -> None:
-        groups: dict[tuple[str, date], list[str]] = {}
-        for symbol in outstanding:
-            occ = held[symbol]
-            groups.setdefault((root_of[symbol], occ.expiration), []).append(symbol)
-        for (underlying, expiration), members in sorted(groups.items()):
-            try:
-                found = await provider.option_contracts(
-                    underlying,
-                    expiration_gte=expiration,
-                    expiration_lte=expiration,
-                    include_adjusted=True,
-                )
-            except ProviderError as exc:
-                logger.warning(
-                    "contract terms are unavailable for %s %s: %s",
-                    underlying,
-                    expiration.isoformat(),
-                    exc,
-                    extra={
-                        "event": "position_contract_terms_unavailable",
-                        "rule": (
-                            "a multiplier that cannot be read is never "
-                            "assumed to be 100"
-                        ),
-                        "symbols": members,
-                        "detail": f"{type(exc).__name__}: {exc}",
-                        "at": _now(),
-                        "correlation_id": correlation_id,
-                    },
-                )
-                continue
-            wanted = set(members)
-            for contract in found:
-                if contract.symbol in wanted:
-                    terms[contract.symbol] = contract
-
-    await fetch({symbol: occ.root for symbol, occ in held.items()}, sorted(held))
-    # An adjusted root carries a numeric suffix -- `AAPL1` -- and the
-    # contracts endpoint keys on the *underlying*, so the first pass finds
-    # nothing for exactly the contracts whose multiplier matters most.
-    retry: dict[str, str] = {}
-    for symbol, occ in held.items():
-        if symbol in terms or not occ.root[-1:].isdigit():
+    groups: dict[tuple[str, date], list[str]] = {}
+    for symbol in sorted(held):
+        occ = held[symbol]
+        groups.setdefault((occ.root, occ.expiration), []).append(symbol)
+    for (root, expiration), members in sorted(groups.items()):
+        try:
+            found = await provider.option_contracts(
+                root,
+                expiration_gte=expiration,
+                expiration_lte=expiration,
+                include_adjusted=True,
+                by_root=True,
+            )
+        except ProviderError as exc:
+            logger.warning(
+                "contract terms are unavailable for %s %s: %s",
+                root,
+                expiration.isoformat(),
+                exc,
+                extra={
+                    "event": "position_contract_terms_unavailable",
+                    "rule": (
+                        "a multiplier that cannot be read is never "
+                        "assumed to be 100"
+                    ),
+                    "symbols": members,
+                    "detail": f"{type(exc).__name__}: {exc}",
+                    "at": _now(),
+                    "correlation_id": correlation_id,
+                },
+            )
             continue
-        stripped = occ.root.rstrip("0123456789")
-        if stripped:
-            retry[symbol] = stripped
-    if retry:
-        await fetch(retry, sorted(retry))
+        wanted = set(members)
+        for contract in found:
+            if contract.symbol in wanted:
+                terms[contract.symbol] = contract
     return terms
 
 

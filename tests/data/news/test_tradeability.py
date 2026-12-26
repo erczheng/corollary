@@ -765,7 +765,7 @@ def test_a_contract_on_another_underlying_is_not_evidence() -> None:
 
 
 def test_a_class_share_never_has_a_standard_contract() -> None:
-    """OCC writes BRK.B's root as BRKB: a known, documented exclusion, failing closed."""
+    """The owner keeps class shares out of discovery (spec Q11), standard root or not."""
     assert has_standard_contract("BRK.B", [contract("BRKB", underlying="BRK.B")]) is False
 
 

@@ -906,6 +906,142 @@ def test_a_spread_with_one_leg_closed_and_bought_back_stays_grouped() -> None:
     assert [group.order_id for group in result.groups] == ["spread"]
 
 
+PUT_680 = "SPY270115P00680000"
+
+OPEN_WIDE_CONDOR = [
+    (PUT_680, PositionIntent.BUY_TO_OPEN, 1),
+    (PUT_700, PositionIntent.SELL_TO_OPEN, 1),
+    (CALL_760, PositionIntent.SELL_TO_OPEN, 1),
+    (CALL_770, PositionIntent.BUY_TO_OPEN, 1),
+]
+
+
+def leg_order(order_id: str, leg: tuple[str, PositionIntent, int], *, hour: int) -> Order:
+    """One leg traded on its own, as a simple order."""
+    (nested,) = spread_order(order_id, [leg], hour=hour).legs
+    return replace(nested, id=order_id, order_class=OrderClass.SIMPLE)
+
+
+def wide_condor_history() -> list[Order]:
+    """The spread's short put is bought back, and a condor sells it again."""
+    return [
+        spread_order("old", OPEN_SPREAD, hour=16),
+        leg_order("buy-back", CLOSE_SPREAD[1], hour=17),
+        spread_order("condor", OPEN_WIDE_CONDOR, hour=18),
+    ]
+
+
+@pytest.mark.risk
+def test_a_half_closed_spread_does_not_claim_the_leg_a_later_condor_opened() -> None:
+    """Claimed by the old spread, the condor's call wing reads as a naked short."""
+    result = group_positions(
+        (
+            make_position(PUT_680, 1),
+            make_position(PUT_690, 1),
+            make_position(PUT_700, -1),
+            make_position(CALL_760, -1),
+            make_position(CALL_770, 1),
+        ),
+        wide_condor_history(),
+    )
+
+    assert {p.id: p.risk_class for p in result.positions} == {
+        "condor": RiskClass.DEFINED,
+        PUT_690: RiskClass.LONG_PREMIUM,
+    }
+    (decline,) = result.declined
+    assert (decline.order_id, decline.rule) == ("old", DeclineRule.CLOSED_SINCE)
+
+
+@pytest.mark.risk
+def test_a_spread_whose_other_leg_closes_after_the_condor_opens_does_not_claim_it() -> None:
+    """The short put is never at zero: the condor sells a second one first."""
+    result = group_positions(
+        condor_positions(),
+        [
+            spread_order("old", OPEN_SPREAD, hour=16),
+            leg_order("sell-out", CLOSE_SPREAD[0], hour=17),
+            spread_order("condor", OPEN_CONDOR, hour=18),
+            leg_order("buy-back", CLOSE_SPREAD[1], hour=19),
+        ],
+    )
+
+    (condor,) = result.positions
+    assert (condor.id, condor.risk_class) == ("condor", RiskClass.DEFINED)
+
+
+@pytest.mark.risk
+def test_the_older_spread_keeps_its_legs_once_the_later_condor_is_gone() -> None:
+    """Nothing newer can use the short put, so it stays beside its long."""
+    result = group_positions(
+        (make_position(PUT_690, 1), make_position(PUT_700, -1)),
+        [
+            *wide_condor_history(),
+            leg_order("out-680", (PUT_680, PositionIntent.SELL_TO_CLOSE, 1), hour=19),
+            leg_order("out-760", (CALL_760, PositionIntent.BUY_TO_CLOSE, 1), hour=19),
+            leg_order("out-770", (CALL_770, PositionIntent.SELL_TO_CLOSE, 1), hour=19),
+        ],
+    )
+
+    assert [(p.id, p.risk_class) for p in result.positions] == [("old", RiskClass.DEFINED)]
+
+
+PUT_710 = "SPY270115P00710000"
+
+OPEN_HIGHER_SPREAD = [
+    (PUT_690, PositionIntent.BUY_TO_OPEN, 1),
+    (PUT_710, PositionIntent.SELL_TO_OPEN, 1),
+]
+
+
+@pytest.mark.risk
+@pytest.mark.parametrize("resold", [PUT_700, PUT_710])
+def test_a_short_put_resold_on_its_own_does_not_cost_the_older_spread_its_place(
+    resold: str,
+) -> None:
+    """Two spreads want the one long put left. Neither lost a leg to the other.
+
+    The later one is left with a short put nothing covers, so its decline is a
+    warning and not the routine record of a closed spread.
+    """
+    result = group_positions(
+        (make_position(PUT_690, 1), make_position(PUT_700, -1), make_position(PUT_710, -1)),
+        [
+            spread_order("old", OPEN_SPREAD, hour=14),
+            spread_order("later", OPEN_HIGHER_SPREAD, hour=15),
+            leg_order("sell-one", (PUT_690, PositionIntent.SELL_TO_CLOSE, 1), hour=16),
+            leg_order("buy-back", (resold, PositionIntent.BUY_TO_CLOSE, 1), hour=17),
+            leg_order("resell", (resold, PositionIntent.SELL_TO_OPEN, 1), hour=18),
+        ],
+    )
+
+    assert {p.id: p.risk_class for p in result.positions} == {
+        "old": RiskClass.DEFINED,
+        PUT_710: RiskClass.UNDEFINED,
+    }
+    (decline,) = result.declined
+    assert (decline.order_id, decline.rule) == ("later", DeclineRule.LEG_ALREADY_GROUPED)
+
+
+def test_declines_stay_oldest_first_when_a_newer_order_is_read_first() -> None:
+    order = spread_order("cancelled", OPEN_SPREAD, hour=17)
+    never = {"filled_quantity": Decimal(0), "filled_at": None}
+    cancelled = replace(
+        order, **never, legs=tuple(replace(leg, **never) for leg in order.legs)
+    )
+    result = group_positions(
+        (
+            make_position(PUT_680, 1),
+            make_position(PUT_690, 1),
+            make_position(PUT_700, -1),
+            make_position(CALL_760, -1),
+            make_position(CALL_770, 1),
+        ),
+        [*wide_condor_history(), cancelled],
+    )
+    assert [d.order_id for d in result.declined] == ["old", "cancelled"]
+
+
 # --------------------------------------------------------------------------
 # Hand-authored structures the account does not hold
 # --------------------------------------------------------------------------
@@ -1167,6 +1303,19 @@ def test_an_adjusted_contract_is_flagged_and_surfaced() -> None:
     assert logical.legs[0].multiplier == Decimal(100)
     assert logical.underlying == "AAPL", "the underlying, not the modified root"
     assert result.adjusted_contracts == ("AAPL1261218C00150000",)
+
+
+@pytest.mark.parametrize(
+    ("symbol", "stock"),
+    [("AAPL1261218C00150000", "AAPL"), ("BRKB261231C00290000", "BRK.B")],
+)
+def test_without_its_terms_a_contract_still_names_the_stock_it_is_on(
+    symbol: str, stock: str
+) -> None:
+    """The quote stream subscribes to this, and the root is not a stock symbol."""
+    (logical,) = group_positions((make_position(symbol, 1),)).positions
+    assert logical.underlying == stock
+    assert logical.legs[0].is_adjusted is None
 
 
 # --------------------------------------------------------------------------

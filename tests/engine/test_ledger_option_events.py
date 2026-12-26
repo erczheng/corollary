@@ -572,10 +572,10 @@ def test_deliverables_that_were_not_asked_for_leave_the_count_unknown() -> None:
 
 
 def test_a_delivery_with_no_contract_terms_falls_back_to_the_root_and_says_so() -> None:
-    """The same fallback, and the same caveat, as ``grouping.PositionLeg``.
+    """Without terms the OCC root is all there is.
 
-    Without terms the OCC root is all there is, and it is the underlying on
-    every standard contract. ``is_adjusted is None`` is what stops a reader
+    It is the underlying on every standard contract except a class share's,
+    whose root drops the dot. ``is_adjusted is None`` is what stops a reader
     trusting it: unknown, not "no".
     """
     result = exercised(ADJUSTED_CALL)

@@ -14,9 +14,11 @@ market-data provider is a local stub, because a stub is the only way to make a
 quote *absent* and see what the route says when it is.
 """
 
+import asyncio
 import json
 import logging
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -46,6 +48,7 @@ from corollary.data.providers.interface import (
 from corollary.db.models import Fill
 from corollary.engine.execution.interface import (
     BrokerAccount,
+    BrokerPosition,
     Order,
     OrderClass,
     OrderQueryStatus,
@@ -232,6 +235,7 @@ class StubProvider(MarketDataProvider):
         include_adjusted: bool = False,
         show_deliverables: bool = False,
         status: ContractStatus = ContractStatus.ACTIVE,
+        by_root: bool = False,
     ) -> list[OptionContract]:
         self.calls.append("option_contracts")
         self.contract_queries.append((underlying, expiration_gte))
@@ -240,7 +244,8 @@ class StubProvider(MarketDataProvider):
         return [
             contract
             for contract in self.contracts.values()
-            if contract.underlying_symbol == underlying
+            if underlying
+            == (contract.root_symbol if by_root else contract.underlying_symbol)
             and (expiration_gte is None or contract.expiration >= expiration_gte)
             and (expiration_lte is None or contract.expiration <= expiration_lte)
         ]
@@ -717,6 +722,49 @@ def test_multipliers_are_asked_of_the_contracts_endpoint(
     assert {underlying for underlying, _ in stub_provider.contract_queries} == set(
         UNDERLYING_PRICE
     )
+
+
+@pytest.mark.parametrize("terms_available", [True, False])
+def test_an_option_on_a_class_share_is_priced_against_its_stock(
+    paper_broker: RecordedBroker,
+    db_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    terms_available: bool,
+) -> None:
+    """Alpaca has no ``BRKB``: asked for one, the whole page used to answer 502."""
+    symbol = "BRKB270115C00500000"
+    held = {
+        row.symbol: row for row in asyncio.run(paper_broker.positions())
+    }["AAPL261218C00340000"]
+
+    async def positions() -> list[BrokerPosition]:
+        return [replace(held, symbol=symbol)]
+
+    monkeypatch.setattr(paper_broker, "positions", positions)
+    terms = replace(
+        default_contracts()["AAPL261218C00340000"],
+        symbol=symbol,
+        underlying_symbol="BRK.B",
+        root_symbol="BRKB",
+        expiration=date(2027, 1, 15),
+        strike=Decimal(500),
+    )
+    seed_fill(db_engine, symbol, at=AT - timedelta(days=2))
+    provider = StubProvider(
+        prices={"BRK.B": Decimal("588.20")},
+        contracts={symbol: terms},
+        bars={symbol: [daily_bar(symbol, date(2026, 9, 10), Decimal("15.95"))]},
+        fail_contracts=not terms_available,
+    )
+    with TestClient(
+        build_app(broker=paper_broker, provider=provider, db_engine=db_engine)
+    ) as client:
+        (position,) = positions_of(client)
+
+    assert (position["symbol"], position["underlying"]) == ("BRK.B", 588.2)
+    # Only the contract's own multiplier prices a history, so this is empty
+    # when the terms were asked for under the wrong name.
+    assert bool(position["valueHistory"]) is terms_available
 
 
 def test_value_history_uses_the_contracts_multiplier_not_a_hundred(

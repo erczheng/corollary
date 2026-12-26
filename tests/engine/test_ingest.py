@@ -275,6 +275,7 @@ class FakeProvider(MarketDataProvider):
         include_adjusted: bool = False,
         show_deliverables: bool = False,
         status: ContractStatus = ContractStatus.ACTIVE,
+        by_root: bool = False,
     ) -> list[OptionContract]:
         self.calls.append(
             (underlying, expiration_gte, expiration_lte, include_adjusted)
@@ -287,7 +288,7 @@ class FakeProvider(MarketDataProvider):
         )
         found: list[OptionContract] = []
         for terms in listed.values():
-            if terms.underlying_symbol != underlying:
+            if underlying != (terms.root_symbol if by_root else terms.underlying_symbol):
                 continue
             if expiration_gte is not None and terms.expiration < expiration_gte:
                 continue
@@ -568,16 +569,12 @@ async def test_terms_are_fetched_per_underlying_and_expiration_including_adjuste
 
 
 @pytest.mark.asyncio
-async def test_an_adjusted_roots_terms_are_found_under_the_underlying(
-    engine: Engine,
+@pytest.mark.parametrize(("root", "stock"), [("GME1", "GME"), ("BRKB", "BRK.B")])
+async def test_terms_are_asked_for_by_the_root_the_symbol_prints(
+    engine: Engine, root: str, stock: str
 ) -> None:
-    """``GME1`` is a modified root, not a ticker, and the endpoint files it
-    under ``GME``.
-
-    Verbatim goes first so a ticker that really does end in a digit is never
-    mangled.
-    """
-    adjusted = "GME1261218C00030000"
+    """Neither root is a stock symbol, and only the vendor knows which stock it is."""
+    adjusted = f"{root}261218C00030000"
     history = [
         fill(adjusted, "buy", 1, "2.00", when=at(14, 0), order_id="order-gme1"),
         fill(adjusted, "sell", 1, "2.50", when=at(15, 0), order_id="order-gme1-out"),
@@ -586,7 +583,7 @@ async def test_an_adjusted_roots_terms_are_found_under_the_underlying(
         an_order("order-gme1", adjusted, PositionIntent.BUY_TO_OPEN, "2.00"),
         an_order("order-gme1-out", adjusted, PositionIntent.SELL_TO_CLOSE, "2.50"),
     ]
-    provider = FakeProvider({adjusted: contract(adjusted, underlying="GME")})
+    provider = FakeProvider({adjusted: contract(adjusted, underlying=stock)})
     service = IngestService(
         broker=FakeBroker(history, orders),
         provider=provider,
@@ -595,7 +592,7 @@ async def test_an_adjusted_roots_terms_are_found_under_the_underlying(
     )
     result = await service.run()
 
-    assert [underlying for underlying, _, _, _ in provider.calls] == ["GME1", "GME"]
+    assert [asked for asked, _, _, _ in provider.calls] == [root]
     assert result.unfetched_terms == ()
 
     (trade,) = trade_rows(engine)
@@ -1048,6 +1045,32 @@ async def test_an_unverifiable_exercise_is_written_with_no_price_at_all(
         row for row in fill_rows(engine) if row.position_intent == "buy_to_open"
     )
     assert opening.price == Decimal("2.00")
+
+
+@pytest.mark.asyncio
+async def test_an_exercise_on_a_class_share_books_like_any_other(engine: Engine) -> None:
+    """``BRKB`` delivers 100 shares of BRK.B: the missing dot is not an adjustment."""
+    symbol = "BRKB260911C00500000"
+    service = IngestService(
+        broker=FakeBroker(
+            [
+                fill(symbol, "buy", 1, "5.00", when=at(17, 37), order_id="o-brkb"),
+                option_event("OPEXC", symbol, -1, when=at(21, 0, day=11)),
+            ],
+            [an_order("o-brkb", symbol, PositionIntent.BUY_TO_OPEN, "5.00")],
+        ),
+        provider=FakeProvider(
+            {symbol: contract(symbol, underlying="BRK.B")},
+            bars={("BRK.B", EXPIRATION): "512.00"},
+        ),
+        engine=engine,
+        account=PAPER,
+    )
+
+    await service.run()
+
+    (trade,) = trade_rows(engine)
+    assert trade.pnl == Decimal("700.00")
 
 
 @pytest.mark.asyncio

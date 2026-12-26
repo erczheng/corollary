@@ -761,6 +761,9 @@ a class-share root without the dot — `BRKB` for `BRK.B` — so no contract's
 That exclusion is now a **decided behaviour, not an open carry**. Treating
 `BRKB` as `BRK.B`'s standard root remains a mapping to add explicitly, with a
 test, if the owner ever reverses this.
+*(2026-12-26: positions, the ledger and the option chain now read `BRKB` as
+`BRK.B`'s standard root. Discovery excludes class shares by name instead, so
+this decision stands.)*
 
 **Q12 — The real IPO date settles a partial window (2026-09-26, the answer to
 Q10's open question).** The owner's decision: a partial history window — fewer
