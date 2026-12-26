@@ -167,7 +167,7 @@ export function Activity() {
 
   const debouncedSearch = useDebouncedValue(search.trim(), SEARCH_DEBOUNCE_MS)
 
-  const question = [debouncedSearch, filter, accountMode].join(' ')
+  const question = [debouncedSearch, filter, accountMode].join('\u0000')
   const page = paging.question === question ? paging.page : 0
   const setPage = (next: number) => setPaging({ question, page: next })
 
@@ -322,7 +322,8 @@ export function Activity() {
             {stats.notBooked === 1
               ? 'A contract left the book without producing a realized trade, so lifetime P&L and both averages are short by whatever it made or lost.'
               : 'Contracts left the book without producing realized trades, so lifetime P&L and both averages are short by whatever they made or lost.'}{' '}
-            The reason is not recorded yet — the count is an arithmetic fact, not a diagnosis.
+            This page does not show why. Any cause the engine recorded is served at{' '}
+            <span className="text-data-md">/api/activity/rejections</span>.
           </p>
           <p className="mt-2 text-data-md text-on-caution-container">
             {stats.notBookedSymbols.join(', ')}

@@ -486,7 +486,7 @@ describe('Closings the lifetime figures are missing', () => {
     const gap = screen.getByRole('region', {
       name: '2 closings are missing from the figures above',
     })
-    expect(within(gap).getByText(/reason is not recorded yet/)).toBeInTheDocument()
+    expect(within(gap).getByText(/does not show why/)).toBeInTheDocument()
     expect(gap.textContent).not.toMatch(/adjusted deliverable|assignment|exercise/i)
   })
 
