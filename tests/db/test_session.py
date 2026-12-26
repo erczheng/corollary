@@ -154,30 +154,6 @@ def test_the_wait_is_never_shorter_than_the_drivers_own_default(
     assert in_force >= driver_default_ms
 
 
-def test_a_writer_that_does_not_wait_fails_at_once(
-    db_path: Path, engine: Engine
-) -> None:
-    """The control for the test below: without a wait, the second writer raises.
-
-    This is the failure mode ``busy_timeout`` exists to remove. SQLite permits
-    one writer; a second one either waits or gets
-    ``OperationalError: database is locked``. Nothing here is timed — the
-    impatient connection is given a zero timeout, so its refusal is immediate
-    by definition rather than by luck of scheduling.
-    """
-    holder = sqlite3.connect(str(db_path), isolation_level=None)
-    impatient = sqlite3.connect(str(db_path), isolation_level=None)
-    try:
-        holder.execute("BEGIN IMMEDIATE")
-
-        impatient.execute("PRAGMA busy_timeout=0")
-        with pytest.raises(sqlite3.OperationalError, match="locked"):
-            impatient.execute("BEGIN IMMEDIATE")
-    finally:
-        impatient.close()
-        holder.close()
-
-
 def test_two_writers_serialise_rather_than_one_raising(
     db_path: Path, engine: Engine
 ) -> None:

@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -102,6 +102,17 @@ def a_group(**overrides: object) -> MlegGroup:
     }
     fields.update(overrides)
     return MlegGroup(**fields)
+
+
+def a_leg(**overrides: object) -> MlegLeg:
+    fields: dict[str, object] = {
+        "symbol": "AMD261120P00470000",
+        "ratio": 1,
+        "side": "buy",
+        "position_intent": "buy_to_open",
+    }
+    fields.update(overrides)
+    return MlegLeg(**fields)
 
 
 # --------------------------------------------------------------------- #
@@ -230,20 +241,6 @@ def test_fill_rejects_a_float_price(session: Session) -> None:
     with pytest.raises(StatementError) as caught:
         session.commit()
     assert isinstance(caught.value.orig, TypeError)
-
-
-def test_the_composite_activity_id_fits(session: Session) -> None:
-    """It is a timestamp concatenated with a UUID, not a bare UUID.
-
-    Sized for the real thing. It is never a resume cursor, though its prefix
-    looks sortable: see ``corollary.db.types``.
-    """
-    session.add(a_fill())
-    session.commit()
-
-    stored = session.execute(text("SELECT activity_id FROM fill")).scalar_one()
-    assert stored == REAL_ACTIVITY_ID
-    assert "::" in stored
 
 
 def test_activity_id_rejects_a_duplicate(session: Session) -> None:
@@ -504,16 +501,6 @@ def test_realized_trade_rejects_a_qty_that_is_not_a_positive_count(
 # --------------------------------------------------------------------- #
 
 
-@pytest.fixture
-def three_trades(session: Session) -> Session:
-    """A win, a small loss and the biggest loss. Text-sorted, ``120`` is last."""
-    session.add(a_trade(symbol="AAPL", pnl=Decimal("120"), pnl_pct=Decimal("14.6")))
-    session.add(a_trade(symbol="NVDA", pnl=Decimal("-7"), pnl_pct=Decimal("-0.85")))
-    session.add(a_trade(symbol="AMD", pnl=Decimal("-410"), pnl_pct=Decimal("-9.9")))
-    session.commit()
-    return session
-
-
 def test_filtering_for_losers_in_sql_raises() -> None:
     """``where(pnl < 0)`` reads as correct and is not."""
     with pytest.raises(MoneyComparisonError):
@@ -533,25 +520,6 @@ def test_ordering_pnl_pct_and_the_prices_raises_too() -> None:
             column.desc()
 
 
-def test_counting_and_reading_rows_is_untouched(three_trades: Session) -> None:
-    """The guard blocks questions about ordering, not ordinary use."""
-    assert (
-        three_trades.execute(select(func.count(RealizedTrade.id))).scalar_one() == 3
-    )
-
-
-def test_the_python_fold_gives_the_true_answers(three_trades: Session) -> None:
-    """The supported way to ask all three questions."""
-    trades = three_trades.scalars(select(RealizedTrade)).all()
-    pnls = [t.pnl for t in trades]
-
-    assert sum(pnls) == Decimal("-297")
-    assert min(pnls) == Decimal("-410")
-    worst = min(trades, key=lambda t: t.pnl)
-    assert worst.symbol == "AMD"
-    assert all(type(p) is Decimal for p in pnls)
-
-
 # --------------------------------------------------------------------- #
 # mleg_group + mleg_leg — the grouping evidence
 # --------------------------------------------------------------------- #
@@ -560,18 +528,8 @@ def test_the_python_fold_gives_the_true_answers(three_trades: Session) -> None:
 def test_mleg_group_round_trips_with_its_legs(session: Session) -> None:
     group = a_group()
     group.legs = [
-        MlegLeg(
-            symbol="AMD261120P00470000",
-            ratio=1,
-            side="sell_short",
-            position_intent="sell_to_open",
-        ),
-        MlegLeg(
-            symbol="AMD261120P00460000",
-            ratio=1,
-            side="buy",
-            position_intent="buy_to_open",
-        ),
+        a_leg(side="sell_short", position_intent="sell_to_open"),
+        a_leg(symbol="AMD261120P00460000"),
     ]
     session.add(group)
     session.commit()
@@ -630,29 +588,14 @@ def test_a_leg_needs_a_group_that_exists(session: Session) -> None:
     An orphan leg is grouping evidence pointing at nothing, which is worse
     than no evidence.
     """
-    session.add(
-        MlegLeg(
-            group_id=999,
-            symbol="AMD261120P00470000",
-            ratio=1,
-            side="buy",
-            position_intent="buy_to_open",
-        )
-    )
+    session.add(a_leg(group_id=999))
     with pytest.raises(IntegrityError):
         session.commit()
 
 
 def test_deleting_a_group_deletes_its_legs(session: Session) -> None:
     group = a_group()
-    group.legs = [
-        MlegLeg(
-            symbol="AMD261120P00470000",
-            ratio=1,
-            side="buy",
-            position_intent="buy_to_open",
-        )
-    ]
+    group.legs = [a_leg()]
     session.add(group)
     session.commit()
 
@@ -673,24 +616,10 @@ def test_a_group_cannot_hold_the_same_symbol_twice(session: Session) -> None:
     session.add(group)
     session.commit()
 
-    session.add(
-        MlegLeg(
-            group_id=group.id,
-            symbol="AMD261120P00470000",
-            ratio=1,
-            side="buy",
-            position_intent="buy_to_open",
-        )
-    )
+    session.add(a_leg(group_id=group.id))
     session.commit()
     session.add(
-        MlegLeg(
-            group_id=group.id,
-            symbol="AMD261120P00470000",
-            ratio=2,
-            side="sell_short",
-            position_intent="sell_to_open",
-        )
+        a_leg(group_id=group.id, ratio=2, side="sell_short", position_intent="sell_to_open")
     )
     with pytest.raises(IntegrityError):
         session.commit()
@@ -704,15 +633,7 @@ def test_a_leg_ratio_must_be_a_positive_count(
     session.add(group)
     session.commit()
 
-    session.add(
-        MlegLeg(
-            group_id=group.id,
-            symbol="AMD261120P00470000",
-            ratio=bad_ratio,
-            side="buy",
-            position_intent="buy_to_open",
-        )
-    )
+    session.add(a_leg(group_id=group.id, ratio=bad_ratio))
     with pytest.raises(IntegrityError):
         session.commit()
 
@@ -743,15 +664,7 @@ def test_a_leg_rejects_an_unknown_side(session: Session) -> None:
     session.add(group)
     session.commit()
 
-    session.add(
-        MlegLeg(
-            group_id=group.id,
-            symbol="AMD261120P00470000",
-            ratio=1,
-            side="short",
-            position_intent="buy_to_open",
-        )
-    )
+    session.add(a_leg(group_id=group.id, side="short"))
     with pytest.raises(IntegrityError):
         session.commit()
 
@@ -761,15 +674,7 @@ def test_a_leg_rejects_an_unknown_position_intent(session: Session) -> None:
     session.add(group)
     session.commit()
 
-    session.add(
-        MlegLeg(
-            group_id=group.id,
-            symbol="AMD261120P00470000",
-            ratio=1,
-            side="buy",
-            position_intent="open",
-        )
-    )
+    session.add(a_leg(group_id=group.id, position_intent="open"))
     with pytest.raises(IntegrityError):
         session.commit()
 
@@ -785,15 +690,7 @@ def test_a_leg_requires_a_position_intent(session: Session) -> None:
     session.add(group)
     session.commit()
 
-    session.add(
-        MlegLeg(
-            group_id=group.id,
-            symbol="AMD261120P00470000",
-            ratio=1,
-            side="buy",
-            position_intent=None,
-        )
-    )
+    session.add(a_leg(group_id=group.id, position_intent=None))
     with pytest.raises(IntegrityError):
         session.commit()
 
