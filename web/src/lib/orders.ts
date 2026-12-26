@@ -18,15 +18,9 @@ import {
   type TimeInForce,
 } from './types'
 
-const round2 = (n: number) => Math.round(n * 100) / 100
+export const round2 = (n: number) => Math.round(n * 100) / 100
 
 export type TicketMode = 'close' | 'add' | 'exit'
-
-/** BTO/STC/STO/BTC are what the industry calls these and what the fill
- * comes back as — not abbreviations to be helpfully expanded away. The
- * type itself lives in mockData so `WorkingOrder` can use it without the
- * two modules importing each other. */
-export type { OrderSide }
 
 /** A market order fills. Anything else sits and works until it does, or
  * until you cancel it. */

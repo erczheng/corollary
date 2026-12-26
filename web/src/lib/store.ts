@@ -79,17 +79,14 @@ import {
   occSymbol,
   orderQuote,
   orderWouldFill,
+  round2,
   type OpenDraft,
   type OrderDraft,
 } from './orders'
 import { formatExpiry, formatUsd } from './format'
 import { mergeQuotes, streamedQuote } from './quotes'
 
-// Defined in `theme.ts`, which owns reading and writing it. Re-exported so
-// the store stays the single import site for UI state types.
-export type { Theme } from './theme'
 export type ExecutionMode = 'manual' | 'auto'
-export type { AccountMode }
 
 interface UIState {
   theme: Theme
@@ -550,8 +547,6 @@ function closeExecution(position: Position, at: string, idPrefix: string): Activ
     status: 'filled',
   }
 }
-
-const round2 = (n: number) => Math.round(n * 100) / 100
 
 /** What a position has made since it opened. The same sum for a long and a
  * short: a short's cost basis is the credit it took in and its value is what
@@ -1123,7 +1118,6 @@ export const useUIStore = create<UIState>((set) => ({
             at,
           )
           if (entry) notified.push(entry)
-          return marked
         }
 
         return marked
@@ -1283,7 +1277,6 @@ export const useUIStore = create<UIState>((set) => ({
       const byKey = new Map(chain.map((c) => [contractKey(c), c]))
       const filledIds = new Set<string>()
       const opened: Position[] = []
-      const fills: ActivityItem[] = []
 
       const remaining = s.workingOrders[mode].filter((order) => {
         if (order.contractKey === null) return true
@@ -1325,7 +1318,7 @@ export const useUIStore = create<UIState>((set) => ({
         lastPollAt: at,
         openPositions: { ...s.openPositions, [mode]: [...opened, ...s.openPositions[mode]] },
         workingOrders: { ...s.workingOrders, [mode]: remaining },
-        activity: { ...s.activity, [mode]: [...fills, ...activity] },
+        activity: { ...s.activity, [mode]: activity },
       }
     }),
   submitOpenOrder: (contract, draft) =>
