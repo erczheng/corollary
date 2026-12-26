@@ -380,6 +380,7 @@ class SocketSupervisor:
             await self._open(at)
         else:
             await self._stop(reason="out of session")
+            self._say_idle()
 
     # -- opening -----------------------------------------------------------
 
@@ -546,8 +547,10 @@ class SocketSupervisor:
             equity_cap=cap,
         ).equity
         # Compared here rather than read from `apply_plan`'s answer, so the
-        # record below has its counts even with no socket to send on.
-        before = plans.equity.subscribed_set
+        # record below has its counts even with no socket to send on. Against
+        # the socket's own plan where there is one: a 405 narrows only that.
+        in_force = client.plan if client is not None else plans.equity
+        before = in_force.subscribed_set
         after = revised.subscribed_set
         dispatched = False
         if client is not None:
@@ -859,7 +862,6 @@ class SocketSupervisor:
         self._runtime.stop_expecting_feed()
         self._runtime.stop_expecting_handshake(socket=TRADE_SOCKET)
         if not self._streams and self._plans is None and not self._unbuildable:
-            self._say_idle()
             return
 
         streams = tuple(self._streams.values())
@@ -902,7 +904,6 @@ class SocketSupervisor:
                     "at": self._now().isoformat(),
                 },
             )
-        self._say_idle()
 
     def _say_idle(self) -> None:
         """State that nothing is held, once, so *idle* and *broken* differ.
