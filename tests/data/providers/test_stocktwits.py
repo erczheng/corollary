@@ -332,7 +332,7 @@ async def test_a_since_that_is_not_a_positive_integer_is_refused(since: Any) -> 
 @pytest.mark.asyncio
 async def test_the_request_carries_httpx_default_user_agent_and_nothing_identifying() -> None:
     """S15: the agent step 0 and the spec probed; no browser string, no owner,
-    no cookie, no credential."""
+    no cookie of our own (the host's come back once it sets one), no credential."""
     seen: list[httpx.Request] = []
     async with make(serve("hand_u1_since_caught_up.json"), seen=seen) as provider:
         await provider.stream("AAPL")
