@@ -14,7 +14,7 @@ import {
 } from '../hooks/useMarketPoll'
 import { useUIStore } from '../lib/store'
 import { sendMarketsVisible } from '../lib/liveSocket'
-import { useAccount, useChain, useStocks } from '../lib/queries'
+import { useAccount, useChain, useRefreshChain, useStocks } from '../lib/queries'
 import { isAccountUnavailable, isApiError } from '../lib/api'
 import { type OptionContract } from '../lib/types'
 import { liveStockRows, type LiveStockRow } from '../lib/quotes'
@@ -414,13 +414,21 @@ function OptionsChains({
         </div>
       </div>
 
+      {chainQuery.isError && chainQuery.data ? (
+        // A failed re-read keeps the last chain, and an order being filled in
+        // under one of its rows, and says so.
+        <div className="px-4 pt-4">
+          <RequestFailed error={chainQuery.error} what={`the ${underlying} chain`} />
+        </div>
+      ) : null}
+
       {underlying === null ? (
         <p className="px-4 py-6 max-w-prose text-body-md text-on-surface-variant">
           Pick an underlying to read its chain. One name at a time, deliberately: a chain is three
           vendor calls and the whole listed universe at once is a request budget spent on contracts
           nobody asked to see.
         </p>
-      ) : chainQuery.isError ? (
+      ) : chainQuery.isError && !chainQuery.data ? (
         <div className="px-4 py-6">
           <RequestFailed error={chainQuery.error} what={`the ${underlying} chain`} />
         </div>
@@ -1035,6 +1043,7 @@ export function Markets() {
   // Equity, for the ticket's advisory risk estimate only. The engine
   // enforces the limit; this number informs.
   const accountQuery = useAccount()
+  const refreshChain = useRefreshChain()
 
   // **The live merge, decision 18.** The response is the row; the live quote
   // map is whatever a writer has since reported about it. A symbol with no
@@ -1110,6 +1119,7 @@ export function Markets() {
             onRefresh={() => {
               void stocksQuery.refetch()
               void accountQuery.refetch()
+              void refreshChain()
             }}
           />
         </div>

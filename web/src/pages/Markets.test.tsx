@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
-import { act, render, screen, within, fireEvent } from '@testing-library/react'
+import { act, render, screen, within, fireEvent, waitFor } from '@testing-library/react'
 import App from '../App'
 import { MARKETS_FOREGROUND_POLL_MS } from '../hooks/useMarketPoll'
 import { MARKETS_VIEWPORT_DEBOUNCE_MS } from '../lib/markets'
@@ -198,7 +198,7 @@ interface Overrides {
    * reads — the stock endpoint is polled, so "the third poll fails" is a
    * state the fixtures have to be able to express. */
   stocks?: Response | (() => Response)
-  chain?: Response
+  chain?: () => Response
   account?: Response
 }
 
@@ -216,7 +216,7 @@ function serve(overrides: Overrides = {}) {
     }
     if (url.includes('/markets/chain/')) {
       chainCalls.push(url)
-      return Promise.resolve(overrides.chain ?? jsonResponse(200, CHAIN))
+      return Promise.resolve(overrides.chain?.() ?? jsonResponse(200, CHAIN))
     }
     if (url.includes('/markets/underlyings')) {
       return Promise.resolve(jsonResponse(200, []))
@@ -415,6 +415,18 @@ describe('the chain is fetched for one underlying at a time', () => {
     await screen.findByText('NVDA260914C00210000')
     expect(chainCalls.some((u) => u.includes('/markets/chain/NVDA'))).toBe(true)
   })
+
+  it('reads the open chain again on Refresh', async () => {
+    serve()
+    render(<App />)
+    await screen.findByText('NVIDIA Corp.')
+    await openChain('NVDA')
+    await screen.findByText('NVDA260914C00210000')
+    expect(chainCalls).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh market snapshots' }))
+    await waitFor(() => expect(chainCalls).toHaveLength(2))
+  })
 })
 
 describe('open interest, per decision 15', () => {
@@ -588,6 +600,24 @@ describe('a request that fails', () => {
       await vi.advanceTimersByTimeAsync(MARKETS_FOREGROUND_POLL_MS * 2)
     })
     expect(screen.queryByText('Last poll failed')).toBeNull()
+  })
+
+  it('keeps the chain and an open ticket when re-reading the chain fails', async () => {
+    let failing = false
+    serve({ chain: () => (failing ? rateLimited() : jsonResponse(200, CHAIN)) })
+    render(<App />)
+    await screen.findByText('NVIDIA Corp.')
+    await openChain('NVDA')
+    fireEvent.click(await screen.findByRole('button', { name: /^Trade NVDA260914C00210000/ }))
+    fireEvent.change(screen.getByLabelText('Contracts'), { target: { value: '3' } })
+
+    failing = true
+    await act(() => queryClient.refetchQueries({ queryKey: ['markets', 'chain'] }))
+
+    const alert = await within(section('Options chains')).findByRole('alert')
+    expect(alert).toHaveTextContent('Too many requests to the market data provider.')
+    expect(bodyRows(chainTable()).length).toBeGreaterThanOrEqual(CHAIN.length)
+    expect(screen.getByLabelText('Contracts')).toHaveValue(3)
   })
 
   it('renders the snapshot a background poll failed after, not a panel', async () => {
