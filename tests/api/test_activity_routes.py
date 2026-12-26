@@ -861,6 +861,89 @@ def test_a_partly_booked_close_is_a_gap_too(
     assert stats["notBookedSymbols"] == [IWM]
 
 
+def twin_closes(*booked: str) -> Callable[[Session], None]:
+    """Two closes of two contracts at one instant and price, one trade per P&L."""
+
+    def populate(session: Session) -> None:
+        add_fill(
+            session,
+            activity_id="o",
+            intent="buy_to_open",
+            qty=4,
+            price="4.00",
+            when=at(0),
+        )
+        for activity_id in ("c1", "c2"):
+            add_fill(
+                session,
+                activity_id=activity_id,
+                side="sell",
+                intent="sell_to_close",
+                qty=2,
+                price="5.00",
+                when=at(5),
+            )
+        for pnl in booked:
+            add_trade(
+                session,
+                opened_at=at(0),
+                closed_at=at(5),
+                qty=2,
+                open_price="4.00",
+                close_price="5.00",
+                pnl=pnl,
+                pnl_pct="25.0000",
+            )
+
+    return populate
+
+
+def test_two_closes_at_one_instant_and_price_share_the_pnl_out(
+    registry: ServiceRegistry, db_engine: Engine
+) -> None:
+    seed(db_engine, twin_closes("200.00", "200.00"))
+
+    with TestClient(build(registry, db_engine)) as client:
+        items = client.get("/api/activity").json()["items"]
+        stats = client.get("/api/activity/stats").json()
+
+    closes = [item for item in items if item["action"] == "STC"]
+    assert [item["pnl"] for item in closes] == [200.0, 200.0]
+    assert stats["lifetimePnl"] == 400.0
+    assert stats["notBooked"] == 0
+
+
+def test_a_missing_trade_is_a_gap_when_another_close_shares_its_key(
+    registry: ServiceRegistry, db_engine: Engine
+) -> None:
+    seed(db_engine, twin_closes("200.00"))
+
+    with TestClient(build(registry, db_engine)) as client:
+        items = client.get("/api/activity").json()["items"]
+        stats = client.get("/api/activity/stats").json()
+
+    closes = [item["pnl"] for item in items if item["action"] == "STC"]
+    assert sorted(closes, key=str) == [200.0, None]
+    assert stats["notBooked"] == 1
+
+
+def test_the_incomplete_warning_does_not_name_a_cause_it_did_not_check(
+    registry: ServiceRegistry, db_engine: Engine, caplog: pytest.LogCaptureFixture
+) -> None:
+    seed(db_engine, twin_closes("200.00"))
+
+    with caplog.at_level("WARNING", logger="corollary.api.routes.activity"):
+        with TestClient(build(registry, db_engine)) as client:
+            client.get("/api/activity/stats")
+
+    (record,) = [
+        entry
+        for entry in caplog.records
+        if getattr(entry, "event", None) == "activity_stats_incomplete"
+    ]
+    assert "adjusted" not in getattr(record, "detail")
+
+
 def test_an_opening_fill_is_never_a_gap(
     registry: ServiceRegistry, db_engine: Engine
 ) -> None:
