@@ -387,10 +387,7 @@ def _say(text: str, *, err: bool = False) -> None:
     is lossy."""
     stream = sys.stderr if err else sys.stdout
     encoding = getattr(stream, "encoding", None) or "utf-8"
-    try:
-        safe = text.encode(encoding, errors="replace").decode(encoding, errors="replace")
-    except LookupError:  # an encoding name the codec registry does not know
-        safe = text.encode("ascii", errors="replace").decode("ascii")
+    safe = text.encode(encoding, errors="replace").decode(encoding, errors="replace")
     print(safe, file=stream)
 
 
@@ -495,14 +492,6 @@ def _named(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
 
-def _check_voided_at(run_id: int) -> str:
-    """Exit 5's instruction: the one row that says what happened."""
-    return (
-        f"Check audit_run {run_id}'s voided_at: set means the void stands and its "
-        "notification was NOT sent (do not re-run the void); empty means nothing was written."
-    )
-
-
 def _outcome_unknown(
     run_id: int, exc: BaseException, unreadable: BaseException, correlation_id: str
 ) -> None:
@@ -518,7 +507,9 @@ def _outcome_unknown(
     try:
         _say(
             f"the void raised ({type(exc).__name__}) and whether it committed could "
-            f"not be read back ({type(unreadable).__name__}). {_check_voided_at(run_id)}",
+            f"not be read back ({type(unreadable).__name__}). Check audit_run {run_id}'s "
+            "voided_at: set means the void stands and its notification was NOT sent (do not "
+            "re-run the void); empty means nothing was written.",
             err=True,
         )
     except Exception:  # a console that cannot be written: the status still says it
@@ -630,10 +621,9 @@ def _escaped(run_id: int, stray: Exception, correlation_id: str) -> None:
     instruction printed. Neither may raise, since the caller still has
     :data:`EXIT_UNKNOWN` to return.
 
-    Not :func:`_check_voided_at`'s sentence: that one is said when the void
-    is known not to have been notified, whereas a stray can come from
-    anywhere, including after the notification went out, so this one sends
-    the reader to the bell rather than asserting what is in it."""
+    Unlike :func:`_outcome_unknown`'s, its sentence sends the reader to the
+    bell: a stray can come from anywhere, including after the notification
+    went out."""
     try:
         # The void's own JSON handler is gone by now (``main``'s guard sits
         # outside it), so this line gets one of its own.

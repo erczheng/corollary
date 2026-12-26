@@ -5,7 +5,6 @@ counts its POSTs, so the stack, the routing gate and the delivery rows are
 the app's. The webhook URL is SYNTHETIC; no request leaves the process.
 """
 
-import importlib.util
 import io
 import logging
 import sys
@@ -30,8 +29,8 @@ from corollary.db.models import (
 from corollary.db.seed import seed
 from corollary.db.session import DATABASE_URL_ENV, create_db_engine, sqlite_url
 from corollary.engine.runtime import DISCORD_WEBHOOK_ENV
+from tests.scripts.loading import load_script
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "void_audit_run.py"
 UTC = timezone.utc
 STARTED = datetime(2026, 11, 7, 15, 0, tzinfo=UTC)
 NOW = datetime(2026, 11, 9, 20, 0, tzinfo=UTC)
@@ -40,12 +39,7 @@ WEBHOOK = "https://discord.com/api/webhooks/1/synthetic-token"
 
 @pytest.fixture
 def script(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
-    spec = importlib.util.spec_from_file_location("void_audit_run", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, "void_audit_run", module)
-    spec.loader.exec_module(module)
-    yield module
+    yield load_script("void_audit_run", monkeypatch)
 
 
 @pytest.fixture
@@ -116,6 +110,35 @@ def _rows(path: Path) -> tuple[list[NotificationRecord], list[NotificationDelive
         engine.dispose()
 
 
+_ARGV = ["--run-id", "1", "--reason", "graded twins twice"]
+
+
+def _main(script: ModuleType, recorder: Recorder, argv: list[str] = _ARGV, now: datetime = NOW) -> object:
+    """``main``, with a ``KeyboardInterrupt`` that escapes it turned into a
+    value: escaping a test, it would stop the whole pytest session."""
+    try:
+        return script.main(
+            argv,
+            clock=lambda: now,
+            environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
+            transport=httpx.MockTransport(recorder),
+        )
+    except KeyboardInterrupt:
+        return "a KeyboardInterrupt escaped main"
+
+
+async def _broken_notify(*_args: object, **_kwargs: object) -> object:
+    raise RuntimeError("SYNTHETIC failure while notifying")
+
+
+def _unreadable(*_args: object, **_kwargs: object) -> object:
+    raise RuntimeError("SYNTHETIC: the database cannot be read")
+
+
+def _a_bug(*_args: object, **_kwargs: object) -> int:
+    raise LookupError("SYNTHETIC: a bug in the handler")
+
+
 def test_help_exits_cleanly(script: ModuleType, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exited:
         script.main(["--help"])
@@ -144,12 +167,7 @@ def test_a_refusal_exits_1_and_writes_and_sends_nothing(
     rule: str,
 ) -> None:
     recorder = Recorder(204)
-    code = script.main(
-        argv,
-        clock=lambda: NOW,
-        environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-        transport=httpx.MockTransport(recorder),
-    )
+    code = _main(script, recorder, argv)
     assert code == script.EXIT_REFUSED == 1
     out, err = capsys.readouterr()
     assert out.splitlines()[0] == f"database: {db_path.resolve()}"
@@ -164,12 +182,7 @@ def test_a_void_writes_one_notification_to_the_bell_and_discord_once(
     script: ModuleType, db_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     recorder = Recorder(204)
-    code = script.main(
-        ["--run-id", "1", "--reason", "graded twins twice"],
-        clock=lambda: NOW,
-        environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-        transport=httpx.MockTransport(recorder),
-    )
+    code = _main(script, recorder)
     assert code == 0
     out, err = capsys.readouterr()
     assert out.splitlines()[0] == f"database: {db_path.resolve()}"
@@ -193,20 +206,10 @@ def test_a_second_void_of_the_same_run_is_refused_and_sends_nothing_more(
     script: ModuleType, db_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     recorder = Recorder(204)
-    first = script.main(
-        ["--run-id", "1", "--reason", "graded twins twice"],
-        clock=lambda: NOW,
-        environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-        transport=httpx.MockTransport(recorder),
-    )
+    first = _main(script, recorder)
     assert first == script.EXIT_OK
     capsys.readouterr()
-    again = script.main(
-        ["--run-id", "1", "--reason", "again"],
-        clock=lambda: NOW + timedelta(minutes=1),
-        environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-        transport=httpx.MockTransport(recorder),
-    )
+    again = _main(script, recorder, ["--run-id", "1", "--reason", "again"], now=NOW + timedelta(minutes=1))
     assert again == script.EXIT_REFUSED
     assert "refused (already_voided)" in capsys.readouterr().err
     notes, deliveries, run = _rows(db_path)
@@ -219,12 +222,7 @@ def test_a_discord_failure_leaves_the_void_and_exits_3(
     script: ModuleType, db_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     recorder = Recorder(500)
-    code = script.main(
-        ["--run-id", "1", "--reason", "graded twins twice"],
-        clock=lambda: NOW,
-        environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-        transport=httpx.MockTransport(recorder),
-    )
+    code = _main(script, recorder)
     assert code == script.EXIT_NOT_DELIVERED == 3
     err = capsys.readouterr().err
     assert "IS voided" in err and "not delivered -- discord" in err
@@ -249,12 +247,7 @@ def test_a_discord_sink_that_cannot_start_leaves_the_bell_and_exits_3(
 
     monkeypatch.setattr(script.DiscordNotifier, "start", stale_certificates)
     recorder = Recorder(204)
-    code = script.main(
-        ["--run-id", "1", "--reason", "graded twins twice"],
-        clock=lambda: NOW,
-        environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-        transport=httpx.MockTransport(recorder),
-    )
+    code = _main(script, recorder)
     assert code == script.EXIT_NOT_DELIVERED == 3
     err = capsys.readouterr().err
     assert "IS voided" in err and "Do not re-run the void." in err
@@ -280,17 +273,8 @@ def test_any_failure_after_the_commit_exits_3_and_says_the_run_is_voided(
 ) -> None:
     """Exit 1 means "refused, nothing written". Once the void has committed,
     nothing that goes wrong may say that: it exits 3, naming the run voided."""
-
-    async def broken(*_args: object, **_kwargs: object) -> object:
-        raise RuntimeError("SYNTHETIC failure while notifying")
-
-    monkeypatch.setattr(script, "notify", broken)
-    code = script.main(
-        ["--run-id", "1", "--reason", "graded twins twice"],
-        clock=lambda: NOW,
-        environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-        transport=httpx.MockTransport(Recorder(204)),
-    )
+    monkeypatch.setattr(script, "notify", _broken_notify)
+    code = _main(script, Recorder(204))
     assert code == script.EXIT_NOT_DELIVERED
     err = capsys.readouterr().err
     assert "audit run 1 IS voided" in err and "Do not re-run the void." in err
@@ -310,12 +294,7 @@ def test_a_reason_the_console_cannot_encode_is_notified_and_printed_replaced(
     monkeypatch.setattr(sys, "stderr", stderr)
     reason = "graded twins twice → run 1 is wrong"
     recorder = Recorder(204)
-    code = script.main(
-        ["--run-id", "1", "--reason", reason],
-        clock=lambda: NOW,
-        environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-        transport=httpx.MockTransport(recorder),
-    )
+    code = _main(script, recorder, ["--run-id", "1", "--reason", reason])
     assert code == script.EXIT_OK
     notes, deliveries, run = _rows(db_path)
     assert run.void_reason == reason
@@ -331,18 +310,6 @@ def test_a_reason_the_console_cannot_encode_is_notified_and_printed_replaced(
     assert "reason: graded twins twice ? run 1 is wrong" in printed
 
 
-def _main(script: ModuleType, argv: list[str], **kwargs: object) -> object:
-    """``main``, with a ``KeyboardInterrupt`` that escapes it turned into a
-    value: escaping a test, it would stop the whole pytest session."""
-    try:
-        return script.main(argv, **kwargs)
-    except KeyboardInterrupt:
-        return "a KeyboardInterrupt escaped main"
-
-
-_ARGV = ["--run-id", "1", "--reason", "graded twins twice"]
-
-
 @pytest.mark.parametrize("interruption", [KeyboardInterrupt, RuntimeError])
 def test_a_void_interrupted_after_its_commit_is_read_back_notified_and_exits_3(
     script: ModuleType,
@@ -353,21 +320,9 @@ def test_a_void_interrupted_after_its_commit_is_read_back_notified_and_exits_3(
 ) -> None:
     """An interruption after the void commits is read back, notified, and
     exits 3."""
-    real = script.void_audit_run
-
-    def interrupted_after_the_commit(*args: object, **kwargs: object) -> object:
-        real(*args, **kwargs)
-        raise interruption("SYNTHETIC: interrupted after the commit")
-
-    monkeypatch.setattr(script, "void_audit_run", interrupted_after_the_commit)
+    _interrupt_after_the_commit(script, monkeypatch, interruption)
     recorder = Recorder(204)
-    code = _main(
-        script,
-        _ARGV,
-        clock=lambda: NOW,
-        environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-        transport=httpx.MockTransport(recorder),
-    )
+    code = _main(script, recorder)
     assert code == script.EXIT_NOT_DELIVERED == 3
     out, err = capsys.readouterr()
     assert "restored massive: demoted -> unaudited (never audited)" in out
@@ -413,13 +368,7 @@ def test_a_void_that_fails_before_its_commit_exits_4(
 ) -> None:
     _fail_before_the_commit(monkeypatch, RuntimeError("SYNTHETIC archive failure"))
     recorder = Recorder(204)
-    code = _main(
-        script,
-        _ARGV,
-        clock=lambda: NOW,
-        environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-        transport=httpx.MockTransport(recorder),
-    )
+    code = _main(script, recorder)
     assert code == script.EXIT_VOID_FAILED == 4
     err = capsys.readouterr().err
     assert "was rolled back" in err and "nothing was written and nothing was sent" in err
@@ -436,13 +385,7 @@ def test_a_ctrl_c_before_the_commit_says_it_rolled_back_and_is_re_raised(
     the operator's, so it propagates rather than becoming an exit status."""
     _fail_before_the_commit(monkeypatch, KeyboardInterrupt())
     recorder = Recorder(204)
-    with pytest.raises(KeyboardInterrupt):
-        script.main(
-            _ARGV,
-            clock=lambda: NOW,
-            environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-            transport=httpx.MockTransport(recorder),
-        )
+    assert _main(script, recorder) == "a KeyboardInterrupt escaped main"
     err = capsys.readouterr().err
     assert "was rolled back" in err and "nothing was written and nothing was sent" in err
     _nothing_written_or_sent(db_path, recorder)
@@ -457,19 +400,9 @@ def test_a_void_whose_outcome_cannot_be_read_back_exits_5(
     """Neither "voided" (3) nor "rolled back" (4) can be claimed when the read
     back itself fails, so it says which row to check instead."""
     _fail_before_the_commit(monkeypatch, RuntimeError("SYNTHETIC archive failure"))
-
-    def unreadable(*_args: object, **_kwargs: object) -> object:
-        raise RuntimeError("SYNTHETIC: the database cannot be read")
-
-    monkeypatch.setattr(script, "read_back_void", unreadable)
+    monkeypatch.setattr(script, "read_back_void", _unreadable)
     recorder = Recorder(204)
-    code = _main(
-        script,
-        _ARGV,
-        clock=lambda: NOW,
-        environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-        transport=httpx.MockTransport(recorder),
-    )
+    code = _main(script, recorder)
     assert code == script.EXIT_UNKNOWN == 5
     err = capsys.readouterr().err
     assert "could not be read back" in err and "audit_run 1" in err
@@ -494,13 +427,7 @@ def test_a_database_url_that_cannot_be_set_up_exits_2(
     configured = url.format(path=db_path.as_posix())
     monkeypatch.setenv(DATABASE_URL_ENV, configured)
     recorder = Recorder(204)
-    code = _main(
-        script,
-        _ARGV,
-        clock=lambda: NOW,
-        environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-        transport=httpx.MockTransport(recorder),
-    )
+    code = _main(script, recorder)
     assert code == script.EXIT_BAD_INPUT == 2
     err = capsys.readouterr().err
     assert DATABASE_URL_ENV in err and "Nothing was opened" in err
@@ -544,13 +471,7 @@ def test_a_second_ctrl_c_during_the_read_back_says_check_voided_at_and_propagate
 
     monkeypatch.setattr(script, "read_back_void", second_ctrl_c)
     recorder = Recorder(204)
-    code = _main(
-        script,
-        _ARGV,
-        clock=lambda: NOW,
-        environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-        transport=httpx.MockTransport(recorder),
-    )
+    code = _main(script, recorder)
     assert code == "a KeyboardInterrupt escaped main"
     err = capsys.readouterr().err
     assert "could not be read back (KeyboardInterrupt)" in err
@@ -568,24 +489,11 @@ def test_a_second_ctrl_c_in_the_post_commit_log_says_the_run_is_voided_and_exits
     """A second Ctrl-C in the post-commit log still reports the run voided and
     exits 3."""
     _interrupt_after_the_commit(script, monkeypatch, KeyboardInterrupt)
-
-    class CtrlCOnTheLogLine(logging.Filter):
-        def filter(self, record: logging.LogRecord) -> bool:
-            if getattr(record, "event", None) == "sentiment_audit_void_interrupted_after_commit":
-                raise KeyboardInterrupt
-            return True
-
-    tripwire = CtrlCOnTheLogLine()
+    tripwire = _CtrlCOnEvent("sentiment_audit_void_interrupted_after_commit")
     script._LOGGER.addFilter(tripwire)
     try:
         recorder = Recorder(204)
-        code = _main(
-            script,
-            _ARGV,
-            clock=lambda: NOW,
-            environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-            transport=httpx.MockTransport(recorder),
-        )
+        code = _main(script, recorder)
     finally:
         script._LOGGER.removeFilter(tripwire)
     assert code == script.EXIT_NOT_DELIVERED == 3
@@ -616,22 +524,12 @@ def test_a_ctrl_c_on_the_voided_but_log_line_still_says_the_run_is_voided(
 ) -> None:
     """A Ctrl-C on the post-commit failure log still prints "IS voided ... Do
     not re-run" before propagating."""
-
-    async def broken(*_args: object, **_kwargs: object) -> object:
-        raise RuntimeError("SYNTHETIC failure while notifying")
-
-    monkeypatch.setattr(script, "notify", broken)
+    monkeypatch.setattr(script, "notify", _broken_notify)
     tripwire = _CtrlCOnEvent("sentiment_audit_void_after_commit_failed")
     script._LOGGER.addFilter(tripwire)
     try:
         recorder = Recorder(204)
-        code = _main(
-            script,
-            _ARGV,
-            clock=lambda: NOW,
-            environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-            transport=httpx.MockTransport(recorder),
-        )
+        code = _main(script, recorder)
     finally:
         script._LOGGER.removeFilter(tripwire)
     assert code == "a KeyboardInterrupt escaped main"
@@ -650,22 +548,12 @@ def test_a_ctrl_c_on_the_outcome_unknown_log_line_still_says_check_voided_at(
     """A Ctrl-C on the unknown-outcome log still prints "check ``voided_at``"
     before propagating."""
     _interrupt_after_the_commit(script, monkeypatch, RuntimeError)
-
-    def unreadable(*_args: object, **_kwargs: object) -> object:
-        raise RuntimeError("SYNTHETIC: the database cannot be read")
-
-    monkeypatch.setattr(script, "read_back_void", unreadable)
+    monkeypatch.setattr(script, "read_back_void", _unreadable)
     tripwire = _CtrlCOnEvent("sentiment_audit_void_outcome_unknown")
     script._LOGGER.addFilter(tripwire)
     try:
         recorder = Recorder(204)
-        code = _main(
-            script,
-            _ARGV,
-            clock=lambda: NOW,
-            environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-            transport=httpx.MockTransport(recorder),
-        )
+        code = _main(script, recorder)
     finally:
         script._LOGGER.removeFilter(tripwire)
     assert code == "a KeyboardInterrupt escaped main"
@@ -700,20 +588,10 @@ def test_a_broken_stderr_after_a_failed_void_keeps_its_exit_status(
     Python's exit 1 ("refused")."""
     _fail_before_the_commit(monkeypatch, RuntimeError("SYNTHETIC archive failure"))
     if not readable:
-
-        def unreadable(*_args: object, **_kwargs: object) -> object:
-            raise RuntimeError("SYNTHETIC: the database cannot be read")
-
-        monkeypatch.setattr(script, "read_back_void", unreadable)
+        monkeypatch.setattr(script, "read_back_void", _unreadable)
     monkeypatch.setattr(sys, "stderr", _BrokenStream())
     recorder = Recorder(204)
-    code = _main(
-        script,
-        _ARGV,
-        clock=lambda: NOW,
-        environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-        transport=httpx.MockTransport(recorder),
-    )
+    code = _main(script, recorder)
     assert code == expected
     _nothing_written_or_sent(db_path, recorder)
 
@@ -725,13 +603,7 @@ def test_a_broken_stderr_on_a_refusal_still_exits_1(
     the console cannot take it, rather than a stray error deciding."""
     monkeypatch.setattr(sys, "stderr", _BrokenStream())
     recorder = Recorder(204)
-    code = _main(
-        script,
-        ["--run-id", "99", "--reason", "x"],
-        clock=lambda: NOW,
-        environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-        transport=httpx.MockTransport(recorder),
-    )
+    code = _main(script, recorder, ["--run-id", "99", "--reason", "x"])
     assert code == script.EXIT_REFUSED == 1
     _nothing_written_or_sent(db_path, recorder)
 
@@ -752,13 +624,7 @@ def test_a_broken_stderr_on_bad_input_still_exits_2(
     monkeypatch.setenv(DATABASE_URL_ENV, url.format(path=db_path.as_posix()))
     monkeypatch.setattr(sys, "stderr", _BrokenStream())
     recorder = Recorder(204)
-    code = _main(
-        script,
-        _ARGV,
-        clock=lambda: NOW,
-        environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-        transport=httpx.MockTransport(recorder),
-    )
+    code = _main(script, recorder)
     assert code == script.EXIT_BAD_INPUT == 2
     _nothing_written_or_sent(db_path, recorder)
 
@@ -772,19 +638,9 @@ def test_any_stray_exception_exits_5_never_1(
     """An unhandled exception exits 5 with the row to check, never Python's
     exit 1 ("refused, nothing written")."""
     _interrupt_after_the_commit(script, monkeypatch, RuntimeError)
-
-    def a_bug(*_args: object, **_kwargs: object) -> int:
-        raise LookupError("SYNTHETIC: a bug in the handler")
-
-    monkeypatch.setattr(script, "_void_raised", a_bug)
+    monkeypatch.setattr(script, "_void_raised", _a_bug)
     recorder = Recorder(204)
-    code = _main(
-        script,
-        _ARGV,
-        clock=lambda: NOW,
-        environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-        transport=httpx.MockTransport(recorder),
-    )
+    code = _main(script, recorder)
     assert code == script.EXIT_UNKNOWN == 5
     err = capsys.readouterr().err
     assert "(LookupError)" in err and "Check audit_run 1's voided_at" in err
@@ -798,19 +654,9 @@ def test_a_stray_exception_with_a_broken_stderr_still_exits_5(
 ) -> None:
     """An unhandled exception with a broken stderr still exits 5, never 1."""
     _interrupt_after_the_commit(script, monkeypatch, RuntimeError)
-
-    def a_bug(*_args: object, **_kwargs: object) -> int:
-        raise LookupError("SYNTHETIC: a bug in the handler")
-
-    monkeypatch.setattr(script, "_void_raised", a_bug)
+    monkeypatch.setattr(script, "_void_raised", _a_bug)
     monkeypatch.setattr(sys, "stderr", _BrokenStream())
     recorder = Recorder(204)
-    code = _main(
-        script,
-        _ARGV,
-        clock=lambda: NOW,
-        environ={DISCORD_WEBHOOK_ENV: WEBHOOK},
-        transport=httpx.MockTransport(recorder),
-    )
+    code = _main(script, recorder)
     assert code == script.EXIT_UNKNOWN == 5
     _voided_and_unsent(db_path, recorder)
