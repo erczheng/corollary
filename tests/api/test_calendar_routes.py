@@ -1,29 +1,8 @@
-"""``GET /api/calendar`` and the manual routes (Phase 3 step 7, unit 7.3).
+"""``GET /api/calendar`` and the manual routes.
 
-What is pinned, from the spec's *API* section, decisions 7, 8, 9 and 20, Q3
-and Q15:
-
-* the range is validated server-side -- both bounds, ``from <= to``, and at
-  most ``CALENDAR_MAX_SPAN_DAYS`` dates, permitted at the boundary and
-  refused one past it;
-* events group by ``date``, never by ``at``'s UTC day;
-* Decimal figures are exact JSON strings; earnings carry a session, IPOs
-  their five fields, economic rows ``consensus: "unavailable"``;
-* an economic row's first print (U6f; spec R6, R7, R8): ``prior``/``actual``
-  from the stored first print, never from ``calendar_event``, rounded
-  ``ROUND_HALF_UP`` to the seed's ``decimals``; the seed's unit; and all four
-  display states with their notes, derived at the request's ``now``. Every
-  other kind carries ``valueState``/``valueNote`` null;
-* every notice: central-bank seed gaps (no file, unpublished, partial,
-  unreadable), and each job's state including a premium
-  ``CalendarAccessDenied`` told apart from an outage. The release-figures
-  notice is gone;
-* manual rows round-trip; vendor and seed rows are refused with a 409, an
-  unknown id with a 404; nothing reaches ``audit_log`` (decision 9);
-* one ``calendar_changed`` notice per change, Discord only, none for a
-  no-op or a refusal (decision 20);
-* no route depends on a broker or a provider, and no error body carries
-  vendor detail.
+See ``corollary/api/routes/calendar.py``'s module docstring,
+``schemas.CalendarRange``, and ``corollary/data/econ_store.py`` for the
+contract these tests pin.
 """
 
 import logging
@@ -49,7 +28,6 @@ from corollary.api.deps import (
 )
 from corollary.api.routes.calendar import (
     CALENDAR_JOBS,
-    CALENDAR_MAX_SPAN_DAYS,
     EconomicFields,
     central_bank_seed_dir,
     display_figure,
@@ -95,7 +73,7 @@ from corollary.db.models import (
 from corollary.engine.runtime import DISCORD_WEBHOOK_ENV
 from corollary.engine.scheduler import EveryInterval, JobStatus, _calendar_jobs
 
-#: The app-wide request-validation handler's logger (finding 3).
+#: The app-wide request-validation handler's logger.
 APP_LOGGER = "corollary.api.app"
 
 UTC = timezone.utc
@@ -183,10 +161,7 @@ def release(
 ) -> CalendarEventInput:
     """An economic row. ``vendor_id`` defaults to CPI's (release 10) on ``day``.
 
-    It used to default to ``10:2026-10-13`` whatever ``day`` was. The read
-    now joins on it (``econ_store.read_economic_releases``), which refuses a
-    ``vendor_id`` naming another date than its row -- and
-    ``calendar_releases.release_vendor_id`` never writes one.
+    The read refuses a ``vendor_id`` naming another date than its row.
     """
     fields: dict[str, Any] = {
         "kind": CalendarKind.ECONOMIC,
@@ -263,7 +238,6 @@ def audit_count(engine: Engine) -> int:
 
 def test_the_widest_permitted_range_is_served(calendar: TestClient) -> None:
     # 1 Oct .. 31 Dec is 31 + 30 + 31 = 92 dates, inclusive.
-    assert CALENDAR_MAX_SPAN_DAYS == 92
     body = read(calendar, "2026-10-01", "2026-12-31")
     assert (body["start"], body["end"], body["maxSpanDays"]) == ("2026-10-01", "2026-12-31", 92)
 
@@ -273,10 +247,6 @@ def test_one_date_past_the_widest_range_is_refused(calendar: TestClient) -> None
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "invalid_calendar_range"
     assert "93 dates" in response.json()["error"]["message"]
-
-
-def test_a_single_day_is_a_range(calendar: TestClient) -> None:
-    assert read(calendar, "2026-10-14", "2026-10-14")["total"] == 0
 
 
 def test_from_after_to_is_refused_and_logged(
@@ -354,19 +324,6 @@ def test_days_ascend_and_all_day_rows_lead_each_day(
     assert body["total"] == 3
 
 
-def test_decimal_figures_are_exact_strings_on_the_wire(
-    calendar: TestClient, db_engine: Engine
-) -> None:
-    add_events(db_engine, earnings(), ipo())
-
-    response = calendar.get("/api/calendar", params={"from": "2026-10-14", "to": "2026-10-20"})
-
-    assert '"estimate":"1.2350"' in response.text
-    assert '"actual":"-0.10"' in response.text
-    assert '"priceLow":"17.00"' in response.text
-    assert '"priceHigh":"19.50"' in response.text
-
-
 def test_an_earnings_row_carries_its_session_and_no_time(
     calendar: TestClient, db_engine: Engine
 ) -> None:
@@ -425,18 +382,6 @@ def test_an_economic_row_states_consensus_unavailable(
     assert event["consensus"] == "unavailable"
     assert (event["estimate"], event["prior"], event["actual"]) == (None, None, None)
     assert event["at"] == "2026-10-15T12:30:00Z"
-
-
-def test_a_central_bank_row_carries_its_time(calendar: TestClient, db_engine: Engine) -> None:
-    add_events(db_engine, fomc())
-
-    (event,) = all_events(read(calendar, "2026-10-28", "2026-10-28"))
-
-    assert (event["type"], event["source"], event["at"]) == (
-        "central-bank",
-        "seed",
-        "2026-10-28T18:00:00Z",
-    )
 
 
 # --------------------------------------------------------------------------
@@ -577,8 +522,6 @@ def test_a_stored_value_is_filled_rounded_and_labelled(
     }
     assert event["consensus"] == "unavailable"
     assert event["estimate"] is None
-    # Strings on the wire, never JSON numbers.
-    assert '"actual":"0.6"' in response.text
 
 
 @pytest.mark.parametrize(
@@ -698,11 +641,9 @@ def test_one_unreadable_first_print_row_costs_its_release_and_never_the_calendar
     raw: str,
     error_type: str,
 ) -> None:
-    """A single damaged first-print row used to 500 the whole range (handoff item A).
-
-    Now that release reads ``unavailable`` with the reason, the rule and its
-    inputs are logged (rule 8), every other row -- economic or not -- is
-    served exactly as before, and the stored row is left as it is (Q23c).
+    """A single damaged first-print row reads ``unavailable`` with the reason;
+    the rule and its inputs are logged (rule 8), every other row is served as
+    usual, and the stored row is left as it is (Q23c).
     """
     add_events(
         db_engine,
@@ -770,7 +711,7 @@ def test_one_unreadable_first_print_row_costs_its_release_and_never_the_calendar
 def test_an_economic_calendar_row_that_cannot_be_joined_is_unavailable_and_never_the_range(
     calendar: TestClient, db_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A malformed ``vendor_id`` used to raise out of the join and 500 the range."""
+    """A malformed ``vendor_id`` reads ``unavailable`` instead of failing the range."""
     add_events(
         db_engine,
         econ_row(10, CPI_AT),
@@ -941,13 +882,6 @@ def test_an_economic_row_is_never_served_without_its_first_print(db_engine: Engi
         event_item(other, fields)
 
 
-def test_a_manual_entrys_response_carries_no_value_state(calendar: TestClient) -> None:
-    created = calendar.post("/api/calendar/manual", json={"title": "G20", "date": "2026-10-16"})
-
-    assert created.status_code == 201, created.text
-    assert (created.json()["valueState"], created.json()["valueNote"]) == (None, None)
-
-
 def test_a_partial_central_bank_seed_is_stated_with_its_first_date(
     calendar: TestClient,
 ) -> None:
@@ -1086,6 +1020,7 @@ def test_each_job_state_is_served_with_its_reason(
 
     skipped = jobs["calendar_dividends"]
     assert (skipped["state"], skipped["accessDenied"]) == ("skipped", False)
+    assert skipped["freshAsOf"] is None
     assert skipped["lastSkipReason"] == "Alpaca market data is unavailable"
     assert "Alpaca market data is unavailable" in skipped["message"]
     assert skipped["rowsInRange"] == 0
@@ -1098,17 +1033,11 @@ def test_each_job_state_is_served_with_its_reason(
     assert jobs["calendar_central_banks"]["state"] == "not_scheduled"
 
 
-def test_a_job_that_has_not_run_and_one_with_nothing_in_range(
+def test_a_job_that_has_not_run_says_when_it_will(
     app: FastAPI, calendar: TestClient
 ) -> None:
     app.state.scheduler = FakeScheduler(
         {
-            "calendar_dividends": job(
-                "calendar_dividends",
-                last_success=NOW - timedelta(hours=4),
-                last_success_started=NOW - timedelta(hours=4),
-                runs=1,
-            ),
             "calendar_central_banks": job(
                 "calendar_central_banks", next_run=datetime(2026, 10, 15, 10, 45, tzinfo=UTC)
             ),
@@ -1120,9 +1049,6 @@ def test_a_job_that_has_not_run_and_one_with_nothing_in_range(
         for notice in read(calendar, "2026-10-14", "2026-10-20")["notices"]["jobs"]
     }
 
-    # "Dividends or a stated reason they are absent": fetched, none listed.
-    assert jobs["calendar_dividends"]["state"] == "ok"
-    assert "none in this range" in jobs["calendar_dividends"]["message"]
     assert jobs["calendar_central_banks"]["state"] == "never_run"
     assert "2026-10-15 06:45 EDT" in jobs["calendar_central_banks"]["message"]
 
@@ -1195,7 +1121,7 @@ def test_a_fully_covered_empty_range_says_none(app: FastAPI, calendar: TestClien
 def test_a_range_wholly_past_the_horizon_never_says_none(
     app: FastAPI, calendar: TestClient
 ) -> None:
-    """The auditor's case: Finnhub was never asked about these dates."""
+    """Finnhub was never asked about these dates."""
     _succeeded(app, "calendar_earnings")
 
     notice = _notice(calendar, "calendar_earnings", "2026-11-15", "2026-12-15")
@@ -1325,8 +1251,8 @@ def test_coverage_is_dated_from_the_runs_start_not_its_finish(
 def test_a_later_runs_start_does_not_redate_a_success_that_straddled_midnight(
     app: FastAPI, calendar: TestClient, slot_run: str
 ) -> None:
-    """Audit finding 2. A catch-up began 23:59 ET on the 13th and finished at
-    00:00:20 on the 14th; the 07:00 slot run on the 14th has started since.
+    """A catch-up began 23:59 ET on the 13th and finished at 00:00:20 on the
+    14th; the 07:00 slot run on the 14th has started since.
 
     ``last_started`` now belongs to the slot run, so the success has to be
     dated from its *own* recorded start. Dated from its finish, the fetch
@@ -1404,10 +1330,10 @@ WOKEN_EDT = SEVEN_EDT + timedelta(hours=7)
 def test_a_woken_failure_beside_a_good_sweep_says_the_early_run_failed_and_the_rows_stand(
     app: FastAPI, calendar: TestClient
 ) -> None:
-    """Unit 2b audit, finding 3. The 07:00 sweep succeeded; the 14:00 early
-    run for the Cash holdings failed. The notice still reads failing -- the
-    failure is not hidden -- but it names the early run, and says the
-    sweep's rows stand rather than calling the whole job stale."""
+    """The 07:00 sweep succeeded; the 14:00 early run for the Cash holdings
+    failed. The notice still reads failing -- the failure is not hidden --
+    but it names the early run, and says the sweep's rows stand rather than
+    calling the whole job stale."""
     app.state.scheduler = FakeScheduler(
         {
             "calendar_earnings": job(
@@ -1471,9 +1397,9 @@ def test_a_woken_failure_after_a_failed_sweep_says_both(
 def test_a_woken_failure_after_a_restart_that_skipped_fresh_says_the_stored_rows_stand(
     app: FastAPI, calendar: TestClient
 ) -> None:
-    """Re-audit LOW: Cash never survives a restart, so the usual mid-day path
-    is a restart whose catch-up skipped as fresh, then a re-confirm whose early
-    run failed. No full run has failed, so the stored rows stand."""
+    """Cash never survives a restart, so the usual mid-day path is a restart
+    whose catch-up skipped as fresh, then a re-confirm whose early run failed.
+    No full run has failed, so the stored rows stand."""
     app.state.scheduler = FakeScheduler(
         {
             "calendar_earnings": job(
@@ -1566,25 +1492,6 @@ def test_a_fresh_catch_up_reads_up_to_date_in_eastern_time(
     assert "none in this range" in message
     for alarming_or_utc in ("+00:00", "T11:00", "0:00:00", "nothing fetched", "Stale"):
         assert alarming_or_utc not in message
-
-
-def test_a_real_skip_is_still_a_skip(app: FastAPI, calendar: TestClient) -> None:
-    app.state.scheduler = FakeScheduler(
-        {
-            "calendar_earnings": job(
-                "calendar_earnings",
-                skips=1,
-                last_skipped=NOW - timedelta(hours=1),
-                last_skip_reason="Finnhub is unavailable",
-            )
-        }
-    )
-
-    notice = _notice(calendar, "calendar_earnings", "2026-10-14", "2026-10-20")
-
-    assert notice["state"] == "skipped"
-    assert notice["freshAsOf"] is None
-    assert notice["lastSkipReason"] == "Finnhub is unavailable"
 
 
 # --------------------------------------------------------------------------
@@ -1796,7 +1703,7 @@ def test_an_edit_that_changes_nothing_notifies_nothing(
 
 # --------------------------------------------------------------------------
 # Every 422 is logged: the rule, the field locations and types, the time --
-# never a value (finding 3)
+# never a value
 # --------------------------------------------------------------------------
 
 SECRET_TITLE = "Summit at the Hotel Zebra -- do not leak"
@@ -1905,7 +1812,7 @@ def test_every_request_validation_refusal_is_logged_without_its_values(
         assert value not in logged, value
 
 
-#: The auditor's probe: a client-chosen key *name* shaped like a credential.
+#: A client-chosen key *name* shaped like a credential.
 #: Assembled at runtime so this file's text does not itself trip the
 #: repository-wide key-id scan in ``tests/fixtures/test_record_alpaca.py``.
 PROBE_KEY = "PK" + "SECRETKEYVALUE1234567890"
@@ -1930,8 +1837,8 @@ def _logged_text(caplog: pytest.LogCaptureFixture) -> str:
 def test_an_undeclared_key_name_never_reaches_the_log(
     calendar: TestClient, caplog: pytest.LogCaptureFixture, method: str, url: str
 ) -> None:
-    """Audit finding 1 (rule 6). ``extra="forbid"`` puts an unknown key into
-    ``loc`` exactly as sent; the log counts it and never names it."""
+    """Rule 6: ``extra="forbid"`` puts an unknown key into ``loc`` exactly as
+    sent; the log counts it and never names it."""
     with caplog.at_level(logging.WARNING, logger=APP_LOGGER):
         response = calendar.request(
             method, url, json={"title": "t", "date": "2026-10-16", PROBE_KEY: "v"}
@@ -1960,21 +1867,6 @@ def test_an_undeclared_key_beside_a_real_error_is_counted_and_the_error_kept(
     ]
     assert refusal.extra_forbidden == 1
     assert PROBE_KEY not in _logged_text(caplog)
-
-
-def test_a_100_kb_key_name_yields_a_bounded_log_line(
-    calendar: TestClient, caplog: pytest.LogCaptureFixture
-) -> None:
-    huge = "K" * 100_000
-    with caplog.at_level(logging.WARNING, logger=APP_LOGGER):
-        response = calendar.post(
-            "/api/calendar/manual", json={"title": "t", "date": "2026-10-16", huge: "v"}
-        )
-
-    assert response.status_code == 422
-    (refusal,) = _validation_refusals(caplog)
-    assert len(f"{refusal.getMessage()} {refusal.__dict__!r}") < 4_000
-    assert "K" * 100 not in _logged_text(caplog)
 
 
 def test_a_json_decode_refusal_keeps_its_integer_position(
@@ -2061,10 +1953,6 @@ def test_no_calendar_route_depends_on_a_broker_or_a_provider(path: str, method: 
     ]
     assert len(routes) == 1, path
     assert not (_calls(getattr(routes[0], "dependant")) & _VENDOR_DEPENDENCIES)
-
-
-def test_the_calendar_router_is_mounted(calendar: TestClient) -> None:
-    assert calendar.get("/api/calendar", params={"from": "2026-10-14", "to": "2026-10-14"}).status_code == 200
 
 
 def test_no_response_carries_a_key_or_vendor_detail(

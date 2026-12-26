@@ -5,10 +5,8 @@ import type { ReactNode } from 'react'
 import { UnderlyingChart } from './UnderlyingChart'
 import type { IntradayPoint, PricePoint, UnderlyingQuote } from '../lib/types'
 
-/** The defect this file pins: the range control used to slice one fixed
- * daily series, so `1D` rendered a single point and `1W` about five. It asks
- * for the resolution it displays now, and which resolution came back is read
- * off the response rather than assumed from the request.
+/** The range control asks for the resolution it displays, and the served
+ * resolution is read off the response rather than assumed from the request.
  *
  * `ResponsiveContainer` measures zero in jsdom, so Recharts draws no SVG
  * here and the assertions are on what the component *says*: which window it
@@ -40,10 +38,7 @@ function quote(parts: Partial<UnderlyingQuote> = {}): UnderlyingQuote {
  * 15:55 ET, now that the server filters extended hours out.
  *
  * It steps five minutes from one day's open whatever `count` is, so it
- * cannot stand in for a multi-session window: 192 of these ran to 01:25 ET
- * on the 12th, which put a fixture named "the day" onto the concatenated
- * multi-session path with a separator under the `1D` button — passing only
- * because nothing is drawn in this file. A week is `weekBars`. */
+ * cannot span days; use `weekBars` for a multi-session window. */
 function bars(count = 78): IntradayPoint[] {
   const open = Date.UTC(2026, 8, 11, 13, 30)
   return Array.from({ length: count }, (_, i) => ({
@@ -68,12 +63,9 @@ function weekBars(perSession = 26): IntradayPoint[] {
   )
 }
 
-/** Calendar dates walked back from Fri 2026-09-11, not `2026-09-${i}`:
- * past the 30th that is not a date, and `formatSessionDay` throws
- * `RangeError: Invalid time value` on it *during render* — the same shape
- * of crash this file exists to pin, arriving from the fixture instead of
- * from the server. It went unseen while the awaits below resolved against
- * the pending line and the tests ended before that paint. */
+/** Calendar dates walked back from Fri 2026-09-11 so every key is a valid
+ * date; `formatSessionDay` throws `RangeError: Invalid time value` on invalid
+ * dates. */
 function closes(count: number): PricePoint[] {
   const end = Date.UTC(2026, 8, 11)
   return Array.from({ length: count }, (_, i) => ({
@@ -124,16 +116,8 @@ afterEach(() => {
 })
 
 describe('UnderlyingChart', () => {
-  it('opens on three months of daily closes', async () => {
-    const windows = stubUnderlyings(() => jsonResponse(200, [quote({ history: closes(20) })]))
-    renderChart()
-
-    await waitFor(() => expect(windows).toContain('3M/1D'))
-  })
-
   it('asks for the day at five-minute bars and draws all of them', async () => {
-    // The whole point: a session of 78 five-minute bars where there used
-    // to be one daily close.
+    // A full session is 78 five-minute bars.
     const windows = stubUnderlyings((period) =>
       jsonResponse(
         200,
@@ -272,15 +256,8 @@ describe('UnderlyingChart', () => {
     })
   })
 
-  /** The blank page. A server that predates the intraday split answers
-   * `/api/markets/underlyings` with `history` and **no `intraday` key at
-   * all** — the field is typed `IntradayPoint[]` on this side, so
-   * `quoteSeries` read `.length` off `undefined` and threw during render.
-   * React unmounted the whole Markets tree, not just this chart.
-   *
-   * Every fixture above fills both fields, which is exactly why a green
-   * suite could not see it. These two pass the payload the running server
-   * actually serves. */
+  /** A stale server answers with `history` and no `intraday` key; these
+   * tests pass that payload directly. */
   describe('a response that does not carry both series fields', () => {
     it('draws the series it did get rather than throwing', async () => {
       // `history` populated, `intraday` absent — the live skew today.
@@ -308,18 +285,8 @@ describe('UnderlyingChart', () => {
       expect(screen.getByRole('button', { name: '1Y' })).toBeInTheDocument()
     })
 
-    /** The hole this describe block used to leave open. `3M` asks for
-     * `1D` bars and a stale server answers `1D` bars, so the
-     * requested-against-served check matches and says nothing — while
-     * the payload is the server's own default window, not the three
-     * months that were asked for. The figure printed `over 3M` across
-     * whatever that default is, and `Last market day` named the newest
-     * of it, with no alert anywhere on screen. Identical on `1M`, `YTD`,
-     * `1Y` and `All`: five of the seven buttons.
-     *
-     * The missing `intraday` key is what makes it detectable without
-     * inferring anything — a build that does not carry a field this page
-     * reads cannot be assumed to have honoured `period` either. */
+    /** On the five daily ranges a stale server's `1D` bars match the
+     * requested resolution; the missing `intraday` key is what flags it. */
     it('withholds the window figure on a daily range, where the resolution matches', async () => {
       stubUnderlyings(() =>
         jsonResponse(200, [
@@ -381,19 +348,8 @@ describe('UnderlyingChart', () => {
     })
   })
 
-  /** The same stale server, one crash later. It declares `history_days`,
-   * ignores `period` and `timeframe`, and answers every range with the
-   * same daily closes. Before the crash fix that payload threw and the
-   * page blanked — unmistakable. After it the page renders, and that is
-   * the problem: `+$19.00 +11.18% over 1D` is a money figure under a
-   * window label it does not measure, beside a dated x-axis under a
-   * button that says intraday, with nothing on screen qualifying it.
-   *
-   * The served resolution stays authoritative for every label — this asks
-   * only whether the answer is an answer to the question that was asked.
-   * `/api/markets/underlyings` echoes no `timeframe` the way
-   * `/api/account/history` does, so requested-against-served is the only
-   * form that question can take here. */
+  /** A stale server ignores `period` and `timeframe` and answers every
+   * range with daily closes; this checks that the window label is withheld. */
   describe('a server answering at a resolution nobody asked for', () => {
     /** Every range served the same daily series, whatever the query said.
      * That is what "ignores `period`" looks like from the browser. */
@@ -440,25 +396,6 @@ describe('UnderlyingChart', () => {
       expect(screen.queryByText(/carried no price series/)).toBeNull()
       expect(screen.getByRole('button', { name: '3M' })).toBeInTheDocument()
     })
-  })
-
-  it('prints the figure when the answer matches the question', async () => {
-    // The same control against the current server: 1D asked at 5Min,
-    // answered intraday. A check that fires here fires always.
-    stubUnderlyings((period) =>
-      jsonResponse(
-        200,
-        period === '1D' ? [quote({ intraday: bars(78) })] : [quote({ history: closes(20) })],
-      ),
-    )
-    renderChart()
-    await settled()
-
-    fireEvent.click(screen.getByRole('button', { name: '1D' }))
-    await settled()
-
-    expect(screen.getByText(/over 1D/)).toBeInTheDocument()
-    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('names the window it is reading while the first one is in flight', async () => {

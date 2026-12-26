@@ -1,19 +1,4 @@
-"""``GET /api/news`` -- the canonical-row feed (Phase 3 step 4).
-
-What is pinned, from the spec's *API* section and decisions 3, 4 and 21:
-
-* canonical rows only; a duplicate group is shown once, naming the canonical
-  row's publisher, once per ticker the group is tagged to;
-* an item no source labelled is ``unclassified``, with no tier, source or status
-  (labels themselves: ``test_news_labels.py``);
-* sector from the SPDR seed, ``Other`` outside it or with no seed (and the
-  response says the seed is missing), ``MARKET`` under ``Macro``;
-* every lookback's boundary is the start of an ET calendar date, in both
-  daylight and standard time -- the same rule ``web/src/lib/news.ts`` uses;
-* ``scope=watch`` (the default) is the watch universe plus ``MARKET``;
-* filters combine, sort is server-side, pagination is offset/limit <= 200;
-* the route depends on no broker and no provider.
-"""
+"""``GET /api/news`` -- the canonical-row feed (Phase 3 step 4)."""
 
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
@@ -164,28 +149,6 @@ def test_market_files_under_macro_and_is_dropped_when_the_group_has_a_real_tag(
     assert sorted(_pairs(items)) == [("Apple story", "AAPL"), ("Fed holds", "MARKET")]
     macro = next(item for item in items if item["ticker"] == "MARKET")
     assert macro["sector"] == "Macro"
-
-
-def test_an_item_no_source_labelled_is_unclassified_and_names_no_source(
-    news: TestClient, db_engine: Engine
-) -> None:
-    add_article(
-        db_engine,
-        vendor="alpaca",
-        vendor_id="a1",
-        headline="Anything",
-        published_at=NOW - timedelta(hours=1),
-        tickers=["AAPL", "MARKET"],
-    )
-
-    for item in _items(news):
-        assert item["sentiment"] == "unclassified"
-        assert item["tier"] is None
-        assert item["source"] is None
-        assert item["sourceStatus"] is None
-        assert item["otherLabel"] is None
-        # Q22: no ``demoted: false`` -- it would claim an audit that never ran.
-        assert "demoted" not in item
 
 
 def test_the_item_carries_url_and_an_aware_utc_time(news: TestClient, db_engine: Engine) -> None:

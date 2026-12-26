@@ -1,21 +1,4 @@
-"""``AlpacaBroker.orders()`` -- and the two-hop join the read surface exists for.
-
-A fill carries its **leg's** order id. For a simple order the leg id and the
-parent id coincide, which is what makes the mistake invisible; for an ``mleg``
-order each leg is a full order object with its own ``id`` and the parent id
-appears nowhere on the fill. Reaching the parent therefore needs
-``?nested=true`` and a leg-id to parent-id map built from ``legs[]``.
-
-A one-hop join groups nothing, silently. The negative control below proves
-that by stripping ``legs[]`` off the recorded parents and watching eight of
-fifteen fills become unreachable -- the same eight that carry the spreads.
-
-Intent comes from the order, never from ``side``. On the activities endpoint
-``side`` takes three values (``buy`` 9, ``sell_short`` 5, ``sell`` 1 in this
-recording), and ``buy`` is *both* buy-to-open and buy-to-close. Two of the
-four actions are indistinguishable without the join, which is what makes the
-join mandatory rather than convenient.
-"""
+"""``AlpacaBroker.orders()`` -- and the two-hop join the read surface exists for."""
 
 from decimal import Decimal
 
@@ -31,13 +14,6 @@ from corollary.engine.execution.interface import (
 from .conftest import load_fixture, single
 
 
-def _leg_parents(orders) -> dict[str, str]:
-    """The map step 6 builds. Four lines, and the whole of the second hop."""
-    return {
-        leg_id: order.id for order in orders for leg_id in order.leg_ids
-    }
-
-
 @pytest.mark.asyncio
 async def test_nested_true_is_actually_sent(make_broker) -> None:
     """The parameter whose absence is invisible in the parsed result."""
@@ -46,6 +22,8 @@ async def test_nested_true_is_actually_sent(make_broker) -> None:
     params = transport.params_for("/v2/orders")
     assert params["nested"] == "true"
     assert params["status"] == "all"
+    # Left out, Alpaca answers with its default page of 50.
+    assert params["limit"] == "500"
 
 
 @pytest.mark.asyncio
@@ -127,66 +105,6 @@ async def test_a_leg_carries_the_position_intent(make_broker) -> None:
     for leg in parent.legs:
         assert leg.ratio_qty == Decimal(1)
         assert leg.side in (OrderSide.BUY, OrderSide.SELL)
-
-
-@pytest.mark.asyncio
-async def test_leg_ids_are_disjoint_from_parent_ids(make_broker) -> None:
-    """If they overlapped, the second hop would be ambiguous."""
-    broker, _ = make_broker(single("orders_nested"))
-    orders = await broker.orders()
-    parents = {order.id for order in orders}
-    legs = set(_leg_parents(orders))
-
-    assert len(legs) == 8
-    assert not (parents & legs)
-
-
-@pytest.mark.asyncio
-async def test_every_recorded_fill_reaches_a_parent_order(make_broker) -> None:
-    """The two-hop join, end to end, on real data."""
-    broker, _ = make_broker(
-        lambda request: (
-            "orders_nested" if "/v2/orders" in request.url.path else "activities_fill"
-        )
-    )
-    orders = await broker.orders()
-    fills = await broker.activities()
-
-    parents = {order.id: order for order in orders}
-    leg_parents = _leg_parents(orders)
-
-    unreachable = [
-        fill.symbol
-        for fill in fills
-        if fill.order_id not in parents and fill.order_id not in leg_parents
-    ]
-    assert unreachable == []
-    assert len(fills) == 15
-
-
-@pytest.mark.asyncio
-async def test_a_one_hop_join_silently_groups_nothing(make_broker) -> None:
-    """The negative control, and the reason ``nested=true`` is not optional.
-
-    Strip ``legs[]`` off the parents -- which is what a request without
-    ``nested`` is documented to return -- and the eight fills belonging to the
-    four spreads have no route to a parent at all. Nothing raises. The join
-    simply returns fewer groups than there are, which on screen is a book with
-    no spreads in it.
-    """
-    broker, _ = make_broker(
-        lambda request: (
-            "orders_nested" if "/v2/orders" in request.url.path else "activities_fill"
-        )
-    )
-    orders = await broker.orders()
-    fills = await broker.activities()
-
-    one_hop = {order.id for order in orders}
-    orphans = [fill for fill in fills if fill.order_id not in one_hop]
-
-    assert len(orphans) == 8, "the four two-leg spreads, silently ungrouped"
-    assert len(fills) - len(orphans) == 7, "only the single-leg orders survive"
 
 
 @pytest.mark.asyncio

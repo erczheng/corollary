@@ -34,21 +34,12 @@ const TD = 'px-3 py-1 align-middle'
 
 /** PRD.md §8.5. The page for deciding what to trade and which strategy should
  * be running, as opposed to the Dashboard's "what is my state right now".
- *
- * The LLM origination panel sits with the strategy list, as §8.5 asks, and is
- * deliberately **absent from the Dashboard** — keeping it here is what stops
- * the headline win rate being quietly diluted by a separate bucket of trades
- * with a different risk profile.
  */
 export function Research() {
   const dispositions = useUIStore((s) => s.dispositions)
   const executeRecommendation = useUIStore((s) => s.executeRecommendation)
   const dismissRecommendation = useUIStore((s) => s.dismissRecommendation)
   const refreshRecommendations = useUIStore((s) => s.refreshRecommendations)
-  // The engine's halt, not the store's fixture flag, and in Manual as in
-  // Auto: halt stops new entries, and a clicked entry is still one (spec
-  // decision C12, parent decision 16). Closed while the engine has not
-  // answered, so it never reads "not halted" before it knows.
   const gate = useEntryGate()
   const entryBlocked = gate.open ? null : gate.reason
 
@@ -60,14 +51,9 @@ export function Research() {
     <div className="mx-auto max-w-[1425px] px-4 py-12 lg:px-12">
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-display-lg text-on-surface">Research</h1>
-        {/* On the title: every panel here but Market Pulse is a fixture, not
-            just the chat. Pulse is the engine's since step 8 (U9), and the
-            marker's words name what is still sample data rather than
-            claiming the whole page. The chat keeps its own `caution` chip below — that one is a
-            stronger claim about a narrower thing (a fluent sentence reads
-            as a considered answer), and it is the one surface in the app
-            that could mislead on its own wording. This says the quieter,
-            wider thing about the numbers. */}
+        {/* On the title because every panel here but Market Pulse is a
+            fixture. The chat keeps its own stronger marker because a fluent
+            sentence reads as a considered answer. */}
         <FixtureMarker detail="Recommendations, strategies, origination stats and the chat are sample data. The scanner and the LLM layer arrive in Phase 4 — no model produced anything here." />
       </div>
       <p className="mt-2 max-w-prose text-body-md text-on-surface-variant">
@@ -164,9 +150,6 @@ export function Research() {
                       <td className={`${TD} text-body-sm text-on-surface`}>
                         {recommendationTitle(r)}
                       </td>
-                      {/* Formatted in UTC. A bare YYYY-MM-DD parses as UTC
-                          midnight, and rendering it in ET shows the previous
-                          day — a Nov 21 expiry displaying as Nov 20. */}
                       <td className={`${TD} whitespace-nowrap text-data-md text-on-surface-variant`}>
                         {formatExpiry(r.expiry)}
                       </td>

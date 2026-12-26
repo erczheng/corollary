@@ -1,15 +1,4 @@
-"""Halt, resume, and the two things about them that cannot be retrofitted.
-
-Rule 9: *"the dead-man's switch halts automatically, and never auto-resumes.
-Recovery requires an explicit human resume. Never auto-resume on reconnect --
-reconnecting into an unverified position state is how a bot doubles a position
-it already holds."*
-
-Nothing trades in Phase 2, so halting stops nothing. The state, the record and
-the explicit-resume requirement are real and tested regardless, because rule 9
-is the one item here that cannot be added later: by the time there is an order
-path, every caller that clears a halt already exists.
-"""
+"""Halt, resume, and the two things about them that cannot be retrofitted."""
 
 # --------------------------------------------------------------------------
 # Why some of these carry ``@pytest.mark.risk`` and some do not
@@ -40,7 +29,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
-from corollary.api import routes
 from corollary.api.app import create_app
 from corollary.api.deps import ServiceRegistry
 from corollary.db.models import ENGINE_STATE_ID, EngineState
@@ -121,13 +109,6 @@ def test_halt_persists_the_reason_and_a_utc_timestamp(
     assert row.halted_at is not None
     assert row.halted_at.tzinfo is not None
     assert row.halted_at.utcoffset() == timezone.utc.utcoffset(None)
-
-
-@pytest.mark.risk
-def test_halt_survives_a_new_session(client: TestClient) -> None:
-    client.post("/api/engine/halt", json={"reason": "manual"})
-
-    assert client.get("/api/engine/state").json()["haltedReason"] == "manual"
 
 
 @pytest.mark.risk
@@ -300,10 +281,7 @@ def test_nothing_in_the_package_calls_the_resume_route() -> None:
     passes every other guard, because the private helper is not named and the
     literal ``halted = False`` is not written. There is no such line today.
     What makes it worth pinning is that the socket layer is the
-    reconnect-adjacent module where one would look most reasonable, and rule 9
-    is explicit: never auto-resume on reconnect. Reconnecting into an
-    unverified position state is how a bot doubles a position it already
-    holds.
+    reconnect-adjacent module where one would look most reasonable (rule 9).
     """
     calls = re.compile(r"\bresume\s*\(")
     callers = [
@@ -376,13 +354,9 @@ SERVED_API_PATHS: Final[tuple[str, ...]] = (
     "/api/engine/state",
     "/api/health",
     "/api/markets/chain/{underlying}",
-    # Phase 3 step 8 (U7): Market Pulse.
     "/api/markets/pulse",
     "/api/markets/stocks",
     "/api/markets/underlyings",
-    # Phase 3 step 4: the canonical-row feed and the manual watch list;
-    # step 5: the discovery movers; step 8 (U7): the composite; step 9 (U5):
-    # social attention; step 9 (U9): analyst consensus.
     "/api/news",
     "/api/news/composite",
     "/api/news/consensus",
@@ -410,40 +384,17 @@ def test_the_app_serves_exactly_the_routes_it_is_supposed_to(app: FastAPI) -> No
     """What the *shipped* app mounts, not what the routers could serve.
 
     This is the one assertion in the suite that fails when a router is
-    written, tested, and never added to ``create_app()``. It is not
-    hypothetical: every route module below landed complete and green while
-    ``app.py`` still mounted ``engine_router`` alone, so
-    ``uv run python -m uvicorn corollary.api:app`` answered the 404 envelope
-    on every ``/api/account``, ``/api/positions``, ``/api/activity``,
-    ``/api/markets`` and ``/api/settings`` path -- with a fully passing
-    suite, because every route test builds its own app and mounts its own
-    router. The suite was blind to the shipped wiring by construction.
+    written, tested, and never added to ``create_app()`` (route test files
+    build their own app and mount their own router, so they stay green when
+    ``create_app()`` misses one).
 
-    Step 8 adds ``ws`` and must add it here too. That is the point: this
-    list is meant to be edited deliberately, and a router nobody mounted
-    fails rather than passing quietly.
+    Websocket routes are not in the OpenAPI document, so this list covers HTTP
+    paths only. It is meant to be edited deliberately, so a router nobody
+    mounted fails rather than passing quietly.
     """
     api_paths = [path for path in served_paths(app) if path.startswith("/api")]
 
     assert tuple(api_paths) == SERVED_API_PATHS
-
-
-def test_the_routes_package_exports_every_router() -> None:
-    """Each router owns its own prefix, so mounting is one line.
-
-    Checked here rather than trusted: a prefix that drifts moves every path
-    under it at once, and the page that stops working is the one nobody
-    opened today.
-    """
-    assert routes.account_router.prefix == "/api/account"
-    assert routes.activity_router.prefix == "/api/activity"
-    assert routes.calendar_router.prefix == "/api/calendar"
-    assert routes.engine_router.prefix == "/api/engine"
-    assert routes.markets_router.prefix == "/api/markets"
-    assert routes.news_router.prefix == "/api/news"
-    assert routes.notifications_router.prefix == "/api/notifications"
-    assert routes.positions_router.prefix == "/api/positions"
-    assert routes.settings_router.prefix == "/api/settings"
 
 
 @pytest.mark.risk

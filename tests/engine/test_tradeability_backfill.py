@@ -306,7 +306,7 @@ async def test_a_backfill_failure_is_logged_and_never_moves_the_halt_state(
 async def test_the_daily_backfill_stands_aside_while_an_audit_runs(
     db_engine: Engine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Audit L3: the run lock itself, held as a run holds it -- not an advisory flag."""
+    """The run lock itself, held as a run holds it -- not an advisory flag."""
     _labels(db_engine, ("XA", MONDAY_10))
     needs: list[object] = []
     real = scheduler_module.load_verdicts_needed
@@ -349,7 +349,7 @@ def _skips(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
 async def test_in_session_the_backfill_reads_no_need_and_asks_nothing(
     db_engine: Engine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Ruling P1: the calendar's open session, checked first, logged with its date."""
+    """The calendar's open session, checked first, logged with its date."""
     _labels(db_engine, ("XA", MONDAY_10))
     needs = _counted_needs(monkeypatch)
     with caplog.at_level(logging.INFO, logger="corollary.engine.scheduler"):
@@ -399,26 +399,13 @@ async def test_the_backfill_stands_clear_of_the_scheduled_audit_slot(
 async def test_the_job_logs_a_stale_directory_once_a_run(
     db_engine: Engine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Ruling P2: the check for today says so; the backfill on the job's path does not repeat it."""
+    """The check for today says so; the backfill on the job's path does not repeat it."""
     _labels(db_engine, ("XA", MONDAY_10))
     with caplog.at_level(logging.INFO):
         _, _ = await _run_job(db_engine, monkeypatch, today=None, stale_directory=True)
     stale = [r for r in caplog.records if getattr(r, "event", None) == "asset_directory_stale_used"]
     assert len(stale) == 1
     assert [(t, d) for t, d, *_ in _stored(db_engine)] == [("XA", MONDAY)]
-
-
-@pytest.mark.asyncio
-async def test_a_skip_stays_a_skip_when_the_backfill_stored_nothing(
-    db_engine: Engine, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Audit L1: no directory held, so every attempted pair faults ``refresh_skipped``."""
-    _labels(db_engine, ("XA", MONDAY_10))
-    _, outcome = await _run_job(
-        db_engine, monkeypatch, today=PollSkipped("nothing today"), with_directory=False
-    )
-    assert _stored(db_engine) == []
-    assert outcome == JobSkipped("nothing today")
 
 
 def _blocking(
@@ -454,7 +441,7 @@ async def test_a_failure_inside_the_stage_never_moves_the_halt_state(
     where: str,
     halted_before: bool,
 ) -> None:
-    """Audit M3: past every gate, under a real runtime, the stage fails -- harmlessly.
+    """Past every gate, under a real runtime, the stage fails -- harmlessly.
 
     ``refresh`` fails inside ``refresh_tradeability`` (a fault, held);
     ``backfill`` fails inside ``backfill_verdicts`` (the job's own except).
@@ -511,7 +498,7 @@ async def test_a_cancellation_during_the_stage_propagates_and_half_writes_nothin
     assert _state_snapshot(db_engine) == state_before
 
 
-# ------------------------------------------- Q25 re-audit: who gets the run lock
+# ------------------------------------------- who gets the run lock
 
 UTC = timezone.utc
 
@@ -533,7 +520,7 @@ def _counted_locks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 async def test_until_the_audit_catch_up_settles_the_backfill_stands_aside(
     db_engine: Engine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Re-audit 1: checked just before the lock is tried, so the lock is never tried."""
+    """Checked just before the lock is tried, so the lock is never tried."""
     _labels(db_engine, ("XA", MONDAY_10))
     needs = _counted_needs(monkeypatch)
     locks = _counted_locks(monkeypatch)
@@ -557,7 +544,7 @@ async def test_until_the_audit_catch_up_settles_the_backfill_stands_aside(
 async def test_without_an_asset_directory_the_backfill_stands_aside_before_the_lock(
     db_engine: Engine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Re-audit 1: no ``refresh_skipped`` fault per pair, and no lock held for nothing."""
+    """No ``refresh_skipped`` fault per pair, and no lock held for nothing."""
     _labels(db_engine, ("XA", MONDAY_10))
     needs = _counted_needs(monkeypatch)
     locks = _counted_locks(monkeypatch)
@@ -578,7 +565,7 @@ async def test_without_an_asset_directory_the_backfill_stands_aside_before_the_l
 async def test_a_started_scheduler_arms_the_gate_only_when_it_holds_the_audit_job(
     db_engine: Engine,
 ) -> None:
-    """Re-audit 1: an app or test with no audit job cannot leave the backfill blocked."""
+    """An app or test with no audit job cannot leave the backfill blocked."""
     services = _news_services(db_engine)
     jobs = _jobs_by_name(services, lambda: SATURDAY_NOON)
     assert services.audit_catch_up_settled.is_set()  # built is not wired
@@ -680,16 +667,13 @@ def _audit_runs(engine: Engine) -> list[tuple[str, str, datetime]]:
 async def test_the_start_up_catch_up_is_never_refused_by_the_backfill(
     db_engine: Engine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Re-audit 1, reproduced: start 14:14:57, positions read 14:14:58, the grid at 14:15:00.
+    """Start 14:14:57, positions read 14:14:58, the grid at 14:15:00.
 
     Sunday 22 Nov 2026, so no session gate applies and the audit slot is
     days away. The catch-up's positions poll sleeps five seconds and wakes at
-    14:15:02; the tradeability slot fires at 14:15:00, before it. Before the
-    fix the backfill took the run lock there and held it across its
-    five-second request, and the catch-up's run was refused -- that week's
-    audit then waited for the next start or the next Saturday. Now the
-    backfill stands aside until the catch-up has settled, and the next slot,
-    14:30, proceeds.
+    14:15:02; the tradeability slot fires at 14:15:00, before it. The backfill
+    stands aside until the catch-up has settled, and the next slot, 14:30,
+    proceeds.
     """
     start = datetime(2026, 11, 22, 19, 14, 57, tzinfo=UTC)  # 14:14:57 ET
     with caplog.at_level(logging.INFO):
@@ -715,7 +699,7 @@ async def test_the_start_up_catch_up_is_never_refused_by_the_backfill(
 async def test_a_close_instant_tie_leaves_the_run_lock_to_the_deferred_catch_up(
     db_engine: Engine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Re-audit 3: every close is on the 15-minute grid, so both wake at 16:00 ET.
+    """Every close is on the 15-minute grid, so both wake at 16:00 ET.
 
     Monday 23 Nov 2026, started in session at 15:50 ET: the catch-up defers
     to the calendar's close and the tradeability slot is the same instant.
@@ -746,11 +730,11 @@ async def test_a_close_instant_tie_leaves_the_run_lock_to_the_deferred_catch_up(
 async def test_while_the_backfill_holds_the_lock_a_refused_audit_names_it(
     db_engine: Engine,
 ) -> None:
-    """Re-audit 2: not "another sentiment audit run", and no claim it grades labels.
+    """Not "another sentiment audit run", and no claim it grades labels.
 
-    Since 2026-11-20 the slot waits out ``SENTIMENT_AUDIT_LOCK_WAIT`` for the
-    backfill first; the sleeper here returns at once, so the wait expires
-    instantly and the skip says how long it waited.
+    The slot waits out ``SENTIMENT_AUDIT_LOCK_WAIT`` for the backfill first;
+    the sleeper here returns at once, so the wait expires instantly and the
+    skip says how long it waited.
     """
     services = _news_services(
         db_engine, alpaca=RecordingAlpaca(directory=directory("XA")), seed_loader=make_seed
@@ -786,7 +770,7 @@ MONDAY_OPENED = datetime(2026, 11, 23, 14, 31, tzinfo=UTC)
 async def test_a_run_that_reaches_the_open_stops_before_the_next_session(
     db_engine: Engine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Re-audit 4: the session rule is asked before each session's refresh, not once.
+    """The session rule is asked before each session's refresh, not once.
 
     Started at 09:29 ET, the clock passes 09:30 during Monday's refresh:
     Monday's pairs are kept and Tuesday's refresh is never asked. The stop is

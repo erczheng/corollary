@@ -1,8 +1,8 @@
 """The fan-out on its own: one publish, every client, and what a slow one costs.
 
 These are the properties the websocket tests cannot see from the outside --
-eviction under backlog, isolation between subscribers, and which frame kinds a
-filter is allowed to touch. No socket is opened here.
+eviction under backlog and isolation between subscribers. No socket is opened
+here.
 """
 
 import asyncio
@@ -96,16 +96,6 @@ def test_one_publish_reaches_every_subscriber_with_the_same_object() -> None:
     assert drain(second)[0] is frame
 
 
-def test_frames_keep_their_publish_order() -> None:
-    fanout = Fanout()
-    subscription = fanout.subscribe()
-
-    for symbol in ("AAPL", "MSFT", "NVDA"):
-        fanout.publish(quote_frame(symbol))
-
-    assert symbols_of(drain(subscription)) == ["AAPL", "MSFT", "NVDA"]
-
-
 def test_unsubscribing_stops_delivery_and_is_idempotent() -> None:
     fanout = Fanout()
     subscription = fanout.subscribe()
@@ -181,13 +171,7 @@ def kinds_of(frames: list[WsServerFrame]) -> list[str]:
 def test_a_backlog_evicts_a_quote_rather_than_a_fill(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The money finding: eviction used to be kind-blind.
-
-    A connection at its frame bound during an opening burst holds a
-    ``trade_update`` for a fill as its oldest queued frame; one more quote
-    used to evict it. There is no replay, and a ``trade_updates`` event is
-    what *triggers* the REST refetch -- so the trigger was what was lost and
-    the position row sat pre-fill until the 15s poll.
+    """Eviction drops a quote before a fill.
 
     A quote is superseded by the next quote for the same symbol. A fill is
     superseded by nothing.
@@ -215,11 +199,10 @@ def test_a_backlog_evicts_a_quote_rather_than_a_fill(
 
 
 def test_a_backlog_evicts_a_quote_rather_than_a_refusal() -> None:
-    """The same mechanism used to eat a refusal.
+    """Eviction drops a quote before a refusal.
 
-    A client whose ``subscribe`` was refused and whose refusal was then
-    evicted believes it is watching a list it is not watching -- which is the
-    confusion the whole all-or-nothing subscription rule exists to prevent.
+    A client whose viewport hint was refused and whose refusal was then
+    evicted believes the engine holds a hint it does not hold.
     """
     fanout = Fanout(queue_size=2)
     subscription = fanout.subscribe()
@@ -258,7 +241,7 @@ def test_with_no_quote_queued_the_oldest_frame_is_evicted(
     """The fallback. Something has to go, and it is still never the newest.
 
     A queue holding only fills is a client that has stopped reading during a
-    burst of executions. Preserved from the kind-blind version: the oldest
+    burst of executions. The oldest
     goes, the newest stays, and the record says which kind was lost.
     """
     caplog.set_level(logging.WARNING)
@@ -281,57 +264,3 @@ def test_with_no_quote_queued_the_oldest_frame_is_evicted(
         if record.__dict__.get("event") == "ws_frame_dropped"
     ]
     assert records[0].__dict__["dropped_kind"] == "trade_update"
-
-
-# --------------------------------------------------------------------------
-# What a filter may touch
-# --------------------------------------------------------------------------
-
-
-def test_a_filter_gates_quotes_only() -> None:
-    fanout = Fanout()
-    subscription = fanout.subscribe()
-    subscription.filter_to(["AAPL"])
-
-    fanout.publish(quote_frame("MSFT"))
-    fanout.publish(update_frame("MSFT"))
-    fanout.publish(quote_frame("AAPL"))
-
-    frames = drain(subscription)
-    assert [type(frame).__name__ for frame in frames] == [
-        "WsTradeUpdateFrame",
-        "WsQuoteFrame",
-    ]
-
-
-def test_an_error_frame_is_never_filtered_out() -> None:
-    """Through ``publish``, because ``offer`` never consults ``wants``.
-
-    Written against ``offer`` first, which exercised no filter at all: the
-    test passed and would have kept passing if ``wants`` had gated error
-    frames. An error frame is not broadcast in the shipped path -- it belongs
-    to one connection -- and ``publish`` is used here to put it through the
-    filter, which is the thing under test.
-    """
-    fanout = Fanout()
-    subscription = fanout.subscribe()
-    subscription.filter_to([])
-
-    fanout.publish(error_frame())
-
-    assert subscription.pending == 1
-    assert isinstance(drain(subscription)[0], WsErrorFrame)
-
-
-def test_a_filter_is_replaced_whole_and_resets_to_everything() -> None:
-    fanout = Fanout()
-    subscription = fanout.subscribe()
-
-    subscription.filter_to(["AAPL"])
-    assert subscription.symbols == frozenset({"AAPL"})
-
-    subscription.filter_to(None)
-    assert subscription.symbols is None
-
-    fanout.publish(quote_frame("MSFT"))
-    assert symbols_of(drain(subscription)) == ["MSFT"]

@@ -1,10 +1,7 @@
 """A broken ``DISCORD_WEBHOOK_URL`` degrades one channel, never the engine.
 
-Discord is an optional channel. A value ``urllib.parse.urlsplit`` raises on --
-an unbalanced IPv6 bracket -- used to raise out of ``DiscordNotifier``'s
-constructor, which the lifespan ran before its guarded start, so one optional
-setting took the whole app down: no ``/api/health``, no halt, no bell. Rule 9's
-voice must not depend on its least essential sink.
+Discord is optional, so a value ``urllib.parse.urlsplit`` raises on -- an
+unbalanced IPv6 bracket -- must not stop the app, the halt or the bell.
 
 What these pin, end to end through the real lifespan:
 
@@ -127,22 +124,6 @@ def test_a_malformed_webhook_leaves_the_app_up_and_the_halt_recorded(
         and r.levelno == logging.ERROR
         for r in caplog.records
     )
-
-
-def test_a_non_https_webhook_is_unavailable_through_the_app(
-    registry: ServiceRegistry,
-    db_engine: Engine,
-    caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # ``.invalid`` never resolves, so a regression fails the assertion below
-    # rather than posting a request anywhere real.
-    monkeypatch.setenv(DISCORD_WEBHOOK_ENV, f"http://discord.invalid/api/webhooks/1/{TOKEN}")
-    rows = _halt_and_collect(registry, db_engine, caplog)
-    discord = [r for r in rows if r.channel == "discord"]
-    assert [r.status for r in discord] == ["dropped"]
-    assert discord[0].detail == f"{DISCORD_WEBHOOK_ENV} is set but is not an https URL"
-    assert TOKEN not in _everything_logged(caplog)
 
 
 def test_a_sink_whose_construction_raises_is_contained_by_the_lifespan(

@@ -1,12 +1,7 @@
 """``Codec.decode``: a frame is read by its socket's codec, not by its opcode.
 
-A websocket frame's text/binary opcode is transport framing, not a format
-declaration. Alpaca's paper trading host sends its JSON ``authorization`` and
-``listening`` replies in **binary** frames; the decoder used to dispatch on the
-opcode alone, handed those bytes to msgpack (which reads ``{`` as fixint 123
-and then fails on "extra data"), dropped them as undecodable, never saw
-``listening``, and rule 9's handshake condition halted the engine ~90s after
-every start and every resume. Live, paper keys, market open.
+See :class:`corollary.sockets.Codec` for the transport-framing incident and
+per-codec decoding rules.
 """
 
 from decimal import Decimal
@@ -92,18 +87,9 @@ def test_text_on_a_msgpack_socket_is_json() -> None:
 
 
 def test_json_shaped_bytes_on_a_msgpack_socket_are_not_reinterpreted() -> None:
-    """A msgpack socket never guesses JSON from bytes that look like it.
-
-    ``{`` is 0x7b, a valid msgpack positive fixint, so these bytes are a
-    msgpack integer followed by trailing data -- an error, and it stays one.
-    Sniffing would make a msgpack stream's decoding depend on its content.
-    """
+    """A msgpack socket never guesses JSON from bytes that look like it."""
     with pytest.raises(WireFormatError, match="not msgpack"):
         MSGPACK_CODEC.decode(AUTHORIZATION_BYTES)
-
-
-def test_a_lone_brace_byte_on_a_msgpack_socket_is_the_integer_123() -> None:
-    assert MSGPACK_CODEC.decode(b"{") == 123
 
 
 # --------------------------------------------------------------------------

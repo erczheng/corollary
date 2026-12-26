@@ -1,12 +1,5 @@
 """A bad Alpaca feed variable is a stated 503, never a 500 -- and never its value.
 
-``FeedConfigError`` is deliberately fatal: a wrong feed produces plausible
-numbers rather than an error. With the keys present and a feed variable unset
-or mistyped, every markets route that needs the provider used to answer a
-generic 500 through the catch-all, which tells the operator nothing and logs
-the exception's message -- ``NAME='raw'``, the variable's *value* -- in the
-traceback.
-
 Rule 6: someone may paste a key into the wrong variable, and a 20-character
 lowercase value (a Finnhub key's shape) matches no credential shape the
 redactor knows. So the body and the log name the variable and nothing else.

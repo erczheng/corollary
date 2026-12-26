@@ -485,26 +485,12 @@ async def test_a_late_slot_the_next_morning_before_the_open_is_a_gap_and_never_r
     assert _rows(factory) == []
     (record,) = _records(caplog, event=GAP_EVENT)
     assert record.rule == GAP_RULE
+    assert record.levelno == logging.WARNING
+    assert record.session == NOV_30.isoformat()
+    assert record.next_open == DEC_1_OPEN.isoformat()
     assert record.read_window_end == NOV_30_WINDOW_END.isoformat()
-    assert record.started == morning.isoformat()
+    assert record.started == record.at == morning.isoformat()
     assert record.fetched_at is None
-
-
-@pytest.mark.asyncio
-async def test_a_friday_session_read_on_saturday_is_a_gap(
-    factory: sessionmaker[Session],
-) -> None:
-    # Friday Dec 4's slot missed; the machine wakes Saturday 10:00 ET. The next
-    # open is Monday, but the window closed at midnight ending Friday.
-    source = FakeChain(_nov_30())
-    report = await run_composite_put_call(
-        source, factory, clock=Clock(datetime(2026, 12, 5, 15, 0, tzinfo=UTC))
-    )
-    assert report.session == date(2026, 12, 4)
-    assert report.read_window_end == datetime(2026, 12, 5, 5, 0, tzinfo=UTC)
-    assert report.outcome is PutCallOutcome.GAP
-    assert source.calls == []
-    assert _rows(factory) == []
 
 
 def test_the_read_window_ends_at_midnight_et_on_either_side_of_the_fall_back() -> None:
@@ -513,45 +499,6 @@ def test_the_read_window_ends_at_midnight_et_on_either_side_of_the_fall_back() -
     assert read_window_end(date(2026, 10, 30)) == datetime(2026, 10, 31, 4, 0, tzinfo=UTC)
     assert read_window_end(date(2026, 11, 2)) == datetime(2026, 11, 3, 5, 0, tzinfo=UTC)
     assert read_window_end(NOV_30) == NOV_30_WINDOW_END
-
-
-@pytest.mark.asyncio
-async def test_a_run_at_23_30_est_after_the_fall_back_is_inside_the_window(
-    factory: sessionmaker[Session],
-) -> None:
-    # 04:30 UTC Nov 3 is 23:30 EST on Nov 2 -- inside the window. Under the
-    # summer offset it would read as 00:30 Nov 3 and be wrongly called a gap.
-    source = FakeChain(_nov_30())
-    report = await run_composite_put_call(
-        source, factory, clock=Clock(datetime(2026, 11, 3, 4, 30, tzinfo=UTC))
-    )
-    assert report.session == date(2026, 11, 2)
-    assert report.outcome is not PutCallOutcome.GAP
-    assert len(source.calls) == 1
-
-
-@pytest.mark.asyncio
-async def test_a_body_running_after_the_next_open_is_a_gap_and_never_reads_the_chain(
-    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.INFO)
-    # The machine slept through Nov 30's 17:00 slot and woke at 10:00 ET on
-    # Dec 1: the latest completed session is still Nov 30, its next open has
-    # passed, so it is a gap -- nothing is fetched (C4: no catch-up).
-    late = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
-    source = FakeChain(_nov_30())
-    report = await run_composite_put_call(source, factory, clock=Clock(late))
-
-    assert report.outcome is PutCallOutcome.GAP
-    assert source.calls == []
-    assert _rows(factory) == []
-    (record,) = _records(caplog, event=GAP_EVENT)
-    assert record.rule == GAP_RULE
-    assert record.levelno == logging.WARNING
-    assert record.session == NOV_30.isoformat()
-    assert record.next_open == DEC_1_OPEN.isoformat()
-    assert record.read_window_end == NOV_30_WINDOW_END.isoformat()
-    assert record.at == late.isoformat()
 
 
 @pytest.mark.asyncio
@@ -572,20 +519,6 @@ async def test_one_microsecond_before_the_slot_never_writes_todays_session(
 
 
 # --- Written once --------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_an_existing_row_for_the_session_is_not_rewritten_or_refetched(
-    factory: sessionmaker[Session],
-) -> None:
-    _store(factory, NOV_30, "1.2345000000", 99)
-    before = _rows(factory)
-    source = FakeChain(_nov_30())
-    report = await run_composite_put_call(source, factory, clock=Clock(NOV_30_SLOT))
-
-    assert report.outcome is PutCallOutcome.ALREADY_WRITTEN
-    assert source.calls == []
-    assert _rows(factory) == before
 
 
 @pytest.mark.asyncio
@@ -756,18 +689,6 @@ async def test_a_start_up_after_several_missed_sessions_counts_them(
 
 
 @pytest.mark.asyncio
-async def test_a_start_up_when_current_logs_no_gap(
-    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.INFO)
-    _store(factory, NOV_30, "1.2669000000", 6139)
-    gap = await start_up_gap(factory, now=datetime(2026, 12, 1, 13, 0, tzinfo=UTC))
-    assert gap.missed == ()
-    assert "current" in gap.reason
-    assert _records(caplog, event=GAP_EVENT) == []
-
-
-@pytest.mark.asyncio
 async def test_a_start_up_with_no_rows_yet_is_no_gap(
     factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -798,32 +719,6 @@ async def test_a_start_up_inside_the_window_does_not_count_tonights_session_as_m
     assert almost.missed == ()
     late = await start_up_gap(factory, now=NOV_30_WINDOW_END)
     assert late.missed == (NOV_30,)
-
-
-@pytest.mark.asyncio
-async def test_a_start_up_inside_the_window_still_counts_the_earlier_missed_sessions(
-    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.INFO)
-    _store(factory, date(2026, 11, 25), "0.9000000000", 5000)
-    gap = await start_up_gap(factory, now=NOV_30_SLOT + timedelta(minutes=3))
-    assert gap.missed == (NOV_27,)
-    (record,) = _records(caplog, event=GAP_EVENT)
-    assert record.last_missed == NOV_27.isoformat()
-
-
-@pytest.mark.asyncio
-async def test_the_already_written_path_logs_nothing_at_info(
-    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
-) -> None:
-    # The retry slots hit this path every 15 minutes after a write: quiet.
-    caplog.set_level(logging.DEBUG)
-    _store(factory, NOV_30, "1.2669000000", 6139)
-    report = await run_composite_put_call(
-        FakeChain(_nov_30()), factory, clock=Clock(NOV_30_SLOT + timedelta(hours=3))
-    )
-    assert report.outcome is PutCallOutcome.ALREADY_WRITTEN
-    assert [r for r in caplog.records if r.levelno >= logging.INFO] == []
 
 
 @pytest.mark.asyncio

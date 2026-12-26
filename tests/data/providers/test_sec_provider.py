@@ -2,11 +2,9 @@
 
 No network: every response is served by an ``httpx.MockTransport``.
 
-SYNTHETIC: every input here is synthetic -- the files under
-``tests/fixtures/sec_synthetic/`` (see its README) and the bodies built in
-the tests. The live recording (``tests/fixtures/record_sec.py``) has not run
-yet, so these prove the provider against the recorder's *assumptions* about
-SEC's shapes, not against SEC.
+Synthetic files under ``tests/fixtures/sec_synthetic/`` (and bodies built in
+the tests) cover the refusals and odd shapes; the last section reads the real
+recording under ``tests/fixtures/sec/``.
 """
 
 import json
@@ -466,6 +464,7 @@ async def test_the_eleven_are_selected_among_twenty_two_by_series_id() -> None:
     assert selection.excluded_series == tuple(sorted(SERIES_MAP["premium"].values()))
     assert selection.amended == ("XLE",)
     assert [f.accession for f in selection.amendments["XLE"]] == ["0001752724-26-000900"]
+    assert selection.unattributed_amendments == ()
 
 
 async def test_the_selection_does_not_depend_on_list_order() -> None:
@@ -530,13 +529,6 @@ async def test_an_amendment_in_the_index_that_was_not_fetched_still_flags_the_fu
     assert selection.amendments == {}
     assert set(selection.funds) == set(SPDR_SECTOR_TICKERS)
     assert all(not f.filing.is_amendment for f in selection.funds.values())
-
-
-async def test_a_fetched_amendment_is_attributed_to_its_fund_alone() -> None:
-    series, docs, filings = await _quarter()
-    selection = select_sector_documents(series, docs, filings=filings)
-    assert selection.amended == ("XLE",)
-    assert selection.unattributed_amendments == ()
 
 
 async def test_an_index_without_amendments_flags_nothing() -> None:

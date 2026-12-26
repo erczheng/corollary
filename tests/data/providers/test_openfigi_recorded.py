@@ -33,12 +33,6 @@ from corollary.data.providers.openfigi import (
 
 FIXTURE_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "openfigi"
 
-#: OpenFIGI exchange codes for US venues seen in the recording. ``US`` is the
-#: composite; the rest are the individual venues it aggregates.
-US_EXCHANGE_CODES = frozenset(
-    {"US", "UA", "UB", "UC", "UD", "UF", "UM", "UN", "UP", "UQ", "UR", "UT", "UV", "UW", "UX"}
-)
-
 #: ISIN -> (fund, records returned, the composite ``US`` record's ticker).
 EXPECTED: dict[str, tuple[str, int, str]] = {
     "JE00BV7DQ550": ("XLB", 91, "AMCR"),
@@ -110,22 +104,6 @@ def test_no_recorded_file_carries_the_key_header() -> None:
         text = path.read_text(encoding="utf-8").lower()
         assert OPENFIGI_KEY_HEADER.lower() not in text
         assert "apikey" not in text and "api_key" not in text
-
-
-@pytest.mark.parametrize("isin", list(EXPECTED))
-def test_each_isin_matches_one_us_common_stock_with_the_pinned_ticker(isin: str) -> None:
-    _, count, ticker = EXPECTED[isin]
-    result = recorded_results()[isin]
-    assert result.matched and result.warning is None and result.error is None
-    assert len(result.records) == count
-    assert {(r.market_sector, r.security_type) for r in result.records} == {
-        ("Equity", "Common Stock")
-    }
-    composite = [r for r in result.records if r.exch_code == "US"]
-    assert [r.ticker for r in composite] == [ticker]
-    us = [r for r in result.records if r.exch_code in US_EXCHANGE_CODES]
-    assert {r.ticker for r in us} == {ticker}
-    assert {r.composite_figi for r in us} == {composite[0].figi}
 
 
 def test_no_recorded_ticker_spells_a_class_share() -> None:

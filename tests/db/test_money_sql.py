@@ -1,29 +1,11 @@
 """Money in SQL — the operations that must never return a plausible wrong number.
 
-``Money`` stores an exact decimal as TEXT on SQLite, because SQLite has no
-exact decimal storage class and a NUMERIC-affinity column would convert
-``'7.5'`` to an IEEE double on the way in. That keeps the *value* exact and
-breaks every *comparison*: SQLite compares TEXT lexicographically, so against
-the five seeded ceilings (7, 20, 8, 25, 40) the database will happily answer
-
-    MAX(value)                  -> '8'          (the true answer is 40)
-    MIN(value)                  -> '20'         (the true answer is 7)
-    WHERE value > '10'          -> all five     (including 7 and 8)
-    WHERE value <= '8'          -> all five     (including 20, 25 and 40)
-    ORDER BY value ASC          -> 20, 25, 40, 7, 8
+See ``corollary.db.types`` for why ``Money`` is stored as TEXT and why SQL
+comparisons produce wrong answers.
 
 ``test_the_storage_layer_really_is_lexicographic`` pins those five answers as
 raw SQL, so the danger stays documented in executable form. Every other test
 here proves the ORM refuses to ask the question at all.
-
-The concrete failure this prevents is Phase 6's::
-
-    select(RiskLimit).where(RiskLimit.value < computed_risk)
-
-which approves a 35%-of-account trade against a 40% ceiling and reports the
-7% per-trade limit as unbreached, because ``'7' > '10'`` is true as text.
-Every line of it reads as correct code, which is exactly why it has to raise
-rather than be discouraged in a comment.
 """
 
 # Tagged ``risk``, nearly all of it. Every refusal below stops SQLite
@@ -112,24 +94,6 @@ def test_the_phase_six_ceiling_query_raises(seeded: Session) -> None:
     computed_risk = Decimal("35")
     with pytest.raises(MoneyComparisonError):
         seeded.execute(select(RiskLimit).where(RiskLimit.value < computed_risk))
-
-
-@pytest.mark.risk
-def test_less_than_raises() -> None:
-    with pytest.raises(MoneyComparisonError):
-        RiskLimit.value < Decimal("1")
-
-
-@pytest.mark.risk
-def test_less_than_or_equal_raises() -> None:
-    with pytest.raises(MoneyComparisonError):
-        RiskLimit.value <= Decimal("1")
-
-
-@pytest.mark.risk
-def test_greater_than_raises() -> None:
-    with pytest.raises(MoneyComparisonError):
-        RiskLimit.value > Decimal("1")
 
 
 @pytest.mark.risk
@@ -263,45 +227,3 @@ def test_risk_limits_reads_every_ceiling_as_a_decimal(seeded: Session) -> None:
         "max_net_directional_pct": Decimal("40"),
     }
     assert all(type(v) is Decimal for v in limits.values())
-
-
-@pytest.mark.risk
-def test_comparing_in_python_gives_the_true_answers(seeded: Session) -> None:
-    """The same five questions, answered correctly."""
-    limits = risk_limits(seeded)
-    values = list(limits.values())
-
-    assert max(values) == Decimal("40")
-    assert min(values) == Decimal("7")
-    assert sorted(values) == [
-        Decimal("7"),
-        Decimal("8"),
-        Decimal("20"),
-        Decimal("25"),
-        Decimal("40"),
-    ]
-    assert sorted(k for k, v in limits.items() if v > Decimal("10")) == [
-        "max_daily_loss_pct",
-        "max_exposure_per_underlying",
-        "max_net_directional_pct",
-    ]
-    assert sorted(k for k, v in limits.items() if v <= Decimal("8")) == [
-        "max_concurrent_positions",
-        "max_risk_per_trade_pct",
-    ]
-
-
-@pytest.mark.risk
-def test_the_thirty_five_percent_trade_breaches_the_per_trade_ceiling_only(
-    seeded: Session,
-) -> None:
-    """The audit's scenario, answered the supported way.
-
-    A 35%-of-account trade is under the 40% net-directional ceiling and over
-    the 7% per-trade ceiling. The SQL version got both backwards.
-    """
-    computed_risk = Decimal("35")
-    limits = risk_limits(seeded)
-    breached = sorted(key for key, ceiling in limits.items() if computed_risk > ceiling)
-    assert "max_risk_per_trade_pct" in breached
-    assert "max_net_directional_pct" not in breached

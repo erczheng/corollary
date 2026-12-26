@@ -192,15 +192,13 @@ async def test_the_socket_transmits_nothing_but_auth_and_subscribe() -> None:
     The guard treats ``.send()`` on the vendor surface as a write verb, and
     the transport's methods are ``send_text``/``send_bytes`` so it can stay
     about HTTP verbs. This is what replaces it: whatever the vendor says, the
-    only two actions this client ever transmits are ``auth`` and
-    ``subscribe``.
+    handshake transmits only ``auth`` and ``subscribe``
+    (``tests/test_hard_rules.py``'s ``SOCKET_ACTIONS`` holds the full
+    allowlist).
 
     The error frame is a 500 because it has to be one the client *survives*:
     500 is the vendor's own internal error, which is exactly what a reconnect
     is for, so the session carries on and the transmitted list is complete.
-    This used to use 407, which is now in ``FATAL_STREAM_CODES`` -- it recurs
-    identically on reconnect -- and a fatal code ends the session before the
-    list is worth reading.
     """
     plan = option_plan(CONTRACT)
     client, socket, _, _ = build(
@@ -420,7 +418,7 @@ async def test_a_405_lowers_the_effective_cap_and_re_plans() -> None:
 
 
 async def test_a_405_after_an_acknowledgement_takes_the_servers_own_figure() -> None:
-    """It acknowledged three; that *is* the cap, and it is not a guess."""
+    """It acknowledged two; that *is* the cap, and it is not a guess."""
     plan = option_plan(CONTRACT, OTHER_CONTRACT, "TSLA241220C00250000", cap=200)
     client, socket, _, _ = build(
         [
@@ -695,16 +693,8 @@ async def test_an_unreadable_quote_is_logged_through_the_redactor(
 ) -> None:
     """Rule 6: the log *message* is scrubbed too, not only ``extra["detail"]``.
 
-    This record carried the raw exception in its format args while scrubbing
-    the same text into ``extra["detail"]`` -- and the scrubbed copy sitting on
-    the same record made it read as intentional. No leak is constructible
-    from a quote payload today, but the *bound* was genuinely gone: the
-    exception interpolates the whole vendor message with ``{message!r}``, so
-    an unbounded frame reached the log in full.
-
-    ``VendorStream._detail`` states the invariant -- everything
-    vendor-derived that reaches a log record or an exception message in a
-    stream client goes through it -- so both halves of this record do.
+    The exception interpolates the whole vendor message, so without the
+    redactor an unbounded frame reaches the log in full.
     """
     plan = option_plan(CONTRACT)
     payload = {
@@ -732,17 +722,7 @@ async def test_an_unreadable_quote_is_logged_through_the_redactor(
 async def test_a_sink_that_raises_costs_one_quote_and_not_the_socket(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The sink is inside the containment, where the docstring always said.
-
-    It was called *outside* the ``try``, so anything it raised propagated out
-    of ``run()``: socket dead, **no** ``record_stream_closed``, no reconnect
-    -- rule 9's condition lost rather than fired, which is the one direction
-    that leaves the engine believing the feed is fine. Today's sinks cannot
-    raise, but ``api/fanout.py``'s ``wire_action`` is a ``dict`` lookup mypy
-    will not check for exhaustiveness, so a fifth ``PositionIntent`` member
-    turns a fill into a ``KeyError`` here, and the composition root is where
-    a sink grows a body.
-    """
+    """The sink is inside the containment (see ``_publish``)."""
     delivered: list[Quote] = []
 
     def sink(quote: Quote) -> None:
@@ -777,60 +757,11 @@ async def test_a_sink_that_raises_costs_one_quote_and_not_the_socket(
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
-async def test_a_non_finite_price_costs_one_quote_and_not_the_socket(
-    value: float,
-) -> None:
-    """``Decimal('NaN')`` is not a price, and comparing it raised.
-
-    ``decode_msgpack`` converts a non-finite float64 to ``Decimal('NaN')`` or
-    ``Decimal('Infinity')`` *successfully* -- neither exact nor comparable --
-    and ``_price_or_none``'s ``parsed <= 0`` then raised
-    ``InvalidOperation``, an ``ArithmeticError``, which is in neither
-    ``_publish``'s catch nor anything above it. So one malformed price took
-    the whole socket down through the path fix 6 closes.
-
-    Refused twice over now. ``decode_msgpack`` refuses the *frame* before
-    ``_price_or_none`` is ever reached -- see ``corollary.wire._decimalise``,
-    which is where a non-finite ``Decimal`` stopped being constructible at
-    all -- and the price guard stays as the inner one. Either way the cost is
-    the message and never the socket, which is what this asserts.
-    """
-    plan = option_plan(CONTRACT)
-    bad = quote_frame()
-    bad["bp"] = value
-    client, _, _, received = build(
-        [
-            CONNECTED,
-            AUTHENTICATED,
-            subscription(CONTRACT),
-            [bad],
-            [quote_frame(bid=1.30)],
-        ],
-        plan=plan,
-    )
-    with pytest.raises(SocketClosed):
-        await client.run_session()
-
-    assert len(received) == 1
-    assert received[0].bid == Decimal("1.30")
-
-
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
 @pytest.mark.parametrize("field", ["bs", "as"])
 async def test_a_non_finite_size_costs_the_frame_and_not_the_socket(
     field: str, value: float
 ) -> None:
-    """The half that escaped: sizes, not prices.
-
-    ``bs`` and ``as`` go through ``as_int``, and the two non-finite cases
-    diverged there. ``int(Decimal('NaN'))`` raises ``ValueError``, which
-    ``_publish`` catches, so the path *looked* covered;
-    ``int(Decimal('Infinity'))`` raises ``OverflowError``, which it did not,
-    and that escaped ``_publish``, ``_handle``, ``run_session`` and ``run``
-    -- every one of which catches only ``SocketClosed``. One frame carrying
-    ``{"bs": inf}`` and the option feed was gone permanently with no close
-    recorded and no reconnect attempted.
-    """
+    """Non-finite sizes cost one frame and not the socket (see ``wire._decimalise``)."""
     bad = quote_frame()
     bad[field] = value
     client, _, recorder, received = build(
@@ -894,14 +825,7 @@ async def test_a_non_finite_frame_is_logged_as_undecodable(
 async def test_an_arithmetic_error_in_the_translation_costs_one_quote(
     error: ArithmeticError, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Defence in depth, because the decode boundary is one line of defence.
-
-    Every exception here is an ``ArithmeticError``, and the family is what the
-    catch names now: ``OverflowError`` was the escape, ``InvalidOperation``
-    was the one before it, and the next derived figure somebody computes in
-    ``_quote`` is the third. A bad field must cost one symbol its mark and
-    never the whole feed.
-    """
+    """Defence in depth: any ``ArithmeticError`` in translation costs one quote (see ``_publish``)."""
     real = alpaca_provider._quote
 
     def refusing(symbol: str, payload: Any) -> Any:
@@ -942,14 +866,7 @@ async def test_an_arithmetic_error_in_the_translation_costs_one_quote(
 async def test_a_refusal_that_recurs_on_reconnect_is_fatal(
     code: int, message: str
 ) -> None:
-    """``FATAL_STREAM_CODES``' own criterion, applied to the two it omitted.
-
-    406 is the account's concurrent-connection limit and 407 is this client
-    reading too slowly; both recur identically on reconnect, so a backoff
-    loop turns a stated problem into a silent one. 406 in particular is what
-    a second process on the same key produces, and looping on it forever
-    looks exactly like a flaky network.
-    """
+    """``FATAL_STREAM_CODES`` includes 406 and 407 because both recur on reconnect."""
     plan = option_plan(CONTRACT)
     client, _, recorder, _ = build(
         [CONNECTED, [{"T": "error", "code": code, "msg": message}]], plan=plan
@@ -963,14 +880,7 @@ async def test_a_refusal_that_recurs_on_reconnect_is_fatal(
 
 
 async def test_a_405_does_not_count_a_surplus_acknowledgement_as_room() -> None:
-    """The server's figure, minus what we never asked for.
-
-    ``_corrected_cap`` was fed ``len(acknowledged)``, which includes the
-    *surplus* -- symbols the server acknowledged that are not in our plan --
-    so the corrected cap could overstate our room by the surplus count. It
-    still converges and can never widen, but ``surplus`` exists precisely to
-    name this case, so it is subtracted.
-    """
+    """The server's figure, minus what we never asked for (see ``_correct_cap``)."""
     plan = option_plan(CONTRACT, OTHER_CONTRACT, cap=200)
     client, _, _, _ = build(
         [
@@ -987,15 +897,7 @@ async def test_a_405_does_not_count_a_surplus_acknowledgement_as_room() -> None:
 
 
 async def test_a_re_plan_gets_a_correlation_id_of_its_own() -> None:
-    """Two contradictory ``not_streamed`` summaries cannot share one handle.
-
-    ``correlation_ids`` defaults to ``None`` in both factories, so the
-    fallback *is* the production path -- and it reused the original plan's id,
-    leaving the pre-405 summary and the post-405 summary under one
-    correlation id with nothing to order them by. The fallback keeps the
-    original as a prefix, so the scan is still findable, and numbers the
-    re-plans.
-    """
+    """Two contradictory ``not_streamed`` summaries get distinct ids (see ``_next_correlation_id``)."""
     plan = option_plan(CONTRACT, OTHER_CONTRACT, cap=2)
     client, _, _, _ = build(
         [
@@ -1018,11 +920,7 @@ async def test_a_re_plan_gets_a_correlation_id_of_its_own() -> None:
 
 
 async def test_a_revised_plan_with_no_connection_waits_for_the_next_handshake() -> None:
-    """Mid-backoff there is nothing to send to, and nothing is lost.
-
-    The plan in force becomes the new one, so the subscribe the next
-    handshake sends is the revised list -- one subscribe, not a repair.
-    """
+    """A revised plan with no connection waits for the next handshake (see ``apply_plan``)."""
     client, socket, _, _ = build(
         [CONNECTED, AUTHENTICATED, subscription("AAPL", "NVDA")],
         plan=equity_plan("AAPL"),
@@ -1047,12 +945,7 @@ async def test_a_revised_plan_with_no_connection_waits_for_the_next_handshake() 
 
 
 async def test_a_revised_plan_that_changes_nothing_is_not_a_resubscribe() -> None:
-    """The set is what matters, not the object. Every resubscribe is a gap in the marks.
-
-    A viewport that scrolled and came back, or one whose whole tail was
-    trimmed both times, produces a new plan with the same symbols. Sending
-    that again would cost a mark on a held underlying to change nothing.
-    """
+    """The set is what matters, not the object (see ``apply_plan``)."""
     plan = equity_plan("AAPL")
     client, _, _, _ = build(
         [CONNECTED, AUTHENTICATED],
@@ -1120,12 +1013,7 @@ async def _pump(turns: int = 5) -> None:
 
 
 async def test_a_revised_plan_on_a_live_socket_sends_only_the_difference() -> None:
-    """The dispatched half: an unsubscribe for what left, a subscribe for what came.
-
-    In that order, under one lock, and never the whole list again -- the
-    symbols already on this socket are position underlyings, and every
-    resubscribe is a gap in their marks.
-    """
+    """The dispatched half: unsubscribe what left, subscribe what came (see ``apply_plan``)."""
     client, socket, session = await _live(equity_plan("AAPL", "TSLA"))
     try:
         await settle(
@@ -1147,17 +1035,10 @@ async def test_a_revised_plan_on_a_live_socket_sends_only_the_difference() -> No
 async def test_the_vendors_reply_to_the_unsubscribe_is_not_read_as_a_drop(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The interim acknowledgement is the old set minus what left. It is not news.
+    """The interim acknowledgement is the old set minus what left (see ``_reconcile``).
 
-    Alpaca answers *each* of the two frames with the connection's current
-    set, so the reply to the unsubscribe lists neither ``TSLA`` -- just gone
-    -- nor ``NVDA``, not yet asked for. Reconciled against the plan already
-    in force, that reads as *"the server refused everything we added"*: a
-    rule-8 WARNING carrying the viewport hint's symbols verbatim, which are
-    browser strings admitted by a shape filter rather than a redactor, and a
-    *"N symbols not streamed"* banner counting client-tier rows. Once per
-    viewport scroll -- a rare anomaly path turned hot path, which is the one
-    thing ``markets_visible_units``' docstring promised it would not become.
+    After revising ``{AAPL, TSLA}`` to ``{AAPL, NVDA}``, the reply ``{AAPL}``
+    to the unsubscribe is interim; only the reply to the subscribe settles it.
     """
     client, socket, session = await _live(equity_plan("AAPL", "TSLA"))
     try:
@@ -1243,20 +1124,11 @@ async def test_a_genuinely_unacknowledged_symbol_still_reports_after_a_revision(
 async def test_a_reply_already_in_flight_cannot_steal_the_revisions_suppression(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The handshake's own reply is outstanding when the tick lands. It is not news either.
+    """The handshake's own reply is outstanding when the revision lands (see ``_reconcile``).
 
-    Alpaca cycles a data node, the socket reconnects, and ``_subscribe`` puts
-    the whole list on the wire. The supervisor's five-second tick lands inside
-    that round trip with a moved viewport hint, so **three** replies are owed:
-    the handshake subscribe's, the unsubscribe's, and the subscribe's. Only
-    the last is news about the plan in force.
-
-    Suppressing *"the next subscription message"* is what breaks here -- the
-    reply already in flight spends it, and the genuine interim then reconciles
-    against the swapped plan and writes the viewport hint's symbols verbatim
-    into ``absent`` (rule 6, a shape filter is not a redactor) while counting
-    client-tier rows into the *"N symbols not streamed"* banner. Matching on
-    the reply's **content** is what makes the three tellable apart.
+    Three replies are owed: the handshake subscribe's ``{AAPL, TSLA}``, the
+    unsubscribe's ``{AAPL}``, and the subscribe's ``{AAPL, NVDA}``. Only the
+    last settles the plan in force.
     """
     client, socket, session = await _live(equity_plan("AAPL", "TSLA"))
     try:
@@ -1300,30 +1172,12 @@ async def test_a_reply_already_in_flight_cannot_steal_the_revisions_suppression(
 async def test_an_in_flight_reply_that_differs_records_out_of_step_and_not_a_refusal(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The other half of the in-flight window: the reply that matches nothing.
+    """An in-flight reply matching nothing records out-of-step, not a refusal (see ``reconcile_acknowledgement``).
 
-    Same shape as the test above -- reconnect, the handshake's subscribe on
-    the wire, the supervisor's tick landing inside that round trip with a
-    moved viewport hint -- except that the handshake's reply comes back
-    ``{AAPL}``: the server refused TSLA, and this is our first knowledge of
-    it. It matches no state we asked for, so nothing is spent and it is read
-    as news.
-
-    **What it must not be read as is a refusal of NVDA.** NVDA's subscribe
-    went out microseconds earlier and has not been answered; reconciling this
-    reply against the plan in force says *"the server refused NVDA"* twice
-    over, with the viewport hint's symbols written verbatim into ``absent``
-    (rule 6 -- ``_EQUITY_TICKER`` is a shape filter and a shape filter is not
-    a redactor) and a client-tier row counted into the banner as though the
-    engine had lost a mark.
-
-    So the claim is **scoped to what can be known**: a symbol this revision
-    added, whose subscribe is still unanswered, is not absent -- it is
-    unanswered. Rule 8 is still served, and loudly: the divergence gets its
-    own counts-only record, ``stream_subscription_out_of_step``, which says
-    we are out of step with the server rather than that the server refused
-    anything. When the last frame is answered the claim comes back, and NVDA
-    -- genuinely never added -- is named then.
+    Three frames are owed (handshake ``{AAPL, TSLA}``, unsubscribe, subscribe
+    to ``{AAPL, NVDA}``) and the handshake answers ``{AAPL}`` (TSLA refused)
+    while NVDA is still unanswered. Out-of-step is logged until the last
+    frame is answered, when NVDA is named unacknowledged.
     """
     client, socket, session = await _live(equity_plan("AAPL", "TSLA"))
     try:
@@ -1393,20 +1247,11 @@ async def test_an_in_flight_reply_that_differs_records_out_of_step_and_not_a_ref
 async def test_a_405_resubscribe_racing_a_revision_claims_nothing_until_it_is_answered(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The other way into the window: the cap correction's whole-list subscribe.
+    """The cap correction's whole-list subscribe racing a revision (see ``_subscribe``).
 
-    A revision is on the wire, the server answers one of its frames with a
-    405, and :meth:`_correct_cap` re-plans and re-subscribes the whole list
-    behind the same send lock. The reply still owed to the revision now
-    predates a subscribe carrying *every* symbol in the corrected plan -- so
-    reconciling it against that plan says the server refused whatever it does
-    not list, which it has not been asked about yet.
-
-    The handshake's own whole-list subscribe is the case this is **not**: it
-    is the oldest frame on the connection, so every reply after it has seen
-    the whole list and an omission is real. The difference is whether
-    anything was outstanding when the list went out, which is what the frame
-    count is for.
+    The server answers the unsubscribe with 405, triggering a whole-list
+    re-subscribe; the stale reply owed to the revision predates it and must
+    not be read as refusing the corrected list.
     """
     client, socket, session = await _live(equity_plan("AAPL", "TSLA"))
     try:
@@ -1446,14 +1291,10 @@ async def test_a_405_resubscribe_racing_a_revision_claims_nothing_until_it_is_an
 async def test_an_error_answering_the_unsubscribe_does_not_mute_the_refusal(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A refusal answered with an ``error`` frame, and the real news behind it.
+    """An ``error`` frame answering the unsubscribe drops expectations (see ``_error``).
 
-    Nothing makes the vendor answer each frame with a ``subscription``
-    message; it may answer one with an ``error``. A suppression spent only by
-    a ``subscription`` message would still be armed when the *subscribe* is
-    answered, and would eat the record saying the server never added what we
-    asked for -- rule 8's failure mode, which is silence. So an error frame
-    drops the expectations: whatever comes next is read as news.
+    The revision to ``{AAPL, NVDA}`` gets a 500 error, then
+    ``{AAPL, TSLA}``; both NVDA absent and TSLA surplus must be reported.
     """
     client, socket, session = await _live(equity_plan("AAPL", "TSLA"))
     try:
@@ -1495,20 +1336,10 @@ async def test_an_error_answering_the_unsubscribe_does_not_mute_the_refusal(
 async def test_a_coalesced_reply_matching_no_interim_state_reports_what_is_unmarked(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The vendor answers both frames once, its content matching neither.
+    """A coalesced reply matching no interim state reports what is unmarked (see ``_is_superseded``).
 
-    *"Alpaca answers each frame"* is an observation, not a guarantee the code
-    may rest on: a reply count would be left permanently ahead by a coalesced
-    answer and a bare flag would swallow it. The symbol missing here is
-    ``MSFT`` -- an **engine**-tier symbol, a position underlying -- so muting
-    this record answers *"is anything I hold unmarked?"* with no when the
-    answer is yes.
-
-    **The name is narrow on purpose.** It is the reply's *content* that makes
-    this one news: ``{AAPL, NVDA}`` is neither interim state, so nothing is
-    spent and nothing is muted. A coalesced reply whose content happens to
-    equal the interim state is the one case that is still muted, and it has
-    its own test below saying so.
+    After revising ``{AAPL, TSLA, MSFT}`` to ``{AAPL, MSFT, NVDA}``, one
+    coalesced reply ``{AAPL, NVDA}`` omits ``MSFT`` and is reported as news.
     """
     client, socket, session = await _live(equity_plan("AAPL", "TSLA", "MSFT"))
     try:
@@ -1541,23 +1372,11 @@ async def test_a_coalesced_reply_matching_no_interim_state_reports_what_is_unmar
 async def test_a_coalesced_reply_equal_to_the_interim_state_is_the_surviving_mute(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The one mute left, pinned so that it is a decided property and not an accident.
+    """A coalesced reply equal to the interim state is the surviving mute (see ``_is_superseded``).
 
-    ``{AAPL, TSLA, MSFT}`` is acknowledged, the revision to
-    ``{AAPL, MSFT, NVDA}`` puts two frames on the wire -- interim
-    ``{AAPL, MSFT}``, then ``{AAPL, MSFT, NVDA}`` -- and the server coalesces
-    them into one answer of ``{AAPL, MSFT}``: TSLA dropped as asked, NVDA
-    refused outright. That content *is* the interim state and a later frame is
-    still owed, so it is read as the answer to the first frame and suppressed.
-
-    **This is ambiguous in the frames themselves, not in the code.** *"Answered
-    frame one only"* and *"coalesced, and refused everything we added"* are
-    indistinguishable from content alone, and the alternative to suppressing
-    is a false refusal record on every ordinary revision. What bounds the
-    cost: a match on the interim state means every symbol that survived the
-    revision **is** acknowledged, so the only thing this can hide is a symbol
-    the revision itself *added* -- and it is hidden only until the next reply
-    or revision, which is what makes it a mute and not a hole.
+    After revising ``{AAPL, TSLA, MSFT}`` to ``{AAPL, MSFT, NVDA}``, one
+    coalesced reply ``{AAPL, MSFT}`` matches the interim state while another
+    frame is owed; the next reply names ``NVDA`` unacknowledged.
     """
     client, socket, session = await _live(equity_plan("AAPL", "TSLA", "MSFT"))
     try:
@@ -1649,14 +1468,7 @@ async def test_two_revisions_inside_one_round_trip_claim_nothing_until_the_last(
 
 
 async def test_a_revision_before_the_handshake_is_answered_is_not_dispatched() -> None:
-    """The ``_socket`` set / ``_subscribed`` False window, on its own.
-
-    A connection exists and auth has gone out, but the server has not
-    answered it yet. A subscribe sent here is a 401, and 401 is fatal -- a
-    browser scrolling would take the feed down for the session. So the plan
-    is taken and nothing is sent: the next ``success`` authenticates and
-    subscribes the plan in force, whole.
-    """
+    """A revision before auth completes is not dispatched (see ``apply_plan``)."""
     client, socket, session = await _live(equity_plan("AAPL"), frames=[CONNECTED])
     try:
         await settle(
@@ -1714,10 +1526,8 @@ async def test_a_revision_may_not_widen_a_cap_the_server_lowered() -> None:
 # The option stream's ``t`` is a msgpack Timestamp ext (found live 2026-09-29)
 # --------------------------------------------------------------------------
 #
-# Every live option quote was refused -- 632 warnings in ~25 minutes -- because
-# the stream stamps ``t`` as msgpack ext -1 and ``as_datetime`` took only
-# strings. ``quote_frame`` above packs ``t`` as a string, which is why nothing
-# here failed. The fixture is SYNTHETIC: built from the Timestamp values in
+# ``quote_frame`` above packs ``t`` as a string while the live stream sends
+# msgpack ext -1. The fixture is SYNTHETIC: built from the Timestamp values in
 # the live log line, not captured from the vendor.
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "alpaca"
@@ -1880,13 +1690,7 @@ async def test_unreadable_frames_count_as_activity_and_never_close_the_stream() 
 async def test_a_new_field_fault_is_loud_while_another_fields_window_is_open(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The bucket is the field that failed, not the exception class.
-
-    Nearly every fault in the translation arrives as ``ProviderError``, so a
-    bucket keyed on the class was one bucket for every quote fault: a ``bp``
-    that broke while ``t`` was already broken was folded into ``t``'s count
-    and never logged in full.
-    """
+    """The bucket is the field that failed, not the exception class (see ``_unreadable_field``)."""
     frames: list[Any] = [CONNECTED, AUTHENTICATED, subscription(CONTRACT)]
     frames += [[{**quote_frame(CONTRACT), "t": 1790707644}] for _ in range(5)]
     frames.append([{**quote_frame(CONTRACT), "bp": "not-a-price"}])
@@ -2006,11 +1810,7 @@ async def test_the_classifier_covers_every_field_the_quote_reader_reads() -> Non
 async def test_an_error_code_too_large_for_an_int_is_an_unrecognised_code(
     code: Decimal, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The stock stream decodes JSON, so an error frame's ``code`` can be any
-    Decimal. One no int can hold is read as no known code -- the warning a
-    text code gets -- not raised: ``run_session`` contains only
-    ``SocketClosed``, so a raise here would take the feed down with rule 9's
-    close never recorded, which is what the raw ``MemoryError`` did."""
+    """A code no int can hold is read as no known code (see ``_error_code``)."""
     client, socket, _, _ = build(
         [CONNECTED], plan=equity_plan("AAPL"), codec=JSON_CODEC, stream=Stream.EQUITY
     )

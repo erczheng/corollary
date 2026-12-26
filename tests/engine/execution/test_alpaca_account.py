@@ -1,6 +1,6 @@
 """``AlpacaBroker.account()`` against the recorded paper account.
 
-Three things on this object are traps, and each has a test because each one
+Two things on this object are traps, and each has a test because each one
 produces a plausible wrong number rather than an error:
 
 * **``options_approved_level`` and ``options_trading_level`` are integers.**
@@ -8,20 +8,18 @@ produces a plausible wrong number rather than an error:
   object through ``Decimal(str)`` uniformly breaks on exactly these two -- and
   a parser that reads them as money would report an options level of
   ``Decimal('3')``.
-* **``pending_transfer_in`` and ``pending_transfer_out`` are absent.** Nothing
-  reads them, so nothing breaks -- unless they are modelled as required, which
-  is how an absent field becomes a 500 on every account request.
 * **``multiplier`` is ``'4'``, not ``'2'``.** PRD §8.6 asserts *"Paper is a
   margin account at 2x cash"* and the broker reports otherwise, which is wrong
   in the direction that overstates capacity. The number comes from the account
   object; nothing here asserts a constant.
 """
 
+import json
 from decimal import Decimal
 
 import pytest
 
-from corollary.engine.execution.interface import MarginClass
+from corollary.engine.execution.interface import BrokerError, MarginClass
 
 from .conftest import load_fixture, single
 
@@ -109,27 +107,6 @@ def test_every_multiplier_maps_to_a_named_class(multiplier, expected) -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_absent_pending_transfer_field_is_not_required(make_broker) -> None:
-    """The parse succeeding is the test, and the model not naming them is too.
-
-    ``pending_transfer_in``/``out`` are absent from this account object. A
-    model that required them would raise here; a model that merely *named*
-    them would invite a caller to read a value the broker never sends.
-    """
-    raw = load_fixture("account")["body"]
-    assert "pending_transfer_in" not in raw, "the fixture changed"
-    assert "pending_transfer_out" not in raw, "the fixture changed"
-
-    broker, _ = make_broker(single("account"))
-    account = await broker.account()
-
-    for absent in ("pending_transfer_in", "pending_transfer_out"):
-        assert not hasattr(account, absent), (
-            f"{absent} is not a field Alpaca sends on this plan"
-        )
-
-
-@pytest.mark.asyncio
 async def test_the_day_change_comes_from_last_equity(make_broker) -> None:
     """``last_equity`` is equity at the previous close -- a day change free."""
     broker, _ = make_broker(single("account"))
@@ -171,6 +148,26 @@ async def test_the_blocked_flags_are_bools(make_broker) -> None:
     assert account.transfers_blocked is False
     assert account.shorting_enabled is True
     assert account.status == "ACTIVE"
+
+
+@pytest.mark.risk
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent", ["absent", None, "false"])
+@pytest.mark.parametrize(
+    "flag",
+    ["trading_blocked", "account_blocked", "transfers_blocked", "trade_suspended_by_user"],
+)
+async def test_a_block_flag_the_broker_did_not_state_is_refused(
+    make_broker, flag: str, sent: str | None
+) -> None:
+    """Reading an absent flag as False would show a blocked account as clear."""
+    body = dict(load_fixture("account")["body"])
+    del body[flag]
+    if sent != "absent":
+        body[flag] = sent
+    broker, _ = make_broker(lambda _request: (200, json.dumps(body, default=str)))
+    with pytest.raises(BrokerError, match=flag):
+        await broker.account()
 
 
 @pytest.mark.asyncio

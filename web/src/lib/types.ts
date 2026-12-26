@@ -1,17 +1,15 @@
 /**
- * Shared types, label maps, and enum-ish constants for the mock data layer.
+ * Shared wire contract, label maps, and enum-ish constants.
  *
- * Split out of `mockData.ts` so that production code can pull in the shapes
- * the eventual API will return without also bundling every seeded fixture —
- * `mockData.ts` holds the seeded PRNG and the generated data; this file
- * holds everything about their *shape*, including the label/class lookups
- * used to render them. Phase 2 swaps fixtures for TanStack Query hooks; the
- * types here are what both sides agree on.
+ * `tests/api/test_schema_contract.py` checks the types in its `MIRRORED` and
+ * `MIRRORED_UNIONS` against `corollary/api/schemas.py`, and a few more are
+ * checked beside their own route or table. Most of the rest,
+ * `EngineStateResponse` and `AccountResponse` among them, are unchecked:
+ * match those by hand.
+ * Kept apart from `mockData.ts` so production does not bundle seeded fixtures.
  */
 
-/** Which Alpaca account's keys are in use. Defined here rather than in the
- * UI store because it keys the fixtures below; the store imports it back.
- * In Phase 2 this keys the API request instead. */
+/** Which Alpaca account's keys are in use; keys the API request. */
 export type AccountMode = 'paper' | 'cash'
 
 export interface PricePoint {
@@ -84,11 +82,6 @@ export const ACTIVITY_ACTION_LABEL: Record<ActivityAction, string> = {
 
 /** Text color for a rendered activity status.
  *
- * Read by the `full` layout of ExecutionsTable — Activity's Status column.
- * The Dashboard's `summary` layout has no room for one and puts the status
- * on hover instead, so this map is live on one page of the two. Keeping it
- * here rather than beside either table is what lets the two agree.
- *
  * `rejected` takes `error`, not `bearish` — DESIGN.md assigns error to
  * "Rejections, failures", and a rejected order is a system/rule outcome
  * rather than a losing position. Both clear 6.1:1 on surface in light and
@@ -124,9 +117,7 @@ export interface ActivityItem {
   /** Why the order was refused, in the rule's own words. **The wire sends
    * `null`, not an absent key** — confirmed against `/api/activity` and
    * `/api/account/transfers` — so this is `string | null` as well as
-   * optional. Narrowed to `?: string` a null read as "present", and every
-   * `rejectionReason &&` guard downstream silently did the right thing for
-   * the wrong reason. */
+   * optional. */
   rejectionReason?: string | null
 }
 
@@ -231,10 +222,7 @@ export interface Position {
   symbol: string
   contract: string
   /** The **contract's** last traded price, not the underlying's — it sits
-   * between `bid` and `ask`, which is what anyone reading a row of three
-   * price columns already assumes. It held the underlying's price until
-   * the Open Positions rework; one row carrying two instruments with
-   * nothing in the names to say so was a bug waiting for a chart. */
+   * between `bid` and `ask`. */
   last: number
   /** The underlying's price, from the server with the rest of the row. */
   underlying: number
@@ -257,11 +245,9 @@ export interface Position {
    * limit order. Order-type availability is derived from this, never
    * hardcoded per position. */
   legs: PositionLeg[]
-  /** Calendar date (YYYY-MM-DD), not an instant — the single most
-   * time-sensitive fact about an option, and until now it existed only
-   * inside the contract string and the legs' OCC symbols, where nothing
-   * could count it down. Render with `formatExpiry`, which formats in UTC;
-   * formatting a date-only value in ET shows the previous day. */
+  /** Calendar date (YYYY-MM-DD), not an instant. Render with `formatExpiry`,
+   * which formats in UTC; formatting a date-only value in ET shows the
+   * previous day. */
   expiry: string
   /** Which strategy manages this position, or null once detached. */
   strategyId: string | null
@@ -323,9 +309,7 @@ export interface UnderlyingQuote {
 /** An order that has been placed and hasn't filled.
  *
  * Only non-market orders appear here: a market order fills, it does not
- * sit and work. Until this existed the terminal had no concept of "an
- * order I placed that hasn't happened yet", which made Activity a record
- * of the past rather than the ledger of record it claims to be.
+ * sit and work.
  *
  * Attached exits are deliberately *not* modelled here. They live on the
  * position, which is where they are edited and cancelled, and duplicating
@@ -416,8 +400,7 @@ export const SENTIMENT_CLASS: Record<Sentiment, string> = {
 
 /** Which source produced a label — decision 17.
  *
- * Two members, because Phase 3 has two producers. `'vendor'` was
- * `'provider'`, renamed because the label is sourced from Massive. There is
+ * Two members, because Phase 3 has two producers. There is
  * deliberately **no `'llm'` member**, not even reserved for Phase 4: a
  * member with no producer is a member a fixture can claim, and a feed row
  * reading "LLM" in a phase with no model would be a fixture impersonating a
@@ -934,13 +917,6 @@ export interface StockQuote {
    * writers storing a price and a change independently is how a row reports
    * +1.2% beside a price that is down.
    *
-   * It is served rather than recovered as `price - change` for a second
-   * reason, measured: every money field crosses the wire as an IEEE double,
-   * so that subtraction is a third rounding on two already-rounded numbers.
-   * On a penny-wide quote the mid lands on a half-cent routinely, and the
-   * recovered close then renders a different cent than the server's own —
-   * including `+$0.00` in bullish green for a move that really happened.
-   *
    * **Null where there is no previous daily bar.** Never 0 — unchanged and
    * unknown are different facts in a column of dollars. */
   previousClose: number | null
@@ -966,9 +942,7 @@ export interface StockQuote {
    * happening to, where raw volume only ever finds the same mega caps. */
   avgVolume: number | null
   /** **Dollars**, as the server sends them (it scales Finnhub's millions
-   * exactly), or **null for a fund**. Not billions: the Phase 1 fixtures used
-   * billions, and reading live dollars that way printed NVDA as
-   * "$5434790884.05T". An ETF has no market
+   * exactly), or **null for a fund**. An ETF has no market
    * capitalisation. Rendering that as 0 would sort SPY below every real
    * company and read as a fund worth nothing, so the column shows an em
    * dash and the ranking sorts nulls last rather than treating them as
@@ -1041,15 +1015,8 @@ export interface Strategy {
    * construction. A strategy trades its own setups, and a setup match is what
    * *makes* a trade validated (§6.2).
    *
-   * This field carried a note asking for a validated/unvalidated split to be
-   * added here. It should not be: the unvalidated bucket is LLM-originated
-   * trades with **no setup match**, which is precisely why they cannot be
-   * attributed to a strategy. They live account-wide in `LLM_ORIGINATION`
-   * and nowhere else, exactly as §6.4's "their own P&L bucket" describes.
-   *
-   * So the Dashboard's figure was already validated-only. What it was missing
-   * was *saying so* — §8.1 wants the exclusion named, and the count comes
-   * from `LLM_ORIGINATION.unvalidated`, not from here. */
+   * Unvalidated trades are LLM-originated with **no setup match** and live
+   * account-wide in `LLM_ORIGINATION` (§6.4), not here. */
   live: { winRate: number; profitFactor: number; maxDrawdown: number; trades: number } | null
 }
 
@@ -1080,16 +1047,8 @@ export interface ChatMessage {
   proposal: StrategyProposal | null
 }
 
-/** One scripted reply.
- *
- * **This is a shell, not a model.** Phase 1 is mock data and the LLM layer is
- * Phase 4, so replies are matched from a fixed table and the panel says so on
- * screen. A chat that answered plausibly while being scripted would be the
- * most misleading thing in the app — everything else here is visibly a
- * fixture, but a convincing sentence reads as a considered answer.
- *
- * Keyword-routed rather than sequential so a question gets a relevant reply,
- * and deterministic either way: same input, same output, no PRNG. */
+/** One scripted reply, keyword-routed rather than sequential; see `chatReply`
+ * in `research.ts`. */
 export interface ChatScript {
   /** Tested against the user's message, lowercased. */
   match: RegExp
@@ -1127,20 +1086,8 @@ export interface Trend {
  * Paper/Cash toggle has to move all of it — rendering paper's balance, or
  * paper's positions, while Cash is live misreports real money.
  *
- * Win rate is deliberately absent: it's a property of the selected
- * strategy, and it comes off STRATEGIES.live (see the Dashboard).
- *
- * Positions and activity are keyed here as of the Activity page. They were
- * previously a single shared set, which meant Flatten in either mode
- * cleared both books — fine while nothing rendered a per-account position
- * list, wrong the moment Activity did. Note the tradeoff PRD.md §3 calls
- * out: Activity has no Paper/Cash switch on it, so the header carries a
- * read-only account badge to say which book is on screen.
- *
- * The balance fields landed here with the Account page rather than becoming
- * a second account-keyed map beside this one. They are account-scoped for
- * exactly the reason everything else here is, and a parallel
- * `ACCOUNT_SUMMARY[mode]` would be a second place to forget to update. */
+ * Win rate is deliberately absent: the Dashboard computes it from the
+ * realized ledger (see `WinRateCard` in `Dashboard.tsx`). */
 export interface AccountSnapshot {
   portfolioHistory: PricePoint[]
   volume24h: number
@@ -1149,12 +1096,8 @@ export interface AccountSnapshot {
   positions: Position[]
   activity: ActivityItem[]
   workingOrders: WorkingOrder[]
-  /** Total cash in the account, whatever its settlement state.
-   *
-   * There was a `settled`/`unsettled` split here, removed deliberately:
-   * **Alpaca's account endpoint publishes no settlement breakdown**, so both
-   * numbers would have been derived from activity dates with nothing to
-   * validate them against. See PRD.md §8.6 before adding it back. */
+  /** Total cash in the account, whatever its settlement state. No settlement
+   * split; see PRD.md §8.6. */
   cash: number
   /** What the broker will let you spend. Paper is a margin account, so this
    * is 2× cash; the Cash account has no margin, so it is *less* than cash.
@@ -1178,14 +1121,6 @@ export const ACCOUNT_LABEL: Record<AccountMode, string> = {
   cash: 'Cash',
 }
 
-/** One of the five ceilings in CLAUDE.md rule 4 / PRD.md §4.
- *
- * `min` and `max` are the editable range, not the enforced one — the engine
- * enforces (rule 4) and this range only stops the *field* from accepting a
- * value no ceiling could sensibly take. They are per-limit rather than one
- * shared 0–100 because `max_concurrent_positions` is a count and the rest
- * are percentages, and a count of 100 concurrent option positions on this
- * account is not a limit, it is the absence of one. */
 /** The five keys, as a union rather than a bare string.
  *
  * Both order tickets look a ceiling up by key. A typo in that lookup returns
@@ -1198,6 +1133,10 @@ export type RiskLimitKey =
   | 'max_exposure_per_underlying'
   | 'max_net_directional_pct'
 
+/** One of the five ceilings in CLAUDE.md rule 4 / PRD.md §4.
+ *
+ * `min` and `max` are the editable range, not the enforced one; per limit
+ * because `max_concurrent_positions` is a count and the rest are percentages. */
 export interface RiskLimit {
   key: RiskLimitKey
   label: string
@@ -1209,11 +1148,7 @@ export interface RiskLimit {
    * row — the key is still served, because a page cannot say "no ceiling
    * configured" about a row it never received.
    *
-   * Never substitute a number for it. The two order tickets once did this
-   * lookup themselves with different fallbacks, `?? 7` in one and `?? 0` in
-   * the other, so one reported a ceiling nobody had set and the other
-   * reported every trade as over-limit. `riskLimitFor` returns
-   * `number | null` for the same reason. */
+   * Never substitute a number for it: see `riskLimitFor` in `settings.ts`. */
   value: number | null
   unit: '%' | 'count'
   min: number
@@ -1263,24 +1198,10 @@ export interface AuditLogEntry {
   newValue: string
 }
 
-/** The routable events: PRD.md §10's eight, six operator events, one engine record
- * (`spdr_seed_amended`, owner decision 2026-09-30: an NPORT-P/A adopted into the
- * SPDR sector seed — emitted by the `spdr_holdings` job, not by a human action),
- * and the self-audit's two transitions (`sentiment_demoted`,
- * `sentiment_repromoted`, Phase 3 decisions 13 and 14 — emitted by the weekly
- * audit run when a source's status changes). `sentiment_audit_voided` records
- * a run voided by `scripts/void_audit_run.py` and the statuses it restored
- * (remainder spec R4) -- never a re-promotion. `sentiment_audit_requested` is
- * the seventh operator event: an audit run started by hand from Settings.
- *
- * The owner's call: "any action i do should be put into the discord". So a
- * human halt or resume, and every change to risk limits, data feeds or the
- * routing matrix itself, is an event too — and so is adding or removing a
- * manual news watch (`watchlist_changed`, Phase 3 decision 21, on the same
- * terms as the config events), and so is adding, editing or removing a
- * manual calendar entry (`calendar_changed`, Phase 3 decisions 9 and 20 —
- * notified, though never audit-logged). Only actions that reach the server
- * notify — client-only toggles gain an event when they gain an endpoint.
+/** Routable notification events. Who emits each event is noted beside
+ * `NotificationEvent` in `corollary/api/schemas.py`. Only actions that reach
+ * the server notify — client-only toggles gain an event when they gain an
+ * endpoint.
  *
  * A key, not the display string. The routing matrix, the severity map and
  * the emitted notifications all have to agree about which event this is,
@@ -1410,9 +1331,7 @@ export interface DataPlanCaps {
    *
    * Deliberately named for the stream it governs: the websocket cap is *two*
    * budgets and not one, and `optionStreamQuotes` carries the other. Anything
-   * rendering either must say which stream it means — "capped at 30 symbols"
-   * was on three screens before `56e7041`, and it was describing a pool that
-   * does not exist. */
+   * rendering either must say which stream it means. */
   streamSymbols: number | null
   /** The **option** websocket's quote budget. Never null: unlimited is an
    * equities-only sentinel, and the paid plan raises options from 200 to
@@ -1481,14 +1400,6 @@ export interface ApiKeyPresence {
  * They live here with the rest of the contract so there is one home for
  * "what the server sends", the same reason `mockData.ts` was split in the
  * first place.
- *
- * None of these are in `tests/api/test_schema_contract.py`'s `MIRRORED` map
- * yet, which is why they can be added at all: that test pins the twenty
- * interfaces and ten unions above field-for-field against
- * `corollary/api/schemas.py`, and renaming one of those breaks a Python
- * test. These were written from the same file by hand and match it as of
- * step 7; adding them to `MIRRORED` later is a Python-side change and needs
- * no edit here.
  * ---------------------------------------------------------------------- */
 
 /** One page of a long list.
@@ -1721,18 +1632,6 @@ export interface WsErrorFrame {
 
 export type WsServerFrame = WsQuoteFrame | WsTradeUpdateFrame | WsErrorFrame
 
-/** The delivery filter for **this connection only**. It does not reach the
- * vendor sockets.
- *
- * `symbols` has no default: `null` means every symbol the fan-out publishes
- * and spells itself, which reads differently from a forgotten field.
- * Applied whole or not at all — one malformed entry refuses the message and
- * the previous filter stands. */
-export interface WsSubscribeMessage {
-  type: 'subscribe'
-  symbols: string[] | null
-}
-
 /** The Markets viewport hint — decision 18, and the producer is step 15 (b).
  *
  * Equity tickers only; an OCC contract here is a caller bug and is refused.
@@ -1742,8 +1641,6 @@ export interface WsMarketsVisibleMessage {
   type: 'markets_visible'
   symbols: string[]
 }
-
-export type WsClientMessage = WsSubscribeMessage | WsMarketsVisibleMessage
 
 // ---------------------------------------------------------------------------
 // GET /api/settings/sentiment, POST /api/settings/sentiment/audit
@@ -1910,8 +1807,7 @@ export interface CompositePrevious {
   componentsAveraged: number
 }
 
-/** One of the seven components, always present (rule 8). It replaced the
- * Phase 1 fixture's `SentimentComponent` in U8. */
+/** One of the seven components, always present (rule 8). */
 export interface CompositeComponent {
   key: string
   name: string

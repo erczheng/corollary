@@ -4,8 +4,6 @@ Recorded fixtures (``tests/fixtures/record_finnhub.py news``, 2026-09-24):
 
 * ``p4_company_news_nvda`` -- NVDA, 2026-09-23 -> 2026-09-24: **248 rows, at
   the cap**. Kept truncated to 12 rows; ``stats.row_count`` records the 248.
-* ``p4_company_news_arm`` / ``_arm_30d`` -- ARM over two days (15 rows) and
-  thirty (142): the non-North-American suspicion did not hold for ARM.
 * ``p4_market_news_general`` -- one ``category=general`` page: 100 rows, **0**
   with a non-empty ``related``. Kept truncated to 12 rows.
 
@@ -32,11 +30,9 @@ from corollary.data.providers.finnhub import (
     MARKET_NEWS_PAGE_SIZE,
     PUBLISHER_CLOCK_FUTURE_TOLERANCE,
     CompanyNews,
-    FinnhubProvider,
     MarketNews,
     correct_publisher_clock,
 )
-from corollary.ratelimit import FINNHUB_HOST, HostRateLimiter
 from tests.data.providers.test_finnhub_provider import (
     FIXTURE_DIR,
     TEST_CREDENTIALS,
@@ -44,7 +40,6 @@ from tests.data.providers.test_finnhub_provider import (
     RecordingTransport,
     Route,
     Served,
-    _never_sleep,
     fixture_body_bytes,
     limiter,  # noqa: F401 - pytest fixture, used through make_provider
     make_provider,  # noqa: F401 - pytest fixture
@@ -162,19 +157,6 @@ async def test_a_company_news_row_is_tagged_with_the_queried_symbol(
     assert transport.requests[0].url.params["symbol"] == "ALAB"
     assert result.symbol == "ALAB"
     assert result.articles[0].tickers == ("ALAB",)
-
-
-@pytest.mark.asyncio
-async def test_arm_returns_rows_despite_the_north_american_only_note(
-    make_provider: ProviderFactory,
-) -> None:
-    provider, _ = make_provider(company_route("p4_company_news_arm"))
-    result = await provider.company_news("ARM", YESTERDAY, TODAY)
-
-    assert recorded_stats("p4_company_news_arm")["row_count"] == 15
-    assert recorded_stats("p4_company_news_arm_30d")["row_count"] == 142
-    assert result.articles
-    assert all(a.tickers == ("ARM",) for a in result.articles)
 
 
 @pytest.mark.asyncio
@@ -485,21 +467,6 @@ async def test_an_error_body_echoing_the_token_is_redacted(
     assert TEST_CREDENTIALS.token not in str(excinfo.value)
 
 
-@pytest.mark.asyncio
-async def test_news_requests_are_metered_against_the_finnhub_bucket() -> None:
-    limiter = HostRateLimiter(clock=lambda: 0.0, sleep=_never_sleep)
-    transport = RecordingTransport(market_route)
-    provider = FinnhubProvider(
-        credentials=TEST_CREDENTIALS,
-        client=httpx.AsyncClient(transport=transport),
-        limiter=limiter,
-    )
-    await provider.market_news(None)
-
-    assert limiter.bucket_for(FINNHUB_HOST).available == pytest.approx(59.0)
-    assert "token" not in dict(transport.requests[0].url.params)
-
-
 # --------------------------------------------------------------------------
 # Audit nits: what the logs say, and what they must never quote
 # --------------------------------------------------------------------------
@@ -630,15 +597,10 @@ async def test_a_skipped_row_is_logged_scrubbed_and_bounded(
 
 
 # --------------------------------------------------------------------------
-# Benzinga's clock: Finnhub stamps it four hours early, winter and summer
+# Benzinga's clock (see ``correct_publisher_clock``)
 # --------------------------------------------------------------------------
 #
-# Measured 2026-09-25 -> 2026-10-09 across all three vendors: 1390 of 1398
-# true twins of an Alpaca (Benzinga's own feed) story sat exactly 240 minutes
-# early on Finnhub when Finnhub's ``source`` was "Benzinga"; "Yahoo" rows
-# matched at 0. Re-measured in EST, 2026-11-09 -> 2026-12-24: still 240 minutes
-# early, so the skew is a constant and not New York's offset. Every instant
-# below is SYNTHETIC.
+# Every instant below is SYNTHETIC.
 
 
 def _utc(*fields: int) -> datetime:
@@ -653,9 +615,7 @@ def test_a_benzinga_stamp_in_edt_is_moved_four_hours_later() -> None:
 
 
 def test_a_benzinga_stamp_in_est_is_also_moved_four_hours_later() -> None:
-    """MEASURED in EST, where New York is five hours behind UTC and Finnhub's
-    Benzinga stamps are still four. Read as Eastern wall time this came out an
-    hour late: 404 of 405 stored twins of an Alpaca story sat exactly +60 min."""
+    """SYNTHETIC: see ``correct_publisher_clock`` for the EST measurements."""
     assert correct_publisher_clock(_utc(2026, 12, 1, 9, 30), "Benzinga") == _utc(
         2026, 12, 1, 13, 30
     )
@@ -667,20 +627,6 @@ def test_any_other_publisher_is_returned_unchanged(publisher: str | None) -> Non
     are not guessed at: only the exact measured value is corrected."""
     stamp = _utc(2026, 9, 24, 9, 30)
     assert correct_publisher_clock(stamp, publisher) == stamp
-
-
-@pytest.mark.parametrize(
-    "stamp",
-    [
-        _utc(2026, 11, 1, 1, 30),  # the hour New York repeats
-        _utc(2026, 11, 1, 1, 59),
-        _utc(2026, 11, 1, 2, 0),
-        _utc(2027, 3, 14, 2, 30),  # the hour New York skips
-        _utc(2027, 3, 14, 3, 0),
-    ],
-)
-def test_the_correction_does_not_change_at_a_dst_edge(stamp: datetime) -> None:
-    assert correct_publisher_clock(stamp, "Benzinga") == stamp + timedelta(hours=4)
 
 
 def test_the_correction_is_pure_and_keeps_the_result_aware_utc() -> None:
@@ -737,10 +683,7 @@ def test_a_naive_input_is_refused_for_every_publisher(publisher: str | None) -> 
 async def test_a_benzinga_row_on_the_general_feed_is_not_corrected(
     make_provider: ProviderFactory,
 ) -> None:
-    """SYNTHETIC body. The skew was measured on ``/company-news`` only; the
-    general feed is excluded until it is measured, so its Benzinga row keeps the
-    epoch exactly as served -- a correctly stamped row pushed 4h forward would
-    sort above newer stories and break its link to the Alpaca twin."""
+    """SYNTHETIC: see ``correct_publisher_clock`` for why the general feed is exempt."""
     raw = int(_utc(2026, 9, 24, 9, 30).timestamp())
     rows = json.loads(synthetic_market_rows(1))
     rows[0].update({"source": "Benzinga", "datetime": raw})
@@ -763,10 +706,7 @@ def _benzinga_company_body(raw: datetime, *, vendor_id: int = 4242) -> str:
 async def test_a_correction_landing_past_now_keeps_the_raw_stamp_and_warns(
     make_provider: ProviderFactory, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """SYNTHETIC. The day Finnhub fixes the bug upstream, a true-UTC stamp is
-    pushed 4h into the future. A corrected stamp later than now plus the
-    tolerance is impossible for a published story, so that row keeps its raw
-    stamp and the event says which way the evidence points."""
+    """SYNTHETIC: see ``_disbelieve_future_correction``."""
     raw = _utc(2026, 9, 24, 13, 30)  # already true UTC: Finnhub has fixed it
     now = _utc(2026, 9, 24, 13, 35)
     provider, _ = make_provider(

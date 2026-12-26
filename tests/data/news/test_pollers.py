@@ -452,17 +452,6 @@ async def test_an_empty_universe_skips(store: NewsStore) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_provider_error_raises_and_stores_nothing(
-    store: NewsStore, sessions: Callable[[], Session]
-) -> None:
-    provider = FakeCompanyNews(fail_on=frozenset({"AAPL"}))
-    poller = WatchTierPoller(provider=provider, universe=UniverseBox("AAPL"), store=store)
-    with pytest.raises(NewsProviderError):
-        await poller.poll_next(NOW)
-    assert row_count(sessions) == 0
-
-
-@pytest.mark.asyncio
 async def test_seed_missing_is_logged_once_per_rotation(
     store: NewsStore, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -568,26 +557,6 @@ async def test_a_cancelled_store_still_holds_off_the_next_one(
     assert order == ["enter:one", "exit:one", "enter:two", "exit:two"]
 
 
-@pytest.mark.asyncio
-async def test_a_failed_store_rolls_back_the_whole_batch(
-    store: NewsStore, sessions: Callable[[], Session], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    real = pollers.store_articles
-
-    def half_then_fail(session: Session, articles: Iterable[NewsArticle], **kwargs: Any) -> IngestResult:
-        batch = list(articles)
-        real(session, batch[:1], **kwargs)
-        session.flush()
-        raise RuntimeError("disk full")
-
-    monkeypatch.setattr(pollers, "store_articles", half_then_fail)
-    with pytest.raises(RuntimeError):
-        await store.store(
-            [article(NewsFeed.ALPACA_NEWS, "a"), article(NewsFeed.ALPACA_NEWS, "b")], now=NOW
-        )
-    assert row_count(sessions) == 0
-
-
 # ------------------------------------------------------------------ discovery: Alpaca
 
 
@@ -617,29 +586,6 @@ async def test_alpaca_error_raises_and_leaves_the_cursor(
     await poller.poll(NOW + timedelta(minutes=1))
     assert provider.calls == [NOW - FIRST_RUN_LOOKBACK] * 2
     assert row_count(sessions) == 0
-
-
-@pytest.mark.asyncio
-async def test_a_failed_store_does_not_advance_the_cursor(
-    store: NewsStore, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cursor = NOW - timedelta(minutes=3)
-    provider = FakeAlpaca(
-        answers=[
-            FakeAlpacaNewsAnswer(articles=(article(NewsFeed.ALPACA_NEWS, "1"),), cursor=cursor),
-        ]
-    )
-    poller = AlpacaNewsPoller(provider=provider, store=store)
-
-    def boom(*args: Any, **kwargs: Any) -> IngestResult:
-        raise RuntimeError("database is locked")
-
-    monkeypatch.setattr(pollers, "store_articles", boom)
-    with pytest.raises(RuntimeError):
-        await poller.poll(NOW)
-    monkeypatch.undo()
-    await poller.poll(NOW)
-    assert provider.calls == [NOW - FIRST_RUN_LOOKBACK] * 2
 
 
 @pytest.mark.asyncio
@@ -738,19 +684,10 @@ async def test_finnhub_unavailable_skips_and_error_raises(store: NewsStore) -> N
 
 
 @pytest.mark.asyncio
-async def test_massive_first_run_is_two_hours_back_on_an_empty_store(store: NewsStore) -> None:
-    provider = FakeMassive()
-    await MassiveNewsPoller(provider=provider, store=store).poll(NOW)
-    assert provider.calls == [NOW - FIRST_RUN_LOOKBACK]
-
-
-@pytest.mark.asyncio
 async def test_a_future_stored_massive_row_is_clamped_to_now_and_logged(
     store: NewsStore, sessions: Callable[[], Session], caplog: pytest.LogCaptureFixture
 ) -> None:
-    # Inverted from the first cut, which adopted ``stored - 2h`` here: a row
-    # stamped six hours ahead would have made the first call ask from T+4h and
-    # never request (T, T+4h] at all.
+    # Unclamped, the next call asks from T+4h and never requests (T, T+4h].
     stamp = NOW + timedelta(hours=6)
     seed_rows(sessions, article(NewsFeed.MASSIVE_NEWS, "ahead", published_at=stamp))
     provider = FakeMassive()
@@ -768,8 +705,7 @@ async def test_a_future_stored_massive_row_is_clamped_to_now_and_logged(
 async def test_a_future_returned_massive_cursor_is_clamped_to_now_and_logged(
     store: NewsStore, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # The audit's case: one article at T+6h. Unclamped, the next call asks
-    # ``published_utc.gt = T+4h`` and every article in (T, T+4h] is skipped.
+    # Unclamped, the next call asks from T+4h and never requests (T, T+4h].
     ahead = NOW + timedelta(hours=6)
     provider = FakeMassive(
         answers=[

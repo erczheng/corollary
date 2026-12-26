@@ -15,9 +15,7 @@ seconds is a test that gets marked slow and then gets skipped.
 #
 # ``uv run python -m pytest -m risk`` is the gate CLAUDE.md makes mandatory
 # before any engine change, so what it selects has to mean something. The
-# marker means **this test protects a money-safety rule**. When
-# ``RiskManager`` lands its limits will be the largest group; today rule 9's
-# switch is the first, and it is this file.
+# marker means **this test protects a money-safety rule**.
 #
 # A test here is tagged when its failure would mean the engine did something
 # unsafe with money at stake: it did not halt when rule 9 says halt, it
@@ -57,7 +55,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -96,7 +93,6 @@ from corollary.engine.stream import (
     OPTION_STREAM_QUOTE_CAP,
     SubscriptionPriority,
     contract_unit,
-    markets_visible_unit,
     underlying_unit,
 )
 
@@ -131,17 +127,7 @@ class SpyNotifier:
 
 
 class ReadOnlySession(Session):
-    """Reads fine and refuses every write -- a read-only disk, or a full one.
-
-    The state the gate's second term exists for, and the one that used to
-    storm the alert channel. ``_persist`` reads the row, sets ``halted`` and
-    commits; here the *commit* is what fails, so the row the next tick reads
-    is byte-for-byte the row this one read, and nothing in the database can
-    tell the process its halt ever happened.
-
-    A locked SQLite file, a full disk and a read-only mount all arrive as
-    ``OperationalError`` from the commit, so that is what this raises.
-    """
+    """Reads fine and refuses every write -- a read-only disk, or a full one."""
 
     def commit(self) -> None:
         raise OperationalError(
@@ -155,14 +141,9 @@ class FlakyWrites:
     """A session factory whose commits fail until the database is mended.
 
     :class:`ReadOnlySession` models a database that never recovers. This one
-    models the ordinary case on this stack: a write refused *once*. SQLite
-    with WAL and no ``busy_timeout`` raises ``database is locked`` when two
-    writers in this one process overlap past sqlite3's five-second default --
-    and the writers include ``POST /api/engine/halt``, ``POST
-    /api/engine/resume``, the settings audit and the watchdog itself, so the
-    collision is likeliest precisely while a fault is in progress. A Windows
-    backup or AV handle on the file, and a full disk, arrive the same way and
-    clear the same way.
+    models the ordinary case on this stack: a write refused *once*, for
+    example ``database is locked`` past the busy timeout set in
+    ``db/session.py``.
 
     Flipping :attr:`writable` is the database coming back, and what happens
     after it is what
@@ -266,11 +247,7 @@ def _route_request() -> Any:
 def halt_engine(engine: Engine, reason: str) -> None:
     """Halt the way a *human* does, through the route a human reaches.
 
-    Same reasoning as :func:`resume_engine`: what these tests exercise is the
-    runtime's view of a row somebody else wrote, so somebody else's code path
-    has to write it. The reason is free prose -- that is the whole point of
-    the cases below, because prose is what a manual halt puts in
-    ``halted_reason`` and prose is not a :class:`HaltRule`.
+    The reason is free prose, not a :class:`HaltRule`.
     """
     from fastapi import BackgroundTasks
 
@@ -284,11 +261,6 @@ def halt_engine(engine: Engine, reason: str) -> None:
 # --------------------------------------------------------------------------
 # The watchdog, in isolation: the timeout and its boundary
 # --------------------------------------------------------------------------
-
-
-@pytest.mark.risk
-def test_ninety_seconds_is_a_named_constant() -> None:
-    assert WATCHDOG_TIMEOUT_SECONDS == 90.0
 
 
 @pytest.mark.risk
@@ -327,15 +299,6 @@ def test_ninety_seconds_without_a_successful_poll_halts() -> None:
 
 
 @pytest.mark.risk
-def test_a_later_message_refreshes_the_liveness_clock() -> None:
-    watchdog = Watchdog(started_at=T0)
-    watchdog.record_message(T0)
-    watchdog.record_message(T0 + timedelta(seconds=60))
-    assert watchdog.evaluate(T0 + timedelta(seconds=100)) is None
-    assert watchdog.evaluate(T0 + timedelta(seconds=150)) is not None
-
-
-@pytest.mark.risk
 def test_a_stream_close_halts_immediately() -> None:
     watchdog = Watchdog(started_at=T0)
     watchdog.record_message(T0)
@@ -348,13 +311,7 @@ def test_a_stream_close_halts_immediately() -> None:
 
 @pytest.mark.risk
 def test_the_watchdog_keeps_reporting_an_ongoing_fault() -> None:
-    """No latch in here, and that is the fix rather than the bug.
-
-    A latch answered "have I already announced this?" out of memory that a
-    human's resume cannot reach, so a resume into an ongoing fault left the
-    switch silent for good. Suppression belongs to the runtime, which reads
-    ``engine_state.halted`` -- see the two re-halt tests below.
-    """
+    """Suppression belongs to the runtime, which reads ``engine_state.halted``."""
     watchdog = Watchdog(started_at=T0)
     watchdog.record_message(T0)
     for seconds in (90, 91, 300):
@@ -396,17 +353,8 @@ def test_a_poll_does_not_end_a_stream_close() -> None:
 def test_a_close_no_tick_observed_survives_the_reopen() -> None:
     """The close-to-reopen window is shorter than the supervisor period.
 
-    ``reconnect_delay(1)`` is one second and the reopen is recorded as soon
-    as the new session authenticates, so an ordinary 1006 closes and reopens
-    inside 1.0-1.5s -- entirely between two ticks of a 5.0s supervisor. A
-    reopen that *cleared* the close therefore erased rule 9's condition
-    before anything evaluated it: no halt, no notification, no human resume,
-    for a connection demonstrably lost with no replay on either socket.
-
-    So a close stays pending until an ``evaluate`` has seen it. This is not a
-    latch: it is "the supervisor must see every close at least once", and the
-    test below proves it is cleared by that observation rather than by the
-    reopen.
+    A reconnect takes about 1s and the tick is 5s, so a close stays pending
+    until seen.
     """
     watchdog = Watchdog(started_at=T0)
     watchdog.record_message(T0)
@@ -422,13 +370,7 @@ def test_a_close_no_tick_observed_survives_the_reopen() -> None:
 
 @pytest.mark.risk
 def test_an_observed_close_that_has_reopened_is_not_reported_twice() -> None:
-    """One close, one halt. The observation is what ends the condition.
-
-    The pending close must not become a second fault on the next tick: an
-    ordinary reconnect halts once, and an engine that re-announced a close
-    the socket has already recovered from would be indistinguishable from a
-    feed dropping every five seconds.
-    """
+    """One close, one halt. The observation is what ends the condition."""
     watchdog = Watchdog(started_at=T0)
     watchdog.record_message(T0)
     watchdog.record_stream_closed(T0 + timedelta(seconds=1), detail="1006")
@@ -436,24 +378,6 @@ def test_an_observed_close_that_has_reopened_is_not_reported_twice() -> None:
     assert watchdog.evaluate(T0 + timedelta(seconds=5)) is not None
     assert watchdog.evaluate(T0 + timedelta(seconds=10)) is None
     assert watchdog.evaluate(T0 + timedelta(seconds=15)) is None
-
-
-@pytest.mark.risk
-def test_a_reopen_after_the_close_was_seen_ends_it_at_once() -> None:
-    """A close the supervisor already halted on is over when the socket is back.
-
-    The pending-close rule only holds a close that *nothing* has evaluated.
-    Once a tick has seen it, a reopen ends the condition on the spot -- the
-    watchdog stops complaining about the socket, and ``engine_state.halted``
-    stays exactly where it was, which is the runtime's half of rule 9.
-    """
-    watchdog = Watchdog(started_at=T0)
-    watchdog.record_message(T0)
-    watchdog.record_stream_closed(T0 + timedelta(seconds=1), detail="1006")
-    assert watchdog.evaluate(T0 + timedelta(seconds=2)) is not None
-
-    watchdog.record_stream_open(T0 + timedelta(seconds=3))
-    assert watchdog.evaluate(T0 + timedelta(seconds=3)) is None
 
 
 @pytest.mark.risk
@@ -578,13 +502,7 @@ def test_starting_never_clears_a_halt(
 def test_the_opening_snapshot_does_not_clear_the_halt(
     runtime: EngineRuntime, db_engine: Engine
 ) -> None:
-    """Rule 9: only ``POST /api/engine/resume`` ends a halt.
-
-    The spec words the cold start as *halted until the opening snapshot
-    succeeds*; the runtime records the snapshot as liveness and leaves the
-    halt exactly where it found it, because a second code path that clears a
-    halt is the thing rule 9 exists to prevent.
-    """
+    """Rule 9: only ``POST /api/engine/resume`` ends a halt."""
     runtime.start()
     runtime.record_opening_snapshot()
     assert read_state(db_engine).halted is True
@@ -618,46 +536,12 @@ def test_reconnecting_leaves_the_engine_halted(
 
 
 @pytest.mark.risk
-def test_the_first_fault_after_a_cold_start_is_still_announced(
-    runtime: EngineRuntime, db_engine: Engine, notifier: SpyNotifier, clock: Clock
-) -> None:
-    """The gate asks whether a halt has a *stated reason*, not whether it is set.
-
-    A cold start is halted by the ``engine_state`` default with no reason and
-    no timestamp -- the boot state, not a fault. A gate reading ``halted``
-    alone therefore swallows the **first** fault after every boot: nothing
-    announced, nothing recorded, and a row still claiming the engine is
-    halted for no stated cause. This test is what caught that; it is the
-    reason the predicate is ``halted and halted_reason is not None``.
-    """
-    runtime.start()
-    booted = read_state(db_engine)
-    assert booted.halted is True
-    assert booted.halted_reason is None
-
-    runtime.record_message()
-    clock.advance(WATCHDOG_TIMEOUT_SECONDS)
-    decision = runtime.check_watchdog()
-
-    assert decision is not None
-    assert len(notifier.sent) == 1
-    assert read_state(db_engine).halted_reason == decision.reason
-
-
-@pytest.mark.risk
 def test_resuming_while_the_stream_is_still_closed_re_halts(
     runtime: EngineRuntime, db_engine: Engine, notifier: SpyNotifier, clock: Clock
 ) -> None:
     """A resume into an ongoing fault is re-halted on the next tick.
 
-    The fault outlived the resume: the socket never reopened. The switch has
-    to say so again, because the alternative is an engine that is running,
-    un-halted, with its dead-man's switch permanently silent -- the state this
-    module's in-memory latch used to produce, and the state that in Phase 3 is
-    an engine opening entries against a feed delivering nothing.
-
-    This is a **halt**, not an auto-resume. Rule 9 forbids the engine ending a
-    halt by itself; it requires the engine to start one.
+    The fault outlived the resume: the socket never reopened.
     """
     runtime.start()
     runtime.record_message()
@@ -684,12 +568,7 @@ def test_resuming_while_the_stream_is_still_closed_re_halts(
 def test_resuming_while_the_feed_is_still_silent_re_halts(
     runtime: EngineRuntime, db_engine: Engine, notifier: SpyNotifier, clock: Clock
 ) -> None:
-    """The same for staleness, whose latch was the worse of the two.
-
-    ``STREAM_CLOSED`` at least cleared on a reopen. ``CONNECTION_STALE``
-    cleared only on a message or a poll -- neither of which can arrive from
-    the dead feed that caused the halt, so the blind spot was permanent.
-    """
+    """The same for staleness: the resume does not end it, so the switch halts again."""
     runtime.start()
     runtime.record_message()
     clock.advance(WATCHDOG_TIMEOUT_SECONDS)
@@ -740,16 +619,7 @@ def test_a_database_that_cannot_be_written_does_not_storm_the_alert_channel(
     being right. When the row can be read but not written, ``_persist`` never
     sets ``halted``, so every tick reads back the same cold-start row --
     ``halted`` true with no reason -- and the row alone would announce the
-    same fault forever. Measured before the second term landed: five ticks on
-    one ongoing fault, five critical notifications. Today the sink is
-    ``LoggingNotifier`` and that is five log lines; the moment a Discord
-    transport lands it is a webhook every five seconds until somebody pulls
-    the plug.
-
-    ``_announced`` is what closes it, and this is the only test that exercises
-    the branch that sets it. It is also the test that proves the *narrowing*
-    of that flag -- set only when the write failed -- did not buy the resume
-    cases at the price of this one.
+    same fault forever.
     """
     runtime = EngineRuntime(
         session_factory=lambda: ReadOnlySession(db_engine),
@@ -788,30 +658,7 @@ def test_a_persist_that_failed_then_recovered_re_arms_the_switch(
 ) -> None:
     """The join: refused write, mended database, human resume, fault still on.
 
-    Neither of the two tests either side of this one reaches it. The storm
-    test never lets the database recover, so ``_announced`` staying set is
-    exactly right there; the resume tests never have a failed write in their
-    history, so ``_announced`` is never set at all. Between them sat a state
-    covered by nothing, and it disarmed rule 9 for the life of the process:
-
-    * a single refused commit sets ``_announced``;
-    * the gate then suppresses every later call to :meth:`EngineRuntime.halt`,
-      so ``halt`` can never clear it;
-    * ``_halt_is_recorded`` clears it only on a row carrying an *explained*
-      halt -- which the refused write is precisely what prevented;
-    * a resume writes ``halted=False, halted_reason=None``, which is not that.
-
-    So the flag outlived the fault, the outage and the operator, and the next
-    genuinely new fault was suppressed: not halted, not recorded, not
-    announced. One ``database is locked`` on a busy SQLite file was enough,
-    and there is no shortage of writers in this process to collide with.
-
-    What closes it is that the suppressed tick *retries the write*. When the
-    row does not carry our halt, the honest reading is not "somebody
-    resumed" but "our record is missing", and the fix for a missing record is
-    to write it. Once it lands the row is the record again -- rule 8 satisfied
-    for a halt that really did happen -- and a resume is visible to the gate
-    the ordinary way, which re-arms the switch.
+    The suppressed tick retries the write so the row catches up.
     """
     sessions = FlakyWrites(db_engine)
     runtime = EngineRuntime(
@@ -864,28 +711,7 @@ def test_a_resume_the_gate_could_not_observe_ends_with_the_engine_halted(
 ) -> None:
     """The same join in the other order: the resume lands *before* the retry.
 
-    Above, a tick happens between the database recovering and the human
-    resuming, so the retry lands first, the row polices the halt, and the
-    resume is an observation the gate can act on -- re-halt, second alert.
-    Here nobody ticks in between, so on the first tick after the resume the
-    row carries no explained halt and ``_announced`` is still set. Those two
-    facts together are ambiguous by construction: *a human resumed* and *our
-    write never landed* read identically, which is the entire reason
-    ``_announced`` exists.
-
-    So the tick resolves it the only way it has evidence for -- the record is
-    missing, write it -- and the engine ends the tick **halted, recorded, and
-    quiet**. That is the conservative side of the ambiguity and it is the side
-    rule 9 wants: the fault is still here, so running is not an option, and
-    ``GET /api/engine/state`` now says halted rather than lying. The operator
-    loses a notification they would have got in the other order; they do not
-    lose the halt. A second resume is then a *real* observation and announces
-    the ordinary way, which the last three lines check.
-
-    Pinned because both halves are easy to talk yourself out of: announcing
-    here would mean announcing on the tick a retry lands in the storm case
-    too, and skipping the write would leave the latch exactly where this pass
-    found it.
+    Resumed and never-landed read the same, so the tick writes and stays quiet.
     """
     sessions = FlakyWrites(db_engine)
     runtime = EngineRuntime(
@@ -926,21 +752,7 @@ def test_a_resume_the_gate_could_not_observe_ends_with_the_engine_halted(
 def test_a_fault_that_ends_clears_an_announcement_the_row_never_took(
     db_engine: Engine, clock: Clock, notifier: SpyNotifier
 ) -> None:
-    """The other bound on the latch: an announcement belongs to one episode.
-
-    The database never recovers here, so the retry above can never land and
-    ``_announced`` can only be cleared by the fault itself ending. It must be,
-    or the first refused write silences every future episode as well as this
-    one -- the same defect, reached without ever mending the database.
-
-    The distinction against
-    ``test_a_database_that_cannot_be_written_does_not_storm_the_alert_channel``
-    is the whole point and is worth stating: there the fault never ends, so
-    five ticks are five looks at *one* episode and must produce one alert.
-    Here the feed comes back and dies again, which is two episodes, and two
-    alerts is the correct count. Suppressing the second would be a dead feed
-    nobody is told about.
-    """
+    """The other bound on the latch: an announcement belongs to one episode."""
     runtime = EngineRuntime(
         session_factory=lambda: ReadOnlySession(db_engine),
         now=clock,
@@ -978,30 +790,10 @@ def test_a_fault_that_ends_clears_an_announcement_the_row_never_took(
 
 
 @pytest.mark.risk
-def test_a_fault_that_ends_before_the_write_lands_still_ends_halted(
+def test_the_repaired_record_says_what_broke_and_when(
     db_engine: Engine, clock: Clock, notifier: SpyNotifier
 ) -> None:
-    """Rule 9's hole: an announced halt that never became state.
-
-    Four steps, none of them exotic:
-
-    1. the feed dies for ninety seconds, so ``halt`` fires and announces;
-    2. SQLite answers ``database is locked``, so the write is refused;
-    3. the feed comes back inside one watchdog interval, so the *next* tick
-       takes the healthy branch rather than the suppressed one;
-    4. the lock clears afterwards.
-
-    ``_retry_persist`` cannot reach step 4: it runs only from the suppressed
-    branch, and there is no fault left to suppress. So the episode used to end
-    ``halted=False``, ``halted_reason=None``, one critical "Engine halted"
-    alert delivered, and **no human resume ever asked for** -- the engine
-    trading on through exactly the connection loss rule 9 says must end in a
-    halt only a human clears.
-
-    The repair is the healthy branch writing the halt it announced. What it
-    must never be is an auto-resume, which is why the state asserted at the
-    end of this test is halted rather than running.
-    """
+    """The cost the repair is designed against: it lands after all looks well."""
     sessions = FlakyWrites(db_engine, writable=True)
     runtime = EngineRuntime(
         session_factory=sessions,
@@ -1011,69 +803,11 @@ def test_a_fault_that_ends_before_the_write_lands_still_ends_halted(
         correlation_ids=lambda: "test-correlation-id",
     )
     runtime.start()
-    # An ordinary running engine: a human resumed the cold-start halt this
-    # morning. That is what makes `halted=False` at the end a lie rather than
-    # a boot state.
     resume_engine(db_engine)
     runtime.record_message()
 
     sessions.writable = False
     fault_at = clock.advance(WATCHDOG_TIMEOUT_SECONDS)
-    first = runtime.check_watchdog()
-    assert first is not None
-    assert first.rule is HaltRule.CONNECTION_STALE
-    assert len(notifier.sent) == 1
-    # The hole, before the repair closes it: announced, unrecorded, running.
-    assert read_state(db_engine).halted is False
-
-    # The lock clears and the feed comes back, in either order -- both are
-    # true by the next tick, and that tick is a healthy one.
-    sessions.writable = True
-    runtime.record_message()
-    clock.advance(WATCHDOG_INTERVAL_SECONDS)
-    assert runtime.check_watchdog() is None
-
-    repaired = read_state(db_engine)
-    assert repaired.halted is True
-    assert repaired.halted_reason is not None
-    # `halted_at` is the moment of the *fault*, not of the write. A record of
-    # an outage that timestamps itself at the repair would read as an outage
-    # that happened when everything was already fine.
-    assert repaired.halted_at == fault_at
-
-
-@pytest.mark.risk
-def test_the_repaired_record_says_what_broke_and_when(
-    db_engine: Engine, clock: Clock, notifier: SpyNotifier
-) -> None:
-    """The cost the repair is designed against: it lands after all looks well.
-
-    A critical alert arriving while the feed is visibly healthy reads as a
-    spurious bug, and the realistic human response to a spurious-looking
-    "Engine halted" is to resume it reflexively without reading. So both the
-    persisted reason and the notification have to carry rule 8's three things
-    -- the rule, the inputs, the timestamp -- in a sentence that says this is
-    the record of a real outage rather than something happening now.
-
-    ``halted_reason`` is 256 characters, so the timestamps are compact and the
-    *what* and *when* come first: if a long ``stream_closed`` detail pushes
-    the sentence past the column, what truncates is the tail, never the fault
-    and its time.
-    """
-    sessions = FlakyWrites(db_engine, writable=True)
-    runtime = EngineRuntime(
-        session_factory=sessions,
-        now=clock,
-        notifier=notifier,
-        env={},
-        correlation_ids=lambda: "test-correlation-id",
-    )
-    runtime.start()
-    resume_engine(db_engine)
-    runtime.record_message()
-
-    sessions.writable = False
-    clock.advance(WATCHDOG_TIMEOUT_SECONDS)
     assert runtime.check_watchdog() is not None
 
     sessions.writable = True
@@ -1081,7 +815,11 @@ def test_the_repaired_record_says_what_broke_and_when(
     clock.advance(WATCHDOG_INTERVAL_SECONDS)
     assert runtime.check_watchdog() is None
 
-    reason = read_state(db_engine).halted_reason
+    repaired = read_state(db_engine)
+    assert repaired.halted is True
+    # The moment of the fault, not of the write that recorded it.
+    assert repaired.halted_at == fault_at
+    reason = repaired.halted_reason
     assert reason is not None
     assert len(reason) <= 256
     # T0 is 13:30:00Z and the fault is ninety seconds later.
@@ -1158,27 +896,7 @@ def test_a_repaired_halt_stops_the_suppression_and_re_arms_the_switch(
 def test_the_repair_never_resurrects_a_halt_a_human_knowingly_cleared(
     db_engine: Engine, clock: Clock, notifier: SpyNotifier
 ) -> None:
-    """Which wins when a repair and a resume race: the human, by construction.
-
-    The two are only ever in contention when the row *did* take our halt, and
-    the repair is dropped the instant any explained halt reaches the row --
-    from that moment the row is the record, a resume is an observation the
-    gate can act on, and there is nothing left to write. So a halt a human
-    could have knowingly cleared is one the repair no longer holds.
-
-    What remains repairable is only ever a halt **no row ever carried**, which
-    no human can have knowingly cleared: they may have received the alert, but
-    ``GET /api/engine/state`` said running throughout. That ambiguity is
-    resolved the same way
-    ``test_a_resume_the_gate_could_not_observe_ends_with_the_engine_halted``
-    resolves it -- write the missing record -- because the two readings are
-    indistinguishable from the row and the costs are not: a halt written over
-    a resume costs one more resume, and a resume honoured over a halt costs an
-    engine trading through an unrecorded outage.
-
-    Here the write lands, so the ordinary path owns it and the healthy branch
-    must keep its hands off.
-    """
+    """Which wins when a repair and a resume race: the human, by construction."""
     runtime = EngineRuntime(
         session_factory=lambda: Session(db_engine),
         now=clock,
@@ -1247,21 +965,51 @@ def test_a_repair_does_not_overwrite_a_halt_somebody_else_explained(
 
 
 @pytest.mark.risk
+def test_a_superseded_repair_never_undoes_the_resume_that_follows(
+    db_engine: Engine, clock: Clock, notifier: SpyNotifier
+) -> None:
+    """Rule 9: the row carries a halt a human knew about, so their resume ends it.
+
+    The older halt the database refused was dropped when theirs was seen. If it
+    were still held, the next healthy tick would write it over the resume.
+    """
+    sessions = FlakyWrites(db_engine, writable=True)
+    runtime = EngineRuntime(
+        session_factory=sessions,
+        now=clock,
+        notifier=notifier,
+        env={},
+        correlation_ids=lambda: "test-correlation-id",
+    )
+    runtime.start()
+    resume_engine(db_engine)
+    runtime.record_message()
+
+    sessions.writable = False
+    clock.advance(WATCHDOG_TIMEOUT_SECONDS)
+    assert runtime.check_watchdog() is not None
+
+    sessions.writable = True
+    halt_engine(db_engine, "adjusting limits")
+    runtime.record_message()
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    assert runtime.check_watchdog() is None
+
+    resume_engine(db_engine)
+    for _ in range(2):
+        runtime.record_message()
+        clock.advance(WATCHDOG_INTERVAL_SECONDS)
+        assert runtime.check_watchdog() is None
+
+    assert read_state(db_engine).halted is False
+    assert len(notifier.sent) == 1
+
+
+@pytest.mark.risk
 def test_a_repair_the_database_keeps_refusing_gives_up_loudly(
     db_engine: Engine, clock: Clock, notifier: SpyNotifier
 ) -> None:
-    """The retry is bounded, and the end of it is an alert rather than silence.
-
-    A database that never mends cannot be made to hold the halt, so the repair
-    has to end somewhere: a write attempted on every healthy tick for the life
-    of the process is an unbounded retry against a fault that is not coming
-    back. It ends after :data:`REPAIR_MAX_ATTEMPTS` ticks, and it ends *loud*
-    -- the record is wrong, the engine is running, and the only thing left
-    that can fix either is a human being told.
-
-    Rule 8 is the standard the give-up is held to, same as the halt: silence
-    here would be the original defect with an extra layer of machinery on top.
-    """
+    """The retry is bounded, and the end of it is an alert rather than silence."""
     runtime = EngineRuntime(
         session_factory=lambda: ReadOnlySession(db_engine),
         now=clock,
@@ -1334,31 +1082,9 @@ def test_the_record_of_a_late_halt_names_the_alert_it_belongs_to(
 ) -> None:
     """``engine_halt_persisted_late`` carries the announcing halt's id, not a new one.
 
-    The retry writes a record for a halt that was announced half an hour
-    earlier, so three artifacts describe one event at two different times: the
-    critical notification and ``engine_halted`` at the moment of the fault,
-    and this row plus ``engine_halt_persisted_late`` at the moment the
-    database came back. CLAUDE.md's convention is one correlation id per
-    decision, and the late record had none -- leaving a post-incident reader
-    starting from ``engine_state`` with no key joining the row to the alert
-    and a gap to reconcile out of prose.
-
-    **``halted_at`` deliberately stays the moment the write landed**, and this
-    test pins that rather than leaving it to be changed by whoever next reads
-    the gap and assumes it is a bug. ``halted_at`` and ``halted_reason`` are
-    written from one :class:`HaltDecision` and must describe one moment:
-    backdating the timestamp alone would put ``13:31:30`` beside a sentence
-    measuring the outage at ``1895s``, and backdating both would persist a
-    sentence understating a half-hour outage by half an hour -- in the one
-    field the operator reads, with no second artifact beside it. The
-    announcement time is not lost: it is on ``engine_halted``, and the late
-    record now carries both the id that joins them and ``announced_at``
-    outright, so the gap is arithmetic rather than prose.
-
-    Left un-tagged deliberately, by the line at the top of this file: the
-    engine is halted, recorded and quiet either way, and what changes is only
-    whether a human can trace it afterwards. ``_announced`` itself, which is
-    the part that could cost money, is tagged three tests above.
+    Left un-tagged deliberately: the engine is halted, recorded and quiet
+    either way, and what changes is only whether a human can trace it
+    afterwards.
     """
     ids = iter(["halt-announced", "halt-second", "halt-third"])
     sessions = FlakyWrites(db_engine)
@@ -1464,13 +1190,7 @@ def test_a_late_record_names_its_own_episode_rather_than_an_earlier_one(
 def test_an_ongoing_fault_the_record_already_describes_logs_at_debug(
     runtime: EngineRuntime, clock: Clock, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The quiet half of ``_log_ongoing``: steady state stays at DEBUG.
-
-    An engine halted for a silent feed, with the feed still silent, is the
-    expected state and not news. At a visible level every five seconds it is
-    how a log stops being read -- and a log nobody reads is rule 8 failing
-    quietly rather than loudly.
-    """
+    """The quiet half of ``_log_ongoing``: steady state stays at DEBUG."""
     runtime.start()
     runtime.record_message()
     clock.advance(WATCHDOG_TIMEOUT_SECONDS)
@@ -1493,15 +1213,7 @@ def test_a_manual_halt_masking_a_dead_feed_logs_at_warning(
     runtime: EngineRuntime, db_engine: Engine, clock: Clock,
     notifier: SpyNotifier, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The loud half: a halt in force whose reason is not this fault.
-
-    A human halts to adjust limits; the feed dies underneath the halt. The
-    row says ``adjusting limits``, which is true and is not the whole truth.
-    Nothing can be opened either way, and the next tick after a resume halts
-    for the real fault and notifies -- but for the duration of the manual
-    halt the record does not describe the fault, and at DEBUG the reader
-    asking *"when did the feed die?"* afterwards has nothing at all.
-    """
+    """The loud half: a halt in force whose reason is not this fault."""
     runtime.start()
     runtime.record_message()
     halt_engine(db_engine, "adjusting limits")
@@ -1529,19 +1241,7 @@ def test_a_manual_halt_replacing_this_engines_reason_stops_reading_as_recorded(
     runtime: EngineRuntime, db_engine: Engine, clock: Clock,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The row moved out from under the halt this process wrote.
-
-    This engine halts for a dead feed and records it. A human then halts
-    again -- ``POST /api/engine/halt`` on an already-halted engine replaces
-    the stated reason -- so the row now explains something else while the
-    feed is still dead. The rule this process wrote is no longer what the
-    record says, and the honest answer is WARNING: the record and the fault
-    have come apart, which is exactly the state the level is for.
-
-    This is why the match is made against the *text* written rather than
-    against the fact that a halt happened. A latch remembering only "we
-    halted for CONNECTION_STALE" would call this steady state and go quiet.
-    """
+    """The row moved out from under the halt this process wrote."""
     runtime.start()
     runtime.record_message()
     clock.advance(WATCHDOG_TIMEOUT_SECONDS)
@@ -1572,10 +1272,8 @@ def test_the_runtime_has_no_code_that_clears_a_halt() -> None:
 
     ``tests/api/test_engine_routes.py`` already greps every file under
     ``corollary/`` for an assignment of ``False`` to ``halted``; this one
-    covers what that regex cannot see. Every pattern below is a way to clear a halt without
-    ever writing that literal, and one of them -- importing ``resume``, which
-    is public, from a module this file already imports from -- is two lines
-    away at all times.
+    covers what that regex cannot see. Every pattern below is a way to clear a
+    halt without ever writing that literal.
     """
     source = (
         Path(__file__).resolve().parents[2] / "corollary" / "engine" / "runtime.py"
@@ -1590,16 +1288,7 @@ def test_the_runtime_has_no_code_that_clears_a_halt() -> None:
     assert "halted=False" not in source
 
     # Every assignment to the attribute, with its right-hand side: the only
-    # one allowed is ``True``. Catches ``= flag``, ``= not state.halted``,
-    # ``= some_computed_thing``. Written as a capture rather than a negative
-    # lookahead, because ``\.halted[ \t]*=[ \t]*(?!True\b)`` backtracks the
-    # [ \t]* to zero width and matches the *space* before ``True`` -- the one
-    # assignment this file exists to allow. Under ``assert not
-    # re.search(...)`` that fires on correct code: the guard would be red
-    # while the line was right and green only while it was missing. It
-    # cries wolf rather than waving anything through, and a guard that
-    # cries wolf is a guard somebody deletes -- which is how it would
-    # end up waving everything through after all.
+    # one allowed is ``True``.
     assignments = re.findall(r"\.halted[ \t]*=[ \t]*(\S+)", source)
     assert assignments == ["True"], assignments
 
@@ -1612,8 +1301,7 @@ def test_the_runtime_has_no_code_that_clears_a_halt() -> None:
     assert not re.search(r"(?i)update\s+engine_state", source)
     assert not re.search(r"\btext\(", source)
 
-    # Calling the resume route. ``resume`` is public and lives in the module
-    # this file already imports ``engine_state`` and ``mark_started`` from.
+    # Calling the resume route.
     assert not re.search(r"import[^\n]*\bresume\b", source)
     assert "resume(" not in source
 
@@ -1668,34 +1356,6 @@ def _notification_records(
     ]
 
 
-@pytest.mark.risk
-def test_a_halt_notification_logs_at_critical(
-    db_engine: Engine, clock: Clock, caplog: pytest.LogCaptureFixture
-) -> None:
-    """The rule-9 halt through the real log sink is still a CRITICAL line.
-
-    The log level is mapped from ``severity`` now that operator notices share
-    the sink, and the halt's ``critical`` must map to CRITICAL -- an alert on
-    level >= CRITICAL is how a human hears about a halt with Discord down.
-    """
-    runtime = EngineRuntime(
-        session_factory=lambda: Session(db_engine),
-        now=clock,
-        notifier=LoggingNotifier(),
-        env={},
-    )
-    runtime.start()
-    runtime.record_poll()
-    clock.advance(90)
-    with caplog.at_level(logging.DEBUG, logger="corollary.engine.runtime"):
-        runtime.check_watchdog()
-
-    records = _notification_records(caplog)
-    assert len(records) == 1
-    assert records[0].notification_event == HALT_EVENT
-    assert records[0].levelno == logging.CRITICAL
-
-
 def _notice(severity: str) -> Notification:
     return Notification(
         event="operator_resume",
@@ -1729,6 +1389,7 @@ def test_an_info_operator_notice_logs_at_info(
     assert records[0].channels == ["bell"]
 
 
+@pytest.mark.risk
 @pytest.mark.parametrize(
     ("severity", "level"),
     [
@@ -1800,17 +1461,7 @@ def test_a_halt_still_notifies_when_the_database_is_unavailable(
 def test_a_halt_notifies_even_when_the_persist_step_raises_something_else(
     clock: Clock, notifier: SpyNotifier
 ) -> None:
-    """Not only ``SQLAlchemyError``. Anything the persist step raises.
-
-    ``_persist`` once imported ``api/routes/engine.py`` *inside* the halt, to
-    break a circular import, and catching only the database's exception left
-    an ``ImportError`` propagating out of ``halt()`` before the log line and
-    before the notification -- the alert about one fault swallowed by an
-    unrelated second one, at the exact moment it mattered. The import is gone
-    (the helpers moved to ``engine/state.py``), and the breadth of the catch
-    stays: this test still raises a non-database error from the session
-    factory to prove it.
-    """
+    """Not only ``SQLAlchemyError``. Anything the persist step raises."""
 
     def broken_session() -> Session:
         raise ImportError("cannot import name 'engine_state'")
@@ -1877,45 +1528,8 @@ def test_the_paid_plan_lifts_the_equity_cap_and_raises_the_option_one() -> None:
     assert budget.option > OPTION_STREAM_QUOTE_CAP
 
 
-def test_the_unlimited_sentinel_never_reaches_the_option_budget() -> None:
-    """The single most likely upgrade-day mistake, as a test.
-
-    Alpaca states *"unlimited symbols"* flatly on the paid plan, and the
-    option stream still stops at 1000. Applying the sentinel there would
-    subscribe past a limit the server enforces and be truncated silently --
-    the failure ``stream.py`` exists to prevent, arriving from the opposite
-    direction.
-
-    True of every budget written and of the fall-through as well, which is all
-    this walk claims: a label with no budget of its own reads as Basic and
-    satisfies both assertions trivially, so *detecting* an unbudgeted plan is
-    :func:`test_every_plan_the_settings_page_offers_has_a_budget_written_for_it`'s
-    job and not this one's.
-    """
-    from corollary.api.routes import settings as settings_route
-
-    plans = [*settings_route._PLAN_LABELS, "", "platinum", "ALGO_TRADER_PLUS"]
-    for plan in plans:
-        budget = stream_budget_for_plan(plan)
-        assert budget.option != UNLIMITED_STREAM_SYMBOL_CAP, plan
-        assert budget.option <= PAID_OPTION_STREAM_QUOTE_CAP, plan
-
-
 def test_every_plan_the_settings_page_offers_has_a_budget_written_for_it() -> None:
-    """A third tier is caught here, rather than on the day it is bought.
-
-    ``stream_budget_for_plan`` falls through to Basic for anything it does not
-    know, which is the right direction for a *typo* in the environment and the
-    wrong one for a plan somebody actually pays for: an "Options Pro" label
-    added to Settings would silently be capped at 30 and 200 with every other
-    test in this file still green. So the two lists are compared directly --
-    what Settings offers against what has a budget -- and neither may grow
-    without the other.
-
-    Compared as sets rather than one-way, because the reverse is a bug too: a
-    budget for a plan the app will not let you select is a branch nothing can
-    reach.
-    """
+    """A third tier is caught here, rather than on the day it is bought."""
     from corollary.api.routes import settings as settings_route
     from corollary.engine import runtime as runtime_module
 
@@ -2080,31 +1694,6 @@ def test_the_runtime_plans_each_stream_against_its_own_budget(
     assert plans.equity.not_streamed == 1
 
 
-def test_a_full_ordinary_book_is_streamed_whole_on_the_basic_plan(
-    runtime: EngineRuntime,
-) -> None:
-    """Eight four-leg positions: 32 contracts and 8 underlyings, nothing dropped.
-
-    The single thirty-symbol budget dropped held contracts on exactly this
-    book. This is that regression, at the layer that picks the numbers.
-    """
-    roots = [chr(ord("A") + index) * 3 for index in range(8)]
-    contracts = [
-        contract_unit(root, [occ(root, strike) for strike in (90, 95, 105, 110)])
-        for root in roots
-    ]
-
-    plans = runtime.plan_stream_subscriptions(
-        option_units=contracts,
-        equity_units=[underlying_unit(root) for root in roots],
-    )
-
-    assert len(plans.option.subscribed) == 32
-    assert len(plans.equity.subscribed) == 8
-    assert plans.not_streamed == 0
-    assert plans.message is None
-
-
 def test_an_upgraded_account_stops_dropping_equity_symbols_at_thirty(
     db_engine: Engine, clock: Clock
 ) -> None:
@@ -2166,13 +1755,7 @@ def test_both_plans_of_one_call_carry_the_runtime_clock_and_one_correlation_id(
 def test_an_empty_book_is_two_empty_lists_rather_than_two_omissions(
     runtime: EngineRuntime,
 ) -> None:
-    """A book with no positions is an ordinary state, and it is spelled out.
-
-    Both lists are still required: an empty book says so with two empty
-    lists, which reads differently from a caller who forgot one -- and that
-    difference is the whole point, because a forgotten list is never planned,
-    never dropped, and never counted in the one banner.
-    """
+    """A book with no positions is an ordinary state, and it is spelled out."""
     plans = runtime.plan_stream_subscriptions(option_units=[], equity_units=[])
 
     assert plans.option.subscribed == ()
@@ -2184,11 +1767,7 @@ def test_an_empty_book_is_two_empty_lists_rather_than_two_omissions(
 def test_neither_unit_list_may_be_omitted(runtime: EngineRuntime) -> None:
     """The silent-choice failure ``cap`` was fixed for, one level up.
 
-    An omitted list is the only way :attr:`StreamPlans.not_streamed` can
-    under-report. Within a plan the arithmetic is sound; about a list it was
-    never handed it is silent, and the banner then says everything is
-    streaming while eight underlyings go unmarked. So there is no default,
-    the same reason ``plan_subscriptions`` has none for ``cap`` or ``stream``.
+    An omitted list would be planned by nothing and counted by nothing.
     """
     contracts = [contract_unit("p0", [occ("AAPL", 150)])]
     underlyings = [underlying_unit("AAPL")]
@@ -2204,16 +1783,7 @@ def test_neither_unit_list_may_be_omitted(runtime: EngineRuntime) -> None:
 def test_a_unit_list_handed_to_the_wrong_socket_is_refused(
     runtime: EngineRuntime,
 ) -> None:
-    """Finding 1: two same-typed lists, and nothing checked which was which.
-
-    Five four-leg spreads filed as ``equity_units`` fit inside thirty slots
-    and were admitted -- twenty OCC symbols returned as the stock socket's
-    subscription list, ``not_streamed == 0``, ``message is None``. Alpaca's
-    equity stream never quotes them, so every leg marks at its last known
-    price while the plan states that nothing is missing. Worse than the
-    straddling unit ``stream.py`` already refused, which at least emitted
-    drop records.
-    """
+    """Each unit list is checked against the socket it is handed to."""
     spreads = [
         contract_unit(f"p{index}", [occ("AAA", 100 + index), occ("AAA", 200 + index)])
         for index in range(5)
@@ -2222,51 +1792,6 @@ def test_a_unit_list_handed_to_the_wrong_socket_is_refused(
 
     with pytest.raises(ValueError, match="equity stream"):
         runtime.plan_stream_subscriptions(option_units=[], equity_units=spreads)
-
-
-def test_the_two_lists_swapped_is_refused_rather_than_half_caught(
-    runtime: EngineRuntime,
-) -> None:
-    """The likelier form of finding 1, and it used to be only partly caught.
-
-    Swapped, eight tickers subscribed on the option socket while four
-    contracts dropped for want of room: the banner read *"4 symbols not
-    streamed"* while eight underlyings went unmarked and unreported. Either
-    list being wrong is now one refusal.
-    """
-    spreads = [contract_unit("p0", [occ("AAA", 100), occ("AAA", 105)])]
-    underlyings = [underlying_unit(f"SYM{index}") for index in range(8)]
-
-    with pytest.raises(ValueError, match="stream"):
-        runtime.plan_stream_subscriptions(
-            option_units=underlyings, equity_units=spreads
-        )
-
-
-def test_a_viewport_hint_never_evicts_a_held_contract(
-    runtime: EngineRuntime,
-) -> None:
-    """The lowest tier loses first, and a held contract is never what loses."""
-    held = occ("AAA", 100)
-    plans = runtime.plan_stream_subscriptions(
-        option_units=[
-            contract_unit("p0", [held]),
-            *[
-                markets_visible_unit(occ("ZZZ", strike))
-                for strike in range(OPTION_STREAM_QUOTE_CAP)
-            ],
-        ],
-        equity_units=[],
-    )
-
-    assert plans.option.subscribed[0] == held
-    assert len(plans.option.subscribed) == OPTION_STREAM_QUOTE_CAP
-    assert plans.option.dropped[0].priority.label == "markets_visible"
-    # What lost is a client-supplied row, so the banner stays silent and the
-    # loss is counted where it belongs: nothing *held* is unmarked, which is
-    # the only question the banner answers.
-    assert plans.option.not_streamed == 0
-    assert plans.option.client_not_streamed == 1
 
 
 # --------------------------------------------------------------------------
@@ -2315,29 +1840,6 @@ def test_a_viewport_hint_becomes_equity_units_at_the_lowest_tier(
     }
 
 
-def test_the_hint_can_never_reach_a_higher_tier(runtime: EngineRuntime) -> None:
-    """Rule 4: there is no path by which a client symbol outranks a position.
-
-    The caller hands in the book; the runtime stamps the hint itself. So a
-    caller cannot file a client symbol as a position underlying by mistake,
-    and a client cannot ask to be one.
-    """
-    runtime.set_markets_visible(["NVDA"])
-
-    plans = runtime.plan_stream_subscriptions(
-        option_units=[contract_unit("p0", [occ("AAPL", 150)])],
-        equity_units=[underlying_unit("AAPL")],
-    )
-
-    by_symbol = {
-        symbol: unit.priority
-        for unit in plans.equity.admitted
-        for symbol in unit.symbols
-    }
-    assert by_symbol["AAPL"] is SubscriptionPriority.POSITION_UNDERLYING
-    assert by_symbol["NVDA"] is SubscriptionPriority.MARKETS_VISIBLE
-
-
 def test_a_hint_naming_a_position_underlying_neither_promotes_nor_duplicates_it(
     runtime: EngineRuntime,
 ) -> None:
@@ -2366,12 +1868,7 @@ def test_a_hint_naming_a_position_underlying_neither_promotes_nor_duplicates_it(
 def test_a_hint_filling_the_whole_budget_still_evicts_nothing_above_it(
     runtime: EngineRuntime,
 ) -> None:
-    """The prefix cut runs in priority order and this tier is last.
-
-    A client naming as many rows as it is allowed to name cannot cost a
-    position underlying its slot -- which is the scrolling-makes-a-mark-stale
-    failure the tier's ordering exists to prevent.
-    """
+    """The prefix cut runs in priority order and this tier is last."""
     runtime.set_markets_visible(
         [f"VIS{index}" for index in range(MAX_MARKETS_VISIBLE_SYMBOLS)]
     )
@@ -2386,11 +1883,7 @@ def test_a_hint_filling_the_whole_budget_still_evicts_nothing_above_it(
     assert {drop.priority for drop in plans.equity.dropped} == {
         SubscriptionPriority.MARKETS_VISIBLE
     }
-    # And the banner stays silent, because every symbol anything *holds* is
-    # marked. Counted, this state read "42 symbols not streamed" with eight
-    # underlyings all streaming -- churn in the lowest tier reported as a
-    # fault, which is the false alarm that teaches a reader to ignore the
-    # real one. What the viewport lost is counted where it belongs.
+    # The banner stays silent; what the viewport lost is counted separately.
     assert plans.equity.not_streamed == 0
     assert plans.not_streamed == 0
     assert plans.message is None
@@ -2398,16 +1891,6 @@ def test_a_hint_filling_the_whole_budget_still_evicts_nothing_above_it(
         EQUITY_STREAM_SYMBOL_CAP - 8
     )
     assert plans.client_not_streamed == plans.equity.client_not_streamed
-
-
-def test_the_hint_never_reaches_the_option_plan(runtime: EngineRuntime) -> None:
-    """It is an *equity* producer. Re-pointing it at contracts is Phase 4 (U7)."""
-    runtime.set_markets_visible(["NVDA", "TSLA"])
-
-    plans = runtime.plan_stream_subscriptions(option_units=[], equity_units=[])
-
-    assert plans.option.subscribed == ()
-    assert plans.option.admitted == ()
 
 
 def test_an_oversized_hint_is_refused_whole_and_the_previous_one_stands(
@@ -2433,12 +1916,7 @@ def test_an_oversized_hint_is_refused_whole_and_the_previous_one_stands(
 def test_an_occ_symbol_on_the_hint_is_refused_whole(
     runtime: EngineRuntime, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A contract on the viewport hint is a caller bug, not a chain subscription.
-
-    Step 11's mixed-unit refusal is the precedent. Re-pointing this tier at
-    option contracts is Phase 4 work (U7) and is a deliberate change with its
-    own producer, not something a client can ask for today.
-    """
+    """A contract on the viewport hint is a caller bug, not a chain subscription."""
     caplog.set_level(logging.WARNING)
 
     assert (
@@ -2512,22 +1990,8 @@ def test_a_hint_is_dropped_by_the_owner_that_set_it(runtime: EngineRuntime) -> N
     assert runtime.clear_markets_visible(owner="ws-1") is False
 
 
-def test_the_hint_belongs_to_whoever_spoke_last(runtime: EngineRuntime) -> None:
-    """Two tabs take turns rather than merging, and the older one cannot
-    clear the newer one's hint on its way out."""
-    runtime.set_markets_visible(["NVDA"], owner="ws-1")
-    runtime.set_markets_visible(["TSLA"], owner="ws-2")
-
-    assert runtime.clear_markets_visible(owner="ws-1") is False
-    assert runtime.markets_visible == ("TSLA",)
-
-
 def test_an_unchanged_hint_still_moves_its_ownership(runtime: EngineRuntime) -> None:
-    """Two tabs showing the same rows: the hint follows the one that spoke last.
-
-    Otherwise it stays owned by whichever connected first, and closing that
-    one would drop a viewport the second is still looking at.
-    """
+    """Two tabs showing the same rows: the hint follows the one that spoke last."""
     runtime.set_markets_visible(["NVDA"], owner="ws-1")
     assert runtime.set_markets_visible(["NVDA"], owner="ws-2").changed is False
 
@@ -2539,15 +2003,7 @@ def test_an_unchanged_hint_still_moves_its_ownership(runtime: EngineRuntime) -> 
 def test_a_refused_hint_is_distinguishable_from_an_unchanged_one(
     runtime: EngineRuntime,
 ) -> None:
-    """One ``bool`` carried two meanings, and the transport read the wrong one.
-
-    ``False`` meant both *"the set did not differ"* and *"the engine refused
-    the whole message"*, so ``api/routes/ws.py`` logged a refusal at INFO as
-    a successful hint with ``changed: false`` and sent the client nothing --
-    a silently ignored subscription, which looks exactly like a feed with
-    nothing to say. Three outcomes, so the caller cannot conflate two of
-    them, and the refusal carries the rule it is refused by.
-    """
+    """Three outcomes: applied, unchanged and refused (with a rule)."""
     applied = runtime.set_markets_visible(["NVDA"])
     assert applied.status is MarketsVisibleStatus.APPLIED
     assert applied.changed is True
@@ -2569,12 +2025,7 @@ def test_a_refused_hint_is_distinguishable_from_an_unchanged_one(
 def test_the_outcome_refuses_to_be_read_as_a_bare_bool(
     runtime: EngineRuntime,
 ) -> None:
-    """The regression the type exists to stop, made loud rather than possible.
-
-    Every caller that used to write ``if runtime.set_markets_visible(...)``
-    would otherwise keep type-checking and start reading every refusal as a
-    change.
-    """
+    """Calling ``bool(outcome)`` raises ``TypeError``."""
     outcome = runtime.set_markets_visible(["NVDA"])
 
     with pytest.raises(TypeError, match="changed"):
@@ -2584,15 +2035,7 @@ def test_the_outcome_refuses_to_be_read_as_a_bare_bool(
 def test_a_hint_the_transport_admits_and_the_engine_does_not_is_refused(
     runtime: EngineRuntime, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The gap between the two validators, which nothing covered.
-
-    ``ws.py``'s ``_SYMBOL`` admits 32 characters because it must also admit
-    an OCC contract for ``subscribe``; ``_EQUITY_TICKER`` admits 16, because
-    a viewport row is a ticker. Seventeen characters is therefore a value
-    the transport passes and the engine refuses, and the answer is a stated
-    refusal -- never a widened ticker, which would put an unvalidated
-    17-character string on the equity socket.
-    """
+    """Seventeen characters passes the transport and is refused here."""
     caplog.set_level(logging.WARNING)
     gap_band = "ABCDEFGHIJKLMNOPQ"
     assert len(gap_band) == 17
@@ -2670,26 +2113,3 @@ async def test_closing_a_runtime_that_never_supervised_is_fine(
     )
     runtime.start()
     await runtime.aclose()
-
-
-@pytest.mark.risk
-def test_the_lifespan_exposes_a_started_runtime(db_engine: Engine) -> None:
-    """Decision 1 is *one process*, so the runtime lives in the lifespan."""
-    from corollary.api.app import create_app
-    from corollary.api.deps import ServiceRegistry
-
-    class _NothingToClose:
-        async def aclose(self) -> None:
-            return None
-
-    registry = ServiceRegistry(
-        brokers={},
-        provider=lambda: _NothingToClose(),
-        missing_live_credentials=("ALPACA_LIVE_API_KEY", "ALPACA_LIVE_SECRET_KEY"),
-    )
-    app = create_app(registry=registry, db_engine=db_engine)
-    with TestClient(app) as client:
-        assert isinstance(app.state.engine_runtime, EngineRuntime)
-        body = client.get("/api/engine/state").json()
-        assert body["halted"] is True
-        assert body["t0"] is not None

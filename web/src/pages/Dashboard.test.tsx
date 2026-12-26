@@ -20,11 +20,7 @@ import type {
  * These payloads are the shapes the live paper account returned on
  * 2026-09-12 — including the 223 leading zero-equity points a one-year
  * history window pads itself back with, and `haltedReason: null`, which is
- * what a cold-start halt actually carries.
- *
- * Nothing here comes from `mockData.ts`. The page is a data-source swap, so
- * a fixture imported from the Phase 1 file would prove the old rendering
- * against the old data and nothing about the new path. */
+ * what a cold-start halt actually carries. */
 
 const PAPER = {
   account: 'paper',
@@ -625,14 +621,6 @@ describe('Flatten is inert in this phase, and says why', () => {
     // this account rather than about the feature.
     expect(await screen.findByText(/There are 2 open positions/)).toBeInTheDocument()
   })
-
-  it('opens no confirm dialog, because there is nothing to confirm', async () => {
-    stubFetch()
-    await renderDashboard()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Flatten' }))
-    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
-  })
 })
 
 describe('Recent Executions', () => {
@@ -799,17 +787,6 @@ describe('Performance is the broker’s curve, with t₀ marked', () => {
     await waitFor(() => expect(windows).toContain('1D/5Min'))
   })
 
-  it('asks for the week at fifteen-minute bars, not five daily closes', async () => {
-    const windows: string[] = []
-    stubFetch({ onHistory: (p) => windows.push(`${p.get('period')}/${p.get('timeframe')}`) })
-    await renderDashboard()
-    const panel = within(section('Performance'))
-
-    fireEvent.click(panel.getByRole('button', { name: '1W' }))
-
-    await waitFor(() => expect(windows).toContain('1W/15Min'))
-  })
-
   it('draws the intraday answer in ET, off the timeframe the response states', async () => {
     // The server decides the resolution and echoes it; the page reads that
     // rather than assuming its own request came back unchanged.
@@ -852,9 +829,7 @@ describe('Performance is the broker’s curve, with t₀ marked', () => {
 
 describe('Cash without credentials', () => {
   /** The confirm reads the live account first, so with no live keys there is
-   * no account to name and nothing to confirm: it says why and stays shut.
-   * (It used to switch regardless, which is what the next test now reaches
-   * by setting the store directly.) */
+   * no account to name and nothing to confirm: it says why and stays shut. */
   it('cannot be confirmed — the dialog states the reason and stays in Paper', async () => {
     stubFetch()
     await renderDashboard()

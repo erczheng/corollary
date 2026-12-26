@@ -10,15 +10,9 @@ From the repo root::
 workers, one per physical core (10 on the dev machine; see :func:`workers`).
 **Lane 2** then runs the
 ``serial`` tests in one process with xdist switched off, after lane 1 has
-exited, so nothing in this run competes with them for the CPU. On 2026-12-07
-the serial suite took ~15.7 min and the two lanes ~4 min, with all 7,585
-tests passing.
+exited, so nothing in this run competes with them for the CPU.
 
-``serial`` means the test asserts an upper bound on real elapsed time (a
-regex finishing in 0.5 s, an event loop never stalling 0.15 s), or it failed
-under parallel load. Those tests are measuring the machine as much as the
-code, and under a full set of workers the machine is the variable. Which
-tests need the marker is pinned by ``tests/test_serial_lane.py``.
+Which tests need ``serial`` is pinned by ``tests/test_serial_lane.py``.
 
 Lane 2 still runs when lane 1 fails, so one run reports every failure. It is
 skipped only when lane 1 was interrupted or could not run at all (pytest
@@ -32,11 +26,8 @@ runs every test in one process. Forgetting this script is slow, never
 incomplete.
 
 **One whole-suite run at a time.** A run that names no test path, ``-m risk``
-included, holds the lock in ``scripts/suite_lock.py`` that ``gate.py`` holds
-too. If another run still has it after the wait, this one exits 7 having run
-nothing: run the same command again. A run that names paths never waits, so it
-can still load the machine under a serial test. Rerun a red serial test on its
-own before calling it real.
+included, takes the lock in ``scripts/suite_lock.py``. If another run still
+holds it after the wait, this one exits 7 having run nothing: run it again.
 
 ``sys.executable -m pytest``, never the ``pytest`` console script: the
 generated ``.exe`` shim is blocked on this machine (``os error 4551``).

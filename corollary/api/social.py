@@ -24,11 +24,11 @@ What it does, in order
 4. **Stale** (S13), from the rows and the calendar; **refused** (S5) and
    **unknown symbols** (S1) from what the job publishes (below).
 
-What U4 must publish, and where
--------------------------------
+What the job publishes, and where
+--------------------------------
 
 The store holds coverage, buckets and cursors. Three things it does not, and
-this module reads them from the job, as the contract U4 is built against:
+this module reads them from the job:
 
 * **The refusal** (``refusedUntil``). The ``social_attention`` job lets the
   provider's :class:`~corollary.data.providers.stocktwits.Refused` propagate
@@ -54,7 +54,7 @@ this module reads them from the job, as the contract U4 is built against:
   So any later success **or skip** ends it. A skip matters because it does
   not clear :attr:`JobStatus.failing`: a resume slot with nothing to poll
   (every walk stalled, or an empty set) is recorded as a skip, and the next
-  ``next_run`` is then an ordinary slot, not a resume time (U4's finding).
+  ``next_run`` is then an ordinary slot, not a resume time.
 * **Before the first request** (Settings' ``disconnected``): no
   ``social_cursor`` row exists, and the job has completed no run of any
   outcome (``runs + failures + skips == 0``), or no such job is scheduled.
@@ -249,8 +249,7 @@ class RowsBoundTooLate(RuntimeError):
 
     U2 reads a missing bucket inside a complete window as a real zero, so a
     late bound would lower the baseline and inflate every velocity with no
-    error. This is raised instead (PR #66 review): a wrong number is worse
-    than a failed read.
+    error. This is raised instead: a wrong number is worse than a failed read.
     """
 
 
@@ -435,16 +434,7 @@ def _latest_failure(job: JobStatus) -> datetime | None:
 
 
 def _refusal(job: JobStatus | None, now: datetime) -> tuple[datetime | None, datetime | None]:
-    """``(refused_until, refused_at)`` per the contract in the module docstring.
-
-    ``refused_at`` is set whenever the job's latest outcome is a refusal --
-    including once its retry slot has passed and no newer outcome has been
-    recorded yet, which is still a refusal and never a failed run.
-    ``refused_until`` is set only while ``next_run`` is in the future.
-    ``refused_at`` is the **latest** refusal: ``JobStatus`` records only the
-    newest failure, so when a three-refusal pause began is not derivable,
-    and the Settings detail says which time it is.
-    """
+    """``(refused_until, refused_at)`` per the contract in the module docstring."""
     if job is None or job.last_error_type != REFUSED_ERROR:
         return None, None
     refused_at = _latest_failure(job)
@@ -666,10 +656,6 @@ def social_source(read: SocialRead, calendar: SessionCalendar = NYSE_CALENDAR) -
             "again until the app restarts; the panel serves stored counts."
         )
     if read.refused_from is not None:
-        # The job status keeps only the newest failure, so this is the latest
-        # refusal, not necessarily when the pause began. Past its retry time
-        # with no newer outcome yet, it is still a refusal: no future time to
-        # promise, and never worded as a failed run.
         refused = f"StockTwits last refused a request at {_clock(read.refused_from, now)} ET"
         if job is not None and job.stopped:
             # The stopped sentence above already says no run follows.

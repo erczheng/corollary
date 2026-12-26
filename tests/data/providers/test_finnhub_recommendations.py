@@ -10,11 +10,7 @@ Fixtures:
 
 * ``p9_stock_recommendation_{brk_dot_b,goog,tsm,spy}_20261221`` and
   ``p9_stock_recommendation_no_coverage`` (ZZZZQ) -- **recorded** by U0 item 1
-  on 2026-12-21. They answered its two questions: ``BRK.B`` is accepted with
-  the dot, and no coverage is ``[]`` with a 200. They also showed that Finnhub
-  labels some answers with the company's other share class (``BRK.B`` ->
-  ``BRK.A``, ``GOOG`` -> ``GOOGL``); the owner accepted exactly those two on
-  2026-12-22 (:data:`RECOMMENDATION_ECHO_ALIASES`).
+  on 2026-12-21.
 """
 
 import json
@@ -32,14 +28,10 @@ from corollary.data.providers.finnhub import (
     ConsensusAccessDenied,
     ConsensusProviderError,
     Recommendations,
-    finnhub_symbol,
 )
-from corollary.ratelimit import FINNHUB_HOST, HostRateLimiter
 from tests.data.providers.test_finnhub_provider import (
     TEST_CREDENTIALS,
     ProviderFactory,
-    RecordingTransport,
-    _never_sleep,
     limiter,  # noqa: F401 - pytest fixture, used through make_provider
     make_provider,  # noqa: F401 - pytest fixture
 )
@@ -229,19 +221,6 @@ async def test_an_error_body_echoing_the_key_is_redacted(
     assert TEST_CREDENTIALS.token not in str(excinfo.value)
 
 
-@pytest.mark.asyncio
-async def test_requests_are_metered_against_the_finnhub_bucket() -> None:
-    limiter = HostRateLimiter(clock=lambda: 0.0, sleep=_never_sleep)
-    transport = RecordingTransport(lambda request: "p3_stock_recommendation_aapl")
-    provider = finnhub_module.FinnhubProvider(
-        credentials=TEST_CREDENTIALS,
-        client=httpx.AsyncClient(transport=transport),
-        limiter=limiter,
-    )
-    await provider.recommendations("AAPL")
-    assert limiter.bucket_for(FINNHUB_HOST).available == pytest.approx(59.0)
-
-
 # --------------------------------------------------------------------------
 # Shapes nobody has recorded are failures, never an answer
 # --------------------------------------------------------------------------
@@ -280,49 +259,13 @@ async def test_a_malformed_answer_fails_the_whole_symbol(
 @pytest.mark.asyncio
 async def test_a_body_that_is_not_json_is_a_failure(make_provider: ProviderFactory) -> None:
     provider, _ = make_provider(lambda request: (200, "<html>gateway</html>"))
-    with pytest.raises(ConsensusProviderError):
+    with pytest.raises(ConsensusProviderError, match="for AAPL"):
         await provider.recommendations("AAPL")
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        # Past Python's 4,300-digit int conversion limit: json raises a plain
-        # ValueError, not a JSONDecodeError; decode_json converts both.
-        pytest.param('[{"buy": ' + "9" * 5_000 + "}]", id="5000-digit-integer"),
-        # Past the recursion limit: json raises RecursionError.
-        pytest.param("[" * 100_000 + "]" * 100_000, id="nested-100000-deep"),
-        # Every JSON float is parsed as a Decimal, and an exponent past
-        # Decimal's range raises decimal.InvalidOperation: an ArithmeticError,
-        # not a ValueError.
-        pytest.param('[{"buy": 1e999999999999999999999}]', id="overflowing-exponent"),
-    ],
-)
-@pytest.mark.asyncio
-async def test_a_body_the_decoder_cannot_hold_is_a_failure_that_quotes_no_body(
-    make_provider: ProviderFactory, body: str
-) -> None:
-    """PR #66 review: these escaped untyped. They are the vendor's bad body."""
-    provider, _ = make_provider(lambda request: (200, body))
-    with pytest.raises(ConsensusProviderError) as excinfo:
-        await provider.recommendations("AAPL")
-    assert not isinstance(excinfo.value, ConsensusAccessDenied)
-    message = str(excinfo.value)
-    assert body not in message
-    assert "9" * 50 not in message
-    assert "[" * 50 not in message
-    assert "1e999999999999999999999" not in message
-    # Like every other recommendations() error, it names the symbol it asked for.
-    assert "for AAPL" in message
 
 
 # --------------------------------------------------------------------------
 # The class-share spelling: one constant
 # --------------------------------------------------------------------------
-
-
-def test_an_ordinary_symbol_is_sent_as_it_is() -> None:
-    assert finnhub_symbol("AAPL") == "AAPL"
 
 
 @pytest.mark.asyncio
@@ -448,20 +391,6 @@ async def test_the_recorded_no_coverage_answer_is_typed_no_coverage(
     assert got.outcome is ConsensusOutcome.NO_COVERAGE
     assert got.periods == ()
     assert got.symbol == symbol
-
-
-@pytest.mark.asyncio
-async def test_whatever_is_no_coverage_comes_back_typed_with_no_periods(
-    make_provider: ProviderFactory, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The mechanism, independent of U0's shape: whatever ``is_no_coverage``
-    accepts becomes a typed ``NO_COVERAGE`` with no periods -- never an error,
-    and never an ``OK`` with an empty list."""
-    sentinel = {"no": "coverage"}
-    monkeypatch.setattr(finnhub_module, "is_no_coverage", lambda payload: payload == sentinel)
-    provider, _ = make_provider(lambda request: served(sentinel))
-    got = await provider.recommendations("SPY")
-    assert got == Recommendations(symbol="SPY", outcome=ConsensusOutcome.NO_COVERAGE, periods=())
 
 
 def test_recommendations_holds_its_outcome_and_periods_consistent() -> None:

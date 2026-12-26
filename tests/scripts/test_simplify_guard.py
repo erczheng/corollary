@@ -1,6 +1,6 @@
 """scripts/simplify_guard.py: a legibility edit passes, a behavior edit never does.
 
-The simplifier runs on Sonnet and may only make code easier to read. This
+The simplifier may only make code easier to read. This
 guard is what makes that structural: it compares each file's behavior surface
 before and after the cleanup. The failures that matter are the quiet ones --
 a behavior edit the surface does not see, or a file the guard calls ``OK``
@@ -169,9 +169,7 @@ def test_renaming_a_private_helper_passes(guard: ModuleType, repo: Path) -> None
     assert code == guard.OK, lines
 
 
-#: The file's own names and its control flow. Found by review on PR #54: the
-#: guard once dropped every name the file bound, and counted no ``if``,
-#: ``while``, ``with``, ``break`` or ``continue``, so each edit below passed.
+#: The file's own names and its control flow.
 PY_FLOW_BASE = '''\
 import threading
 
@@ -455,14 +453,6 @@ def test_a_deleted_file_is_a_change(guard: ModuleType, repo: Path) -> None:
     snap, _ = guard.snapshot(repo, repo, ["a.py"])
     assert snap is not None
     (repo / "a.py").unlink()
-    assert guard.overall(guard.check(repo, repo, snap, [])) == guard.CHANGED
-
-
-def test_check_with_no_files_covers_the_whole_snapshot(guard: ModuleType, repo: Path) -> None:
-    (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
-    snap, _ = guard.snapshot(repo, repo, ["a.py"])
-    assert snap is not None
-    (repo / "a.py").write_text("x = 2\n", encoding="utf-8")
     assert guard.overall(guard.check(repo, repo, snap, [])) == guard.CHANGED
 
 

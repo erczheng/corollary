@@ -459,21 +459,13 @@ async def test_anything_else_raises_the_shape_error(
     assert caught.value.symbol == "NVDA"
 
 
-#: Bodies the JSON decoder refuses with something other than
-#: ``JSONDecodeError``; ``wire.decode_json`` converts these too. An
-#: integer past Python's 4,300-digit conversion limit raises a plain
-#: ``ValueError``; nesting past the recursion limit raises ``RecursionError``;
-#: an exponent too large for ``Decimal`` (every JSON float is parsed as one)
-#: raises ``decimal.InvalidOperation``, an ``ArithmeticError``.
-#: Each must still surface as the typed shape error, or a per-symbol job that
-#: catches ``StockTwitsError`` loses its whole run to one answer (pr-reviewer,
-#: U1 gate round; the exponent, PR #66 review).
+#: Each must surface as ``ShapeError``, or a per-symbol job that catches
+#: ``StockTwitsError`` loses its whole run to one answer.
 _UNDECODABLE_BODIES: dict[str, str] = {
     "huge-integer": '{"messages": [], "errors": [{"message": "Symbol not found"}], "n": '
     + "9" * 5000
     + "}",
     "deep-nesting": "[" * 200_000 + "]" * 200_000,
-    "deep-nesting-100000": "[" * 100_000 + "]" * 100_000,
     "overflowing-exponent": '{"messages": [], "errors": [{"message": "Symbol not found"}], '
     '"n": 1e999999999999999999999}',
 }

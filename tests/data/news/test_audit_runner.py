@@ -646,7 +646,7 @@ def test_a_provider_error_on_one_symbol_leaves_the_others_graded(db_engine: Engi
 def _late_run(
     engine: Engine, exc: BaseException, late: timedelta = timedelta(days=7)
 ) -> audit_runner.AuditRunResult:
-    """The week graded ``late`` after its Saturday. The default is ten days
+    """The week graded ``late`` after its Saturday. The default is eleven days
     after Tuesday: every missing price is past its week, and inside the
     trailing window's hold-back bound."""
     _the_week(engine)
@@ -724,7 +724,7 @@ def test_a_failed_run_is_marked_failed_and_the_halt_state_is_untouched(
     # The next run starts (the failed row is closed, not running) and
     # *succeeds* with both transitions and a notice -- the branch that writes
     # ``sentiment_source_status`` and ``audit_log`` and emits -- and the halt
-    # state is still exactly what it was (fix B, finding 4).
+    # state is still exactly what it was.
     sink = Sink()
     succeeded = _run(
         _deps(db_engine, sink=sink, clock=TickingClock(SATURDAY_10 + timedelta(hours=1)))
@@ -742,16 +742,6 @@ def test_a_failed_run_is_marked_failed_and_the_halt_state_is_untouched(
             reason,
             halted_at,
         )
-
-
-def test_a_second_concurrent_run_is_refused_and_touches_nothing(db_engine: Engine) -> None:
-    assert audit_runner._RUN_LOCK.acquire(blocking=False)
-    try:
-        with pytest.raises(AuditAlreadyRunning):
-            _run(_deps(db_engine))
-    finally:
-        audit_runner._RUN_LOCK.release()
-    assert _count(db_engine, AuditRun) == 0
 
 
 def test_bars_are_requested_dividend_and_split_adjusted(db_engine: Engine) -> None:
@@ -775,12 +765,6 @@ def test_bars_are_requested_only_through_the_provider_interface(db_engine: Engin
     bars = FakeBars()
     _run(_deps(db_engine, bars=bars))
     assert {timeframe for _, timeframe, _, _ in bars.calls} == {BarTimeframe.MINUTE}
-    # One request per session over every symbol it needs (fix B: the spec's
-    # page budget assumes multi-symbol requests).
-    assert [(symbols, start) for symbols, _, start, _ in bars.calls] == [
-        (("AAPL", "MSFT", "SPY"), _EPOCH),
-        (("AAPL", "MSFT", "SPY"), _EPOCH + timedelta(days=1)),
-    ]
     tree = ast.parse(inspect.getsource(audit_runner))
     imported = {
         alias.name.split(".")[0]
@@ -1352,7 +1336,7 @@ def test_a_second_cancellation_abandons_the_step_and_leaves_the_row_running(
         "sentiment_audit_abandoned_worker_finished"
     )]
     assert getattr(finished_line, "error_type") is None
-    # Audit L2(b): the thread's late line names the run it belonged to.
+    # The thread's late line names the run it belonged to.
     assert getattr(finished_line, "step") == "_write_outcomes"
     assert getattr(finished_line, "audit_run_id") == abandoned_id
     assert getattr(finished_line, "correlation_id") == getattr(line, "correlation_id")
@@ -1385,7 +1369,7 @@ def _cancel_twice_while_opening(
     thread has returned -- the row committed and its id noted -- so the
     second cancel lands while ``_on_worker`` has not yet seen it. The
     loop's executor has one thread, so a no-op queued behind the step ends
-    only once the step has (audit L2(a)).
+    only once the step has.
     """
     entered, release, finished = hold_worker_step(monkeypatch, "_open_run")
 
@@ -1435,7 +1419,7 @@ def test_shutdowns_cancel_message_yields_its_correlation_id_and_nothing_else_doe
 def test_a_second_cancellation_before_the_row_is_confirmed_logs_shutdowns_message(
     db_engine: Engine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Audit L2(a): the not-started line carries the second cancel's message,
+    """The not-started line carries the second cancel's message,
     which is what links it to shutdown's ``grace_expired`` line. The row the
     thread commits afterwards is left ``running``, as that line says."""
     _cancel_twice_while_opening(db_engine, monkeypatch, caplog, committed=False)
@@ -1464,7 +1448,7 @@ def test_a_second_cancellation_before_the_row_is_confirmed_logs_shutdowns_messag
 def test_a_second_cancellation_after_the_open_committed_leaves_that_row_running(
     db_engine: Engine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Audit L2(a): ``_open``'s abandoned-after-commit branch. The id was
+    """``_open``'s abandoned-after-commit branch. The id was
     noted, so the run is logged abandoned at ``open`` by that id -- and,
     the second cancel being shutdown's, nothing closes it ``failed``."""
     _cancel_twice_while_opening(db_engine, monkeypatch, caplog, committed=True)

@@ -17,14 +17,6 @@ imports ``routes/markets.py``, so the helper both need lives beside them.
 What this module adds to U2's reading, and nothing more
 -------------------------------------------------------
 
-* **The load.** U2's contract: load from ``load_start(expected_as_of(now))``,
-  and on :class:`IncompleteLoad` reload **once** from ``needed_from``.
-* **Display text.** Each component's ``name``, ``proxy``, ``description`` and
-  ``rawLabel``. C2 gives the *proxy of* column (U1 carries it as
-  ``ComponentSpec.proxy_of``, reused here); the rest is wording.
-* **Seven rows when there is no as-of session.** U2 returns no component
-  readings when no Alpaca row exists (``no_rows``); the spec serves seven
-  rows always, so each is served as ``no_value`` with U2's own wording.
 * **z rounded for display.** U2 computes z to 40 digits; a 40-digit decimal
   cannot round-trip a JSON number, and :data:`~corollary.api.schemas.JsonMoney`
   would log a lossy serialization on every request. The score was computed

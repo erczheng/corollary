@@ -6,7 +6,7 @@ import type { RiskLimit } from '../lib/types'
 
 /** One editable risk ceiling.
  *
- * Four decisions worth stating, because each one is about not letting a
+ * Two decisions worth stating, because each one is about not letting a
  * ceiling move by accident — or move on the strength of a number nobody
  * checked:
  *
@@ -15,20 +15,12 @@ import type { RiskLimit } from '../lib/types'
  * decision, and on a control that governs how much money one trade may lose,
  * "I clicked away and it saved" is not an acceptable failure mode.
  *
- * **Only a raise confirms.** Lowering a ceiling reduces what is at risk and
- * asking twice for it teaches the habit of dismissing the dialog — which is
- * the habit that matters when the dialog is about a raise.
- *
  * **The confirm quotes dollars, or says why it cannot.** "7% → 10%" is not a
  * consequence anyone can feel. "$6,993 → $9,990 at risk on one position" is.
  * But the dollars are a percentage *of real equity*, so when the balance is
  * unreadable — the account is still loading, or Cash has no credentials — the
  * dialog says so in words. A `$0.00` there would be a fabricated consequence
  * on the one dialog whose entire job is to state a true one.
- *
- * **A null ceiling is rendered as an absence.** `value === null` means no
- * ceiling is configured; the field starts empty and says so, rather than
- * showing a 0 that reads as "nothing may be risked".
  */
 export function RiskLimitField({
   limit,
@@ -63,7 +55,6 @@ export function RiskLimitField({
 
   function save() {
     if (!canSave || pending) return
-    // A raise loosens the ceiling. That is the direction worth stopping on.
     if (isRaise(limit, parsed)) {
       setConfirming(true)
       return

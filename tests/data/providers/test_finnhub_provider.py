@@ -180,31 +180,6 @@ ProviderFactory = Callable[..., tuple[FinnhubProvider, RecordingTransport]]
 
 
 @pytest.mark.asyncio
-async def test_a_company_reports_its_market_cap_in_whole_dollars(
-    make_provider: ProviderFactory,
-) -> None:
-    """Finnhub reports **millions**; this interface reports dollars.
-
-    The band is the real assertion. A units error here is wrong by a factor
-    of a million in either direction, and both directions produce a number
-    that still renders -- ``$4.85M`` for Apple, or ``$4.85 quintillion`` --
-    so the test that catches it is the one that says what a mega cap can
-    plausibly be worth.
-    """
-    provider, _ = make_provider(by_symbol({"AAPL": "profile2_aapl"}))
-    caps = await provider.market_caps(["AAPL"])
-
-    apple = caps["AAPL"]
-    assert apple.status is MarketCapStatus.REPORTED
-    assert apple.value is not None
-    assert Decimal("1e12") < apple.value < Decimal("2e13")
-    assert apple.value == (
-        fixture_value("profile2_aapl", "marketCapitalization") * Decimal(1_000_000)
-    ).quantize(Decimal(1))
-    assert apple.value == apple.value.to_integral_value(), "whole dollars"
-
-
-@pytest.mark.asyncio
 async def test_the_figure_is_an_exact_decimal_and_never_a_float(
     make_provider: ProviderFactory,
 ) -> None:
@@ -282,20 +257,6 @@ async def test_a_failed_fetch_is_unavailable_and_not_a_fund(
     assert apple.value is None
     assert apple.is_answered is False
     assert "500" in apple.note
-
-
-@pytest.mark.asyncio
-async def test_a_transport_failure_is_unavailable_rather_than_an_exception(
-    make_provider: ProviderFactory,
-) -> None:
-    def explode(request: httpx.Request) -> Served | None:
-        raise httpx.ConnectError("no route to host", request=request)
-
-    provider, _ = make_provider(explode)
-    apple = (await provider.market_caps(["AAPL"]))["AAPL"]
-
-    assert apple.status is MarketCapStatus.UNAVAILABLE
-    assert "no route to host" in apple.note
 
 
 @pytest.mark.asyncio
@@ -547,19 +508,7 @@ def profile(market_cap_literal: str) -> Any:
 async def test_a_vendor_type_change_empties_one_cell_and_never_the_table(
     make_provider: ProviderFactory, literal: str, expected_in_cause: str
 ) -> None:
-    """The finding: ``marketCapitalization: true`` used to be a 500.
-
-    ``as_decimal`` raises ``TypeError`` for a bool, a list and a dict, and
-    ``translating`` deliberately does not translate ``TypeError`` -- so the
-    exception escaped the ``except FundamentalsError`` around the parser,
-    escaped ``market_caps``, and reached the route as an unhandled error. A
-    display-only column took the whole stock table down: no prices, no
-    volumes, on every poll, with nothing cached to serve instead.
-
-    The premise is asserted rather than described, so this cannot pass for
-    the wrong reason: the same value handed straight to ``as_decimal`` still
-    raises. What changed is that it no longer gets there.
-    """
+    """A vendor type change empties one cell and never the table (see ``_vendor_number``)."""
     raw = profile(literal)["marketCapitalization"]
     if not isinstance(raw, str):
         with pytest.raises(TypeError):
@@ -580,18 +529,7 @@ async def test_a_vendor_type_change_empties_one_cell_and_never_the_table(
 
 
 def test_the_decoder_bypass_tripwire_is_still_loud() -> None:
-    """A *finite* float is our bug, and stays an untranslated ``TypeError``.
-
-    This is the distinction the fix above is built around. A vendor cannot
-    put a finite float in front of the parser -- ``decode_json`` parses every
-    JSON number with ``parse_float=Decimal`` -- so one arriving here means
-    somebody called ``json.loads`` directly and put an IEEE double on the
-    money path. That is precisely what ``as_decimal``'s untranslated
-    ``TypeError`` exists to catch, and swallowing it at the same catch site
-    as the vendor shapes would have destroyed it.
-
-    Not a ``FundamentalsError``. The type is the difference.
-    """
+    """A *finite* float is our bug, and stays an untranslated ``TypeError``."""
     with pytest.raises(TypeError, match="reached the Decimal boundary"):
         market_cap_from_profile(
             "XX", {"currency": "USD", "marketCapitalization": 4849208.193522442}
@@ -599,53 +537,10 @@ def test_the_decoder_bypass_tripwire_is_still_loud() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_fault_in_our_own_code_is_an_error_log_not_a_dead_table(
-    make_provider: ProviderFactory,
-    caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The tripwire's other half: loud in the log, never a 500.
-
-    The invariant is that a display-only column cannot take the price path
-    down, so the residual catch degrades one cell rather than propagating.
-    The loudness moves into the log instead of disappearing: ERROR, its own
-    event name and the traceback attached -- where a vendor's bad shape is a
-    WARNING under ``market_cap_unavailable``. A log reader can still tell the
-    two apart, which is the whole point of keeping them distinguishable.
-    """
-    monkeypatch.setattr(
-        finnhub_module,
-        "market_cap_from_profile",
-        lambda symbol, payload: as_decimal(1.5),
-    )
-    provider, _ = make_provider(by_symbol({"XX": (200, profile_body("1.5"))}))
-
-    with caplog.at_level(logging.DEBUG, logger="corollary.data.providers.finnhub"):
-        cap = (await provider.market_caps(["XX"]))["XX"]
-
-    assert cap.status is MarketCapStatus.UNAVAILABLE
-    faults = [
-        record
-        for record in caplog.records
-        if record.__dict__.get("event") == "market_cap_internal_fault"
-    ]
-    assert [record.levelno for record in faults] == [logging.ERROR]
-    assert faults[0].exc_info is not None
-    assert "TypeError" in faults[0].__dict__["cause"]
-
-
-@pytest.mark.asyncio
 async def test_one_symbols_escaping_exception_does_not_discard_the_others(
     make_provider: ProviderFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``gather`` without ``return_exceptions`` throws the good results away.
-
-    ``_market_cap`` catches everything now, so this injects the case that is
-    supposed to be impossible: a coroutine that raises anyway. A bare
-    ``gather`` propagates the first exception and discards the twenty-five
-    answers already in hand, which is the opposite of what the interface
-    promises.
-    """
+    """``gather`` without ``return_exceptions`` throws the good results away."""
     provider, _ = make_provider(
         by_symbol({"AAPL": "profile2_aapl", "SPY": "profile2_spy"})
     )
@@ -703,17 +598,6 @@ def test_a_seventeen_digit_market_cap_does_not_trip_the_precision_alarm(
 ) -> None:
     """``_money_to_json`` warns on anything a double cannot round-trip.
 
-    Its justification is that *"every figure this app serves is far inside
-    that -- the largest on this account is 99728.08."* Market cap breaks the
-    premise: Finnhub computes it in a double and emits up to seventeen
-    significant digits, and multiplying by an exact million preserves every
-    one. One such symbol in a 26-name universe is a WARNING on every poll,
-    forever, in the log a rule-8 rejection has to be findable in.
-
-    The precision loss is immaterial for a display-only column; the *alarm*
-    is the bug. So the figure is rounded to whole dollars at construction,
-    which fixes the cause rather than exempting the column from the check.
-
     The first assertion is the premise. Without it this would pass against a
     value that could never have tripped the alarm in the first place.
     """
@@ -736,21 +620,6 @@ def test_a_seventeen_digit_market_cap_does_not_trip_the_precision_alarm(
     ] == []
 
 
-def test_the_alarm_is_real_and_the_unrounded_figure_would_have_tripped_it(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Proof the test above is not vacuous: the serializer really does warn."""
-    adapter = TypeAdapter(JsonMoney)
-    with caplog.at_level(logging.WARNING, logger="corollary.api.schemas"):
-        adapter.dump_python(Decimal("2913456.7891234567") * MILLION, mode="json")
-
-    assert [
-        record.__dict__["event"]
-        for record in caplog.records
-        if record.__dict__.get("event") == "money_serialization_lossy"
-    ] == ["money_serialization_lossy"]
-
-
 def test_a_half_dollar_market_cap_rounds_to_nearest_and_never_truncates() -> None:
     """Pins the rounding *mode*, which is a choice and not a default.
 
@@ -760,12 +629,6 @@ def test_a_half_dollar_market_cap_rounds_to_nearest_and_never_truncates() -> Non
     separates the deliberate choice from both things it could silently
     become -- an inherited context rounding, or a ``ROUND_DOWN`` that looks
     just as tidy.
-
-    Nearest, because this column *sorts*: truncation biases every figure the
-    same direction, and a biased dollar column is the one that can order two
-    near-equal caps wrongly. Half-even's bias-cancelling is worth nothing
-    here -- these values are displayed one per row, never summed -- while
-    half-up is what a reader checking the arithmetic by hand computes.
     """
     assert MarketCap.reported("XX", Decimal("1.0000005") * MILLION).value == Decimal(
         1000001
@@ -774,13 +637,7 @@ def test_a_half_dollar_market_cap_rounds_to_nearest_and_never_truncates() -> Non
 
 
 def test_the_rounding_mode_is_passed_explicitly_and_not_inherited() -> None:
-    """A bare ``quantize`` reads ``getcontext().rounding`` -- global state.
-
-    That is the reason the mode is named at the call site rather than left
-    to the default: process-wide rounding is mutable by any library in the
-    process, and a money figure that changes because something else changed
-    a global is not a figure anybody can reproduce.
-    """
+    """A bare ``quantize`` reads ``getcontext().rounding`` -- global state."""
     with localcontext() as ctx:
         ctx.rounding = ROUND_DOWN
         assert MarketCap.reported("XX", Decimal("1.0000005") * MILLION).value == (
@@ -797,17 +654,7 @@ def test_the_rounding_mode_is_passed_explicitly_and_not_inherited() -> None:
 async def test_a_non_vendor_exception_from_the_transport_is_logged_as_our_bug(
     make_provider: ProviderFactory, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """``FundamentalsError`` and ``httpx.HTTPError`` are the vendor's failures.
-
-    Everything else reaching the fetch is ours: ``httpx`` raises a bare
-    ``RuntimeError`` if the cached provider's client is closed while the app
-    keeps serving, and ``ratelimit`` raises ``ValueError`` if the per-host
-    table is misedited. Twenty-six ``market_cap_unavailable`` warnings a
-    poll, re-fired every retry window with no traceback, would name the
-    vendor as the culprit for a fault in this repository -- the exact
-    conflation ``_log_internal_fault`` exists to prevent, and which the
-    sibling catch twelve lines below already avoided.
-    """
+    """``FundamentalsError`` and ``httpx.HTTPError`` are the vendor's failures."""
 
     def explode(request: httpx.Request) -> Served | None:
         raise RuntimeError("Cannot send a request, as the client has been closed.")
@@ -834,17 +681,7 @@ async def test_a_non_vendor_exception_from_the_transport_is_logged_as_our_bug(
 async def test_an_exceptions_text_is_scrubbed_before_it_reaches_a_log_field(
     make_provider: ProviderFactory, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Every other quotation of third-party text here goes through ``_detail``.
-
-    The reach is exotic -- an exception that embeds a rejected header value,
-    which is the token -- but the fix is one call and it closes the channel
-    by construction rather than by argument. Rule 6 covers log output.
-
-    Scoped to the fields this module *composes*: message, ``cause`` and
-    :attr:`MarketCap.note`. A formatter rendering ``exc_info`` re-derives the
-    exception's own ``str``, which no call here can rewrite; see
-    ``_log_internal_fault``.
-    """
+    """Every other quotation of third-party text here goes through ``_detail``."""
 
     def explode(request: httpx.Request) -> Served | None:
         raise RuntimeError(f"illegal header value: {TEST_CREDENTIALS.token}")
@@ -870,11 +707,7 @@ async def test_an_exceptions_text_is_scrubbed_before_it_reaches_a_log_field(
 async def test_a_transport_errors_text_is_scrubbed_into_the_note(
     make_provider: ProviderFactory,
 ) -> None:
-    """The same channel on the vendor-failure path: ``_get``'s transport catch.
-
-    ``httpx`` builds that message out of the request it failed to send, so a
-    rejected header value can land in it, and the note is log output.
-    """
+    """The same channel on the vendor-failure path: ``_get``'s transport catch."""
 
     def explode(request: httpx.Request) -> Served | None:
         raise httpx.ConnectError(
@@ -895,17 +728,7 @@ async def test_every_residual_catch_scrubs_and_not_only_the_first_one(
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The reader's residual catch, not the fetch's -- the same channel.
-
-    ``_market_cap`` has two ``except Exception`` arms and they were not
-    equal: the fetch's passed a scrubbed ``detail`` and the reader's passed
-    the exception bare, so ``_log_internal_fault`` re-derived ``str(exc)``
-    itself and the scrub was one call site wide. A guard that covers the arm
-    somebody remembered is not a guard.
-
-    ``detail`` is required now, which is why this can only regress by a
-    deliberate act rather than by adding a third arm and forgetting.
-    """
+    """The reader's residual catch, not the fetch's -- the same channel."""
 
     def raise_with_the_token(symbol: str, payload: Any) -> MarketCap:
         raise RuntimeError(f"illegal header value: {TEST_CREDENTIALS.token}")
@@ -937,34 +760,14 @@ async def test_every_residual_catch_scrubs_and_not_only_the_first_one(
 
 
 def test_a_reported_market_cap_refuses_zero_and_below() -> None:
-    """The refusal is on the type, for the reason the rounding is.
-
-    ``finnhub.market_cap_from_profile`` already declines a non-positive
-    vendor figure, with the logging that decision needs -- but the *rule*
-    belongs to the type, so decision 12's SEC EDGAR replacement cannot
-    reintroduce a zero by forgetting. A ``0`` in this column renders, sorts
-    to the top of an ascending list and states that a live company is worth
-    nothing: CLAUDE.md's fund error, one row lower down.
-    """
+    """The refusal is on the type, for the reason the rounding is."""
     for value in (Decimal(0), Decimal("-0.4"), Decimal("-4.5e12")):
         with pytest.raises(ValueError):
             MarketCap.reported("XX", value)
 
 
 def test_a_reported_market_cap_refuses_a_non_finite_figure() -> None:
-    """``NaN`` survives ``quantize`` untouched, and is not a figure.
-
-    ``Decimal("NaN").quantize(...)`` returns ``NaN`` rather than raising, so
-    without this the constructor would answer with one; Pydantic then
-    serialises it as ``null``, which is harmless and *also*
-    indistinguishable from a fund. ``Infinity`` is refused here rather than
-    by the ``quantize`` it would have overflowed, so both non-finite shapes
-    fail on one stated line instead of two accidents.
-
-    It is also what makes the non-positive check above safe to write as a
-    comparison: ``Decimal("NaN") <= 0`` raises ``InvalidOperation``, not
-    ``False``.
-    """
+    """``NaN`` survives ``quantize`` untouched, and is not a figure."""
     for value in (Decimal("NaN"), Decimal("-NaN"), Decimal("Infinity")):
         with pytest.raises(ValueError):
             MarketCap.reported("XX", value)

@@ -44,52 +44,24 @@ socket has to stay distinguishable from a halted engine: collapse the two and
 a human presses Resume on an engine that was never halted, which is exactly
 the control rule 9 exists to keep explicit and human.
 
-The two conditions, and why neither fires in the shipped app yet
----------------------------------------------------------------
+The two conditions
+------------------
 
-:class:`Watchdog` implements both of rule 9's conditions. **Neither one fires
-in the app as shipped, and the two reasons are now different ones.** Saying
-which is which here is the point -- a reader who believes the connection
-condition is live will not go looking for the missing ``record_*`` calls, and
-a reader who believes it has no producer will not look for the missing
-composition either.
+:class:`Watchdog` implements both of rule 9's conditions:
 
 * **Connection loss** -- ninety seconds with no message and no successful poll,
-  or a websocket close. **The producers exist and nothing runs them.**
-  ``record_message``, ``record_stream_open`` and ``record_stream_closed`` are
-  called from inside the two vendor websocket clients --
-  ``AlpacaQuoteStream`` in ``data/providers/alpaca.py`` (the option and stock
-  quote sockets) and ``AlpacaTradeUpdateStream`` in
-  ``engine/execution/alpaca.py`` (``trade_updates``) -- over the narrow
-  ``corollary.sockets.StreamActivityRecorder`` protocol that this class
-  satisfies structurally. But nothing under ``corollary/`` constructs one:
-  ``option_quote_stream``, ``stock_quote_stream`` and
-  ``AlpacaTradeUpdateStream.from_env`` have no caller outside ``tests/``, and
-  ``api/app.py``'s lifespan builds no socket. So the switch is **armed in the
-  wiring and not yet running**, which is a different state from having no
-  wire, and ``api/routes/ws.py`` is not the file that changes it -- that is
-  the *browser* socket and it deliberately records nothing.
-  ``record_poll`` and ``record_opening_snapshot`` are the REST half and still
-  have no caller outside ``tests/``.
-* **A stalled risk-manager heartbeat** -- ninety seconds without one. **No
-  producer at all, and additionally unarmed by default.** ``RiskManager`` is
-  nine lines and has no body, so armed with no producer this condition would
-  halt every engine ninety seconds after boot. It ships behind
-  ``heartbeat_armed=False`` so that wiring the producer is one argument rather
-  than a new condition written under time pressure on the day ``RiskManager``
-  grows a body.
+  or a websocket close. Live under ``corollary.api:app``, where
+  ``SocketSupervisor`` starts the three vendor sockets feeding
+  ``StreamActivityRecorder`` and sets expectations. ``dev_app`` and
+  ``headless_app`` (the weekday runner) open no sockets, so there it still has
+  nothing to judge. ``record_poll`` and ``record_opening_snapshot`` (the REST
+  half) have no caller outside ``tests/``.
+* **A stalled risk-manager heartbeat** -- ninety seconds without one. Still
+  unarmed by default (``heartbeat_armed=False``) because ``RiskManager`` has
+  no body yet.
 
-The two therefore differ in two ways rather than one: the connection
-condition is armed and its producers are written but unconstructed, while the
-heartbeat condition is unarmed *and* has nothing that could feed it. Both are
-tested, neither is silently missing, and what this module is today is a proven
-switch whose wire is attached at one end.
-
-The connection condition is also **unarmed until something first connects**. A
-runtime that has never seen a message or a poll has no connection to have
-lost, and a cold start is already halted by the ``engine_state`` default --
-halting it again for a socket that was never opened would put a fault reason
-on an ordinary boot.
+With no feed expected and nothing ever heard, the switch cannot halt; a socket
+that is expected and never speaks does halt after 90 s.
 
 What stops a halt being announced twice
 ---------------------------------------
@@ -111,23 +83,7 @@ alert every five seconds. The memory is set *only* when the write failed, which
 is what stops it outliving a resume; :meth:`EngineRuntime.check_watchdog` has
 the four states it has to get right, in a table.
 
-**That memory is a state, never a latch.** It means "our record is missing",
-and a thing that means that must end when the record is no longer missing --
-so every suppressed tick retries the write
-(:meth:`EngineRuntime._retry_persist`), and the fault ending clears it
-regardless. Without both it was the same defect one level down: a single
-refused commit, and the switch was silent for the life of the process, because
-nothing a database recovering or a human resuming could do would ever reach it.
-
-That is deliberate, and it replaced an in-memory latch that was wrong in a way
-worth recording. A latch inside the watchdog answers *"have I already
-announced this?"* out of memory that a resume cannot reach, so an operator who
-resumed while the fault was still present got an engine that was running,
-un-halted, with the switch permanently silent: the socket latch cleared only
-on a reopen and the staleness latch only on a message, neither of which can
-arrive from the dead feed that caused the halt in the first place.
-
-Reading the row instead produces one behaviour that is **not** a bug and must
+Reading the row produces one behaviour that is **not** a bug and must
 not be suppressed: **a resume into an ongoing fault re-halts within one
 watchdog tick, with a fresh notification.** That is a halt, not an
 auto-resume, so rule 9 is honoured -- and it is the right answer, because the
@@ -158,12 +114,6 @@ rule in ``mark_started``, along with the create-if-missing rule in
 two places deciding whether ``t0`` is rewritten is how a marker starts moving,
 and two places deciding what a missing row means is how an absent state
 becomes evidence of a healthy engine.
-
-Those helpers used to live in ``api/routes/engine.py``, which this module could
-only reach through imports deferred into each method -- ``corollary.api``
-imports ``app`` eagerly and ``app`` imports this module. They are persistence,
-not routing, so they now sit below both layers and are imported at module
-level like everything else.
 """
 
 import asyncio
@@ -300,33 +250,12 @@ PAID_OPTION_STREAM_QUOTE_CAP: Final[int] = 1000
 #: small enough that the tail is cheap to drop.
 #:
 #: **Mirrored on the client** as ``MAX_MARKETS_VISIBLE_SYMBOLS`` in
-#: ``web/src/lib/markets.ts``, which truncates the hint to this figure so the
-#: browser never knowingly sends a message that will be refused. Raising it
-#: here is safe *for the mirror* and asks nothing of that copy; **lowering it
-#: requires the mirror to move in the same change.**
-#:
-#: **What actually triggers the refusal is the hint's size, not the client's
-#: cap**, and the distinction decides which lowerings are dangerous. The test
-#: below is ``len(asked) > MAX_MARKETS_VISIBLE_SYMBOLS``, so lowering this to
-#: any figure still above the number of rows a viewport can report refuses
-#: nothing and the mirror does not strictly have to follow. The dangerous
-#: regime is a bound *below* what a viewport can report: a hint is applied
-#: whole or not at all, so an over-long list is refused entire, and the
-#: client re-sends on refusal, walking the next viewport settle into the
-#: identical refusal. Move the mirror regardless -- it is the conservative
-#: habit, and it is what turns a refusal into an accepted, degraded hint.
-#:
-#: **Two failure states, and the quieter one is the worse one.** From a cold
-#: session where every hint is refused, the ``MARKETS_VISIBLE`` tier holds
-#: nothing at all. But a refusal returns before ``self._markets_visible`` is
-#: assigned, so **the previous hint is left standing** -- and a bound that
-#: bites only on a full page therefore leaves the tier holding a *stale*
-#: hint, streaming rows nobody is looking at, which is harder to notice than
-#: an empty one. The asymmetry that hides both: this
-#: side is loud (:meth:`EngineRuntime._refuse_markets_visible` logs the rule,
-#: the inputs and the timestamp on every refusal, rule 8) and the client side
-#: is silent -- the Markets page surfaces no refusal and polls on its own
-#: cadence regardless, so the only symptom on screen is staleness.
+#: ``web/src/lib/markets.ts``. No test compares the two copies, so move
+#: ``markets.ts`` in the same change. What refuses is the size of the hint
+#: (``len(asked) > MAX_MARKETS_VISIBLE_SYMBOLS``), so the danger is lowering
+#: this below what a viewport can report: a hint is refused whole, the previous
+#: stale hint stays in force, and the page shows nothing. Raising it has no
+#: effect until the client copy moves.
 MAX_MARKETS_VISIBLE_SYMBOLS: Final[int] = 64
 
 #: An equity ticker, shape only: upper case, dots allowed for a class share
@@ -340,33 +269,12 @@ MAX_MARKETS_VISIBLE_SYMBOLS: Final[int] = 64
 #: able to get past it by not being a websocket.
 #:
 #: **Mirrored on the client** as ``EQUITY_TICKER`` in
-#: ``web/src/lib/markets.ts``, which filters a viewport hint through the same
-#: shape before sending it. Widening this pattern is safe **for the mirror**
-#: and asks nothing of that copy; **narrowing it requires the mirror to
-#: narrow in the same change.** A hint is applied whole or not at all, so one
-#: symbol the old client still admits refuses the entire message, and the
-#: client's re-send-on-refusal sends the next viewport settle into the
-#: identical refusal. Where the narrowing bites only sometimes -- a shape
-#: that excludes ``BRK.B``, say, refusing only while a class share is on
-#: screen -- the tier is left holding the *previous*, stale hint rather than
-#: nothing, because a refusal returns before ``self._markets_visible`` is
-#: assigned. Loud here (rule 8:
-#: :meth:`EngineRuntime._refuse_markets_visible` records the rule, the inputs
-#: and the timestamp per refusal) and invisible there, where the page
-#: surfaces no refusal and keeps polling, so freshness is the only symptom.
-#:
-#: **"Safe for the mirror" is the whole of the claim, and it is not a licence
-#: to widen.** There is a separate, stronger argument against widening on the
-#: length axis, recorded in the client mirror's own docstring and in
-#: :meth:`EngineRuntime.markets_visible_units`: ``api/routes/ws.py``'s
-#: ``_SYMBOL`` admits 32 characters because ``subscribe`` must also admit an
-#: OCC contract, and the sixteen here is what stops a 17-to-32 character
-#: client-derived string becoming a subscription unit -- a twelve-character
-#: paper account number is a legal ticker shape, and a shape filter is not a
-#: redactor. Widening to close that gap is the thing being prevented. The
-#: safe direction is safe, and it is also **inert**: the client truncates and
-#: filters with its own copies, so nothing here is observable until that copy
-#: moves too.
+#: ``web/src/lib/markets.ts``. No test compares the two copies, so move
+#: ``markets.ts`` in the same change. Narrowing rejects whole hints, leaves the
+#: previous stale hint in force, and the page shows nothing; widening has no
+#: effect until the client copy moves. Do not widen it: the 16-char cap keeps
+#: 17-to-32 character client strings off the equity socket (see
+#: :meth:`EngineRuntime.markets_visible_units`).
 _EQUITY_TICKER: Final = re.compile(r"^[A-Z][A-Z0-9.]{0,15}$")
 
 #: How many healthy watchdog ticks the repair gets before it stops trying and
@@ -431,25 +339,15 @@ def data_plan(env: Mapping[str, str]) -> str:
 class StreamBudget:
     """Both websocket caps, together, because neither is meaningful alone.
 
-    Alpaca meters the equity stream and the option stream **separately**, and
-    one number cannot stand for both: this engine spent a year's worth of
-    design on a single cap of thirty, which made an ordinary eight-position
-    book -- 32 contracts and 8 underlyings -- look ten symbols over budget.
-    Ten over cost *twelve* unstreamed, because a unit is refused whole and
-    spending stops at the first refusal, and four of the twelve were held
-    contracts with 170 unused option quotes sitting beside them.
+    Alpaca meters the equity stream and the option stream separately, and one
+    number cannot stand for both.
 
     A pair rather than two lookups, so that no call site ever picks *a* number
     -- it reads the field named for the socket it is about. Reaching
     :attr:`option` requires having typed the word, which is the point.
 
-    Constructed by :func:`stream_budget_for_plan`. Building one by hand is
-    allowed and validated: :attr:`option` above
-    :data:`PAID_OPTION_STREAM_QUOTE_CAP` is **refused**, which is what makes
-    the "unlimited applies to options too" mistake impossible rather than
-    merely documented. The symptom it would otherwise produce is the worst
-    kind -- a subscribe the server silently truncates, and marks that stop
-    updating with nothing on screen to say so.
+    Constructed by :func:`stream_budget_for_plan`. Options are never unlimited;
+    see :data:`UNLIMITED_STREAM_SYMBOL_CAP`.
     """
 
     #: Equity symbols. May be :data:`UNLIMITED_STREAM_SYMBOL_CAP`, because on
@@ -513,10 +411,8 @@ def stream_budget_for_plan(plan: str) -> StreamBudget:
     On Algo Trader Plus the equity limit does not exist -- a stream still
     cutting at thirty while running full SIP reports *"N symbols not streamed"*
     for a limit that was lifted, and a banner that is wrong is worse than no
-    banner because the next real one gets ignored. The option stream is the
-    other way about: it rises to a thousand and **stays a ceiling**, so the
-    unlimited sentinel is not the answer there and :class:`StreamBudget`
-    refuses to hold it.
+    banner because the next real one gets ignored. Options stay capped (see
+    :data:`UNLIMITED_STREAM_SYMBOL_CAP`).
     """
     return _PLAN_BUDGETS.get(plan, _PLAN_BUDGETS[BASIC_PLAN])
 
@@ -584,14 +480,8 @@ class StreamPlans:
 class MarketsVisibleStatus(StrEnum):
     """What :meth:`EngineRuntime.set_markets_visible` did with a hint.
 
-    **Three, because a ``bool`` was two of them.** The method used to return
-    ``False`` for *"the set did not differ"* and for *"the whole message was
-    refused"*, and ``api/routes/ws.py`` read it as the first: a refusal was
-    logged at INFO as a hint successfully applied, and the client was sent no
-    error frame at all. The browser then believed it was watching rows the
-    engine had refused -- a silently ignored subscription, which is exactly
-    what ``ws.py``'s own ``_refuse`` docstring says must never happen,
-    because it looks like a feed with nothing to say.
+    Three, because a refusal and an unchanged set need different answers from
+    the caller.
     """
 
     #: The held set changed. The caller may re-plan.
@@ -670,8 +560,9 @@ class HaltRule(StrEnum):
     #: may still look open; nothing has come through it.
     CONNECTION_STALE = "connection_stale"
     #: Ninety seconds without a risk-manager heartbeat. **Inert** -- nothing
-    #: produces one until ``RiskManager`` grows a body. See the module
-    #: docstring for why it ships implemented and unarmed rather than absent.
+    #: produces one until ``RiskManager`` grows a body. It ships implemented
+    #: and unarmed so that arming it is one argument
+    #: (``heartbeat_armed=True``), not a new condition.
     HEARTBEAT_STALE = "heartbeat_stale"
     #: The socket is open and has never confirmed its subscription. Distinct
     #: from :attr:`CONNECTION_STALE`, which is a feed that *was* flowing and
@@ -777,8 +668,7 @@ def notification_log_id(notification_id: str) -> str:
 class OperatorNotice:
     """A record of something the owner did, for the bell and Discord.
 
-    The owner, 2026-09-24: *"any action i do should be put into the
-    discord."* Built by the API route that performed the action, **after**
+    Built by the API route that performed the action, **after**
     its commit, and handed to :meth:`EngineRuntime.notify_operator_action`,
     which routes it through the same ``_channels_for`` and the same
     :class:`Notifier` a rule-9 halt uses. There is no second path.
@@ -970,12 +860,7 @@ def _new_correlation_id() -> str:
 class _SocketLiveness:
     """One socket's own evidence of life, and its own unreported close.
 
-    Three sockets, three of these. One shared set of these fields was fix B's
-    defect in both halves: ``record_message`` from the stock stream refreshed
-    the liveness clock the ``trade_updates`` socket was judged by, so
-    ``CONNECTION_STALE`` asked *"is any socket alive"*; and one shared close
-    slot let a reopen on one socket mark another's close *"has since
-    reconnected"* in a critical alert about a feed that was still down.
+    Three sockets, three of these: see :class:`Watchdog`.
     """
 
     last_activity_at: datetime | None = None
@@ -1045,25 +930,14 @@ class Watchdog:
     :attr:`HaltRule.HEARTBEAT_STALE`. A poll arriving while the socket is
     still shut ends nothing, because the socket is still shut.
 
-    **One exception, and it is the opposite of a latch: a close is not ended
-    by a reopen that no ``evaluate`` has seen.** The supervisor asks every
-    five seconds and a reconnect takes one, so a close cleared by its own
-    reopen was a lost connection nothing ever evaluated -- rule 9's switch
-    silently not firing for the *common* case rather than a rare one. The
-    close is therefore held until the first :meth:`evaluate` reports it and
-    cleared **on that observation**, which is "the supervisor sees every close
-    at least once" and not "the close is remembered until a human acts".
-    Memory a resume cannot reach is the defect the module docstring records;
-    this memory lasts one tick, ends without anybody doing anything, and
-    cannot outlive the observation that ends it.
+    One exception: a close no ``evaluate`` has seen outlives its own reopen
+    until the first one reports it. See :meth:`record_stream_open`.
 
     Not re-announcing an ongoing fault is
     :meth:`EngineRuntime.check_watchdog`'s job, and it does it by reading
-    ``engine_state.halted`` rather than by remembering. See the module
-    docstring: a latch in here is memory a human's resume cannot reach, and it
-    silenced the switch for exactly the operator who most needed it. Keeping
-    this class memoryless is what makes its view and the database's impossible
-    to diverge.
+    ``engine_state.halted`` rather than by remembering: a latch in here is
+    memory a human's resume cannot reach. Keeping this class memoryless is what
+    makes its view and the database's impossible to diverge.
 
     **Liveness is per socket; the halt is not.** One of these serves all three
     Alpaca sockets, and it used to serve them out of one last-activity clock
@@ -1973,16 +1847,8 @@ class EngineRuntime:
     ) -> None:
         """The socket came back. **This does not resume anything.**
 
-        Rule 9, verbatim: never auto-resume on reconnect. Reconnecting into an
-        unverified position state is how a bot doubles a position it already
-        holds. The watchdog stops complaining about the socket -- *after* a
-        tick has seen the close, never before one has, per
-        :meth:`Watchdog.record_stream_open` -- and the halt in
-        ``engine_state`` stays exactly where it was.
-
-        It ends **this** socket's close and no other's. A reopen credited to
-        the wrong socket is an alert saying *"has since reconnected"* about a
-        feed that is still down.
+        Clears only this socket's close once an ``evaluate`` has seen it; see
+        :meth:`Watchdog.record_stream_open`.
         """
         self._watchdog.record_stream_open(self._moment(at), socket=socket)
 
@@ -2025,11 +1891,6 @@ class EngineRuntime:
         The closing half. Called at the session close and whenever the
         supervisor gives a socket up -- an empty option plan, for instance,
         subscribes to nothing and can never tick.
-
-        It disarms **staleness only**: a close already recorded still halts
-        the engine on the next tick, by name. A close of *our own* records
-        nothing at all, which is what keeps an orderly shutdown out of the
-        halt log entirely.
         """
         self._watchdog.stop_expecting_feed(socket=socket)
 
@@ -2124,26 +1985,15 @@ class EngineRuntime:
         **Nothing client-derived reaches a refusal record's fields**: counts
         and server-side constants only, the same rule ``api/routes/ws.py``'s
         ``_refuse`` states at length, and :meth:`_refuse_markets_visible`
-        types it. That is a claim about *this* path and not about the hint as
-        a whole -- an **accepted** hint's symbols become
-        :func:`~corollary.engine.stream.markets_visible_unit` keys, so they
-        can still reach ``engine/stream.py``'s records. Which ones, and what
-        bounds them, is written out on :meth:`markets_visible_units`, because
-        a docstring claiming a property the code does not have is worse than
-        no docstring: the next reader stops checking.
+        types it. An accepted hint's symbols can still reach
+        ``engine/stream.py``'s records; :meth:`markets_visible_units` says
+        which.
 
         Nothing here halts, resumes or touches the switch -- a re-plan is not
         a resume. Nor can it *cause* a halt: a hint alone opens no socket and
         arms no watchdog condition, which ``engine/sockets.py`` enforces by
         reading
         :attr:`~corollary.engine.stream.SubscriptionPlan.engine_subscribed`.
-
-        Returns a :class:`MarketsVisibleOutcome` rather than a ``bool``.
-        Applied, unchanged and refused are three answers and the caller needs
-        all three: only *applied* is worth a re-plan, since every resubscribe
-        is a gap in the marks, and only *refused* is worth an error frame.
-        Conflated, a refusal read as "unchanged" is a silently ignored
-        subscription.
         """
         asked = tuple(symbols)
         at = _utc(self._now())
@@ -2333,18 +2183,9 @@ class EngineRuntime:
         to hold two budgets at once would put symbol classification inside
         allocation and turn one prefix cut into two interleaved ones.
 
-        Which units go where is the caller's to say and **not** the caller's
-        to be trusted on. These are two lists of the same type, so a book
-        filed under the wrong one type-checks: five four-leg spreads passed as
-        ``equity_units`` fit inside thirty slots and were admitted, handing
-        twenty OCC symbols to the stock socket with ``not_streamed == 0`` and
-        no banner. The equity stream never quotes them, so every leg marks at
-        a last known price while the plan states that nothing is missing --
-        worse than the straddling unit ``stream.py`` already refused, which at
-        least emitted drop records. So each list is checked against the stream
-        it was filed under, inside ``plan_subscriptions``, where the symbols
-        are already being validated and where allocation never sees the
-        answer.
+        Which units go where is the caller's to say; ``plan_subscriptions``
+        refuses a list filed under the wrong stream, because two lists of one
+        type swap without a type error.
 
         Neither list has a default, for the reason ``cap`` has none: an
         omitted list is a silent choice. It is planned against nothing,
@@ -2513,32 +2354,13 @@ class EngineRuntime:
         So the healthy branch **repairs** rather than merely forgetting.
         :meth:`_repair_unrecorded_halt` writes the halt that was announced,
         and the engine ends up genuinely halted, awaiting the explicit resume
-        rule 9 requires. Repairing is the opposite of resuming: the only value
-        it ever writes to ``halted`` is ``True``, and there is no ordering in
-        which it clears one.
-
-        Its cost is real and is designed against rather than denied: the halt
-        lands **after everything already looks fine**, which is why
-        :func:`_late_reason` and :func:`_late_body` name the original
-        condition and its timestamp instead of saying "engine halted". A
-        critical alert on a visibly healthy feed reads as a glitch, and the
-        realistic response to a glitch is a reflexive resume without reading.
-
-        The consequence is worth stating twice because it looks like a bug and
-        is not: a human who resumes while the fault is still present is
-        re-halted on the next tick, with a fresh notification. That is the
-        switch working, and suppressing it would leave the operator believing
-        the resume took.
+        rule 9 requires.
         """
         decision = self._watchdog.evaluate(self._now())
         if decision is None:
-            # The fault ended, which ends the episode any announcement
-            # belonged to. Clearing here is what bounds `_announced` to one
-            # episode: without it, a single refused write silences not only
-            # the rest of *this* fault -- which is correct -- but every fault
-            # afterwards for the life of the process, which is the switch
-            # disarmed. `_recorded` is deliberately untouched: it describes
-            # the row, not an episode, and `_halt_is_recorded` maintains it.
+            # The fault ended, and any announcement belonged to that episode,
+            # so clear it: see `_announced`. `_recorded` describes the row and
+            # is left alone.
             #
             # What the announcement *records*, though, outlives the episode,
             # so it is handed to the repair path on the way past rather than
@@ -2770,14 +2592,7 @@ class EngineRuntime:
         # the plain reason that the gate stops `halt` being reached again
         # while it is set, so a line here could never run to undo it.
         #
-        # **Set only when the write failed**, which is what makes the fallback
-        # safe to consult. Armed after a *successful* halt it would outlive the
-        # halt itself: `POST /api/engine/resume` clears the row, the next read
-        # correctly reports no halt in force, and this flag would then suppress
-        # the re-halt -- leaving the operator believing the resume took while
-        # the fault ran on. That is the blind spot this whole gate exists to
-        # close, so it must not be re-opened by the gate's own fallback. When
-        # the write succeeded the row is the record, and memory is redundant.
+        # Set only when the write failed: see `_announced`.
         self._announced = None if persisted else decision.rule
         # Its provenance, for the record `_retry_persist` may have to write on
         # its behalf later: that record describes *this* halt, from a
@@ -2822,15 +2637,8 @@ class EngineRuntime:
         row stays permanently wrong about a halt that really was announced,
         and ``GET /api/engine/state`` reports an engine that is running.
 
-        **It is also what re-arms the switch.** :attr:`_announced` has no
-        other way back: :meth:`halt` cannot clear it, and
-        :meth:`_halt_is_recorded` clears it only on a row carrying an
-        explained halt, which is exactly what the refused write prevented. So
-        a single ``database is locked`` used to suppress every announcement
-        for the life of the process -- including the next genuinely new fault,
-        after the database recovered and after a human resumed. Once this
-        write lands the row is the record again, a resume is visible to the
-        gate the ordinary way, and the switch works.
+        It also re-arms the switch: once the row carries the halt, a resume is
+        visible to the gate again. See :attr:`_announced`.
 
         **A retry that fails changes nothing and announces nothing.** That is
         the storm case and it stays exactly as it was: still suppressed, still

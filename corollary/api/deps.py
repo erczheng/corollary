@@ -406,11 +406,7 @@ class ServiceRegistry:
 
         The message has to stay inside :data:`~corollary.wire.ERROR_BODY_MAX`,
         because it is scrubbed through ``vendor_detail`` on the way out like
-        every other error body. Repeating both variable names -- once as
-        "required", once as "missing" -- put the earlier wording at 279 of
-        300, close enough that a reworded sentence would have truncated the
-        half that says paper was *not* substituted, while the half a test
-        asserts on sat safely at the front.
+        every other error body.
         """
         missing = self.missing_live_credentials
         if not missing:
@@ -878,17 +874,9 @@ class CashPositionsRefresher:
     resume the engine (rule 9). Logs carry counts and error class names,
     never the account number, a balance, or an exception's message (rule 6).
 
-    **A new session is read at once, and wakes the calendar** (cash-session
-    unit 2b). Between reads the loop looks every :data:`CASH_SESSION_POLL` for
-    a change of session *identity* -- confirmed, ended, or replaced -- and
-    reads straight away when it sees one, rather than at the end of the
-    interval. After the first read under a session that found at least one
-    underlying, it calls ``wake`` once for that session: a
-    :class:`~corollary.engine.scheduler.JobWake` bound to the earnings and
-    dividends jobs, never the scheduler, so this object can ask those two jobs
-    for one early run and do nothing else to any job. The confirm route is
-    untouched and knows nothing of this; the cap on how often a job may run
-    woken is the scheduler's.
+    See :meth:`_wait_for_next_read` and :meth:`_wake_calendar_once` for
+    session-change polling and the single calendar wake; the confirm route
+    is untouched.
     """
 
     def __init__(
@@ -1144,12 +1132,7 @@ def broker_for_account(
     mode: Annotated[AccountMode, Depends(account_mode)],
     registry: Annotated[ServiceRegistry, Depends(service_registry)],
 ) -> BrokerAccount:
-    """The broker for the requested book, or a 409 naming what is missing.
-
-    Typed :class:`BrokerAccount`, never ``AlpacaBroker``: the read half of the
-    vendor surface is the only half that exists, so there is no order path in
-    a type a route can name.
-    """
+    """The broker for the requested book, or a 409 naming what is missing."""
     return registry.broker(mode)
 
 
@@ -1294,11 +1277,6 @@ def scheduler_status(request: Request) -> Mapping[str, JobStatus] | None:
 def request_now() -> datetime:
     """The request's clock, aware UTC. A dependency so a test can fix it.
 
-    Moved here from ``corollary.api.routes.news`` (step 9, U5) so Settings
-    takes its clock from the shared request dependencies rather than from
-    the News route module. (Settings still reaches ``routes.markets``
-    indirectly, through ``corollary.api.social``'s use of the Markets
-    universe; the move is about the clock's home, not the import graph.)
     ``routes.news`` re-exports the same function, so an override keyed on
     either name is the same override.
     """

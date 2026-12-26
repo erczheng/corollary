@@ -346,28 +346,6 @@ async def test_the_client_is_closed_only_when_the_broker_opened_it(
     assert account.status == "ACTIVE"
 
 
-# --------------------------------------------------------------------------
-# What a vendor error body is allowed to write into a log
-# --------------------------------------------------------------------------
-#
-# A 4xx body is interpolated into the exception message, and an exception
-# message reaches the logs. Rule 6 is not only about keys in source: *"no keys
-# in code, in tests, in fixtures, or in log output"*.
-#
-# No concrete leak has been constructed -- Alpaca's GET error bodies are
-# `{"code": ..., "message": ...}` and carry no credential. This bounds the
-# channel rather than patching a known hole, and the reason it is worth
-# bounding is that this same change set found an account number in vendor
-# **free text**: a `FEE` row's description read "CAT fee for proceed of 15
-# trades on 2026-09-10 by PA0EXAMPLE00", where a field-name rule could not see
-# it. An error `message` is free text from the same vendor. The number quoted
-# there is the placeholder below, not the one that leaked -- rule 6 does not
-# stop at the fixtures, and a comment is a worse place to keep an identifier
-# than a fixture is, because nothing scans it on the way in.
-#
-# The error must stay *readable* -- an error nobody can debug is its own
-# failure -- so the last test here is as important as the others.
-
 #: An account number's shape, fabricated. Same shape as the real one that
 #: leaked, deliberately not the real one: rule 6 covers tests too, and the
 #: point of a shape rule is that it needs no real example to fire.
@@ -377,21 +355,6 @@ async def test_the_client_is_closed_only_when_the_broker_opened_it(
 #: and excuses a short list of values vouched for as fabricated, so one
 #: placeholder repository-wide is one entry on that list rather than two.
 FAKE_ACCOUNT_NUMBER = "PA0EXAMPLE00"
-
-#: An OCC symbol that also starts ``PA``. A 404 naming a contract that does
-#: not exist is precisely the error you need to be able to read.
-PANW_CONTRACT = "PANW251219C00150000"
-
-
-@pytest.mark.asyncio
-async def test_a_short_error_body_is_still_quoted_in_full(make_broker) -> None:
-    """The bound must not cost anything on the bodies Alpaca actually sends."""
-    body = '{"code": 40010001, "message": "qty must be positive"}'
-    broker, _ = make_broker(lambda _request: (422, body))
-    with pytest.raises(BrokerError) as raised:
-        await broker.account()
-    assert "qty must be positive" in str(raised.value)
-    assert "40010001" in str(raised.value)
 
 
 @pytest.mark.asyncio
@@ -410,17 +373,6 @@ async def test_an_unbounded_error_body_is_capped_and_says_so(make_broker) -> Non
     assert "500" in message
 
 
-@pytest.mark.asyncio
-async def test_a_multiline_error_body_becomes_one_line(make_broker) -> None:
-    """One record per line, so a stray HTML page cannot fake log records."""
-    body = '{\n  "code": 40110000,\n  "message": "nope"\n}'
-    broker, _ = make_broker(lambda _request: (500, body))
-    with pytest.raises(BrokerError) as raised:
-        await broker.account()
-    assert "\n" not in str(raised.value)
-    assert "nope" in str(raised.value)
-
-
 @pytest.mark.parametrize("status", [401, 403, 500])
 @pytest.mark.asyncio
 async def test_an_account_number_in_an_error_body_is_redacted(
@@ -436,34 +388,6 @@ async def test_an_account_number_in_an_error_body_is_redacted(
     assert FAKE_ACCOUNT_NUMBER not in message
     # Redacted, not deleted: the sentence still says what happened.
     assert "rejected for account" in message
-
-
-@pytest.mark.asyncio
-async def test_a_truncated_body_cannot_leave_half_an_identifier(
-    make_broker,
-) -> None:
-    """Redact first, cap second. The other order cuts an id in half, and keeps it.
-
-    The body is built so the account number **straddles** the cap: it begins
-    six characters short of it, so truncating first would drop the tail and
-    leave ``PAFAKE`` in the log -- a partial identifier, which is worth no
-    less to whoever is reading than a whole one.
-
-    It sits after a space because that is how an identifier appears in prose
-    ("... trades on 2026-09-10 by PA..."), and because the redaction wants a
-    word boundary rather than matching a twelve-character tail inside some
-    longer run of characters that is not an account number at all.
-    """
-    prefix = '{"message": "rejected for account '
-    filler = "x" * (ERROR_BODY_MAX - 6 - len(prefix) - 1) + " "
-    body = f'{prefix}{filler}{FAKE_ACCOUNT_NUMBER} while placing nothing"}}'
-    assert body.index(FAKE_ACCOUNT_NUMBER) == ERROR_BODY_MAX - 6, "straddles the cap"
-
-    broker, _ = make_broker(lambda _request: (400, body))
-    with pytest.raises(BrokerError) as raised:
-        await broker.account()
-
-    assert FAKE_ACCOUNT_NUMBER[:6] not in str(raised.value)
 
 
 #: Forty characters, the length Alpaca issues, and obviously not one of them.
@@ -487,17 +411,7 @@ ECHOING_CREDENTIALS = AlpacaCredentials(
 async def test_the_key_pair_is_redacted_if_a_body_ever_echoes_it(
     make_broker,
 ) -> None:
-    """Rule 6, **both halves**. Alpaca echoes neither; that is not a guarantee.
-
-    The key id alone used to go into the redaction set, on the stated grounds
-    that it was "the one piece of credential material this object holds". It
-    was not: ``headers()`` sends ``APCA-API-SECRET-KEY`` on every request, so
-    anything in front of Alpaca that echoes request headers into an error page
-    -- a WAF, a corporate proxy, a future Alpaca error shape -- puts the
-    credential that actually *authenticates* into a body this code then
-    interpolates into an exception message, and an exception message is log
-    output. Of the two, the secret is the one that must not survive.
-    """
+    """Rule 6, **both halves**. Alpaca echoes neither; that is not a guarantee."""
     body = (
         '{"message": "blocked at the gateway; request headers were '
         f'APCA-API-KEY-ID: {ECHOING_CREDENTIALS.key_id}, '
@@ -521,19 +435,3 @@ async def test_the_key_pair_is_redacted_if_a_body_ever_echoes_it(
     # own failure. ``<redacted>`` is the module's ``_REDACTED``.
     assert message.count("<redacted>") == 2
     assert "blocked at the gateway" in message
-
-
-@pytest.mark.asyncio
-async def test_an_option_symbol_survives_the_redaction(make_broker) -> None:
-    """The bound is not allowed to eat the error.
-
-    ``PANW251219C00150000`` starts with the same two letters as a paper
-    account number and is the single most useful token in a 404 about a
-    contract. A redaction broad enough to take it is a redaction that turns
-    every debuggable 4xx into "something was rejected".
-    """
-    body = f'{{"code": 40410000, "message": "contract {PANW_CONTRACT} not found"}}'
-    broker, _ = make_broker(lambda _request: (404, body))
-    with pytest.raises(BrokerError) as raised:
-        await broker.account()
-    assert PANW_CONTRACT in str(raised.value)

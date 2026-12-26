@@ -28,15 +28,6 @@ The rules, as implemented here
   newest successful fetch said ``no_coverage``. Then none is served -- they
   are kept, and counted in ``withheld`` -- because that answer is Finnhub
   saying it has no coverage *now*. A later ``ok`` serves them all again.
-* **The job body** (:func:`run_consensus`) fetches the due leaders, one
-  request every :data:`PACING_SECONDS`, storing each answer in its own short
-  write transaction as it arrives, so a stop partway keeps what was fetched.
-* **One symbol's failure never loses the run.** Any ``Exception`` from its
-  request, and an answer that does not fit what was asked (another symbol,
-  a period off the first of a month), fails that symbol only: logged under
-  rule 8, never recorded, retried at the next run. A 401/403 stops the run
-  (S9's ``consensus_refused``). A failure *writing* a checked answer is the
-  database's, not the symbol's -- see :func:`run_consensus` -- and stops it.
 
 Why "retry" needs memory in the process
 ---------------------------------------
@@ -117,8 +108,7 @@ REFETCH_AFTER_DAYS: Final = 7
 #: S9: one request every 5 seconds, about 4.6 minutes for 55 leaders.
 PACING_SECONDS: Final = 5.0
 
-#: What the failure logs lead with (rule 8), and what the scheduled job's
-#: ``rule`` should say when round 2 registers it.
+#: What the failure logs and the scheduled job's ``rule`` say (rule 8).
 CONSENSUS_RULE: Final = (
     "the Research sector consensus panel's analyst counts from Finnhub "
     "(step 9, S9-S11); a symbol that fails keeps its stored periods and is "
@@ -339,11 +329,7 @@ def plan_fetches(
 ) -> ConsensusPlan:
     """Which leaders are due at ``at`` (S9), and why. Pure.
 
-    Due when there is no successful fetch; when it was ``ok`` and its New
-    York date is :data:`REFETCH_AFTER_DAYS` or more before ``at``'s; or when
-    it was ``no_coverage`` and its New York date is before ``at``'s (owner,
-    2026-12-21). A due leader in ``failed_earlier`` is labelled
-    :attr:`DueReason.RETRY`.
+    The rule is in the module docstring.
     """
     today = _utc(at, "at").astimezone(NYSE_TZ).date()
     due: list[DueLeader] = []
@@ -705,10 +691,9 @@ async def run_consensus(
                 )
                 break
             except Exception as exc:
-                # Deliberately broad (task: whatever the provider raises): a
-                # ValueError or InvalidOperation out of decode_json, a bug in
-                # one row's parsing. CancelledError is a BaseException and is
-                # not caught here.
+                # Deliberately broad: a bug in one row's parsing fails that
+                # symbol only. CancelledError is a BaseException and is not
+                # caught here.
                 fail(
                     "analyst_consensus_symbol_failed",
                     item,

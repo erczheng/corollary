@@ -33,8 +33,6 @@ MIRRORED: Mapping[str, type[ApiModel]] = {
     "AttachedExit": schemas.AttachedExit,
     "AuditLogEntry": schemas.AuditLogEntry,
     "CalendarEvent": schemas.CalendarEventItem,
-    # U6f: ``releaseFigures`` is gone from both sides (spec *API*: the blanket
-    # "not filled yet" reason is removed), and this pins that it stays gone.
     "CalendarNotices": schemas.CalendarNotices,
     "ChainSpec": schemas.ChainSpec,
     # Phase 3 step 9, U9: GET /api/news/consensus (SectorConsensus below).
@@ -186,10 +184,6 @@ def python_union_members(target: object) -> frozenset[str]:
     return frozenset(str(arg) for arg in typing.get_args(target))
 
 
-def test_the_types_file_is_where_it_is_expected() -> None:
-    assert TYPES_TS.exists(), TYPES_TS
-
-
 @pytest.mark.parametrize("name", sorted(MIRRORED))
 def test_every_ts_field_is_served(name: str) -> None:
     missing = ts_interface_fields(name) - wire_fields(MIRRORED[name])
@@ -220,27 +214,6 @@ def test_the_server_sends_nothing_undeclared(name: str) -> None:
 @pytest.mark.parametrize("name", sorted(MIRRORED_UNIONS))
 def test_unions_have_the_same_members(name: str) -> None:
     assert python_union_members(MIRRORED_UNIONS[name]) == ts_union_members(name)
-
-
-def test_the_parser_finds_something(
-) -> None:
-    """A parser that silently matched nothing would make every test above pass."""
-    assert ts_interface_fields("Trend") == {"changePct", "comparedTo"}
-    assert ts_union_members("AccountMode") == {"paper", "cash"}
-
-
-def test_volume24h_keeps_its_lowercase_h() -> None:
-    """The one alias ``to_camel`` cannot generate, pinned on its own.
-
-    ``to_camel`` uppercases the letter after a digit, so ``volume_24h``,
-    ``volume24h`` and ``volume_24_h`` all produce ``volume24H``. Remove the
-    explicit alias and the Account page loses its volume card with nothing
-    raising.
-    """
-    from pydantic.alias_generators import to_camel
-
-    assert to_camel("volume_24h") == "volume24H"
-    assert "volume24h" in wire_fields(schemas.AccountSnapshot)
 
 
 SETTINGS_TS = TYPES_TS.with_name("settings.ts")

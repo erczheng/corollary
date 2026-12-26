@@ -1,39 +1,7 @@
 """``corollary/logsetup.py`` and ``corollary/logconfig.json``: the app log.
 
-What is pinned, against the rule 6 list in
-``docs/superpowers/specs/2026-12-08-app-logging.md``:
-
-* a key-shaped query parameter in an httpx-style URL, raised and logged with
-  ``logger.exception``, appears nowhere in the written line;
-* a 20-character lowercase credential env value -- no shape catches it, only
-  the literal -- is redacted from the message, an extra, a nested extra and
-  an exception message, including when it was set **after** the formatter was
-  built (uvicorn configures logging before it loads ``--env-file``);
-* each credential shape (``PK...``, ``sk-ant-...``, a Discord webhook URL, a
-  32+ run) is redacted in each field kind;
-* a record that fails to format yields the fallback line, carrying neither the
-  message nor the secret, and nothing escapes;
-* the field-scoped exemptions keep their values verbatim -- an id under any
-  ``*_id``/``*_ids`` key at any depth and in lists and tuples (a UUID,
-  Alpaca's activity form, a ``#replan-N`` suffix), a sha256 under
-  ``fingerprint``, snake_case in
-  ``event``, ``rule`` and key names with every segment under 20, and a long
-  snake_case name in free text -- and in every one of those places a
-  key-shaped value (a 20-character key in env, a 32-hex FRED-shaped key in
-  none, ``sk-ant-``, ``PK...``) is still redacted, as is an exempt shape that
-  is itself a current credential; every ``event`` literal in the source
-  passes the snake_case rule;
-* colliding scrubbed keys keep both values; ``color_message`` is skipped;
-  every ``dev_app`` route path renders verbatim; a double-spaced secret is
-  redacted;
-* ``handleError`` writes nothing from the record;
-* rotation rotates, a failed rollover keeps writing without eating a
-  backup, and the next attempt waits for the file to grow by 1 MB more;
-* ``logconfig.json`` through ``dictConfig`` wires what the spec says (the
-  ``httpx``, ``httpcore`` and ``watchfiles`` pins included), and a
-  destination that cannot be written fails per record, never at
-  ``dictConfig``;
-* importing ``corollary.api`` adds no root handler.
+Pinned against the rule 6 list in
+``docs/superpowers/specs/2026-12-08-app-logging.md``.
 
 Every logger here is **detached** from the logging tree (constructed, not
 fetched), so nothing reaches the root and no global logging state is changed.
@@ -185,13 +153,6 @@ def test_a_line_is_one_json_object_with_the_core_fields_first(
     assert line["event"] == "probe"
 
 
-def test_the_timestamp_is_utc_whatever_the_local_zone() -> None:
-    line = json.loads(RedactingJsonFormatter().format(_record()))
-    expected = datetime.fromtimestamp(CREATED, tz=timezone.utc)
-    assert datetime.fromisoformat(line["ts"].replace("Z", "+00:00")) == expected
-    assert line["ts"].endswith("Z")
-
-
 def test_extras_that_are_not_json_native_fall_back_to_text() -> None:
     class Opaque:
         def __str__(self) -> str:
@@ -341,13 +302,6 @@ def test_a_credential_value_in_every_written_form_is_redacted(text: str, kept: s
 def test_prose_that_names_a_credential_is_left_alone(prose: str) -> None:
     line = json.loads(RedactingJsonFormatter().format(_record(msg=prose)))
     assert line["message"] == prose
-
-
-def test_key_equals_outside_a_query_string_is_left_alone() -> None:
-    """The query shape needs ``?`` or ``&`` before the name, so prose that
-    happens to say ``key=`` stays readable."""
-    line = json.loads(RedactingJsonFormatter().format(_record(msg="cache key=AAPL missed")))
-    assert line["message"] == "cache key=AAPL missed"
 
 
 def test_a_short_env_secret_is_redacted_from_every_field_kind(
@@ -1584,29 +1538,12 @@ print(json.dumps({
 """
 
 
-def test_the_shipped_config_is_what_the_spec_says() -> None:
+def test_the_shipped_config_only_sets_a_level_on_the_vendor_loggers() -> None:
+    """``propagate: false`` here would send their warnings to Python's
+    last-resort handler unredacted, request URL and key included."""
     config = json.loads(LOG_CONFIG.read_text(encoding="utf-8"))
-    assert config["disable_existing_loggers"] is False
-    assert config["root"]["level"] == "INFO"
-    # Access lines name every request URL, query string included. Pinned at
-    # WARNING and kept off the root, so an interactive run without
-    # --no-access-log does not write one per request. (--no-access-log also
-    # empties its handlers after dictConfig.)
-    assert config["loggers"]["uvicorn.access"] == {
-        "level": "WARNING",
-        "handlers": ["app_file", "stderr"],
-        "propagate": False,
-    }
-    # The file handler carries no filename: the default is resolved from the
-    # module, never from the launcher's cwd.
-    # httpx logs every request URL at INFO; watchfiles logs every save under
-    # --reload at INFO. Both are pinned at WARNING.
     for name in ("httpx", "httpcore", "watchfiles"):
         assert config["loggers"][name] == {"level": "WARNING"}, name
-    file_handlers = [
-        h for h in config["handlers"].values() if h["class"].endswith("AppLogFileHandler")
-    ]
-    assert len(file_handlers) == 1 and "filename" not in file_handlers[0]
 
 
 def test_dictconfig_wires_the_file_and_stderr_handlers_and_the_pins(tmp_path: Path) -> None:

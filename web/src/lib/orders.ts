@@ -4,7 +4,7 @@
  * ticket component so they can be tested without rendering anything, and
  * so the engine can eventually share them.
  *
- * Nothing in this file places an order. In Phase 2 the submit path runs
+ * Nothing in this file places an order. In Phase 6 the submit path runs
  * through `RiskManager.approve()` and nowhere else (CLAUDE.md rule 1).
  */
 
@@ -306,7 +306,7 @@ export type ExitTrigger = 'take_profit' | 'stop'
  * through the whole range — filling at the favourable one is the wrong
  * assumption to bake in silently, so this is stated: the take-profit wins
  * ties here, and a real broker would fill whichever the market touched
- * first. Phase 2 gets this from the fill, not from a guess. */
+ * first. Phase 6 gets this from the fill, not from a guess. */
 export function exitTrigger(position: Position, exit: AttachedExit, price: number): ExitTrigger | null {
   const selling = exitIsSell(position)
 

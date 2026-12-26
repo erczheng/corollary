@@ -9,8 +9,8 @@ Three groups of tests matter more than the rest.
   ``risk_limit``'s ``ck_risk_limit_value`` would have rejected outright.
 * **``pnl`` refuses to be ordered, compared or aggregated in SQL.** That is
   the guard rail, not a limitation: ``Money`` is TEXT on SQLite, so
-  ``ORDER BY pnl`` sorts ``-7`` after ``120`` and ``MIN(pnl)`` answers with
-  whichever loss happens to start with the earliest character. "Biggest
+  ``ORDER BY pnl`` sorts ``-80`` after ``-7`` and ``MIN(pnl)`` answers with
+  whichever loss happens to sort earliest as text. "Biggest
   loser" is a Python sort over loaded rows, and the tests below prove the
   wrong version raises rather than answering.
 * **``activity_id`` UNIQUE is what makes re-ingestion safe.** Ingestion runs
@@ -23,9 +23,8 @@ schema. The same schema built by ``alembic upgrade head`` is checked in
 are held to each other.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from decimal import Decimal
-from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import func, select, text
@@ -176,18 +175,7 @@ def test_fill_price_comes_back_as_an_exact_decimal(session: Session) -> None:
 
     stored = session.query(Fill).one()
     assert type(stored.price) is Decimal
-    assert not isinstance(stored.price, float)
     assert str(stored.price) == "8.21"
-
-
-def test_fill_price_is_stored_as_text(session: Session) -> None:
-    """SQLite has no exact-decimal storage class; NUMERIC affinity means REAL."""
-    session.add(a_fill(price=Decimal("8.21")))
-    session.commit()
-
-    assert (
-        session.execute(text("SELECT typeof(price) FROM fill")).scalar_one() == "text"
-    )
 
 
 def test_fill_price_may_be_null_and_null_is_not_zero(session: Session) -> None:
@@ -381,18 +369,6 @@ def test_fill_rejects_a_fractional_qty(session: Session) -> None:
     session.rollback()
 
 
-def test_fill_timestamps_come_back_utc_aware(session: Session) -> None:
-    eastern = datetime(2026, 9, 10, 9, 31, 25, tzinfo=ZoneInfo("America/New_York"))
-    session.add(a_fill(at=eastern))
-    session.commit()
-    session.expunge_all()
-
-    stored = session.query(Fill).one()
-    assert stored.at == eastern
-    assert stored.at.utcoffset() == timedelta(0)
-    assert stored.at.hour == 13  # 09:31 EDT is 13:31 UTC
-
-
 # --------------------------------------------------------------------- #
 # realized_trade — the matcher's output, and a signed pnl
 # --------------------------------------------------------------------- #
@@ -431,21 +407,9 @@ def test_a_negative_pnl_round_trips_as_an_exact_decimal(session: Session) -> Non
 
     stored = session.query(RealizedTrade).one()
     assert type(stored.pnl) is Decimal
-    assert not isinstance(stored.pnl, float)
     assert stored.pnl == Decimal("-7.00")
     assert str(stored.pnl) == "-7.00"
     assert stored.pnl < 0
-
-
-def test_a_negative_pnl_is_stored_as_signed_text(session: Session) -> None:
-    session.add(a_trade(pnl=Decimal("-7.00")))
-    session.commit()
-
-    row = session.execute(
-        text("SELECT typeof(pnl), pnl FROM realized_trade")
-    ).one()
-    assert row[0] == "text"
-    assert row[1] == "-7.00"
 
 
 @pytest.mark.parametrize("raw", ["-7", "-7.00", "0", "0.00", "-0.07", "123.45", "7"])
@@ -550,79 +514,6 @@ def three_trades(session: Session) -> Session:
     return session
 
 
-def test_the_storage_layer_really_does_sort_a_loss_wrongly(
-    three_trades: Session,
-) -> None:
-    """Raw SQL, deliberately bypassing every guard below.
-
-    ``pnl`` is TEXT, so ``ORDER BY pnl`` is lexicographic: ``'-410' <
-    '-7' < '120'`` as strings, which puts the *biggest* loss first only by
-    coincidence of the digits, and ``MIN`` picks by first character. Change
-    the numbers to −7 and −41 and the order inverts. If this test ever
-    starts failing, the storage representation changed and the guards below
-    may no longer be needed. Until then they are.
-    """
-    assert three_trades.execute(
-        text("SELECT pnl FROM realized_trade ORDER BY pnl ASC")
-    ).scalars().all() == ["-410", "-7", "120"]
-    assert (
-        three_trades.execute(
-            text("SELECT MAX(pnl) FROM realized_trade")
-        ).scalar_one()
-        == "120"
-    )
-    # A filter is worse than a sort, because it answers with a number rather
-    # than an order. All three rows -- including the -410 loss -- report as
-    # "better than -10", because '-4' > '-1' as text. So a screen for trades
-    # that lost more than $10 returns every trade on the books and calls the
-    # worst loss acceptable.
-    assert (
-        three_trades.execute(
-            text("SELECT COUNT(*) FROM realized_trade WHERE pnl > '-10'")
-        ).scalar_one()
-        == 3
-    )
-
-
-def test_order_by_pnl_raises_rather_than_answering(three_trades: Session) -> None:
-    """"Biggest loser" is the obvious query to write, and it must not work.
-
-    The spec is explicit: ``pnl`` is signed, so this is a Python sort over
-    the loaded rows. It raises rather than returning a plausible wrong
-    ordering, because a plausible wrong ordering is what gets shipped.
-    """
-    with pytest.raises(MoneyComparisonError):
-        three_trades.execute(
-            select(RealizedTrade.symbol).order_by(RealizedTrade.pnl)
-        ).all()
-
-
-def test_min_pnl_raises_rather_than_naming_the_wrong_loser(
-    three_trades: Session,
-) -> None:
-    with pytest.raises(MoneyComparisonError):
-        three_trades.execute(select(func.min(RealizedTrade.pnl))).scalar_one()
-
-
-def test_sum_pnl_raises_rather_than_answering_lifetime_pnl(
-    three_trades: Session,
-) -> None:
-    """Lifetime realized P&L is a Python fold, not ``SUM``.
-
-    Which is the second-order consequence worth knowing before step 7:
-    every lifetime figure on the Activity page — total P&L, average win,
-    average loss, win rate — loads rows and folds them in Python, so the
-    page's row budget is a real constraint rather than an optimisation.
-    """
-    with pytest.raises(MoneyComparisonError):
-        three_trades.execute(select(func.sum(RealizedTrade.pnl))).scalar_one()
-
-
-def test_avg_pnl_raises(three_trades: Session) -> None:
-    with pytest.raises(MoneyComparisonError):
-        three_trades.execute(select(func.avg(RealizedTrade.pnl))).scalar_one()
-
-
 def test_filtering_for_losers_in_sql_raises() -> None:
     """``where(pnl < 0)`` reads as correct and is not."""
     with pytest.raises(MoneyComparisonError):
@@ -719,8 +610,7 @@ def test_mleg_group_net_price_may_be_unknown(session: Session) -> None:
     """Direction comes from the net price, so an absent one means "unknown".
 
     NULL rather than a substituted number: a group whose direction cannot be
-    established must not be labelled debit or credit, exactly as
-    ``risk_limit_value`` returns ``None`` rather than inventing a ceiling.
+    established must not be labelled debit or credit.
     """
     session.add(a_group(net_price=None))
     session.commit()

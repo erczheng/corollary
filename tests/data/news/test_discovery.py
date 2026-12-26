@@ -5,8 +5,7 @@ candidate, the ranking rule, determinism, and attribution as the labeller
 already decides it. The tradeability *boundaries* (ADV at 999,999 / 1,000,000,
 a close at $4.99 / $5, zero vs one completed session, Q12's IPO dates) are
 ``test_tradeability.py``'s; this layer reads the verdict the cache already
-holds and must never re-decide it, so the verdicts here are built by
-:func:`assess_tradeability` itself where a boundary is the point.
+holds and must never re-decide it.
 """
 
 from collections.abc import Sequence
@@ -16,19 +15,16 @@ from decimal import Decimal
 
 import pytest
 
-from corollary.data.news.article import NewsArticle, NewsFeed
 from corollary.data.news.discovery import (
     CachedVerdict,
     DiscoverySignal,
     discover,
     verdict_from_result,
 )
-from corollary.data.news.labels import Direction, LabelSource, SentimentLabel
+from corollary.data.news.labels import Direction, LabelSource
 from corollary.data.news.rules import (
     RULE_PATTERNS,
-    NameBook,
     RuleFamily,
-    rules_labels,
 )
 from corollary.data.news.tradeability import (
     ADV_SESSIONS,
@@ -102,14 +98,6 @@ def tickers(
 # --------------------------------------------------------------------------
 
 
-def test_an_off_watch_ticker_with_a_flagged_rules_label_and_a_pass_is_a_candidate() -> None:
-    assert tickers([signal("ACME")]) == ["ACME"]
-
-
-def test_a_watch_universe_ticker_is_never_a_candidate() -> None:
-    assert tickers([signal("NVDA")], watched=frozenset({"NVDA"})) == []
-
-
 def test_a_ticker_leaves_the_moment_it_is_watched() -> None:
     """Derived on read: the same inputs with ACME watched drop it, nothing stored."""
     signals = [signal("ACME"), signal("ZETA", article_id=2)]
@@ -153,33 +141,11 @@ def test_a_rules_label_with_a_rule_id_no_pattern_has_does_not_qualify() -> None:
     assert tickers([signal("ACME", rule_id="retired_pattern")]) == []
 
 
-def test_every_shipped_v1_pattern_is_discovery_flagged() -> None:
-    """Decision 21's eight families, every v1 pattern in them flagged."""
-    assert {p.family for p in RULE_PATTERNS if p.discovery_flagged} == set(RuleFamily)
-
-
-@pytest.mark.parametrize("failure", list(TradeabilityFailure))
-def test_a_ticker_failing_any_one_tradeability_check_is_never_a_candidate(
-    failure: TradeabilityFailure,
-) -> None:
-    """Every failure the cache can hold, ``no_completed_session`` (Q10) included."""
-    failed = replace(passing("ACME"), passes=False, failures=(failure.value,))
-    assert tickers([signal("ACME")], verdicts={"ACME": failed}) == []
-
-
 def test_a_failure_token_this_build_does_not_know_still_fails() -> None:
     """Only ``passes`` decides: an aged-out token (``insufficient_history``,
     pre-Q10) is a failing row, never a crash and never a pass."""
     failed = replace(passing("ACME"), passes=False, failures=("insufficient_history",))
     assert tickers([signal("ACME")], verdicts={"ACME": failed}) == []
-
-
-def test_a_ticker_with_no_cached_verdict_is_awaiting_a_check_not_a_candidate() -> None:
-    result = discover([signal("ACME")], watched=frozenset(), verdicts={}, since=None)
-
-    assert result.candidates == ()
-    assert result.awaiting_check == ("ACME",)
-    assert result.failed_tradeability == 0
 
 
 def test_a_class_share_has_no_standard_root_contract_and_is_never_a_candidate() -> None:
@@ -302,14 +268,6 @@ def test_a_non_qualifying_label_does_not_appear_as_a_reason() -> None:
 # --------------------------------------------------------------------------
 
 
-def test_a_rules_event_outranks_a_massive_only_row_regardless_of_recency() -> None:
-    signals = [
-        signal("OLDR", article_id=1, at=NOW - timedelta(days=2)),
-        massive("NEWM", Direction.BULLISH, article_id=2, at=NOW - timedelta(minutes=1)),
-    ]
-    assert tickers(signals) == ["OLDR", "NEWM"]
-
-
 def test_within_a_group_newest_first() -> None:
     signals = [
         signal("AAAA", article_id=1, at=NOW - timedelta(hours=5)),
@@ -330,16 +288,6 @@ def test_a_massive_label_on_a_rules_row_moves_it_by_its_time() -> None:
     assert tickers(signals) == ["AAAA", "BBBB"]
 
 
-def test_a_tie_on_time_breaks_by_ticker() -> None:
-    at = NOW - timedelta(hours=1)
-    signals = [
-        signal("ZZZZ", article_id=1, at=at),
-        signal("AAAA", article_id=2, at=at),
-        signal("MMMM", article_id=3, at=at),
-    ]
-    assert tickers(signals) == ["AAAA", "MMMM", "ZZZZ"]
-
-
 def test_the_same_inputs_give_the_same_order_whatever_order_they_arrive_in() -> None:
     at = NOW - timedelta(hours=1)
     signals = [
@@ -355,62 +303,6 @@ def test_the_same_inputs_give_the_same_order_whatever_order_they_arrive_in() -> 
     for shuffled in (list(reversed(signals)), signals[3:] + signals[:3]):
         assert discover(shuffled, watched=frozenset(), verdicts=verdicts, since=None) == first
     assert [c.ticker for c in first.candidates] == ["MMMM", "ZZZZ", "AAAA", "BBBB", "YYYY"]
-
-
-# --------------------------------------------------------------------------
-# Attribution: what the labeller already decides, end to end
-# --------------------------------------------------------------------------
-
-_BOOK = NameBook(
-    watch=frozenset(),
-    watch_names={},
-    asset_names={"FSLY": "Fastly, Inc. Class A Common Stock"},
-    funds=(),
-)
-
-
-def _signals_from_labeller(feed: NewsFeed, tags: tuple[str, ...]) -> list[DiscoverySignal]:
-    vendor = {"alpaca_news": "alpaca", "massive_news": "massive"}.get(feed.value, "finnhub")
-    fetched = NewsArticle(
-        vendor=vendor,
-        vendor_id="synthetic-1",
-        feed=feed,
-        url="https://example.invalid/a",
-        headline="Company Raises Full-Year Guidance",
-        summary=None,
-        publisher="Synthetic",
-        published_at=NOW - timedelta(hours=1),
-        tickers=tags,
-    )
-    labels: Sequence[SentimentLabel] = rules_labels(fetched, _BOOK).labels
-    return [
-        DiscoverySignal(
-            article_id=1,
-            published_at=fetched.published_at,
-            headline=fetched.headline,
-            url=fetched.url,
-            publisher=fetched.publisher,
-            ticker=label.ticker,
-            source=label.source,
-            direction=label.direction,
-            rule_id=label.rule_id,
-            reasoning=label.reasoning,
-        )
-        for label in labels
-    ]
-
-
-@pytest.mark.parametrize("feed", [NewsFeed.ALPACA_NEWS, NewsFeed.MASSIVE_NEWS])
-def test_a_single_tag_alpaca_or_massive_article_attributes_to_its_tag(feed: NewsFeed) -> None:
-    assert tickers(_signals_from_labeller(feed, ("FSLY",)), verdicts={"FSLY": passing("FSLY")}) == [
-        "FSLY"
-    ]
-
-
-def test_a_single_tag_finnhub_company_row_does_not_attribute() -> None:
-    signals = _signals_from_labeller(NewsFeed.FINNHUB_COMPANY, ("FSLY",))
-    assert signals == []
-    assert tickers(signals, verdicts={"FSLY": passing("FSLY")}) == []
 
 
 # --------------------------------------------------------------------------

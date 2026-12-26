@@ -21,16 +21,7 @@ built on an invented number, printed under the word "IV".
 
 **Open interest is ``int | None`` and the ``None`` is load-bearing.** Absent
 is never 0: a zero says "nobody holds this contract", which is a claim about
-the market, where a null is a claim about the data. Note that the Phase 2
-design's stronger claim -- that ``open_interest`` is null on *every* contract
-on this plan -- **did not survive re-probing on 2026-09-10**: 98 of 100 NVDA
-contracts came back populated, along with ``open_interest_date`` and
-``close_price``. The spec's own "Not verified" list anticipated this, asking
-whether the nulls were the plan or a settlement cycle the account had not yet
-had; the answer is the latter. PRD §8.4's "highest open interest" screen has a
-ranking key after all, and decision 10's "report open interest as absent" is
-now over-conservative. It is still right to render a null *as* null on the
-contracts that have one.
+the market, where a null is a claim about the data.
 
 **The multiplier is per contract and comes from the vendor.** Never the
 frontend's ``CONTRACT_MULTIPLIER = 100``. After a split or special dividend an
@@ -180,10 +171,7 @@ class ContractStatus(StrEnum):
     **Unprobed against the live account**, and the gap is named rather than
     hidden: the parameter's name and values are authoritative (they are the
     vendor's own schema), but *whether an expired contract is reported
-    ``inactive``* is an inference from the two-value enum. It could not be
-    checked here — the Alpaca MCP server holds non-paper keys and answers
-    ``401 {'code': 40110000}`` on every trading endpoint, and
-    ``/v2/options/contracts`` is a trading-host endpoint. The three NVDA
+    ``inactive``* is an inference from the two-value enum. The three NVDA
     contracts that expired 2026-09-11 are the reconciliation checkpoint.
 
     An alternative exists if this one turns out not to answer:
@@ -641,13 +629,7 @@ class MarketDataProvider(ABC):
         data must not silently answer from a thinner feed — see
         :meth:`option_bars` and CLAUDE.md on ``min_avg_volume``.
 
-        ``adjustment`` is :data:`BarAdjustment`, and the default ``split`` is
-        what every caller except the sentiment audit wants: a pre-split bar
-        reports a fraction of the share count at a multiple of the price, so
-        unadjusted volume is wrong by the ratio across the boundary, while
-        dividend adjustment would rewrite historical prices so a chart
-        disagrees with what printed. The audit passes ``all`` -- see
-        :mod:`corollary.data.news.audit`. A value outside
+        ``adjustment``: see :data:`BarAdjustment`. A value outside
         :data:`BAR_ADJUSTMENTS` is a ``ValueError`` before any request.
         """
 
@@ -716,10 +698,5 @@ class MarketDataProvider(ABC):
         excluded from the universe unless a caller asks for it by name and has
         therefore thought about the multiplier.
 
-        ``status`` defaults to :attr:`ContractStatus.ACTIVE`, which is the
-        vendor's own default, so this parameter changes nothing for a caller
-        that does not pass it. Passing :attr:`ContractStatus.INACTIVE` is how
-        a **retired** contract's terms are reached — see
-        :class:`ContractStatus` for why that is the case the ledger cannot do
-        without.
+        ``status``: see :class:`ContractStatus`.
         """

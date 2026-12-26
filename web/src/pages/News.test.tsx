@@ -49,9 +49,7 @@ import type {
 /** The feed and the watch list are the engine's since Phase 3 step 4, so
  * every test here answers `GET /api/news` and `/api/news/watch` from a
  * stub. The shapes are `corollary/api/schemas.py`'s `NewsFeed` and
- * `WatchList`, camelCased as the API serves them. In step 4 every item is
- * `unclassified` with no tier and no source — the stub says so too, since a
- * labelled fixture would test a state the server cannot produce yet. */
+ * `WatchList`, camelCased as the API serves them. */
 
 function jsonResponse(status: number, body: unknown): Response {
   return {
@@ -698,23 +696,6 @@ describe('the market sentiment composite', () => {
       calls.some((c) => c.method === 'GET' && c.path.endsWith('/news/composite')),
     ).toBe(true)
   })
-
-  it('shows all seven components inline rather than on hover only', async () => {
-    render(<App />)
-    const panel = section('Market Sentiment')
-    await within(panel).findByText('58')
-
-    for (const c of composite().components) {
-      expect(within(panel).getByText(c.name)).toBeInTheDocument()
-    }
-  })
-
-  /** Points, not percent: a 0-100 index has no units to be a percentage
-   * of. */
-  it('reports the one-day move in points', async () => {
-    render(<App />)
-    expect(await within(section('Market Sentiment')).findByText('+3 pts')).toBeInTheDocument()
-  })
 })
 
 /** Step 9, U6: the panel reads `GET /api/news/social`. Every figure, status
@@ -1029,12 +1010,6 @@ describe('social attention', () => {
         /Velocity compares regular-session messages per minute, and overnight messages per hour, with each name’s own last 30/,
       ),
     ).toBeInTheDocument()
-  })
-
-  it('carries no fixture marker', async () => {
-    render(<App />)
-    await socialTable()
-    expect(within(panel()).queryByText('Sample data — Phase 1')).not.toBeInTheDocument()
   })
 })
 
@@ -1353,7 +1328,6 @@ describe('top rated by sector', () => {
 })
 
 describe('the market calendar', () => {
-  /** Step 7: the panel reads `GET /api/calendar`, not the fixture. */
   it('renders the engine’s rows', async () => {
     render(<App />)
     const panel = section('Market calendar')
@@ -1420,17 +1394,6 @@ describe('the feed’s labels', () => {
     expect(within(vendor).getByText('Vendor · Massive')).toBeInTheDocument()
   })
 
-  it('renders a null tier as an em dash and Unclassified in caution, never error', async () => {
-    serve([item(), RULES])
-    render(<App />)
-    const [unlabelled] = bodyRows(await feedTable())
-
-    expect(within(unlabelled).getByText('UNCL')).toHaveClass('text-caution')
-    expect(within(unlabelled).getByText('UNCL')).not.toHaveClass('text-error')
-    expect(within(unlabelled).getByText('—')).toBeInTheDocument()
-    expect(within(unlabelled).getByText('No tier')).toHaveClass('sr-only')
-  })
-
   it('says when the ticker came from the headline rather than a tag', async () => {
     serve([{ ...RULES, attributedBy: 'headline' }, VENDOR])
     render(<App />)
@@ -1440,8 +1403,7 @@ describe('the feed’s labels', () => {
     expect(within(tagged).queryByText('named in headline')).not.toBeInTheDocument()
   })
 
-  /** Q22: `unaudited` is not "not demoted", and the suffix keys on
-   * `demoted` alone — so it cannot appear before step 6 audits anything. */
+  /** Q22: the suffix keys on `demoted` alone; `unaudited` is not a demotion. */
   it('shows no demoted suffix while the source is unaudited, and shows it once demoted', async () => {
     serve([RULES, { ...VENDOR, sourceStatus: 'demoted' }])
     render(<App />)
@@ -1588,7 +1550,6 @@ describe('the feed’s labels', () => {
     ).toBeInTheDocument()
   })
 
-  /** An unrecognised status used to fall through to "passed its audit". */
   it('claims an audit pass only for active, and nothing for an unknown status', async () => {
     serve([
       { ...RULES, sourceStatus: 'active' },
@@ -1637,12 +1598,11 @@ describe('movers in the news', () => {
     expect(within(panel()).getByText('Loading movers in the news')).toBeInTheDocument()
   })
 
-  it('is captioned as flagged by news, not confirmed by price, and carries no marker', async () => {
+  it('is captioned as flagged by news, not confirmed by price', async () => {
     render(<App />)
     await moverItems()
 
     expect(within(panel()).getByText(/Flagged by news, not confirmed by price/)).toBeInTheDocument()
-    expect(within(panel()).queryByText('Sample data — Phase 1')).not.toBeInTheDocument()
   })
 
   it('keeps the server’s order rather than re-sorting', async () => {

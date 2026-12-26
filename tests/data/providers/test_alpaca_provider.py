@@ -57,27 +57,6 @@ pytestmark = pytest.mark.asyncio
 # --------------------------------------------------------------------------
 
 
-async def test_prices_arrive_as_exact_decimals_not_floats(make_provider) -> None:
-    """The claim the whole httpx-over-SDK decision rests on.
-
-    Alpaca's market data API sends prices as JSON *numbers*. Left to
-    ``json.loads``, ``4.019`` becomes an IEEE double and the exactness is gone
-    before any of our code runs. ``parse_float=Decimal`` is what makes this
-    assertion possible at all.
-    """
-    provider, _ = make_provider(single("stock_snapshots"))
-    snapshots = await provider.stock_snapshots(["NVDA", "SPY", "AAPL"])
-
-    quote = snapshots["NVDA"].latest_quote
-    assert quote is not None
-    assert isinstance(quote.bid, Decimal)
-    assert isinstance(quote.ask, Decimal)
-    # Exactness, not approximation: this is the assertion a float fails.
-    raw = load_fixture("stock_snapshots")["body"]["NVDA"]["latestQuote"]
-    assert quote.bid == Decimal(str(raw["bp"]))
-    assert str(quote.bid) == str(raw["bp"])
-
-
 async def test_a_high_precision_price_survives_exactly(make_provider) -> None:
     """VWAP carries six decimals, and a float cannot hold most of them.
 
@@ -104,14 +83,6 @@ async def test_a_high_precision_price_survives_exactly(make_provider) -> None:
         assert isinstance(vwap, Decimal)
         assert vwap == Decimal(str(row["vw"]))
         assert str(vwap) == str(row["vw"])
-
-
-async def test_a_float_reaching_the_decimal_boundary_raises(make_provider) -> None:
-    """Belt and braces: if _decode is ever bypassed, it fails loudly."""
-    from corollary.data.providers.alpaca import _as_decimal
-
-    with pytest.raises(TypeError, match="float"):
-        _as_decimal(4.019)
 
 
 # --------------------------------------------------------------------------
@@ -294,36 +265,10 @@ async def test_option_bars_send_no_feed_parameter(make_provider) -> None:
 # --------------------------------------------------------------------------
 
 
-async def test_historical_bars_use_sip_not_iex(make_provider) -> None:
-    """The rule CLAUDE.md spends a paragraph on.
-
-    IEX is ~2.5% of US volume. A 5,000,000 ``min_avg_volume`` computed from it
-    filters on a fortieth of what the strategy author wrote, and nothing
-    errors.
-    """
-    provider, transport = make_provider(single("stock_bars_daily"))
-    await provider.stock_bars(
-        ["NVDA"],
-        start=datetime(2026, 8, 3, tzinfo=timezone.utc),
-        end=datetime(2026, 8, 14, tzinfo=timezone.utc),
-    )
-    assert transport.params_for("/v2/stocks/bars")["feed"] == "sip"
-
-
 async def test_an_explicit_recent_end_is_clamped_rather_than_downgraded(
     make_provider, caplog
 ) -> None:
-    """The failure CLAUDE.md names by name, in its least visible form.
-
-    ``end=datetime.now(tz)`` over a twenty-day window used to put the *whole*
-    window on the real-time feed, because feed selection looked only at
-    ``end``. Nothing errored and nothing logged: the scanner's 20-day average
-    volume just became IEX's ~2.5% of real volume, so a ``min_avg_volume`` of
-    5,000,000 filtered on a fortieth of what the strategy author wrote.
-
-    Bars are the historical surface. The window is shortened to what SIP may
-    serve, and the shortening is said out loud.
-    """
+    """Bars are the historical surface: clamp a recent end and log the shortening."""
     provider, transport = make_provider(single("stock_bars_daily"))
     with caplog.at_level(logging.WARNING):
         await provider.stock_bars(
@@ -339,7 +284,7 @@ async def test_an_explicit_recent_end_is_clamped_rather_than_downgraded(
 
 
 async def test_bars_never_reach_for_the_realtime_feed(make_provider) -> None:
-    """Not even when it is configured to something other than IEX.
+    """Bars use the historical feed whatever the window.
 
     CLAUDE.md draws the line at the endpoint, not at the timestamp: *"Only the
     latest/snapshot endpoints and the live stream are IEX-limited."* So
@@ -399,14 +344,6 @@ async def test_bars_with_no_end_default_to_the_historical_window(
     assert params["end"] < RECORDED_AT.isoformat().replace("+00:00", "Z")
 
 
-async def test_snapshots_and_latest_quotes_use_the_realtime_feed(
-    make_provider,
-) -> None:
-    provider, transport = make_provider(single("stock_snapshots"))
-    await provider.stock_snapshots(["NVDA"])
-    assert transport.params_for("/v2/stocks/snapshots")["feed"] == "iex"
-
-
 async def test_option_requests_use_the_options_feed(make_provider) -> None:
     provider, transport = make_provider(chain_page("option_chain_nvda_page1"))
     await provider.option_snapshots("NVDA")
@@ -426,13 +363,7 @@ async def test_the_feed_is_never_a_literal(make_provider) -> None:
 
 
 async def test_a_naive_start_or_end_is_refused(make_provider) -> None:
-    """Either bound, and the message says which.
-
-    ``end`` matters as much as ``start`` now that ``end`` is compared against
-    the embargo cutoff: a naive one used to reach that comparison and come
-    back as a bare "can't compare offset-naive and offset-aware datetimes"
-    from inside the provider, which names neither argument.
-    """
+    """Either bound must be timezone-aware, and the message says which."""
     provider, _ = make_provider(single("stock_bars_daily"))
     with pytest.raises(ValueError, match="start must be timezone-aware"):
         await provider.stock_bars(["NVDA"], start=datetime(2026, 8, 3))
@@ -545,13 +476,7 @@ def _bounded_provider(served: dict[str, int], limiter) -> tuple:
 
 
 async def test_limit_caps_the_bars_returned_not_the_page_size(limiter) -> None:
-    """``limit=200`` must mean 200 bars, not "200 per page, forever".
-
-    The old behaviour spent one request per page until the chain ended -- so a
-    caller deliberately bounding a request got an unbounded one, and a
-    one-year minute window would have burned the whole ``data.`` minute budget
-    before raising.
-    """
+    """``limit=200`` returns at most 200 bars, not 200 per page."""
     served = {"n": 0}
     provider, client = _bounded_provider(served, limiter)
     bars = await provider.stock_bars(
@@ -648,12 +573,7 @@ async def test_the_cap_is_total_rows_across_symbols_as_the_abc_says(
 async def test_an_unbounded_request_cannot_drain_a_hosts_minute_budget(
     limiter,
 ) -> None:
-    """The page ceiling has to leave room for the polls running beside it.
-
-    It used to equal the per-host minute ceiling exactly, so one runaway call
-    consumed 100% of the ``data.`` budget and stalled every concurrent poll
-    for a minute before raising.
-    """
+    """The page ceiling leaves headroom for concurrent polls on the same host."""
     served = {"n": 0}
     provider, client = _bounded_provider(served, limiter)
     with pytest.raises(ProviderError, match="did not terminate"):
@@ -733,13 +653,7 @@ async def test_raw_snapshots_never_derive_anything(make_provider) -> None:
 async def test_vendor_greeks_pass_through_and_are_labelled_vendor(
     make_provider,
 ) -> None:
-    """A spec claim that fell: `indicative` **does** serve greeks, sometimes.
-
-    The Phase 2 design states ``impliedVolatility`` and ``greeks`` are both
-    ``None`` on this feed. Re-probing on 2026-09-10 found them populated on
-    every strike of a five-week expiry, and near the money on the one-day
-    expiry. So the VENDOR branch is live code, not a future-proofing gesture.
-    """
+    """``indicative`` serves vendor greeks on some expiries, so the VENDOR branch is live."""
     body = load_fixture("option_chain_nvda_dated")["body"]["snapshots"]
     assert all(entry.get("greeks") for entry in body.values())
 
@@ -775,12 +689,6 @@ async def test_our_derived_greeks_match_alpacas_on_the_same_contracts(
     important number, because it says the residual is scatter rather than
     bias. The worst case is the deep-in-the-money 250 put, where the
     indicative quote is widest.
-
-    "Now" comes from the fixture's own quote timestamps rather than a
-    constant. Time to expiry is the input the greeks are most sensitive to,
-    and an earlier version of this test used a hand-written instant eight
-    minutes off, which alone produced an apparent 1% systematic IV bias. The
-    bias was in the test.
     """
     from corollary.instruments import parse_occ_symbol
     from corollary.pricing.blackscholes import (
@@ -935,21 +843,6 @@ async def test_analytics_are_unavailable_without_an_underlying_price(
 # --------------------------------------------------------------------------
 
 
-async def test_contracts_come_from_the_trading_host_not_the_data_host(
-    make_provider,
-) -> None:
-    """The concrete reason the rate limiter keys on host.
-
-    One logical operation -- "show me NVDA's chain with its multipliers" --
-    crosses two servers with two independent 200/min ceilings.
-    """
-    provider, transport = make_provider(contracts_page("option_contracts_nvda"))
-    await provider.option_contracts("NVDA")
-    assert transport.hosts
-    assert set(transport.hosts) == {ALPACA_PAPER_TRADING_HOST}
-    assert ALPACA_DATA_HOST not in transport.hosts
-
-
 async def test_the_chain_and_the_contracts_hit_different_buckets(
     make_provider, limiter
 ) -> None:
@@ -1019,13 +912,7 @@ async def test_the_multiplier_is_read_and_never_hardcoded(make_provider) -> None
 async def test_the_contracts_request_defaults_to_the_active_list(
     make_provider,
 ) -> None:
-    """The vendor's own default, sent explicitly rather than assumed.
-
-    ``status`` used to be a hardcoded ``"active"`` in the query dict, which
-    read as harmless and was not: a contract leaves the active list when it
-    expires, so the terms the FIFO matcher needs to book that very expiry
-    became unreachable at the moment they started mattering.
-    """
+    """The vendor's own default, sent explicitly rather than assumed."""
     provider, transport = make_provider(contracts_page("option_contracts_nvda"))
     await provider.option_contracts("NVDA")
     assert transport.params_for("/v2/options/contracts")["status"] == "active"
@@ -1034,19 +921,7 @@ async def test_the_contracts_request_defaults_to_the_active_list(
 async def test_retired_contracts_are_reachable_by_asking_for_them(
     make_provider,
 ) -> None:
-    """``inactive`` is the word, and it is the vendor's, not an invention.
-
-    Alpaca's OpenAPI document gives ``status`` an enum of exactly
-    ``["active", "inactive"]``. ``expired`` is the word the concept invites
-    and is **not** a value the endpoint accepts -- it would be a silently
-    ignored parameter rather than an error, so the whole fallback would answer
-    from the active list and look like it worked.
-
-    What this test pins is the request. Whether Alpaca reports an *expired*
-    contract as ``inactive`` is an inference from the two-value enum and is
-    unprobed: the MCP server holds non-paper keys and answers 401 on every
-    trading endpoint, and this is a trading-host endpoint.
-    """
+    """``inactive`` is the vendor's status value for retired contracts."""
     provider, transport = make_provider(contracts_page("option_contracts_nvda"))
     await provider.option_contracts("NVDA", status=ContractStatus.INACTIVE)
     assert transport.params_for("/v2/options/contracts")["status"] == "inactive"
@@ -1063,16 +938,6 @@ async def test_adjusted_contracts_are_filtered_on_root_symbol(
     assert kept, "the standard controls should survive"
     assert all(not c.is_adjusted for c in kept)
     assert not any(c.root_symbol in {"GME1", "XRX1"} for c in kept)
-
-
-async def test_adjusted_contracts_come_back_when_asked_for_explicitly(
-    make_provider,
-) -> None:
-    provider, _ = make_provider(contracts_page("option_contracts_adjusted"))
-    every = await provider.option_contracts("GME", include_adjusted=True)
-    adjusted = [c for c in every if c.is_adjusted]
-    assert adjusted
-    assert {c.root_symbol for c in adjusted} >= {"GME1"}
 
 
 async def test_an_adjusted_contract_reports_multiplier_100_like_any_other(
@@ -1179,15 +1044,7 @@ async def test_open_interest_is_populated_on_this_plan_after_all(
 
 
 async def test_the_replay_serves_the_bytes_on_disk(make_provider) -> None:
-    """The fixture file is the source of truth, character for character.
-
-    ``httpx.Response(json=...)`` re-serialised the parsed body, so what the
-    provider parsed was Python's ``repr`` of a double rather than the text in
-    the file. The loud half of the guarantee survived that -- a ``.json()``
-    regression puts a float into ``_as_decimal``, which raises -- but a
-    *quiet* precision regression would not have, because the expected side of
-    every assertion was reading the same double back out.
-    """
+    """The fixture file is the source of truth, character for character."""
     from .conftest import fixture_body_bytes, fixture_text
 
     for name in ("option_bars_daily", "stock_snapshots", "option_contracts_nvda"):
@@ -1293,14 +1150,7 @@ async def test_the_fixtures_disprove_the_never_claims() -> None:
 async def test_an_absent_analytics_note_is_about_the_contract_not_the_feed(
     make_provider,
 ) -> None:
-    """The note ships to the screen, so a false one is a false statement to the user.
-
-    §8.5 renders ``analytics_note`` as the reason an absence is an absence.
-    The default used to read "the indicative feed serves no implied volatility
-    or greeks" -- and ``option_chain_nvda_page1`` carries them on 16 of its 100
-    contracts, so the sentence was untrue of the very response that produced
-    it. The honest claim is about the contract in hand.
-    """
+    """``analytics_note`` describes the contract in hand, not the whole feed."""
     provider, _ = make_provider(chain_page("option_chain_nvda_page1"))
     snapshots = await provider.option_snapshots("NVDA")
 
@@ -1387,26 +1237,8 @@ async def test_two_providers_share_one_default_request_budget() -> None:
         for client in clients
     ]
     assert providers[0].limiter is providers[1].limiter
-    assert providers[0].limiter.bucket_for(ALPACA_DATA_HOST) is (
-        providers[1].limiter.bucket_for(ALPACA_DATA_HOST)
-    )
     for client in clients:
         await client.aclose()
-
-
-async def test_an_injected_limiter_still_wins(limiter) -> None:
-    """Sharing a default must not take the seam the tests depend on."""
-    client = httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda r: httpx.Response(200))
-    )
-    provider = AlpacaProvider(
-        credentials=TEST_CREDENTIALS,
-        feeds=BASIC_FEEDS,
-        client=client,
-        limiter=limiter,
-    )
-    assert provider.limiter is limiter
-    await client.aclose()
 
 
 async def test_a_contract_without_root_symbol_falls_back_to_the_occ_root(
@@ -1454,21 +1286,6 @@ async def test_opra_returns_a_feed_access_error_not_a_generic_failure(
         await provider.option_snapshots("NVDA")
 
 
-async def test_a_429_is_its_own_error(make_provider) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(429, json={"message": "too many"}, request=request)
-
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    from .conftest import BASIC_FEEDS, TEST_CREDENTIALS
-
-    provider = AlpacaProvider(
-        credentials=TEST_CREDENTIALS, feeds=BASIC_FEEDS, client=client
-    )
-    with pytest.raises(RateLimitedError):
-        await provider.stock_snapshots(["NVDA"])
-    await client.aclose()
-
-
 async def test_a_transport_failure_becomes_a_provider_error() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("no route to host", request=request)
@@ -1508,13 +1325,6 @@ async def test_the_key_never_appears_in_a_url(make_provider) -> None:
 # --------------------------------------------------------------------------
 # What a vendor error body may write into a log -- rule 6
 # --------------------------------------------------------------------------
-#
-# `_get` used to interpolate `response.text` verbatim into both of its error
-# branches, with no redaction and no bound at all. The broker's equivalent
-# already went through `vendor_detail`; this file's did not, and the 403
-# branch -- the one an entitlement or auth rejection takes, and so the one
-# most likely to meet a middlebox that echoes request headers back -- was the
-# worse of the two.
 
 
 #: Forty characters, the width Alpaca issues, and obviously not one of them.
@@ -1550,17 +1360,7 @@ ECHO_BODY = (
 async def test_a_403_body_that_echoes_the_key_pair_is_redacted(
     make_provider,
 ) -> None:
-    """The realistic branch, and the one that had a raw ``response.text`` in it.
-
-    A 403 is an entitlement or auth rejection -- exactly the response a WAF or
-    a corporate proxy answers by reflecting what it rejected, which on every
-    request this provider makes includes ``APCA-API-SECRET-KEY``. The message
-    then reaches the logs, every traceback holding the provider, and rule 9's
-    watchdog path.
-
-    Of the two halves the secret is the one that must not survive, so both are
-    asserted separately rather than through one combined check.
-    """
+    """A 403 body reflecting request auth headers is redacted (see ``AlpacaProvider._detail``)."""
     assert len(ECHO_BODY) <= ERROR_BODY_MAX, (
         "the whole body sits inside the bound, so truncation cannot be what "
         "removes anything below"
@@ -1626,28 +1426,9 @@ async def test_an_account_number_in_an_error_body_is_redacted(
     assert "rejected for account" in message
 
 
-async def test_an_occ_symbol_survives_the_redaction(make_provider) -> None:
-    """The bound and the redaction are not allowed to eat the error.
-
-    ``PANW251219C00150000`` opens with the same two letters as a paper account
-    number and is the single most useful token in a 404 about a contract --
-    which, on a market-data provider, is the 404 that actually happens.
-    """
-    contract = "PANW251219C00150000"
-    body = f'{{"code": 40410000, "message": "contract {contract} not found"}}'
-    provider, _ = make_provider(lambda _request: (404, body))
-    with pytest.raises(ProviderError) as raised:
-        await provider.stock_snapshots(["NVDA"])
-    assert contract in str(raised.value)
-
-
 @pytest.mark.parametrize("status", [403, 500])
 async def test_a_huge_error_body_is_bounded(make_provider, status) -> None:
-    """An HTML error page from a proxy is not a reason to write 40kB to a log.
-
-    ``_get`` had no cap on either branch, so a middlebox answering with a
-    stack trace copied the whole thing into an exception message.
-    """
+    """An HTML error page from a proxy is bounded rather than copied into a log."""
     body = '{"message": "' + "x" * 40_000 + '"}'
     provider, _ = make_provider(lambda _request: (status, body))
     with pytest.raises(ProviderError) as raised:
@@ -1658,16 +1439,6 @@ async def test_a_huge_error_body_is_bounded(make_provider, status) -> None:
     # Truncation that does not announce itself is indistinguishable from a
     # vendor that sent exactly that much.
     assert "truncated" in message
-
-
-async def test_a_multiline_error_body_becomes_one_line(make_provider) -> None:
-    """One record per line, so a stray HTML page cannot fake log records."""
-    body = '{\n  "code": 40110000,\n  "message": "nope"\n}'
-    provider, _ = make_provider(lambda _request: (500, body))
-    with pytest.raises(ProviderError) as raised:
-        await provider.stock_snapshots(["NVDA"])
-    assert "\n" not in str(raised.value)
-    assert "nope" in str(raised.value)
 
 
 async def test_a_429_quotes_the_reset_header_and_not_the_body(

@@ -63,18 +63,7 @@ interface OrderTicketProps {
   /** Account equity, for the advisory risk estimate. Display only. */
   equity: number
   strategyName: string | null
-  /** Why this ticket cannot be submitted, in words, or undefined if it can.
-   *
-   * **Set, the ticket is an estimate surface and nothing else**: the submit
-   * button renders disabled with the reason stated and the confirm cannot
-   * open. That is the honest Phase 2 state — the positions on screen are
-   * the broker's now, and the store action behind this button writes to a
-   * fixture book the page no longer reads, so leaving it live would mean a
-   * "Close position" confirm on a real position that silently did nothing.
-   *
-   * Disabled-with-a-reason rather than removed: the bid, the ask, the
-   * estimate and the payoff curve are all still worth reading, and a
-   * missing button does not say why it is missing. */
+  /** When set, the submit button is disabled with this reason and the confirm cannot open. */
   submitUnavailableReason?: string
 }
 
@@ -154,12 +143,8 @@ export function OrderTicket({
     () => addedRiskPct(position, draft.quantity, equity),
     [position, draft.quantity, equity],
   )
-  /* From the server, not the store: Settings writes the ceiling over the
-     API now, so a store slice agrees at rest and diverges the moment a limit
-     is edited — Settings and the audit log showing the new number while this
-     ticket quoted the old one. Null means none is configured — said in words
-     below rather than substituted with a number, which is what the old
-     `?? 0` did and it reported every trade as over-limit. */
+  /* Read from the server so it matches Settings; null means none is configured
+     and is said in words below. */
   const riskCeiling = riskLimitFor(riskLimitsQuery.data ?? [], 'max_risk_per_trade_pct')
 
   const dte = daysToExpiry(position.expiry, marketToday())
@@ -181,7 +166,7 @@ export function OrderTicket({
         stopLimitPrice: exitDraft.stopLimitPrice,
         timeInForce: exitDraft.timeInForce,
         // Broker-side where the broker will take it, Corollary-managed
-        // where it won't. Phase 2 learns which; Phase 1 states the intent.
+        // where it won't.
         heldBy: isMultiLeg(position) ? 'corollary' : 'broker',
       })
     } else {

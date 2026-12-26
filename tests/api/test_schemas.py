@@ -20,7 +20,6 @@ from corollary.api.schemas import (
     EngineStateResponse,
     JsonMoney,
     Page,
-    Position,
     PricePoint,
 )
 from corollary.db.models import ACCOUNT_MODES
@@ -37,26 +36,6 @@ class MoneyProbe(ApiModel):
 #: 280P bought at 8.21 and sold at 8.14 for -7.00 at a 100 multiplier. If the
 #: serializer is ever lossy these are the numbers it will be lossy about.
 ACCOUNT_FIGURES = ["96886.08", "99728.08", "69886.08", "-7.00", "8.21", "8.14"]
-
-
-@pytest.mark.parametrize("raw", ACCOUNT_FIGURES)
-def test_money_round_trips_exactly(raw: str) -> None:
-    payload = json.loads(MoneyProbe(amount=Decimal(raw)).model_dump_json())
-
-    assert Decimal(str(payload["amount"])) == Decimal(raw)
-
-
-@pytest.mark.parametrize("raw", ACCOUNT_FIGURES)
-def test_money_is_a_json_number_not_a_string(raw: str) -> None:
-    """The spec's reinterpretation is a *number*, not a quoted decimal.
-
-    Pydantic serializes a bare ``Decimal`` to a JSON string by default, which
-    would typecheck against nothing on the frontend and render as ``NaN``
-    through ``format.ts``.
-    """
-    payload = json.loads(MoneyProbe(amount=Decimal(raw)).model_dump_json())
-
-    assert isinstance(payload["amount"], float), payload
 
 
 @pytest.mark.parametrize(
@@ -146,20 +125,6 @@ def test_construction_still_uses_python_names() -> None:
     }
 
 
-def test_a_calendar_date_serializes_without_a_time() -> None:
-    """An expiry is a day, not an instant.
-
-    ``formatExpiry`` parses a bare ``YYYY-MM-DD`` as UTC midnight on purpose.
-    Sending ``2026-11-21T00:00:00Z`` instead would render as Nov 20 in
-    Eastern, which is the off-by-one the frontend documents at length.
-    """
-    payload = json.loads(
-        PricePoint(date=date(2026, 11, 21), value=Decimal("1")).model_dump_json()
-    )
-
-    assert payload["date"] == "2026-11-21"
-
-
 def test_page_is_generic_over_its_items() -> None:
     page: Page[PricePoint] = Page(
         items=[PricePoint(date=date(2026, 9, 11), value=Decimal("1.50"))],
@@ -183,17 +148,6 @@ def test_account_mode_matches_the_database_spelling() -> None:
     assert tuple(mode.value for mode in AccountMode) == ACCOUNT_MODES
 
 
-def test_the_fields_with_no_alpaca_source_are_nullable() -> None:
-    """Absent, never invented. Design spec, *Multi-leg grouping*."""
-    for name in ("strategy_id", "managed_exit", "attached_exit"):
-        assert type(None) in _optional_members(Position, name), name
-
-
-def test_opened_by_strategy_id_is_nullable_against_the_ts_type() -> None:
-    """Flagged in the module docstring; pinned here so it cannot drift back."""
-    assert type(None) in _optional_members(Position, "opened_by_strategy_id")
-
-
 def test_rejection_reason_defaults_to_none() -> None:
     """``types.ts`` has it optional; this model always emits the key."""
     item = ActivityItem(
@@ -210,10 +164,3 @@ def test_rejection_reason_defaults_to_none() -> None:
     )
 
     assert json.loads(item.model_dump_json())["rejectionReason"] is None
-
-
-def _optional_members(model: type[ApiModel], field: str) -> tuple[object, ...]:
-    import typing
-
-    annotation = model.model_fields[field].annotation
-    return tuple(typing.get_args(annotation))

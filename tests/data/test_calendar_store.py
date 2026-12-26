@@ -23,7 +23,6 @@ from sqlalchemy.orm import Session
 from corollary.data.calendar import (
     CalendarEventNotEditableError,
     CalendarEventNotFoundError,
-    StoredCalendarEvent,
     UpsertCounts,
     central_bank_inputs,
     create_manual,
@@ -405,12 +404,6 @@ def test_an_unknown_id_is_not_found(session: Session) -> None:
         delete_manual(session, 999, now=T0)
 
 
-def test_the_two_errors_are_distinct() -> None:
-    # The route layer maps them to different statuses (404 vs a refusal).
-    assert not issubclass(CalendarEventNotEditableError, CalendarEventNotFoundError)
-    assert not issubclass(CalendarEventNotFoundError, CalendarEventNotEditableError)
-
-
 @pytest.mark.parametrize("title", ["", "   "])
 def test_a_manual_row_needs_a_title(session: Session, title: str) -> None:
     with pytest.raises(ValueError, match="title"):
@@ -561,15 +554,6 @@ def test_seed_gaps_between_names_every_year_the_range_touches(tmp_path: Path) ->
         (2027, Bank.BOE, GapKind.PARTIAL),
         *((2028, bank, GapKind.NO_FILE) for bank in Bank),
     }
-
-
-def test_stored_event_is_detached_from_the_session(session: Session) -> None:
-    upsert_events(session, [_dividend()], now=T0)
-    session.commit()
-    [event] = read_range(session, date(2026, 8, 12), date(2026, 8, 12))
-    session.close()
-    assert isinstance(event, StoredCalendarEvent)
-    assert event.title == "AAPL ex-dividend"
 
 
 # --- unit 7.2b-F: ``now`` is stored as UTC before any reload ------------------

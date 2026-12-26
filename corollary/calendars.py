@@ -3,13 +3,12 @@
 CLAUDE.md: *"Session boundaries come from a market calendar, never hardcoded
 09:30-16:00. Half-days and holidays are real."*
 
-The one caller today is time-to-expiry. A contract expiring on the day after
-Thanksgiving settles against a **13:00 ET** close, and measuring it to 16:00
-overstates ``years`` by three hours on the single day of a contract's life
-where theta is largest. There are about ten such days a year and they are not
-distributed randomly -- they cluster on the Friday after Thanksgiving and
-Christmas Eve, both of which fall in the busiest weekly-expiry season of the
-year.
+A contract expiring on the day after Thanksgiving settles against a
+**13:00 ET** close, and measuring it to 16:00 overstates ``years`` by three
+hours on the single day of a contract's life where theta is largest. Early
+closes cluster on the Friday after Thanksgiving and Christmas Eve, both of
+which fall in the busiest weekly-expiry season of the year (3 half-days in
+2024, 3 in 2025, 2 in 2026).
 
 Why this is its own module rather than part of ``pricing.blackscholes``
 -----------------------------------------------------------------------
@@ -21,60 +20,22 @@ pricer expensive to import, hard to test in isolation, and impossible to run
 anywhere the dependency is absent.
 
 So the dependency inverts: :func:`nyse_close_at` matches the
-``Callable[[date], datetime]`` shape ``years_to_expiry`` accepts, and the
-composition happens at the provider. The pricer keeps its own 16:00 ET default
-for callers who have no calendar to hand, and that default is *right* on every
-day except the half-days -- which is exactly why the bug was invisible.
+``Callable[[date], datetime]`` shape ``years_to_expiry`` accepts (required,
+with no default), and the composition happens at the provider.
 
 The fallback, and why it is not a raise
 ---------------------------------------
 
-``exchange_calendars`` publishes a bounded range (XNYS currently ends in the
-year after next). A January 2029 LEAP is an ordinary contract that the
-calendar simply cannot answer for, and so is any date past the end of the
-published schedule. Refusing to price it would take down a whole chain over
-one far-dated row. The fallback is the ordinary 16:00 ET close: wrong by three
-hours on a handful of days a decade out, against a contract whose ``years`` is
+``exchange_calendars`` publishes a bounded range (XNYS ends one year from
+today). A far-dated LEAP is an ordinary contract that the calendar simply
+cannot answer for, and so is any date past the end of the published schedule.
+Refusing to price it would take down a whole chain over one far-dated row.
+The fallback is the ordinary 16:00 ET close: wrong by three hours on a handful
+of days past the published range, against a contract whose ``years`` is
 dominated by everything else about it.
 
 :func:`nyse_session_close` is the honest version -- ``None`` when the calendar
 has nothing to say -- and is what a caller that needs to *know* should ask.
-
-The second caller is the intraday price series
---------------------------------------------------
-
-Alpaca's bars feed runs roughly 04:00--20:00 ET, so a session of ``5Min``
-bars arrives 192 long where the regular session is 78. Scoping a chart to
-regular hours needs the **open** as well as the close, and both come from
-here for the same reason: a half-day closes at 13:00 and a hardcoded
-09:30--16:00 filter would append three hours of post-market prints to the
-session they follow. :func:`nyse_session_open` is the mirror of
-:func:`nyse_session_close`, with the same ``None`` for a non-session day.
-
-The third caller is the sentiment self-audit
---------------------------------------------
-
-Decision 12 grades a label over a window measured in **regular-session
-minutes**: 1h is the reference plus 60 of them, 1d plus 390. A label at 15:30
-has its 1h window end at 10:00 the next session, not at 16:30 in an empty
-market, and a half-day has 210 minutes to give rather than 390.
-:func:`add_session_minutes` is that clock, built on the same cached sessions
-and nothing else -- no 09:30, no 16:00, no weekday test anywhere. Sessions are
-half-open, ``[open, close)``: the close is the instant the last minute ends,
-so a window may *end* on it, but an instant *at* it is out of session and
-counts from the next open. Unlike :func:`nyse_close_at`, nothing here falls
-back: an answer past the published schedule raises, because an invented
-session would grade a label against a market that was never open.
-
-The fourth caller is the Fear & Greed composite
------------------------------------------------
-
-Step 8's windows count **sessions**, never calendar days: 125 closes, a
-252-session year, the session before *t*. :func:`nyse_sessions_between` is the
-range those windows are cut from, inclusive at both ends, half-days included
-as the whole sessions they are. It raises rather than answering short when a
-bound lies outside the published schedule: a window that silently held fewer
-sessions than asked would read as a gap in the market, not in the calendar.
 """
 
 import os
@@ -98,7 +59,7 @@ __all__ = [
 
 #: The regular-session close, in Eastern. Stated as a wall-clock time in ET
 #: rather than as 21:00 UTC on purpose: the US moves an hour twice a year and
-#: the exchange does not, so a UTC constant is wrong for four months of it.
+#: the exchange does not, so a UTC constant is wrong through daylight time.
 NYSE_DEFAULT_CLOSE = time(16, 0)
 
 NYSE_TZ = ZoneInfo("America/New_York")
@@ -190,10 +151,9 @@ def nyse_session_open(day: date) -> datetime | None:
     kind of fact that holds until the day it does not.
 
     There is no ``nyse_open_at`` fallback twin. The close has one because a
-    LEAP past the end of the published schedule still has to be priced; the
-    only caller here is filtering bars that already exist, and a bar on a date
-    the calendar cannot answer is one this app would rather drop than guess a
-    session for.
+    LEAP past the end of the published schedule still has to be priced; callers
+    of the open would rather treat an unanswerable date as unknown than guess a
+    session for it.
     """
     session = _sessions().get(day)
     return None if session is None else session.opens

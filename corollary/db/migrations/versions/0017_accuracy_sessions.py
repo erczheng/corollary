@@ -24,9 +24,8 @@ in one batch rebuild -- the one 0008, 0014 and 0016 used -- with
 ``copy_from`` restating the table exactly as 0014 created it (no later
 revision touched it): its seven CHECKs, its foreign key to ``audit_run`` and
 its five-column primary key. ``sentiment_accuracy`` has no secondary index.
-Every existing row is copied across. The CHECKs are re-created in 0014's
-order inside the rebuild, because batch mode otherwise emits them in an
-arbitrary one (``_restate_checks``).
+Every existing row is copied across, and ``_restate_checks`` fixes the CHECK
+order.
 
 **Downgrade** is the real reverse, in one rebuild: the CHECK and the column
 are dropped and every row is kept. The session counts go with their column;

@@ -92,10 +92,7 @@ class _ClockNames:
     ``modules`` maps a local name to the clock module it is (``import time as
     wallclock`` binds ``wallclock`` to ``time``). ``functions`` holds the bare
     names bound to a clock (``from time import perf_counter as pc`` binds
-    ``pc``). Without these, a clock read under a renamed import went unseen:
-    ``tests/data/macro/test_prices.py`` imported ``time as wallclock`` to
-    leave ``time`` free for ``datetime.time``, and its 0.5 s upper bound sat
-    in the parallel lane with nothing flagging it (PR #42 review, 2026-12-08).
+    ``pc``). Without these, a clock read under a renamed import goes unseen.
     """
 
     modules: Mapping[str, str] = field(default_factory=dict)
@@ -171,7 +168,7 @@ def _clocked_helpers(rel: str, tree: ast.Module) -> set[str]:
 def _test_functions() -> tuple[tuple[str, bool, bool], ...]:
     """Every module-level test: ``path::name``, whether it is ``serial``, and
     whether it reads a wall clock -- itself, or through a helper of its own
-    module (``_timed(...)``), which is how the 10 ms headline test went unseen.
+    module (``_timed(...)``).
 
     Scanned once for the three tests below. It keeps no tree: every test
     file's would stay in the worker's memory for the rest of the run."""

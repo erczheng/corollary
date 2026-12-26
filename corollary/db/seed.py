@@ -6,9 +6,9 @@ CLAUDE.md ceilings in it, rather than a table that might be empty.
 **A seed is not a fallback, and the difference is the whole point.** ``seed()``
 inserts a row that is *absent* and never touches one that is present. Nothing
 here — and nothing that reads these tables — substitutes a number for a
-missing row. ``risk_limit_value`` returns ``Decimal | None`` and ``None``
-means "no ceiling configured", exactly as the frontend's ``riskLimitFor``
-returns ``number | null`` for the same reason: two order tickets once did this
+missing row. A key absent from :func:`risk_limits` means "no ceiling
+configured", exactly as the frontend's ``riskLimitFor`` returns
+``number | null`` for the same reason: two order tickets once did this
 lookup themselves with different invented fallbacks, ``?? 7`` in one and
 ``?? 0`` in the other, so one reported a ceiling nobody had set and the other
 reported every trade as over-limit. A missing limit is a condition to report,
@@ -35,7 +35,6 @@ __all__ = [
     "NOTIFICATION_ROUTE_DEFAULTS",
     "RISK_LIMIT_DEFAULTS",
     "SENTIMENT_SOURCE_STATUS_DEFAULTS",
-    "risk_limit_value",
     "risk_limits",
     "seed",
 ]
@@ -43,11 +42,6 @@ __all__ = [
 #: The ceilings from CLAUDE.md rule 4. ``Decimal`` from a string literal, not
 #: from an int or a float — the column is exact and the constant should read
 #: as exact too.
-#:
-#: What "risk" means is stated in CLAUDE.md and is not re-derived per call
-#: site: defined-risk structures use maximum loss at expiry, long options use
-#: premium paid, undefined-risk structures use a stress loss at ±2σ of the
-#: underlying's 20-day realized volatility.
 RISK_LIMIT_DEFAULTS: Mapping[str, Decimal] = {
     "max_risk_per_trade_pct": Decimal("7"),
     "max_daily_loss_pct": Decimal("20"),
@@ -206,39 +200,15 @@ def seed(session: Session) -> int:
     return inserted
 
 
-def risk_limit_value(session: Session, key: str) -> Decimal | None:
-    """The configured ceiling for ``key``, or ``None`` if there is no row.
-
-    ``None`` means **no ceiling is configured**. It is never a number, and a
-    caller must report it rather than substitute one — see the module
-    docstring.
-    """
-    row = session.get(RiskLimit, key)
-    if row is None:
-        return None
-    return row.value
-
-
 def risk_limits(session: Session) -> dict[str, Decimal]:
     """Every configured ceiling, keyed by name.
 
     This is the **supported way to compare a computed risk against the
     limits**, and it is a bulk read rather than a filter for a reason:
-    ``Money`` is TEXT on SQLite, so
-
-        select(RiskLimit).where(RiskLimit.value < computed_risk)
-
-    is a lexicographic comparison. Against the seeded ceilings it approves a
-    35%-of-account trade over the 40% net-directional limit and reports the 7%
-    per-trade limit as unbreached, because ``'7' > '10'`` is true as text.
-    That query now raises ``MoneyComparisonError`` instead of answering; see
-    ``corollary.db.types``. Read the rows here and compare as ``Decimal``.
+    ``Money`` refuses SQL comparison; see ``corollary.db.types``. Read the rows
+    here and compare as ``Decimal``.
 
     The table holds five rows. There is no version of this app where loading
     all of them is the expensive choice.
-
-    A key that is absent is absent — this returns what exists and invents
-    nothing, exactly as ``risk_limit_value`` returns ``None`` rather than a
-    substituted number.
     """
     return {row.key: row.value for row in session.scalars(select(RiskLimit)).all()}

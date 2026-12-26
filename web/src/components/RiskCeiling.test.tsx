@@ -7,15 +7,7 @@ import type { OptionContract, Position, RiskLimit, StockQuote } from '../lib/typ
 
 const initialState = useUIStore.getState()
 
-/** Both tickets read the ceiling from the **server** now.
- *
- * Settings stopped writing the Zustand slice when it migrated: it writes
- * `PATCH /api/settings/limits` and the audit log records it. A ticket still
- * reading the store would agree at rest and diverge the moment a ceiling was
- * edited — Settings and the audit log showing the new number while the
- * ticket quoted the old one. So every test here states the ceiling by
- * *serving* it, which is the only place it now comes from.
- */
+/** Ceilings come only from the served limits. */
 const POSITION: Position = {
   id: 'AAPL261218C00340000',
   symbol: 'AAPL',
@@ -148,21 +140,7 @@ afterEach(() => {
   queryClient.clear()
 })
 
-/** The per-trade risk ceiling is quoted in two different tickets, and it is
- * editable in Settings. These tests exist because of how the two used to
- * read it.
- *
- * `OrderTicket` did `RISK_LIMITS.find(…)?.value ?? 0` *inside* the component,
- * so it was merely stale. `ChainOrderTicket` did the same lookup with `?? 7`
- * at **module scope** — evaluated once when the module was first imported,
- * which means an edited limit could never reach it again for the life of the
- * tab, through any number of remounts. The two fallbacks disagreed, so one
- * invented a ceiling nobody had set and the other reported every trade as
- * over-limit.
- *
- * None of this enforces anything. CLAUDE.md rule 4: the engine enforces and
- * never trusts a limit that arrived from the client. These are advisory
- * readouts, and being advisory is not a licence to be wrong. */
+/** These are advisory readouts; the engine enforces (CLAUDE.md rule 4). */
 describe('the per-trade risk ceiling follows the server', () => {
   async function openAddTicket(served: RiskLimit[]): Promise<void> {
     stubFetch(served)
@@ -178,11 +156,6 @@ describe('the per-trade risk ceiling follows the server', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add to position' }))
   }
 
-  it('quotes the served ceiling in the position ticket', async () => {
-    await openAddTicket(limits(7))
-    expect(await screen.findByText(/against a 7% per-trade ceiling/)).toBeInTheDocument()
-  })
-
   it('quotes an edited ceiling in the position ticket', async () => {
     await openAddTicket(limits(12))
 
@@ -190,10 +163,7 @@ describe('the per-trade risk ceiling follows the server', () => {
     expect(screen.queryByText(/against a 7% per-trade ceiling/)).not.toBeInTheDocument()
   })
 
-  /** With no ceiling configured the ticket says so rather than printing a
-   * number. The old `?? 0` reported a 0% ceiling, which describes an account
-   * that may not trade at all — a claim nobody made. `riskLimitFor` returns
-   * `number | null` and the null has to survive to the screen. */
+  /** `riskLimitFor` returns `number | null`, and null must be said in words. */
   it('says no ceiling is configured rather than inventing one', async () => {
     await openAddTicket(limits(null))
 

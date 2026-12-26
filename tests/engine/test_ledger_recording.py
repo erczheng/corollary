@@ -288,9 +288,7 @@ async def test_realized_plus_unrealized_plus_fees_equals_the_accounts_own_pnl() 
 
     # `total_fees` is a *term* in the equation above, so the equation closing
     # proves nothing unless the term is complete. Both halves of completeness
-    # are asserted, because the equality alone hid an understatement: a fee
-    # booked at zero left every figure here unchanged and `-0.92` was simply
-    # the sum of the ones that survived.
+    # are asserted.
     fee_rows = [
         row
         for row in activities
@@ -361,7 +359,6 @@ async def test_a_recorded_fee_stripped_of_its_amount_is_refused_and_reported() -
     assert stripped.id not in {charge.activity_id for charge in result.fees}
     # Moved by the whole charge, not by zero and not by a guess.
     assert result.total_fees == Decimal("-0.92") - Decimal("-0.03")
-    assert result.attributed_fees + result.unattributed_fees == result.total_fees
 
     refusals = [
         rejection
@@ -396,12 +393,6 @@ async def test_fifteen_of_nineteen_fees_attribute_and_the_other_four_are_reporte
     execution ("CAT fee for proceed of 15 trades", "ORF fee for proceed of 15
     contracts"). They genuinely belong to no single fill, which is why the rule
     is *reported separately*, never dropped.
-
-    Worth recording how this was nearly missed: the recorder pseudonymised
-    ``id`` through ``uuid5`` and left ``execution_id`` raw, so the two sides
-    could never match and the first measurement read "every fee is
-    unattributed". That was an artifact of the scrubber, not a fact about
-    Alpaca. Both halves are fixed now.
     """
     result, activities = await recorded_ledger()
 

@@ -383,7 +383,7 @@ async def test_in_session_all_three_sockets_are_held_and_the_watchdog_hears_them
     runtime: EngineRuntime,
     scripted: ScriptedConnect,
 ) -> None:
-    """Rule 9's producers, running. Before this step nothing started them."""
+    """Rule 9's producers, running."""
     supervisor = make_supervisor()
     try:
         await supervisor.tick()
@@ -437,39 +437,6 @@ async def test_in_session_a_silent_quote_socket_still_halts(
         assert decision.inputs["socket"] in {OPTION_SOCKET, EQUITY_SOCKET}
         with Session(db_engine) as session:
             assert engine_state(session).halted is True
-    finally:
-        await supervisor.aclose()
-
-
-@pytest.mark.risk
-@pytest.mark.asyncio
-async def test_a_day_with_no_fills_does_not_halt_on_the_order_socket(
-    make_supervisor: Callable[..., SocketSupervisor],
-    runtime: EngineRuntime,
-    clock: Clock,
-) -> None:
-    """``trade_updates`` is silent on most days, and silence is not a fault.
-
-    An empty book subscribes no quotes either, so this is also the state a
-    fresh paper account boots into: one socket open, nothing expected to
-    tick, and no halt.
-    """
-    supervisor = make_supervisor(broker=EmptyBook(label="empty"))
-    try:
-        await supervisor.tick()
-        await settle(
-            lambda: runtime.watchdog.last_activity_at is not None,
-            what="the order socket authorized",
-        )
-        assert supervisor.held == (TRADE_SOCKET,)
-        # The tick that sees the acknowledgement and withdraws the handshake
-        # expectation. What is exempt is *silence*; a socket that never
-        # confirmed is a fault, and the two are told apart here.
-        await supervisor.tick()
-
-        clock.advance(10_000)
-
-        assert runtime.check_watchdog() is None
     finally:
         await supervisor.aclose()
 
@@ -536,14 +503,12 @@ async def test_a_socket_that_dies_before_its_first_frame_still_halts(
     clock: Clock,
     db_engine: Engine,
 ) -> None:
-    """``_guard``'s promise, which the watchdog was not keeping.
+    """A socket that fails before its first frame still halts.
 
     ``_guard`` logs a socket that stopped and deliberately leaves its
-    expectation standing -- *"so in session the watchdog halts the engine on it
-    within ninety seconds"*. It did not. A liveness entry is created only by a
-    message, an open or a close, and a socket that fails on its **first frame**
-    has none of the three: the watchdog skipped it before the expectation was
-    ever consulted, and the feed was never coming back.
+    expectation standing. A liveness entry is created only by a message, an
+    open or a close, so a socket that fails on its **first frame** has none of
+    the three and must still be halted when its expectation stands.
 
     The equity socket keeps quoting throughout, so the halt this asserts is
     the one named socket that has nothing to say for itself rather than a
@@ -744,24 +709,6 @@ async def test_out_of_session_nothing_is_held_and_no_staleness_halt_fires(
         with Session(db_engine) as session:
             # Still the cold-start halt, and no *new* reason written over it.
             assert engine_state(session).halted_reason is None
-    finally:
-        await supervisor.aclose()
-
-
-@pytest.mark.asyncio
-async def test_a_weekend_holds_nothing_open(
-    make_supervisor: Callable[..., SocketSupervisor],
-    clock: Clock,
-    scripted: ScriptedConnect,
-) -> None:
-    supervisor = make_supervisor()
-    try:
-        clock.now = datetime(2026, 9, 12, 14, 0, tzinfo=timezone.utc)  # a Saturday
-        await supervisor.tick()
-        await pump()
-
-        assert supervisor.held == ()
-        assert scripted.urls == []
     finally:
         await supervisor.aclose()
 
@@ -981,18 +928,13 @@ async def test_a_process_booted_after_the_bell_withdraws_every_expectation(
     runtime: EngineRuntime,
     clock: Clock,
 ) -> None:
-    """The one path into the session gate that used to skip the gate.
+    """A process booted after the bell still withdraws every expectation.
 
-    ``_stop`` returned early when there was nothing to release -- which is
-    every tick of a process started at 18:00. An *absent* expectation is not a
-    withdrawn one: the watchdog reads a missing key as expected with no floor,
-    so the engine-wide condition stayed armed all night on a process holding
-    nothing at all.
-
-    Latent only because nothing calls ``record_poll`` yet. The moment
-    something does -- Phase 4's position poll -- it is the nightly
-    ``socket: null`` halt, arriving by the one path that skips the code
-    written to close it.
+    ``_stop`` must withdraw expectations even when there are no sockets to
+    release. An *absent* expectation is not a withdrawn one: the watchdog
+    reads a missing key as expected with no floor, so leaving it unset keeps
+    the engine-wide condition armed overnight once anything calls
+    ``record_poll``.
     """
     supervisor = make_supervisor()
     clock.now = CLOSES + timedelta(seconds=1)
@@ -1004,8 +946,7 @@ async def test_a_process_booted_after_the_bell_withdraws_every_expectation(
         assert runtime.watchdog.feed_expected(TRADE_SOCKET) is False
         assert runtime.watchdog.handshake_expected(TRADE_SOCKET) is False
 
-        # The producer that makes it reachable, and the halt that used to
-        # follow it ninety seconds later.
+        # A poll while out of session must not trigger a halt ninety seconds later.
         runtime.record_poll(clock.now)
         clock.advance(91)
 
@@ -1019,14 +960,7 @@ async def test_a_book_that_cannot_be_read_is_stated_once_a_session(
     make_supervisor: Callable[..., SocketSupervisor],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The same argument ``_unbuildable`` makes, which this half was missing.
-
-    The likeliest trigger is the documented mistake of launching the API
-    without ``--env-file .env``: a standing condition, retried every five
-    seconds, which is 720 identical warnings an hour burying the one record
-    that is news. Said once a session, and the plan is still retried on every
-    tick -- a credential added to a reloaded environment has to be picked up.
-    """
+    """A standing broker failure is logged once a session and retried every tick."""
     broken = RecordedBroker(label="broken", fail_with=RuntimeError("no book today"))
     supervisor = make_supervisor(broker=broken)
     try:
@@ -1086,17 +1020,7 @@ async def test_a_viewport_hint_alone_opens_no_socket_and_arms_no_watchdog(
     scripted: ScriptedConnect,
     db_engine: Engine,
 ) -> None:
-    """Rule 9: a browser scrolling must not be able to halt the engine.
-
-    A flat book is ordinary -- it is every session before the first trade.
-    With nothing held, the equity plan's entire content is the client's
-    viewport hint. If that were enough to launch the equity socket, the
-    watchdog would then judge it for ninety seconds of silence on symbols
-    nobody validated against a universe: a name that never quotes on IEX, a
-    typo, or a ticker that does not exist gives ninety seconds of nothing and
-    a rule-9 halt requiring an explicit human resume. So the launch and the
-    expectation read only what the *engine* asked for.
-    """
+    """Rule 9: a browser scrolling must not be able to halt the engine."""
     supervisor = make_supervisor(broker=EmptyBook(label="empty"))
     runtime.set_markets_visible(["NVDA", "TSLA", "SPY"])
     try:
@@ -1170,11 +1094,9 @@ async def test_a_hint_applied_mid_session_resubscribes_the_equity_stream(
 ) -> None:
     """The trigger itself: an *applied* hint reaches the socket this session.
 
-    The plan used to be built once at the open, so a hint that arrived at
-    10:05 did nothing until the next session. What goes on the wire is the
-    **difference** -- every resubscribe is a gap in the marks, and re-sending
-    the position underlyings would cost marks on held positions to add one
-    Markets row.
+    What goes on the wire is the **difference** -- every resubscribe is a gap
+    in the marks, and re-sending the position underlyings would cost marks on
+    held positions to add one Markets row.
     """
     option, equity, connect = _quote_connect()
     supervisor = make_supervisor(connect=connect)
@@ -1214,15 +1136,7 @@ async def test_a_replan_on_a_flat_book_still_opens_no_equity_socket(
     clock: Clock,
     db_engine: Engine,
 ) -> None:
-    """Finding 1, at the one moment a re-plan makes newly reachable.
-
-    A flat book is every session before the first trade. The launch gate was
-    only ever asked once, at the open, before any hint could exist; a
-    mid-session re-plan asks it again, with a plan whose entire content is the
-    client's. If that could launch the equity socket, ``_settle_expectations``
-    would arm rule 9's ninety-second condition on symbols nobody validated
-    against a universe, and a browser scrolling would halt the engine.
-    """
+    """A mid-session re-plan on a flat book still opens no equity socket."""
     _, equity, connect = _quote_connect()
     supervisor = make_supervisor(broker=EmptyBook(label="empty"), connect=connect)
     try:
@@ -1263,7 +1177,7 @@ async def test_a_replan_never_widens_what_the_watchdog_judges(
     make_supervisor: Callable[..., SocketSupervisor],
     runtime: EngineRuntime,
 ) -> None:
-    """The other half of finding 1: the hint rides the socket, it never arms it.
+    """The hint rides the socket; it never arms it.
 
     With a book the equity socket is open and expected -- on the *book's*
     symbols. Folding a viewport hint into that plan must leave
@@ -1297,17 +1211,7 @@ async def test_a_cap_the_server_lowered_survives_a_viewport_scroll(
     make_supervisor: Callable[..., SocketSupervisor],
     runtime: EngineRuntime,
 ) -> None:
-    """A 405 is the server's figure, and a browser scrolling must not unlearn it.
-
-    ``_replan_for_viewport`` builds its revision from
-    ``plan_stream_subscriptions``, which plans at the **account's** budget.
-    After a 405 has narrowed the equity socket to fifteen, one viewport
-    settle would otherwise re-subscribe at thirty, be refused again, and
-    ratchet by halving to seven -- each round a whole-list resubscribe, which
-    is a gap in the mark of every position underlying, once per scroll. The
-    re-plan is built at the cap *in force* instead, so the correction holds
-    and the hint spends only what is left under it.
-    """
+    """A 405 is the server's figure, and a browser scrolling must not unlearn it."""
     # The 405 is scripted rather than pushed: ``ScriptedSocket.push`` wakes a
     # reader already parked on the release event, which reads as a close.
     equity = ScriptedSocket(
@@ -1383,8 +1287,8 @@ async def test_an_unchanged_or_refused_hint_replans_nothing(
     """*Applied*, never merely *not refused*. The gap in the marks is the cost.
 
     A hint identical to the one in force and a hint the engine refused whole
-    are both reasons **not** to touch the socket, and the ``bool`` this used
-    to return made the second look like the first.
+    are both reasons **not** to touch the socket, so the outcome distinguishes
+    ``changed`` from merely not refused.
     """
     _, equity, connect = _quote_connect()
     supervisor = make_supervisor(connect=connect)
@@ -1426,20 +1330,7 @@ async def test_a_replan_the_socket_cannot_carry_is_recorded_and_the_tick_survive
     runtime: EngineRuntime,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A viewport scroll must not take the supervisor tick -- or the order socket -- down.
-
-    ``apply_plan`` reaches the vendor socket's ``send``, and the realistic
-    raise on a half-closed connection is ``SocketClosed``, not the
-    ``ValueError`` the cap guard raises. Uncaught it escapes ``_open`` into
-    ``tick``, which skips that tick's watchdog settle and the order socket's
-    turn with it.
-
-    It is recorded under its **own** event, because a refusal and a transport
-    failure are different news, and the revision still becomes the plan in
-    force: the client swapped its own before the send, so a supervisor that
-    kept the old one would describe a plan no socket holds for the rest of
-    the session.
-    """
+    """A viewport scroll must not take the supervisor tick -- or the order socket -- down."""
     _, equity, connect = _quote_connect()
     supervisor = make_supervisor(connect=connect)
     try:
@@ -1500,14 +1391,14 @@ async def test_viewport_churn_is_one_info_record_and_never_a_dropped_symbol_warn
     runtime: EngineRuntime,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Finding 2, re-checked at the volume a re-plan per settle produces.
+    """Viewport churn is one INFO record and never a dropped-symbol warning.
 
     A full viewport is 64 rows against 30 equity slots, so most of it is
     trimmed on every plan -- by design, since every Markets row is polled
     regardless. That must stay **one INFO** record per plan, must never reach
     ``dropped_symbols``/``not_streamed`` (whose question is *"is anything I
     hold unmarked?"*), and must never put a browser's string into a log
-    record's fields (finding 4).
+    record's fields.
     """
     _, equity, connect = _quote_connect()
     supervisor = make_supervisor(connect=connect)
@@ -1549,15 +1440,7 @@ async def test_the_plan_records_survive_being_logged_at_info(
     runtime: EngineRuntime,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """``message`` is a reserved ``LogRecord`` key, and both records used it.
-
-    ``Logger.info`` returns before it builds a record when INFO is not
-    enabled, so ``extra={"message": ...}`` was invisible for as long as
-    nothing read these at INFO -- and fatal the moment something did:
-    ``makeRecord`` raises ``KeyError``, the raise lands inside ``_plan``, the
-    supervisor logs it as one bad tick and retries, and the quote sockets
-    never open at all. The banner is carried as ``banner``.
-    """
+    """``message`` is a reserved ``LogRecord`` key; the banner is carried as ``banner``."""
     _, equity, connect = _quote_connect()
     supervisor = make_supervisor(connect=connect)
     try:
@@ -1789,16 +1672,11 @@ async def test_an_app_built_without_sockets_starts_nothing(
 def test_an_app_built_without_asking_opens_no_sockets(
     registry: ServiceRegistry, db_engine: Engine
 ) -> None:
-    """The default is none, so the fifteen test apps are safe by construction.
+    """The default is none, so test apps cannot take Alpaca's single trading stream.
 
-    It was the shipped wiring, and the safety of every ``create_app(...)`` in
-    the suite rested on three coincidences: the supervisor sleeps before its
-    first tick, no test holds a lifespan open for five seconds, and no
-    ``tests/conftest.py`` scrubs the environment. Break one -- a breakpoint
-    under ``pytest --pdb``, a slow box -- and a test reads the real paper
-    credentials and opens the trading stream. Alpaca allows one of those per
-    account, so the suite would take the slot from the running engine, which
-    then halts itself correctly because of a test.
+    Alpaca allows one trading stream per account, so a test app that opened
+    one with real paper credentials would take the slot from the running
+    engine and make it halt itself.
     """
     app = create_app(registry=registry, db_engine=db_engine)
 

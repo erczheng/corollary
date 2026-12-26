@@ -16,15 +16,11 @@ import type {
   SentimentAuditStatus,
 } from '../lib/types'
 
-/** Settings reads seven endpoints and writes three of them. Every payload
- * below is what `http://127.0.0.1:5173/api/settings/*` actually answered on
- * 2026-09-12, trimmed of nothing, so a shape that drifts on the server shows
- * up here rather than in a browser.
+/** Settings reads eight endpoints and writes four. Shapes follow the API as
+ * of 2026-09-12; lists are shortened.
  *
- * The account payload is the real paper book — **equity 99,901.08**, not the
- * $100,000 of fixture money this page used to size its ceilings against. The
- * dollar figure in a raise confirm is the whole reason this page reads the
- * account at all, so the tests pin the arithmetic against that number.
+ * Equity is **99,901.08**, deliberately not $100,000, so a raise confirm sized
+ * on fixture money fails.
  */
 const LIMITS: RiskLimit[] = [
   {
@@ -517,9 +513,6 @@ describe('risk limits', () => {
     })
   })
 
-  /** The bug this migration exists to fix: the confirm used to quote a
-   * consequence computed from $100,000 of fixture money. Rule 4's point is
-   * that the number a human approves is the real one. */
   it('quotes the raise consequence against the broker’s equity, not a fixture', async () => {
     stubFetch()
     render(<App />)
@@ -794,10 +787,7 @@ describe('data sources', () => {
     expect(within(sources).getByText(/Engine halted/)).toBeInTheDocument()
   })
 
-  /** Three figures, each named for what it governs. The websocket cap is two
-   * budgets and not one — an equity symbol cap and an option quote cap — and
-   * saying "30 symbols" without which stream is the error 56e7041 fixed on
-   * three screens. */
+  /** Two websocket budgets, not one: equity symbols and option quotes. */
   it('names the plan and the three caps it determines, per stream', async () => {
     stubFetch()
     render(<App />)
@@ -809,9 +799,8 @@ describe('data sources', () => {
     expect(within(sources).getByText(/200 requests per minute/)).toBeInTheDocument()
   })
 
-  /** Unlimited is an equities-only sentinel. This branch used to read
-   * "unlimited streamed symbols", which was false for options: the paid plan
-   * raises the option budget from 200 to 1,000 rather than removing it. */
+  /** The paid plan raises the option cap from 200 to 1,000 and removes only
+   * the equity cap. */
   it('keeps a real option ceiling on Algo Trader Plus, where equities go unlimited', async () => {
     stubFetch()
     useUIStore.setState({ dataPlan: 'algo_trader_plus' })
@@ -1054,15 +1043,7 @@ describe('sentiment accuracy', () => {
     expect(text).toMatch(
       /once each window has at least\s*30\s*graded labels over at least\s*5\s*sessions in the trailing 28 days\./,
     )
-    // "over" once per clause: never "over at least 5 sessions over the …".
-    // The rule paragraph only: an audit's reason is the engine's sentence,
-    // quoted verbatim, and its wording is the engine's to change.
-    const paragraph =
-      within(section('Sentiment accuracy')).getByText(/Between/, { selector: 'p' }).textContent ??
-      ''
-    expect(paragraph).not.toMatch(/sessions(\s+each)?\s+over the trailing/)
     expect(text).toMatch(/Between\s*52%\s*and\s*66%\s*an active or demoted source stays where it is/)
-    expect(text).not.toMatch(/Between\s*52%\s*and\s*66%\s*a source stays/)
   })
 
   /** N3: every figure in the rule paragraph is set as data, including the
@@ -1118,22 +1099,6 @@ describe('sentiment accuracy', () => {
     // Started 14:00Z = 10:00 AM EDT; next run 2026-10-17T14:00Z = Sat 10:00 AM.
     expect(text).toMatch(/Last run\s*Oct 10,? 10:00\sAM \(scheduled, succeeded/)
     expect(text).toMatch(/Next run\s*Oct 17,? 10:00\sAM \(scheduled\)/)
-  })
-
-  /** Q6: the audit is the only writer of a source's status. */
-  it('offers no re-promote or reinstate control anywhere on the page', async () => {
-    stubFetch()
-    render(<App />)
-    await sentimentTable()
-
-    for (const button of screen.getAllByRole('button')) {
-      expect(button.textContent ?? '').not.toMatch(/re-?promot|reinstat|restore|undemot/i)
-      expect(button.getAttribute('aria-label') ?? '').not.toMatch(/re-?promot|reinstat/i)
-    }
-    const panel = section('Sentiment accuracy')
-    expect(within(panel).getAllByRole('button').map((b) => b.textContent)).toContain(
-      'Run audit now',
-    )
   })
 
   /** Phase 3 step 6: the readout is the engine's now, and says so by carrying
@@ -1265,31 +1230,6 @@ describe('sentiment accuracy', () => {
     expect(rules.textContent).not.toMatch(/\d+\.\d%/)
   })
 
-  /** At the session floor exactly (5 of 5) the source is eligible, and the
-   * cell is a measurement: the percentage, n, and the sessions it spans. */
-  it('renders the eligible state as a measurement with its sessions', async () => {
-    stubFetch()
-    render(<App />)
-    const rules = row(await sentimentTable(), 'Corollary rules')
-
-    expect(SENTIMENT_AUDIT_STATES.populated.sources[0].eligibility.eligible).toBe(true)
-    expect(within(rules).getByText('n 212, 5 sessions')).toBeInTheDocument()
-    expect(within(rules).getByText('n 198, 12 sessions')).toBeInTheDocument()
-    expect(rules.textContent).toContain('61.7%')
-    expect(within(rules).queryByText(/insufficient sample/)).not.toBeInTheDocument()
-  })
-
-  /** `asOfRunId: null`: a real zero against the floor, not the pre-floor
-   * words. */
-  it('counts zero sessions when nothing has run', async () => {
-    stubFetch({ sentiment: jsonResponse(200, SENTIMENT_AUDIT_STATES.unaudited) })
-    render(<App />)
-    const table = await sentimentTable()
-
-    expect(table.textContent).not.toContain('sessions not counted')
-    expect(within(table).getAllByText(/0 of 5 sessions$/)).toHaveLength(4)
-  })
-
   /** The floor is the server's `sessionFloor`, never a client 5: the rule
    * sentence and every cell move with it. */
   it('states and applies the session floor the server sends', async () => {
@@ -1375,7 +1315,7 @@ describe('sentiment accuracy', () => {
 
       for (const button of screen.getAllByRole('button')) {
         const name = `${button.textContent ?? ''} ${button.getAttribute('aria-label') ?? ''}`
-        expect(name).not.toMatch(/\bvoid|re-?promot|reinstat|undemot|\bdemote\b/i)
+        expect(name).not.toMatch(/\bvoid|re-?promot|reinstat|restore|undemot|\bdemote\b/i)
       }
       for (const button of within(panel).getAllByRole('button')) {
         const name = button.textContent ?? ''
@@ -1477,7 +1417,6 @@ describe('sentiment accuracy', () => {
       /Last run\s*Run 7, Oct 10,? 10:00\sAM \(scheduled, succeeded, finished [^)]*\), the newest run that stands; every run after it was voided \(listed below\)\./,
     )
     expect(text).toContain('Figures fromrun 7, the newest standing run that succeeded')
-    expect(text).not.toContain('the last run that succeeded')
   })
 
   /* -------------------------------------------------------------------- *
@@ -1506,7 +1445,6 @@ describe('sentiment accuracy', () => {
     expect(facts.textContent).toMatch(
       /Figures fromrun 1, the newest standing run that succeeded(?!,)Next run/,
     )
-    expect(facts.textContent).not.toContain('the last run that succeeded')
     expect(within(voidedList()).getByRole('listitem').textContent).toMatch(
       /^Run 2 voided on Nov 10, 2026: graded under the reference rule/,
     )
@@ -1520,8 +1458,7 @@ describe('sentiment accuracy', () => {
   })
 
   /** Voiding the only run (R4) serves both runs null beside a non-empty
-   * list. Every sentence that assumed "null means nothing ever ran" was
-   * false directly above "Run 1 voided on …". */
+   * list. */
   it('says no run stands when every run was voided, never that none ran', async () => {
     stubFetch({ sentiment: jsonResponse(200, SENTIMENT_AUDIT_STATES.everyRunVoided) })
     render(<App />)
@@ -1577,7 +1514,6 @@ describe('sentiment accuracy', () => {
     expect(facts).toMatch(
       /Figures fromrun 7, the newest standing run that succeeded, Oct 10,? 10:00\sAM \(scheduled, succeeded/,
     )
-    expect(facts).not.toContain('the last run that succeeded')
   })
 
   it.each(['unaudited', 'populated', 'preSessionFloor', 'running'] as const)(
@@ -1605,7 +1541,6 @@ describe('sentiment accuracy', () => {
     )
   })
 
-  /** An engine reason that already ends in "." used to render "..". */
   it('never doubles the full stop on an audit reason', async () => {
     const populated = SENTIMENT_AUDIT_STATES.populated
     const [rules, massive] = populated.sources

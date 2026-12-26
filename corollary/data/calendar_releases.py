@@ -187,7 +187,7 @@ class ReleasesNotFetched:
 
 
 def release_vendor_id(release_id: int, day: date) -> str:
-    """``10:2026-10-14`` -- the release id and its date. See the module's *known limitation*."""
+    """``10:2026-10-14`` -- the release id and its date. See *A rescheduled release, and who removes the old date* in the module docstring."""
     return f"{release_id}:{day.isoformat()}"
 
 

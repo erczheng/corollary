@@ -4,26 +4,14 @@ import { RecordingWebSocket, recordedSockets } from './recordingWebSocket'
 const URL = 'ws://127.0.0.1:5173/api/ws'
 const HINT = '{"type":"markets_visible","symbols":["NVDA"]}'
 
-/** **Finding WEB-11, made loud rather than left as a note.**
- *
- * `readyState` starts at `CONNECTING` and only `driveOpen()` moves it, so in
- * every suite that does not drive the socket `LiveSocket.send` returns
- * `false` and no frame ever reaches the stub. A future test asserting *the
- * hint went out* would fail for a reason that reads like a product bug, and
- * one asserting *nothing was sent* would pass vacuously. The composition
- * that would meet this — step 15 (b)'s viewport hint travelling over (c)'s
- * real socket — is covered only in parts today, `Markets.test.tsx` mocking
- * `sendMarketsVisible` at the module boundary while `useLiveSocket.test.tsx`
- * drives a socket with no Markets page mounted.
- *
- * So the stub states the condition instead of absorbing it. Neither throw
- * invents an open socket: a `send` that reported success from `CONNECTING`
- * would make the vacuous pass worse. */
+/** The stub throws rather than absorbing a `send` the app could not have made:
+ * `readyState` stays at `CONNECTING` until a test drives it, so "nothing was
+ * sent" would otherwise pass without proving anything. */
 describe('the recording WebSocket', () => {
   it('is the socket the run sees, and records every construction', () => {
     const socket = new WebSocket(URL)
 
-    // `setup.ts` installs it globally, which is what keeps twelve suites
+    // `setup.ts` installs it globally, which is what keeps every suite
     // rendering `<App />` from opening a real connection and arming a
     // reconnect timer inside the run.
     expect(socket).toBeInstanceOf(RecordingWebSocket)

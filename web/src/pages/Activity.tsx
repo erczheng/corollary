@@ -32,11 +32,7 @@ import type { TicketMode } from '../lib/orders'
 import { formatPct, formatTimeET, formatUsd, signClass } from '../lib/format'
 
 /** Deep enough that pagination is doing real work, short enough that the
- * whole page fits without the table becoming its own scroll region.
- *
- * This is a *server* page size now — it goes out as `pageSize` and the
- * server slices. It matches the API's own default, so a request that
- * omitted it would come back the same length. */
+ * whole page fits without the table becoming its own scroll region. */
 const PAGE_SIZE = 15
 
 /** Position, DTE, Last, Cost basis, Value, Qty, Unrealized P&L, Actions.
@@ -139,12 +135,9 @@ function CashNotConfigured({ reason, missing }: { reason: string; missing: reado
  * **Nothing is filtered on this side.** Filtering a page the server already
  * sliced would filter fifteen rows and present the result as the ledger.
  *
- * **This page is polled, not streamed.** It used to be "live" through
- * `store.tick()`, which was the Phase 1 mock broker: it invented prices,
- * filled working orders and triggered attached exits. Real streaming is the
- * WS fan-out at step 8. Until then a "Live" pill over refetched data would
- * claim more than is true, so the panel states the time the figures were
- * read and offers a refresh, the same as Account.
+ * Figures are read on mount, focus and refresh rather than streamed, so a
+ * "Live" pill would claim more than is true; the panel states when they were
+ * read and offers a refresh.
  */
 export function Activity() {
   const accountMode = useUIStore((s) => s.accountMode)
@@ -193,10 +186,7 @@ export function Activity() {
   // Equity, for the ticket's advisory risk estimate only. The engine
   // enforces the limit; this number informs.
   const accountQuery = useAccount()
-  // Paper answers on every account, and its response is what carries the
-  // reason Cash is unreadable and the names of the variables that are
-  // missing. When Paper is selected this is the same query key as
-  // `accountQuery` — one request, not two.
+  // Same query key as `accountQuery` while Paper is selected: one request.
   const paperQuery = useAccount('paper')
 
   const accountLabel = ACCOUNT_LABEL[accountMode]
@@ -222,9 +212,6 @@ export function Activity() {
     </>
   )
 
-  // Not an error: the server declined to serve one book under the other's
-  // name, and said why. Rendered as the page, because there is no row on it
-  // that could honestly be filled in.
   if (isAccountUnavailable(activityQuery.error) || isAccountUnavailable(accountQuery.error)) {
     const stated = isApiError(activityQuery.error)
       ? activityQuery.error.message
@@ -319,12 +306,8 @@ export function Activity() {
 
       {/* The gap in the three figures above, stated beside them rather than
           absorbed into them. `caution`: the numbers are incomplete, which is
-          not the same as wrong and not the same as a failure.
-
-          **It names the count and the contracts and stops there.** Why each
-          closing went unbooked is not stored by any Phase 2 table (spec
-          decision 14 — it lands at step 8), and a confident wrong reason on
-          a money figure is worse than an admitted gap. */}
+          not the same as wrong and not the same as a failure. Names count and
+          contracts only — `/stats` carries no cause, so never guess one. */}
       {stats && stats.notBooked > 0 && (
         <section
           aria-labelledby="not-booked-heading"
@@ -446,9 +429,6 @@ export function Activity() {
             Recent Activity
           </h2>
           <div className="flex flex-wrap items-center gap-2">
-            {/* What these figures actually are: a ledger read at a moment,
-                not a stream. There was a "Live" pill here and it was true
-                only of the mock broker that used to drive it. */}
             <span className="whitespace-nowrap text-caption text-on-surface-variant">
               {activityQuery.dataUpdatedAt ? (
                 <>

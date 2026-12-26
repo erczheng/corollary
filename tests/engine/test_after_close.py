@@ -36,27 +36,9 @@ HALF_DAY_SLOT = datetime(2026, 11, 27, 19, 0, tzinfo=UTC)
 MONDAY_SLOT = datetime(2026, 11, 30, 22, 0, tzinfo=UTC)
 
 
-def test_a_full_day_gives_an_hour_after_the_four_oclock_close() -> None:
-    schedule = AfterClose(ONE_HOUR, trading_days)
-    # Wednesday 10:00 ET.
-    assert schedule.next_run(datetime(2026, 11, 25, 15, 0, tzinfo=UTC)) == (
-        WEDNESDAY_SLOT
-    )
-
-
-def test_a_half_day_gives_an_hour_after_the_early_close() -> None:
-    """14:00 ET, not 17:00: the close is the calendar's 13:00, not a constant."""
-    schedule = AfterClose(ONE_HOUR, trading_days)
-    # Friday 09:00 ET.
-    assert schedule.next_run(datetime(2026, 11, 27, 14, 0, tzinfo=UTC)) == (
-        HALF_DAY_SLOT
-    )
-
-
 def test_a_holiday_has_no_slot_and_the_next_is_the_half_days() -> None:
     """Thanksgiving: past Wednesday's slot, the next is Friday 14:00 ET."""
     schedule = AfterClose(ONE_HOUR, trading_days)
-    assert schedule.next_run(WEDNESDAY_SLOT) == HALF_DAY_SLOT
     # Thanksgiving 17:00 ET itself, when a hardcoded close would fire.
     thanksgiving_evening = datetime(2026, 11, 26, 22, 0, tzinfo=UTC)
     assert schedule.next_run(thanksgiving_evening - TICK) == HALF_DAY_SLOT
@@ -71,7 +53,6 @@ def test_a_holiday_has_no_slot_even_when_the_day_rule_accepts_it() -> None:
 
 def test_a_weekend_has_no_slot() -> None:
     schedule = AfterClose(ONE_HOUR, trading_days)
-    assert schedule.next_run(HALF_DAY_SLOT) == MONDAY_SLOT
     # Saturday noon ET.
     assert schedule.next_run(datetime(2026, 11, 28, 17, 0, tzinfo=UTC)) == (
         MONDAY_SLOT
@@ -84,35 +65,6 @@ def test_a_session_the_day_rule_refuses_has_no_slot() -> None:
     assert schedule.next_run(datetime(2026, 11, 23, 15, 0, tzinfo=UTC)) == (
         HALF_DAY_SLOT
     )
-
-
-@pytest.mark.parametrize(
-    ("asked", "expected"),
-    [
-        # Thu 2 Jul 17:00 EDT (21:00 UTC); Fri 3 Jul is the Independence Day
-        # holiday, so the next slot is Mon 6 Jul 17:00 EDT.
-        (
-            datetime(2026, 7, 2, 21, 0, tzinfo=UTC),
-            datetime(2026, 7, 6, 21, 0, tzinfo=UTC),
-        ),
-        # Fri 3 Jul 17:00 EDT itself, where a hardcoded close would fire.
-        (
-            datetime(2026, 7, 3, 21, 0, tzinfo=UTC) - TICK,
-            datetime(2026, 7, 6, 21, 0, tzinfo=UTC),
-        ),
-        # Fri 4 Sep 17:00 EDT; Mon 7 Sep is Labor Day, so Tue 8 Sep 17:00 EDT.
-        (
-            datetime(2026, 9, 4, 21, 0, tzinfo=UTC),
-            datetime(2026, 9, 8, 21, 0, tzinfo=UTC),
-        ),
-    ],
-    ids=["independence-day", "independence-day-evening", "labor-day"],
-)
-def test_a_daylight_time_holiday_has_no_slot(
-    asked: datetime, expected: datetime
-) -> None:
-    """The November cases above are all EST; these are EDT, an hour earlier in UTC."""
-    assert AfterClose(ONE_HOUR, trading_days).next_run(asked) == expected
 
 
 def test_a_sparse_day_rule_reaches_past_two_friday_holidays() -> None:

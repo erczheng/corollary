@@ -2,11 +2,11 @@
 (Phase 3 step 6, decisions 12 and 13).
 
 The design's layout reads "``audit.py`` -- grading and transitions, pure, plus
-a runner". This module is the **grading** half (unit 6.2) and the
-**accuracy and transitions** (unit 6.3, at the end -- see *Decision 13*
-below); the runner that fetches bars and writes ``label_outcome``,
-``sentiment_accuracy``, ``sentiment_source_status``, ``audit_log`` and
-notification rows is unit 6.4. Nothing here does I/O: no session, no HTTP, no
+a runner". This module is the **grading** half and **accuracy and
+transitions** (at the end -- see *Decision 13* below); the runner fetches
+bars and writes ``label_outcome``, ``sentiment_accuracy``,
+``sentiment_source_status``, ``audit_log`` and notification rows
+(``audit_runner.py``). Nothing here does I/O: no session, no HTTP, no
 clock, no scheduler, and no vendor import. The runner drives grading in two
 calls:
 
@@ -22,35 +22,13 @@ calls:
 Decision 12, as the spec states it
 ----------------------------------
 
-* **What is graded.** Every directional label on a ticker in the watch
-  universe, uncapped; plus *discovery* labels -- directional labels on
-  off-watch tickers that pass the design's decision 21 tradeability filter -- for at most
-  :data:`DISCOVERY_TICKER_CAP` tickers a run, taken in order of that run's
-  directional label count, descending, ties broken by symbol.
-* **Skipped labels** get a row with a ``skip_reason``
-  (``off_watch_untradeable`` or ``discovery_cap``) and no prices. ``neutral``
-  labels are graded for the record and excluded from accuracy.
-* **What is correct.** The label's sign matches the sign of the ticker's
-  return in excess of SPY's over the same window. ``MARKET`` labels grade
-  against SPY's raw return, stored in ``benchmark_return`` *and*
-  ``excess_return`` (unit 6.1's convention).
-* **The reference price** is the last SIP trade at or before publication if
-  published during the regular session, otherwise the next regular-session
-  open. SPY's reference is taken at the same instant.
-* **The windows are in regular-session minutes**: 1h is the reference plus
-  60, 1d plus 390, from :func:`corollary.calendars.add_session_minutes`.
-  Half-days are real.
-* **Prices are adjusted, not as printed.** The runner fetches bars adjusted
-  for splits, cash dividends and spin-offs
-  (:data:`~corollary.data.news.audit_runner.AUDIT_BAR_ADJUSTMENT`), so a
-  stored ``reference_price`` / ``outcome_price`` is the print rescaled by
-  every corporate action between it and the run -- adjusted *as of fetch
-  time*. That is right for a return and wrong for anything else. An ex-date
-  drop is value paid to the holder, not a move: split-only, a 1d window over
-  a ticker's ex-date reads the dividend as a loss, and SPY's ex-date shifts
-  every excess return that session. And an ex-date *after* a window scales
-  its two prices by the same factor, so their ratio is unchanged. Do not read
-  the stored levels as prints.
+See ``docs/superpowers/specs/2026-09-23-phase-3-context-design.md``
+(*12. The self-audit's mechanics*).
+
+* **Prices are adjusted, not as printed.** Stored ``reference_price`` and
+  ``outcome_price`` are adjusted as of fetch time (splits, cash dividends and
+  spin-offs) -- right for a return, never to be read as prints. See
+  :data:`~corollary.data.news.audit_runner.AUDIT_BAR_ADJUSTMENT`.
 
   The two ends of a 1d window come from **two requests**, one per session
   (:class:`BarRequest` never spans an overnight), within the same run.
@@ -71,11 +49,9 @@ each is a parent-session assumption the owner can override.
 
 1. **The reference instant is ``published_at``** -- owner decision,
    2026-10-22: a label is graded from when the story was published, since
-   that is when the price reacts. (It was ``max(published_at, labeled_at)``,
-   which graded a late-fetched story from when Corollary saw it; the owner
-   chose the signal's quality over Corollary's delay. The label itself is a
-   function of the headline alone, so grading from publication lets no
-   outcome into the label.) **One guard stays:** a ``published_at`` more than
+   that is when the price reacts. The label itself is a function of the
+   headline alone, so grading from publication lets no outcome into the
+   label. **One guard stays:** a ``published_at`` more than
    :data:`VENDOR_STAMP_TOLERANCE` after ``labeled_at`` is impossible -- no
    poll fetches a story that far ahead of its own start -- so the vendor's
    stamp is wrong (a 2062 typo, say) and ``labeled_at``, when the story
@@ -88,9 +64,8 @@ each is a parent-session assumption the owner can override.
    within that session. No look-ahead: a bar stamped 10:15 is not known
    until 10:16. With no completed bar there, there is no reference price -- a
    later bar would be a look-ahead. Before that, the reference instant is in
-   ``[open, open + 1 minute)`` and the **fallback** applies (amended in the
-   fourth pass, so that a stored ``reference_at`` is never earlier than the
-   reference instant):
+   ``[open, open + 1 minute)`` and the **fallback** applies (so that a stored
+   ``reference_at`` is never earlier than the reference instant):
 
    * **Out of session** the reference instant moves to the next session's
      open, and **only at the open exactly** (that, or a label stamped at the
@@ -146,17 +121,15 @@ each is a parent-session assumption the owner can override.
    at run time; ``sentiment_label`` does not store membership.
 9. **Tradeability** is a caller-supplied verdict history per ticker,
    ``(session_date, passes)`` as ``tradeability.py`` computes and
-   ``ticker_tradeability`` caches it. **Amended (unit 6.4a's audit fix):**
-   which entry applies is decision 25, below.
+   ``ticker_tradeability`` caches it. Which entry applies is decision 25,
+   below.
 10. **The discovery cap** counts per run, over the labels considered this
     run. A capped ticker's labels get ``discovery_cap`` for every unwritten
     window -- both, on a label seen for the first time.
 11. **Idempotency.** The caller passes the keys already written; nothing here
     re-emits one, so re-running a completed audit is a no-op.
 
-Six more, taken in this unit where neither the spec nor the orchestrator
-said (flagged in the unit's report; 14 and 16 were revised by the
-orchestrator in the audit fix pass):
+Six more:
 
 12. **Neutral off-watch labels ride with their ticker.** The discovery set is
     directional labels, but ``sentiment_accuracy`` reports a neutral count
@@ -200,8 +173,7 @@ orchestrator in the audit fix pass):
 17. **A considered label** is a label with at least one matured, unwritten
     window; a label with none is not looked at, so its ticker neither takes
     a cap slot nor contributes to a ranking.
-18. **An unschedulable label never stops the run** (fourth pass, set by the
-    orchestrator). When a label's reference or a window's end falls past the
+18. **An unschedulable label never stops the run.** When a label's reference or a window's end falls past the
     calendar's published schedule, :mod:`corollary.calendars` raises
     ``ValueError``; :func:`plan_audit` catches it **per label**, writes no
     record for it, and names it in :attr:`AuditPlan.unschedulable_label_ids`
@@ -209,8 +181,7 @@ orchestrator in the audit fix pass):
     not scheduled at all, so it is never named. A naive instant is still
     refused loudly -- awareness is checked before the calendar is asked.
 
-Two more, **set by the orchestrator in unit 6.4a's audit fix** (numbered
-after 23, below, so no earlier number moves):
+Decisions 24-27 (numbered after 19-23 under Decision 13, below):
 
 24. **One grade per (duplicate group, ticker, source).** One story stored
     twice -- an Alpaca and a Finnhub copy linked into one canonical group by
@@ -299,65 +270,16 @@ after 23, below, so no earlier number moves):
     a damaged row dated earlier stays where it is, beside the new row for
     S, which then supersedes it as the newest on or before S. Reading it as
     failing is Movers' fail-closed reading (decision 21), not this audit's.
-    **Known residual: corporate actions between S and the run.** "No
-    look-ahead" is true of *which sessions* are read, not of every value
-    read for them. A backfilled verdict for S can differ from the one a
-    refresh on S would have made when a corporate action fell between S and
-    the run: ``adv_daily_bars`` reads split-adjusted bars
-    (``adjustment="split"``), so a later split rescales S's close and its
-    share volume in opposite directions -- a forward split lowers the close
-    and raises the volume, a reverse split the reverse. The close floor and
-    the volume floor are separate tests, so either kind of split can turn a
-    verdict either way: a forward split can fail a passing name on its close
-    or pass a failing one on its volume, and a reverse split the converse;
-    ``has_options`` and the standard-root check are the
-    vendor's **current** answers, so a delisting, an adjusted root or a
-    later options listing changes them; and the ticker is resolved by
-    **today's** symbol. No point-in-time source exists for any of these,
-    and the daily refresh reads them the same way for its own date. Rare,
-    accepted, and named here rather than patched.
-    *Amended 2026-11-16 by owner decision Q25:* **the daily refresh now
-    fills the same need too.** Live run 5 needed 2117 pairs and the cap
-    filled 100. So after its own date's check, the ``tradeability_cache``
-    job reads this need (``audit_runner.load_verdicts_needed``, the run's own
-    loaders and :func:`plan_audit`) and fills it oldest first, through the
-    same backfill (``audit_runner.backfill_verdicts``) and the same
-    ``refresh_tradeability(session_date=S)`` call. Its bound is what today's
-    check left of ``tradeability.MAX_TICKERS_PER_RUN`` standard-root
-    requests (``scheduler.TRADEABILITY_BACKFILL_BOUND``), so the job's
-    worst case on the ``paper-api.`` bucket is unchanged. It runs only
-    outside a regular session, per the market calendar -- asked at its start
-    and again before each session's refresh, so a run that reaches the open
-    stops there -- and clear of the weekly audit's slot. It stands aside
-    until the audit's start-up catch-up has settled
-    (``ContextServices.audit_catch_up_settled``), so it can never refuse
-    that catch-up's run, and while no asset directory is held. Otherwise it
-    **holds** the run lock while it reads the need and fills it, recorded as
-    its holder, so a run refused meanwhile names it rather than "another
-    audit run"; it stands aside when a run holds the lock, so a run cannot
-    backfill the same pairs meanwhile. A script, since removed,
-    drained the backlog once, off-hours and with the app stopped -- checked
-    at launch and again before each session's refresh, against both the
-    calendar and the app -- through the same pieces. Both are
-    verdict-only: neither writes an ``audit_run`` row or a grade, and the
-    next run grades on what they stored. **The runner's**
-    :data:`VERDICT_BACKFILL_CAP` **stays 100.** Within one backfill call a
-    ticker's standard-root answer is asked once for all its sessions. It is
-    the vendor's current answer, per the residual above, so it is the same
-    for each session.
-
-A note for unit 6.4 (the runner)
---------------------------------
-
-``corollary.wire`` refuses a non-finite number at decode (``as_decimal`` and
-``as_int``, wire.py:574 and :607), raising ``WireFormatError`` inside the
-provider -- so a NaN bar never reaches :func:`grade` as a ``Bar`` for
-decision 16 to quarantine. The runner must therefore **catch
-``WireFormatError`` per** :class:`BarRequest` and treat it as a bar fault for
-that (symbol, session): grade without those bars, so the windows that need
-them wait and become ``price_unavailable`` in time, and surface the fault
-beside :attr:`GradeResult.bar_faults`. Uncaught, one NaN bar fails the whole
-fetch and with it every other ticker's grade.
+    **Named residual: corporate actions between S and the run.** "No
+    look-ahead" is true of *which sessions* are read, not of every value:
+    ``adv_daily_bars`` reads split-adjusted bars, so a later split can turn a
+    verdict either way; ``has_options``, the standard root and the symbol are
+    the vendor's current answers. No point-in-time source exists; see Q24a in
+    the remainder spec.
+    *Owner decision Q25:* the daily ``tradeability_cache`` job
+    (``scheduler._off_watch_verdict_backfill``) also fills this need, and a
+    now-removed script drained it once; both store verdicts only, never a
+    grade.
 
 Bars are assumed ``1Min`` and stamped at their **opening** minute, the
 provider's convention (:class:`~corollary.data.providers.interface.Bar`).
@@ -385,35 +307,11 @@ stored for display):
 * otherwise unchanged -- ineligible, the 52-66% dead band, or a demoted source
   doing badly. Nothing transitions into ``unaudited``.
 
-*Eligible to demote*: at least :data:`DEMOTION_FLOOR` graded directional
-labels in **each** window over the trailing window, spanning at least
-:data:`MIN_ELIGIBLE_SESSIONS` distinct sessions in each window. *Eligible to
-re-promote*: at least :data:`REPROMOTION_FLOOR` in **each** window since the
-demotion, spanning at least :data:`MIN_ELIGIBLE_SESSIONS` distinct sessions in
-each window. Every comparison is an integer one -- the session count and the
-label count are compared as they are, and accuracy by cross-multiplication,
-``correct * 100 < 52 * graded`` -- so no float decides a boundary.
-
-The session floor is R3 (owner decision Q23b,
-``docs/superpowers/specs/2026-11-09-phase-3-steps-5-7-remainder.md``):
-
-* **A label's session** is :func:`label_session`: the regular session, from
-  ``calendars.py``, that contains its reference instant. A story published
-  after the close (or before the open) is referenced at the next open, so it
-  counts toward that session. A half-day is a session, ending at its early
-  close.
-* **What is counted.** Sessions per source, window and basis, over exactly
-  the labels the label floor counts -- graded directional ones, so a neutral
-  label adds no session. ``all``'s count is the union of the splits'
-  sessions, not their sum. Stored as ``sentiment_accuracy.sessions``, so the
-  figure a transition acted on is the figure stored
-  (:attr:`AccuracyRow.sessions`).
-* **NULL is never eligible.** A row written before Q23b has no session
-  count; :func:`decide_transition` treats ``sessions is None`` as below the
-  floor, whatever ``graded`` says.
-* **Known limit, recorded rather than changed:** the rule is literal. 26
-  labels in one session plus one in each of four others passes; a cap on
-  any one session's share would be a rule the owner did not ask for.
+Eligibility is :func:`window_is_eligible` over :data:`DEMOTION_FLOOR` or
+:data:`REPROMOTION_FLOOR` and :data:`MIN_ELIGIBLE_SESSIONS`; a label's session
+is :func:`label_session`. The session floor (R3, owner decision Q23b) and its
+known limit are in
+``docs/superpowers/specs/2026-11-09-phase-3-steps-5-7-remainder.md``.
 
 Three definitions the spec leaves to this unit, **set by the orchestrator**:
 
@@ -443,7 +341,7 @@ Three definitions the spec leaves to this unit, **set by the orchestrator**:
     no scope or reference -- still raises (:class:`GradedOutcome`,
     :func:`graded_outcome`).
 
-And two taken in this unit:
+Two more:
 
 22. **A demoted source is never re-demoted.** Its since-demotion figures
     can only re-promote it; a terrible week while demoted changes nothing,
@@ -561,7 +459,7 @@ WINDOW_SESSION_MINUTES: Final[Mapping[str, int]] = MappingProxyType({"1h": 60, "
 #: *(Set by the orchestrator; the owner can override.)*
 FALLBACK_MAX_LAG: Final = timedelta(minutes=30)
 
-#: Decision 1 (fifth pass): how far ``published_at`` may honestly sit after
+#: Decision 1: how far ``published_at`` may honestly sit after
 #: ``labeled_at`` -- the length of one poll's fetch, rate-limited pages and
 #: all -- before the vendor's stamp is treated as an error and ``labeled_at``
 #: is the reference instead. *(Orchestrator assumption the owner can
@@ -639,17 +537,10 @@ VerdictHistory = Sequence[tuple[date, bool | None]]
 class AuditLabel:
     """The ``sentiment_label`` columns grading reads, plus the story's publication.
 
-    ``published_at`` is the **story's**: the earliest ``published_at`` among
-    every article in the label's duplicate group -- its canonical row and all
-    members -- which the runner computes (decision 26 below); for an
-    ungrouped article that is the article's own. ``labeled_at`` is the
-    label's. Both must be timezone-aware.
-
-    ``group_id`` is the label's article's duplicate group,
-    ``coalesce(canonical_id, id)`` (the design's decision 3), and
-    ``group_pick`` is whether :func:`corollary.data.news.signals.group_labels`
-    picks this label for its ``(group_id, ticker, source)`` -- carried in from
-    that one selector, never re-derived here (decision 24 below).
+    ``published_at`` is the story group's earliest (decision 26); both
+    timestamps must be aware. ``group_id`` is ``coalesce(canonical_id, id)``,
+    and ``group_pick`` is :func:`~corollary.data.news.signals.group_labels`'
+    pick for ``(group_id, ticker, source)`` (decision 24).
     """
 
     label_id: int
@@ -666,15 +557,9 @@ class AuditLabel:
 class GradingWindow:
     """One (label, window) to grade this run.
 
-    ``symbol`` is the symbol whose bars are read: the ticker, or SPY when
-    ``benchmark_only`` (a ``MARKET`` or SPY label, graded on SPY's raw
-    return). ``reference_at`` is the instant the reference price is sought
-    at, from :func:`reference_at`. The record's ``reference_at`` is the
-    instant the price is actually from, and is never earlier than this one:
-    equal to it past the first minute and at an out-of-session open, and on
-    decision 2's other fallbacks later -- open + 1 minute inside the first
-    minute, or the first bar's stamp. ``outcome_at`` is the window's end,
-    where the outcome price is taken. Both UTC.
+    ``symbol`` is the ticker, or SPY when ``benchmark_only``. ``reference_at``
+    is the sought instant from :func:`reference_at` (the record's is never
+    earlier; see decision 2). ``outcome_at`` is the window's end. Both UTC.
     """
 
     label: AuditLabel
@@ -707,15 +592,10 @@ class BarRequest:
 class LabelOutcomeRecord:
     """One ``label_outcome`` row, less ``audit_run_id`` (the runner's).
 
-    ``scope`` is **stored** (``label_outcome.scope``, added to migration 0014
-    in place by unit 6.3): this run's classification, kept so the
-    watch/discovery splits recomputed from past rows every run read the
-    membership the label was graded under, never today's watch universe.
-    ``None`` exactly on the four membership skips (``off_watch_untradeable``,
-    ``discovery_cap``, ``duplicate_copy``, ``off_watch_unverdicted``), which
-    belong to neither graded set; set on every
-    graded row and on ``price_unavailable``, whose label was in a graded set
-    and only lacked a bar (``ck_label_outcome_scope``).
+    ``scope`` is stored at grading time (see ``models.LabelOutcome``):
+    ``None`` on the four membership skips (``off_watch_untradeable``,
+    ``discovery_cap``, ``duplicate_copy``, ``off_watch_unverdicted``), and set
+    on graded rows and ``price_unavailable``.
     """
 
     label_id: int
@@ -806,11 +686,9 @@ def _require_aware(instant: datetime, what: str) -> None:
 def reference_instant(label: AuditLabel) -> datetime:
     """Decision 1 as the owner set it (2026-10-22), in UTC.
 
-    ``published_at`` -- the price reacts to the story when it is published,
-    so that is where the grade starts -- except when ``published_at`` is
-    more than :data:`VENDOR_STAMP_TOLERANCE` after ``labeled_at``: no poll
-    fetches a story that far ahead of its own start, so the vendor's stamp is
-    wrong and ``labeled_at`` is used. Both must be aware.
+    Returns ``published_at`` unless it is more than
+    :data:`VENDOR_STAMP_TOLERANCE` after ``labeled_at``, in which case it
+    returns ``labeled_at`` (decision 1). Both must be aware.
     """
     _require_aware(label.published_at, "published_at")
     _require_aware(label.labeled_at, "labeled_at")
@@ -1476,12 +1354,6 @@ def grade(plan: AuditPlan, bars: Iterable[Bar]) -> GradeResult:
 # --------------------------------------------------------------------- #
 # Accuracy and transitions (unit 6.3, decision 13)
 # --------------------------------------------------------------------- #
-#
-# Pure, like the grading above: the runner (unit 6.4) loads the graded
-# outcomes and the status rows, calls :func:`audit_sources`, and writes what
-# comes back -- the ``sentiment_accuracy`` rows, the status update, the
-# ``audit_log`` row and the notification -- in the transaction that closes
-# the run (see ``models.SentimentSourceStatus``).
 
 #: Decision 13: below this percentage in **either** window demotes.
 DEMOTE_BELOW_PCT: Final = 52
@@ -1722,16 +1594,10 @@ class TransitionNotice:
 class Transition:
     """One source's state change in one run.
 
-    * ``changed_at`` -- the run instant, UTC; the new
-      ``sentiment_source_status.changed_at``. A demotion's ``changed_at`` is
-      therefore the instant every outcome that caused it had already been
-      graded by: each was matured, so its ``reference_at`` is earlier still,
-      and :data:`AccuracyBasis.SINCE_DEMOTION`'s strict ``>`` leaves it out.
-      **It is not** ``audit_log.at``: when ``run_at`` is the reading that set
-      ``audit_run.started_at``, ``changed_at`` equals ``started_at`` and lies
-      outside the run's half-open span. ``audit_log.at`` is the reading that
-      sets ``finished_at`` (:class:`AuditLogFields`). ``changed_at`` stays
-      the run instant regardless: only ``since_demotion`` reads it.
+    * ``changed_at`` -- the run instant, UTC, the new
+      ``sentiment_source_status.changed_at``. Not ``audit_log.at`` (see
+      :class:`AuditLogFields`); decision 20 says why ``since_demotion`` counts
+      from it.
     * ``basis`` / ``acted_on`` -- the ``scope = all`` rows, one per window in
       ``1h``, ``1d`` order, that the decision read; each is also among the
       run's stored :class:`AccuracyRow` s.
@@ -1803,16 +1669,10 @@ def earliest_reference_needed(status: CurrentStatus, run_at: datetime) -> dateti
     referenced after the run must still arrive, so that decision 21 can
     report them.
 
-    **The filter may run in SQL.** ``label_outcome.reference_at`` is
-    ``corollary.db.types.UtcDateTime``, which -- unlike ``Money`` -- defines
-    no refusing comparator, and whose ordering is sound: every value is bound
-    through ``process_bind_param`` as naive UTC, and SQLAlchemy's SQLite
-    dialect stores ``DATETIME`` as fixed-width ISO text
-    (``YYYY-MM-DD HH:MM:SS.ffffff``), so SQLite's text comparison is
-    chronological. The bound parameter takes the same path, so an aware
-    instant in any zone compares correctly. ``ingest.py`` already filters
-    ``published_at`` (also ``UtcDateTime``) this way, in
-    ``corollary/data/news/ingest.py``.
+    **The filter may run in SQL.** Unlike ``Money``,
+    ``label_outcome.reference_at`` is ``UtcDateTime``: stored as fixed-width
+    naive-UTC text, so SQLite's text comparison is chronological for an aware
+    instant in any zone.
     """
     _require_aware(run_at, "run_at")
     trailing_start = run_at - TRAILING_WINDOW
@@ -1829,19 +1689,10 @@ def compute_accuracy(
     """Every ``sentiment_accuracy`` row for one source and one run.
 
     One row per (window, basis, scope), zeros included, ordered by window
-    (``1h``, ``1d``), then basis, then scope (``all``, ``watch``,
-    ``discovery``) -- so the result is the same whatever order the outcomes
-    arrive in. ``trailing_28d`` counts outcomes with ``reference_at`` in
-    ``(run_at - 28 days, run_at]``; ``since_demotion`` -- computed only for a
-    ``demoted`` source -- those in ``(changed_at, run_at]``. Both are
-    orchestrator decisions; see the module docstring. Each row's
-    ``sessions`` is the number of distinct :func:`label_session` s among the
-    directional outcomes its ``graded`` counts (R3).
-
-    An outcome referenced after ``run_at`` is therefore in neither basis:
-    counting it would be reading the future. It is left out here rather than
-    raised (decision 21), and :func:`audit_source` is what reports it -- the
-    runner calls that, never this alone. Another source's outcome is refused.
+    (``1h``, ``1d``), basis, then scope (``all``, ``watch``, ``discovery``).
+    Uses decisions 19 and 20 and R3's :func:`label_session` count. Outcomes
+    referenced after ``run_at`` are left out here and reported by
+    :func:`audit_sources` (decision 21). Another source's outcome is refused.
     """
     _require_aware(run_at, "run_at")
     bases = _bases_for(status)

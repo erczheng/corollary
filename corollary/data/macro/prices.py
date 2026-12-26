@@ -33,23 +33,15 @@ Nothing after ``latest_completed`` is ever computed or written, whatever the
 feed returns: the store does not refuse a future-dated session, so this
 module is where that bound holds (U3's note to U5).
 
-``latest_completed`` is the caller's: the latest NYSE session whose close +
-60 minutes has passed, which is exactly
-:func:`corollary.data.macro.composite.expected_as_of` (C14). This module
-takes it as a parameter rather than reading a clock, refuses one that is
-not an NYSE session, and refuses one later than ``expected_as_of(now)`` --
-a session that has not closed + 60 minutes yet -- logged with
-:data:`LATEST_NOT_CLOSED_RULE`, before any request. An earlier one is allowed.
+``latest_completed`` is the caller's (see :func:`run_composite_prices`),
+never read from a clock here.
 
 Fetch ranges
 ------------
 
 Each fetch starts :data:`LOOKBACK_MARGIN_SESSIONS` sessions before the
 earliest bar its computation could read, and ends at ``latest_completed``'s
-calendar close. For the universe that margin is load-bearing (U1's note to
-U5): strength reads a name's *first bar given* as its listing date, so a
-fetch starting on the earliest window's first session would drop every
-long-listed name that happened to have no bar that day.
+calendar close.
 
 Rule 8
 ------
@@ -98,9 +90,7 @@ reads and the write, so the event loop the watchdog judges keeps running.
 Decimal
 -------
 
-:class:`~corollary.data.providers.interface.Bar` prices are already
-``Decimal`` and volumes ``int``; they are handed to U1's dataclasses as they
-are. No float is created anywhere on the path.
+Prices pass through as ``Decimal`` (see :func:`bar_series`); no float is created.
 """
 
 import asyncio
@@ -410,8 +400,6 @@ def _session_before(session: date, count: int) -> date:
 def _to_compute(newest: date | None, latest_completed: date) -> tuple[date, ...]:
     """C1's sessions for one component: the recheck window, or the history load."""
     if newest is None:
-        # The history load: load_start(L) through L, WINDOW_SESSIONS + 1
-        # sessions, so C9's ``previous`` window is whole on the first day.
         return nyse_sessions_between(load_start(latest_completed), latest_completed)
     floor = _session_before(newest, RECHECK_SESSIONS)
     if floor > latest_completed:
@@ -739,12 +727,8 @@ def _universe_gaps(
     :func:`_universe_series`) are reported as ``rejected_bars``, not as
     ``no_bars``: the feed did return bars for them.
 
-    A name with bars is in at most one of two kinds. ``missing_sessions``: a
-    computed session between its first and its newest bar that it has no bar
-    for, which is a hole in the feed. ``stopped_trading``: no such hole, and its
-    newest bar is before the newest computed session. That is a name that
-    stopped trading, such as a delisting the seed still lists (AES and TECH on
-    2026-12-08). The second mapping returned is ``{symbol: last bar's session,
+    ``missing_sessions`` and ``stopped_trading`` are defined in the module
+    docstring; the second mapping returned is ``{symbol: last bar's session,
     ISO}`` for the ``stopped_trading`` sample.
     """
     strength_sessions = plan.sessions[ComponentKey.STRENGTH]
@@ -836,10 +820,6 @@ def _compute(
         )
         rejected_sample = gaps["rejected_bars"].sample
         if any(g.count for g in gaps.values()):
-            # Only a fault in the bars warns: strength_ineligible is non-zero on
-            # every run (names listed under 252 sessions), for an expected
-            # reason, and a name or two stopping trading is a delisting. Many
-            # stopping on one session is not, so past the threshold that warns.
             faulty = any(gaps[kind].count for kind in _FAULT_GAPS) or (
                 stopped_together > STOPPED_TRADING_WARN_AT
             )
@@ -955,14 +935,9 @@ async def run_composite_prices(
     ``correlation_id`` goes on every log record and the report; ``None``
     generates one (``str(uuid4())``).
 
-    Raises, with nothing written, on a SPY or TLT fetch failure (logged with
-    :data:`FETCH_RULE`) and on corrupt SPY or TLT bars. On a universe fetch
-    failure (also logged with :data:`FETCH_RULE`) momentum and safe_haven
-    are computed and written first, strength and breadth are skipped, and
-    then the failure is re-raised, so the job still records the run as
-    failed (owner, 2026-12-08). Returns a
-    :class:`PricesRunReport`; a skipped component is in the report, not an
-    exception.
+    Raises on fetch failures (module docstring) and on corrupt SPY or TLT
+    bars. Returns a :class:`PricesRunReport`; a skipped component is in the
+    report, not an exception.
     """
     run_id = str(uuid.uuid4()) if correlation_id is None else correlation_id
     close = _require_inputs(latest_completed, now, run_id)

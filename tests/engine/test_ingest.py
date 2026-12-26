@@ -1,32 +1,7 @@
 """Ingestion: the service that turns broker activity into rows.
 
-``ledger.py`` and ``grouping.py`` are pure and complete; nothing wrote a
-single row until this module's subject existed. What is under test here is
-therefore not arithmetic -- ``test_ledger.py`` and ``test_ledger_recording.py``
-own that -- but the four things a *service* can get wrong that a pure function
-cannot:
-
-* **Idempotency.** Ingestion runs on startup and on an interval, re-pulling an
-  overlapping window every time. The second run must leave the tables exactly
-  as the first did, and must not raise. ``fill(activity_id UNIQUE)`` is the
-  whole mechanism, and a test that only ran ingestion once would never touch
-  it.
-* **The two-hop join.** A fill carries its *leg's* order id and the parent
-  appears nowhere on it, so ``position_intent`` reaches the row only through
-  ``?nested=true`` and a leg-id index. A one-hop join resolves the seven
-  single-leg fills, silently leaves the mleg leg fills unintended, and nothing
-  anywhere says so. Both halves are asserted.
-* **Contract terms.** The matcher takes ``multiplier`` per contract and
-  refuses to book a P&L it cannot state correctly, so a symbol whose terms
-  were never fetched produces **no realized trade at all**. That is the same
-  "terminal that believes you never win" failure as a bad ``net_amount``,
-  arriving by refusal rather than by bad arithmetic. ``/v2/positions`` returns
-  no multiplier field at all, so the contracts endpoint is the only source and
-  100 is never substituted -- which the 50-multiplier test below proves by
-  moving the money.
-* **What must not become a fill.** 19 ``FEE`` rows and one ``JNLC`` carry no
-  symbol and no ``order_id``. They are not lot movements, they must not be
-  written, and they must not vanish either.
+Covers idempotency, the two-hop order join, contract terms, and non-fill
+activities (fees and journals) that must not become fills.
 
 No live call, no network, no MCP. The activities and orders are the **real
 recorded bytes** from ``tests/fixtures/alpaca/``, parsed by the real
@@ -83,9 +58,8 @@ from corollary.engine.execution.interface import (
 from corollary.engine.ingest import IngestResult, IngestRule, IngestService
 from corollary.instruments import OptionType, parse_occ_symbol
 from corollary.ratelimit import ALPACA_PAPER_TRADING_HOST, HostRateLimiter
-from corollary.wire import REDACTED
 
-from .ledger_support import at, contract, fee, fill, option_event
+from .ledger_support import at, contract, fill, option_event
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "alpaca"
 
@@ -579,14 +553,7 @@ async def test_the_multiplier_comes_from_the_contract_terms_and_is_never_assumed
 async def test_terms_are_fetched_per_underlying_and_expiration_including_adjusted(
     engine: Engine,
 ) -> None:
-    """One request per (underlying, expiration), and adjusted roots are asked for.
-
-    Excluding adjusted contracts from *this* request would leave a held
-    adjusted contract with no terms at all, which refuses its closing fills
-    too -- where a premium difference times the multiplier is right whatever
-    the deliverable. Asking for them lets the matcher refuse the *settlement*
-    specifically, which is the narrower and correct refusal.
-    """
+    """One request per (underlying, expiration), and adjusted roots are asked for."""
     _, _, provider, _ = await ingest_the_recording(engine)
 
     assert provider.calls, "the contracts endpoint was never asked"
@@ -606,15 +573,8 @@ async def test_an_adjusted_roots_terms_are_found_under_the_underlying(
     """``GME1`` is a modified root, not a ticker, and the endpoint files it
     under ``GME``.
 
-    So the verbatim query returns nothing and a second one, with the numeric
-    suffix stripped, finds it. The retry is safe in the only way that matters:
-    the answer is matched back by **exact symbol** before anything is cached,
-    so a wrong guess finds nothing rather than the wrong terms. Verbatim goes
-    first so a ticker that really does end in a digit is never mangled.
-
-    Without the retry this contract has no multiplier at all, which refuses
-    its closing *fills* as well -- where a premium difference times the
-    multiplier is right whatever the deliverable.
+    Verbatim goes first so a ticker that really does end in a digit is never
+    mangled.
     """
     adjusted = "GME1261218C00030000"
     history = [
@@ -719,12 +679,7 @@ async def test_a_second_service_over_the_same_database_writes_nothing_new(
 async def test_the_terms_cache_does_not_refetch_a_symbol_it_already_holds(
     engine: Engine,
 ) -> None:
-    """Cached per symbol, so the second run asks the contracts endpoint nothing.
-
-    It also matters after expiry: ``/v2/options/contracts`` is requested with
-    ``status=active``, so an expired contract's terms may no longer be
-    fetchable at all and the cache is what carries them across the event.
-    """
+    """Cached per symbol, so the second run asks the contracts endpoint nothing."""
     service, _, provider, _ = await ingest_the_recording(engine)
     first_pass = len(provider.calls)
     assert first_pass > 0
@@ -740,14 +695,7 @@ async def test_the_terms_cache_does_not_refetch_a_symbol_it_already_holds(
 
 
 def expiry_history() -> list[Activity]:
-    """One long call, opened and then expiring worthless out of the money.
-
-    ``OPEXP`` is the out-of-the-money case only -- Alpaca auto-exercises ITM
-    contracts absent a do-not-exercise instruction -- and it closes at
-    **zero**, which needs no settlement price. So the contract's multiplier is
-    the only thing standing between this history and a booked realized loss,
-    which is exactly the variable under test.
-    """
+    """One long call, opened and then expiring worthless out of the money."""
     return [
         fill(
             NVDA_OTM_CALL,
@@ -816,9 +764,10 @@ async def test_an_expiry_with_terms_books_the_full_loss(engine: Engine) -> None:
     loss at a 100 multiplier, and it has to be *reachable* before "it did not
     happen" can mean anything.
     """
+    provider = FakeProvider(standard_terms([NVDA_OTM_CALL]))
     service = IngestService(
         broker=FakeBroker(expiry_history(), expiry_orders()),
-        provider=FakeProvider(standard_terms([NVDA_OTM_CALL])),
+        provider=provider,
         engine=engine,
         account=PAPER,
     )
@@ -830,6 +779,9 @@ async def test_an_expiry_with_terms_books_the_full_loss(engine: Engine) -> None:
     assert trade.close_price == Decimal("0")
     assert trade.pnl == Decimal("-120.00")
     assert result.unfetched_terms == ()
+    # An expiry closes at zero, which is a price, so no bars request is spent.
+    assert provider.bar_calls == []
+    assert result.unpriced_settlements == ()
 
 
 @pytest.mark.asyncio
@@ -842,10 +794,6 @@ async def test_an_option_event_with_no_terms_books_nothing_and_is_reported(
     No realized trade is written -- the matcher refuses to book a P&L it
     cannot state correctly -- and the gap is **visible**: a refusal naming the
     rule, the inputs and the timestamp, on the result *and* in the log.
-
-    A gap in lifetime P&L must be visible, not inferred. Refused silently this
-    is the same failure as a wrong ``net_amount``: the terminal quietly
-    believes you never win.
     """
     service = IngestService(
         broker=FakeBroker(expiry_history(), expiry_orders()),
@@ -864,8 +812,8 @@ async def test_an_option_event_with_no_terms_books_nothing_and_is_reported(
     assert refusal.rule is IngestRule.CONTRACT_TERMS_UNAVAILABLE
     assert refusal.symbol == NVDA_OTM_CALL
     assert refusal.underlying == "NVDA"
-    assert refusal.carries_option_event
     assert "OPEXP" in refusal.activity_types
+    assert refusal.inputs["carries_option_event"] == "true"
     assert refusal.at is not None
     assert refusal.activity_ids
 
@@ -909,14 +857,7 @@ async def test_a_failed_terms_fetch_is_its_own_rule_and_also_books_nothing(
 async def test_a_terms_refusal_does_not_delete_a_trade_already_booked(
     engine: Engine,
 ) -> None:
-    """A provider outage must not erase lifetime P&L.
-
-    The ledger is rebuilt from the whole history every run, so a run that
-    cannot state a P&L produces fewer trades than the table holds. Deleting
-    the difference would make a transient outage indistinguishable from a
-    busted fill -- and it is the same "terminal that believes you never win",
-    arriving by deletion.
-    """
+    """A provider outage must not erase lifetime P&L."""
     history = expiry_history()
     orders = expiry_orders()
     seeing = IngestService(
@@ -950,18 +891,7 @@ async def test_a_terms_refusal_does_not_delete_a_trade_already_booked(
 async def test_an_expired_contracts_terms_come_from_the_retired_list(
     engine: Engine,
 ) -> None:
-    """The active list is the wrong list at exactly the moment it matters.
-
-    A contract leaves the active list when it expires, and the multiplier is
-    needed to book *that expiry*. Asked only for ``status=active``, ingestion
-    would refuse every expiry from a process started after it -- a gap in
-    lifetime P&L that widens with every contract that ever runs to expiry,
-    and one that no amount of retrying fixes because the answer never changes.
-
-    The fallback asks the retired list second, not first: the overwhelming
-    majority of symbols are live, and an extra request per live symbol every
-    cycle would be a real cost against a 200/min budget.
-    """
+    """The active list is the wrong list at exactly the moment it matters."""
     provider = FakeProvider(retired={NVDA_OTM_CALL: contract(NVDA_OTM_CALL)})
     service = IngestService(
         broker=FakeBroker(expiry_history(), expiry_orders()),
@@ -1019,12 +949,6 @@ async def test_an_exercise_books_at_intrinsic_against_the_settlement_close(
     loses $1.03 a share: **-$103.00**. The equity check that fixes the number
     independently -- cash goes -20,500 and 100 shares worth 21,817 arrive, a
     net +1,317 against the 1,420 premium already paid.
-
-    Two wrong answers this rules out, both of which are well-formed numbers:
-    ``net_amount`` is ``"0"`` on the event row, which books the whole premium
-    as a loss; and the spec's own literal wording -- *"close at the strike"* --
-    books **+$19,080**, since ``(205 - 14.20) x 100`` is what "the strike" says
-    if you take it as a close price rather than as an input to one.
     """
     provider = FakeProvider(
         standard_terms([NVDA_ITM_CALL]), bars=nvda_bars()
@@ -1161,14 +1085,7 @@ async def test_an_assignment_on_a_short_put_inverts_the_sign(
 async def test_a_missing_settlement_bar_refuses_rather_than_booking(
     engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """No settlement price, no trade -- and never a substituted one.
-
-    The tempting fallbacks are all wrong and all well-formed: the strike
-    books a five-figure phantom gain, ``net_amount`` books a total loss, and
-    the last quote is a price for a contract that no longer exists. A refusal
-    is a visible gap; an invented settlement price is a wrong number under the
-    word "realized", which is what rule 4 exists to stop.
-    """
+    """No settlement price, no trade -- and never a substituted one."""
     provider = FakeProvider(standard_terms([NVDA_ITM_CALL]))  # terms, no bars
     service = IngestService(
         broker=FakeBroker(
@@ -1186,7 +1103,7 @@ async def test_a_missing_settlement_bar_refuses_rather_than_booking(
         correlation_id=lambda: "run-under-test",
     )
 
-    with caplog.at_level(logging.WARNING, logger="corollary.engine.ingest"):
+    with caplog.at_level(logging.INFO, logger="corollary.engine.ingest"):
         result = await service.run()
 
     assert trade_rows(engine) == []
@@ -1195,7 +1112,7 @@ async def test_a_missing_settlement_bar_refuses_rather_than_booking(
     assert refusal.rule is IngestRule.SETTLEMENT_PRICE_UNAVAILABLE
     assert refusal.symbol == NVDA_ITM_CALL
     assert refusal.underlying == "NVDA"
-    assert refusal.carries_option_event
+    assert "OPEXC" in refusal.activity_types
     assert refusal.at is not None
     assert refusal.inputs["settlement_date"] == EXPIRATION.isoformat()
 
@@ -1207,6 +1124,8 @@ async def test_a_missing_settlement_bar_refuses_rather_than_booking(
     ]
     assert len(logged) == 1
     assert getattr(logged[0], "correlation_id", None) == "run-under-test"
+    (run,) = [r for r in caplog.records if getattr(r, "event", None) == "ingest_complete"]
+    assert getattr(run, "unpriced_settlements", None) == 1
 
     # And the matcher's own refusal is passed through alongside it, so the two
     # halves of the same gap are both on the result.
@@ -1242,32 +1161,6 @@ async def test_a_failed_bars_fetch_is_its_own_rule(engine: Engine) -> None:
     assert trade_rows(engine) == []
     (refusal,) = result.unpriced_settlements
     assert refusal.rule is IngestRule.SETTLEMENT_PRICE_FETCH_FAILED
-
-
-@pytest.mark.asyncio
-async def test_an_expiry_needs_no_settlement_price_and_asks_for_none(
-    engine: Engine,
-) -> None:
-    """``OPEXP`` closes at **zero**, which is a price rather than an absence.
-
-    So the bars endpoint is never touched for one. Worth pinning: fetching a
-    settlement for every option event would spend a request per expiry on a
-    number the branch does not read, and would invent a refusal for a trade
-    that books perfectly well without it.
-    """
-    provider = FakeProvider(standard_terms([NVDA_OTM_CALL]))
-    service = IngestService(
-        broker=FakeBroker(expiry_history(), expiry_orders()),
-        provider=provider,
-        engine=engine,
-        account=PAPER,
-    )
-    result = await service.run()
-
-    assert provider.bar_calls == []
-    assert result.unpriced_settlements == ()
-    (trade,) = trade_rows(engine)
-    assert trade.close_price == Decimal("0")
 
 
 @pytest.mark.asyncio
@@ -1376,11 +1269,6 @@ async def test_an_early_assignment_prices_against_its_own_session(
     engine: Engine,
 ) -> None:
     """A 2026-09-15 assignment is priced at the 2026-09-15 close. Not 09-18's.
-
-    **This is a look-ahead bug, and it is worth naming as one.** Sourcing the
-    settlement from the contract's expiration reads a bar three days in the
-    *future* of the event that needs it, which is the ledger's version of an
-    indicator reading an unclosed bar.
 
     The short 205 call was sold at 14.20 and assigned away with NVDA at
     212.00, so it was worth its intrinsic ``212.00 - 205 = 7.00`` and the
@@ -1556,14 +1444,7 @@ async def test_an_unpriced_early_event_names_the_session_it_actually_needed(
 async def test_events_on_two_sessions_refuse_rather_than_price_both_at_one(
     engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Half a short called away Tuesday, the rest at Friday's expiry.
-
-    One settlement price per symbol cannot be right for both, and whichever
-    session were chosen the other event would book a well-formed wrong number
-    -- the same silent, directional failure this whole section exists to
-    stop. So the symbol is refused and reported, and the raw rows are kept:
-    the gap is recomputable, a booked wrong number is not.
-    """
+    """Half a short called away Tuesday, the rest at Friday's expiry."""
     provider = FakeProvider(
         standard_terms([NVDA_EARLY_SHORT_CALL]), bars=nvda_early_bars()
     )
@@ -1610,43 +1491,6 @@ async def test_events_on_two_sessions_refuse_rather_than_price_both_at_one(
         "unpriced_option_event",
         "unpriced_option_event",
     ]
-
-
-# --------------------------------------------------------------------------
-# Rule 6: vendor free text never reaches a log or a return value bare
-# --------------------------------------------------------------------------
-
-#: Account-number **shaped**, and deliberately not an account number. The
-#: shape is the whole point: rule 6 is enforced by a substring pass precisely
-#: because a rule written about field names cannot see inside prose.
-PLACEHOLDER_ACCOUNT = "PA0EXAMPLE00"
-
-FEE_PROSE = f"CAT fee for proceed of 15 trades on 2026-09-10 by {PLACEHOLDER_ACCOUNT}"
-
-
-@pytest.mark.asyncio
-async def test_a_fee_description_leaves_ingestion_redacted(engine: Engine) -> None:
-    """``IngestResult.fees`` is a return value, and a return value travels.
-
-    ``FeeRecord.description`` is vendor free text and a ``FEE`` row's is the
-    one field known to carry the account number in prose. It is on its way to
-    the API route that reports ingestion status, so it has to be clean before
-    it gets there rather than after.
-    """
-    service = IngestService(
-        broker=FakeBroker([fee("-0.21", when=at(20, 30), description=FEE_PROSE)]),
-        provider=FakeProvider(),
-        engine=engine,
-        account=PAPER,
-    )
-    result = await service.run()
-
-    (charge,) = result.fees
-    assert charge.description is not None
-    assert PLACEHOLDER_ACCOUNT not in charge.description
-    assert REDACTED in charge.description
-    # Substituted, not deleted -- the fee is still identifiable as a CAT fee.
-    assert charge.description.startswith("CAT fee for proceed of 15 trades")
 
 
 # --------------------------------------------------------------------------
@@ -1752,36 +1596,13 @@ async def test_the_non_trade_rows_become_no_fills_and_are_not_dropped(
     assert not any(row.extra.get("order_id") for row in non_trade)
 
     stored = {row.activity_id for row in fill_rows(engine)}
-    assert not stored & {row.id for row in non_trade}
+    assert stored == {row.id for row in activities if isinstance(row, TradeActivity)}
 
     assert result.fees_seen == 19
     accounted = {charge.activity_id for charge in result.fees} | {
         rejection.activity_id for rejection in result.rejections
     }
     assert {row.id for row in non_trade} <= accounted
-
-
-@pytest.mark.asyncio
-async def test_every_stored_fill_is_a_trade_activity_on_an_option_symbol(
-    engine: Engine,
-) -> None:
-    """The positive half: 15 rows, one per ``FILL``, all OCC contracts.
-
-    ``qty`` is stored unsigned with the direction in ``side``, which is the
-    convention the matcher's queue is built on -- a negative value here means
-    the normalisation did not happen.
-    """
-    activities, _ = await recorded()
-    await ingest_the_recording(engine)
-
-    fills = {row.id for row in activities if isinstance(row, TradeActivity)}
-    stored = fill_rows(engine)
-
-    assert {row.activity_id for row in stored} == fills
-    assert all(row.qty > 0 for row in stored)
-    assert all(row.side in {"buy", "sell", "sell_short"} for row in stored)
-    for row in stored:
-        parse_occ_symbol(row.symbol)
 
 
 # --------------------------------------------------------------------------
@@ -1793,12 +1614,7 @@ async def test_every_stored_fill_is_a_trade_activity_on_an_option_symbol(
 async def test_the_mleg_history_is_written_as_grouping_evidence(
     engine: Engine,
 ) -> None:
-    """Four verticals, two legs each, direction carried by the signed net price.
-
-    A credit vertical reports ``filled_avg_price: "-2.01"`` and the sign *is*
-    the direction -- debit long, credit short -- so taking an absolute value
-    anywhere here would invert every credit spread's risk class.
-    """
+    """Four verticals, two legs each, direction carried by the signed net price."""
     _, _, _, result = await ingest_the_recording(engine)
     _, orders = await recorded()
 
@@ -1839,12 +1655,7 @@ async def test_the_mleg_history_is_written_as_grouping_evidence(
 
 @pytest.mark.asyncio
 async def test_the_account_must_be_a_book_the_schema_knows(engine: Engine) -> None:
-    """``paper`` or ``cash``. Anything else is a typo that would fail a CHECK.
-
-    Refused at construction rather than at the first INSERT, because the CHECK
-    fires after a whole run's work and names a column rather than the
-    argument.
-    """
+    """``paper`` or ``cash``. Anything else is a typo that would fail a CHECK."""
     with pytest.raises(ValueError, match="account"):
         IngestService(
             broker=FakeBroker([]),

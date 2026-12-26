@@ -9,47 +9,15 @@ should know an endpoint path or a JSON field name.
 replace — does not exist until Phase 6, so there is no order path in this
 codebase for anything to reach. Rule 1 is satisfied by absence rather than by
 discipline. Every request below is a ``GET``, and
-``tests/engine/execution/test_no_order_path.py`` asserts that neither vendor
-file contains another verb.
+``tests/test_hard_rules.py``
+(``test_nothing_on_the_vendor_surface_issues_a_non_get_request``) asserts that
+neither vendor file contains another verb.
 
-Why raw ``httpx`` and not the ``alpaca-py`` SDK
------------------------------------------------
-
-The same reason step 3 gave for the market-data provider, restated here
-because it applies to this half too: ``alpaca-py`` annotates money as
-``float``. CLAUDE.md's first convention is *"Money as ``Decimal``, never
-``float``"*, and ``db/types.Money`` goes to the length of storing TEXT on
-SQLite to keep that true at the database boundary. A vendor client that
-converts prices to IEEE doubles on ingest defeats it at the *entry* boundary,
-where the loss is unrecoverable.
-
-On this host the argument has a specific edge. Most of the trading API returns
-money as **strings** (``"avg_entry_price": "8.21"``), which parse straight to
-``Decimal`` and make the whole thing easy. But ``GET
-/v2/account/portfolio/history`` returns **bare JSON numbers** (``"base_value":
-8413.04``, ``"equity": [8425.21, ...]``), so a parser written on the
-reasonable belief that "the trading API sends strings" would put the entire
-equity curve through doubles and nothing would say so. Hence
-:func:`corollary.wire.decode_json` — ``json.loads(text,
-parse_float=Decimal)`` — as the only entry point for a response body on this
-path. ``httpx``'s ``response.json()`` offers no hook for it and is never
-called here.
-
-Two token buckets, not one
---------------------------
-
-``data.alpaca.markets`` and ``paper-api.alpaca.markets`` each carry their own
-200 requests per minute. This broker bills the trading host only, through the
-process-wide :func:`~corollary.ratelimit.default_limiter`. A shared bucket
-would throttle the process to half its real allowance, invisibly: nothing
-errors, the poll just runs at half cadence.
-
-Paper is the default
---------------------
-
-:meth:`AlpacaBroker.from_env` builds paper credentials. Rule 5: every cold
-start comes up in Paper, and nothing in this phase calls
-``AlpacaCredentials.live_from_env``.
+Uses raw ``httpx`` rather than ``alpaca-py`` for the reason in
+``data/providers/alpaca.py`` (exact ``Decimal`` money). Response bodies go only
+through :func:`corollary.wire.decode_json` because portfolio history returns
+money as bare JSON numbers. Bills the trading host's bucket only
+(``ratelimit.py``).
 """
 
 import logging
@@ -145,31 +113,10 @@ _ASCENDING: Final = "asc"
 
 
 # --------------------------------------------------------------------------
-# What a vendor error body may write into a log
-# --------------------------------------------------------------------------
-
-#: :func:`~corollary.wire.vendor_detail` and its bound live in
-#: :mod:`corollary.wire`, vendor-neutral, because the market-data provider
-#: needs the identical treatment on its own ``_get`` -- it sends the same two
-#: auth headers and its errors reach the same logs. They were here first, and
-#: while they were, the provider had no redaction and no bound at all.
-#:
-#: :data:`~corollary.wire.ERROR_BODY_MAX` is re-exported rather than aliased:
-#: it is part of this module's observable behaviour, and a caller reasoning
-#: about how much of a body reaches a log should not have to know which module
-#: the constant moved to.
-
-# --------------------------------------------------------------------------
 # Wire decoding
 # --------------------------------------------------------------------------
 
-#: The coercions live in :mod:`corollary.wire`, vendor-neutral, because the
-#: market-data provider needs the identical decode path and ``as_datetime``'s
-#: nanosecond truncation must not exist twice. Re-bound here and wrapped in
-#: :func:`corollary.wire.translating`, so a malformed value surfaces as the
-#: :class:`BrokerError` this module's callers handle. A ``TypeError`` is
-#: deliberately not translated: a float reaching the money path is a bug in
-#: this repository, not a vendor response.
+#: Malformed values surface as :class:`BrokerError`; see ``wire.translating``.
 _decode = translating(BrokerError, decode_json)
 _as_decimal = translating(BrokerError, as_decimal)
 _as_int = translating(BrokerError, as_int)
@@ -189,11 +136,8 @@ def _log_refusal(rule: str, **inputs: Any) -> str:
     than the account.
 
     Separate from :func:`_reject` because not every refusal is fatal to the
-    response that carried it. A cashflow bucket whose length cannot be
-    reconciled with the curve is dropped while the curve itself stands, and
-    that drop has to leave the same record as a refusal that raises —
-    otherwise it is precisely the silence rule 8 is about, and the symptom
-    (an empty fee column) is indistinguishable from having paid no fees.
+    response that carried it; a dropped cashflow bucket must still leave a
+    warning record rather than silently disappearing.
     """
     detail = ", ".join(f"{key}={value!r}" for key, value in sorted(inputs.items()))
     logger.warning(
@@ -234,6 +178,14 @@ def _need_datetime(raw: Mapping[str, Any], key: str, what: str) -> datetime:
     if value is None:
         raise _reject(f"{what} is missing the required field {key!r}", keys=sorted(raw))
     return _as_datetime(value)
+
+
+def _need_flag(raw: Mapping[str, Any], key: str, what: str) -> bool:
+    """A yes-or-no the vendor always states. Its absence is never read as "no"."""
+    value = raw.get(key)
+    if not isinstance(value, bool):
+        raise _reject(f"{what} does not state {key!r} as true or false", value=value)
+    return value
 
 
 def _object(payload: Any, what: str) -> Mapping[str, Any]:
@@ -316,10 +268,10 @@ def _account(payload: Any) -> Account:
         options_approved_level=_as_int(raw.get("options_approved_level")),
         options_trading_level=_as_int(raw.get("options_trading_level")),
         balance_asof=_as_date(raw.get("balance_asof")),
-        trading_blocked=bool(raw.get("trading_blocked", False)),
-        account_blocked=bool(raw.get("account_blocked", False)),
-        transfers_blocked=bool(raw.get("transfers_blocked", False)),
-        trade_suspended_by_user=bool(raw.get("trade_suspended_by_user", False)),
+        trading_blocked=_need_flag(raw, "trading_blocked", "the account"),
+        account_blocked=_need_flag(raw, "account_blocked", "the account"),
+        transfers_blocked=_need_flag(raw, "transfers_blocked", "the account"),
+        trade_suspended_by_user=_need_flag(raw, "trade_suspended_by_user", "the account"),
         shorting_enabled=bool(raw.get("shorting_enabled", False)),
         # Masked here and only here: the full number is not kept on any
         # object this module returns (rule 6).
@@ -554,11 +506,8 @@ def _optional_str(value: Any) -> str | None:
 def _epoch_int(stamp: Any) -> int:
     """A portfolio-history stamp as epoch seconds.
 
-    A stamp spelled as a JSON float decodes to a ``Decimal``, and a bare
-    ``int()`` of one with a huge exponent raised a raw ``MemoryError`` -- or,
-    smaller, never finished -- so that shape goes through the bounded
-    conversion and fails as a ``BrokerError``. Every other shape reads exactly
-    as ``int()`` always read it.
+    A ``Decimal`` stamp goes through the bounded conversion and fails as a
+    ``BrokerError``; other shapes use ``int()``.
     """
     if isinstance(stamp, Decimal):
         return _decimal_to_int(stamp)
@@ -593,26 +542,10 @@ def _portfolio_history(payload: Any) -> PortfolioHistory:
         for index, stamp in enumerate(stamps)
     )
 
-    # The **fifth** parallel array, and the one that used to go unmeasured.
-    # Alpaca documents a bucket as *"accumulated value in dollar amount as of
-    # the end of each time window"* — one value per window, exactly like
-    # `equity` — and `PortfolioHistory.cashflow` promises its caller the
-    # arrays are "aligned index-for-index with `points`". Passed through
-    # unchecked, a bucket of the wrong length dates a fee or a deposit to the
-    # wrong day in whatever zips it, and a consumer trusting that docstring
-    # has nowhere else to catch it.
-    #
-    # **Dropped rather than raised**, which is the one way this differs from
-    # the three arrays above. Those are `required` in Alpaca's schema and
-    # *are* the curve: without them there is no answer to return at all.
-    # `cashflow` is optional and annotates the curve, so a bucket that cannot
-    # be dated does not make one equity value wrong — and raising would take
-    # the whole chart down, and with it (rule 9's watchdog) the engine, over a
-    # fee column. A bucket is already absent for ordinary reasons: this
-    # account's `JNLC` is dated outside the recorded window and simply is not
-    # in the map, so absence was never an assertion of zero. A mis-dated fee
-    # is the one outcome with no honest reading, and dropping is what removes
-    # it. The drop is logged with both lengths, per rule 8.
+    # Cashflow is optional and only annotates the curve, so a misaligned bucket
+    # is dropped and logged (rule 8) rather than mis-dated; raising would take
+    # the chart down, and through the watchdog the engine. An absent bucket
+    # never means zero.
     cashflow: dict[str, tuple[Decimal | None, ...]] = {}
     cashflow_raw = _object(raw.get("cashflow") or {}, "the cashflow map")
     for bucket, values in cashflow_raw.items():
@@ -716,16 +649,8 @@ class AlpacaBroker(BrokerAccount):
     def _detail(self, response: httpx.Response) -> str:
         """This response's body, bounded and de-identified for an error message.
 
-        **Both halves of the key pair** go in as literals, because both are
-        sent: :meth:`AlpacaCredentials.headers` puts the key id in
-        ``APCA-API-KEY-ID`` and the secret in ``APCA-API-SECRET-KEY`` on every
-        request. Alpaca echoes neither in an error body, and nothing about
-        that is a guarantee — anything in front of it that reflects request
-        headers into an error page (a WAF, a corporate proxy, a future error
-        shape) writes a credential into a body this method then quotes into an
-        exception message, and rule 6 covers log output. A 40-character secret
-        sits well inside :data:`ERROR_BODY_MAX`, so the bound is no protection
-        here; the redaction is.
+        Passes both halves of the key pair because both headers are sent; see
+        :func:`corollary.wire.vendor_detail` for the redaction and bound.
         """
         return vendor_detail(
             response.text,
@@ -919,18 +844,8 @@ class AlpacaBroker(BrokerAccount):
 # The ``trade_updates`` websocket
 # --------------------------------------------------------------------------
 #
-# The third vendor socket, and the only one that is not market data. It lives
-# here rather than with the two quote streams because it is an order-lifecycle
-# feed on the **trading** host: a different hostname, a separate rate-limit
-# bucket, and paper or live decided by which key pair opened it. Everything
-# transport-shaped is inherited from `corollary.sockets.VendorStream`, which
-# owns rule 9's close attribution so that the three sockets cannot answer that
-# question differently.
-#
-# Nothing here places an order. Rule 1 has exactly one path to `submit_order`
-# and it is inside `RiskManager.approve()`; this socket *listens* to what
-# happened to orders, which is the opposite direction and is what makes it
-# safe to have on the trading host at all.
+# Order-lifecycle feed on the trading host; inherits close attribution and
+# reconnect from ``VendorStream``. Read-only: listens, never places orders.
 
 #: The one stream this socket listens to. Alpaca's trading websocket
 #: multiplexes by name and ``trade_updates`` is the only name Corollary wants:
@@ -959,19 +874,11 @@ def trade_updates_url(credentials: AlpacaCredentials) -> str:
 
 
 def _whole(value: Decimal | None, what: str) -> int | None:
-    """A quantity as an ``int``, refusing a fractional one.
+    """A quantity as an ``int``.
 
-    Alpaca sends quantities as strings, which parse to ``Decimal`` exactly. A
-    non-integral one is **refused**, not rounded: this book trades contracts,
-    the one asset class that fills fractionally is not traded here, and a
-    rounded quantity is a position size that is wrong with nothing on screen
-    to say so.
-
-    A whole number too large for an ``int`` is refused too, as a
-    ``BrokerError`` like the fractional one: ``"1e999999999999"`` parses to a
-    finite, integral ``Decimal``, and a bare ``int()`` of it raised a raw
-    ``MemoryError`` past the trade-update catch -- or, smaller, never
-    finished.
+    Fractional quantities and values too large for an ``int`` raise
+    :class:`BrokerError`; see :func:`corollary.wire.decimal_to_int` and
+    :class:`TradeUpdate`.
     """
     if value is None:
         return None
@@ -1050,13 +957,8 @@ class AlpacaTradeUpdateStream(VendorStream):
             # able to tell a reader which of the two happened.
             name=TRADE_UPDATES_STREAM,
             url=trade_updates_url(credentials),
-            # JSON, which Alpaca's trading stream documents alongside
-            # msgpack. The decoder reads every frame by this socket's codec,
-            # not by the frame's opcode: the paper host answers in *binary*
-            # frames whose payload is UTF-8 JSON, and a JSON socket decodes
-            # those as JSON. Dispatching on the opcode sent them to msgpack,
-            # dropped the authorization and listening replies, and halted the
-            # engine on rule 9's handshake condition after every start.
+            # Decoded by this socket's codec, not the frame opcode: the paper
+            # host sends JSON replies in binary frames. See ``sockets.Codec``.
             codec=JSON_CODEC,
             activity=activity,
             connect=connect,
@@ -1111,12 +1013,9 @@ class AlpacaTradeUpdateStream(VendorStream):
     # -- the protocol ------------------------------------------------------
 
     async def run_session(self) -> None:
-        """One connection, with the handshake flag belonging to it.
+        """One connection, resetting the handshake flag before connecting.
 
-        The reset is the whole override. A reconnect has confirmed nothing
-        until it says so, and a flag carried over from the connection that
-        just dropped would disarm the handshake condition for exactly the
-        reconnect that failed to complete.
+        See :attr:`listening`.
         """
         self._listening = False
         await super().run_session()
@@ -1183,12 +1082,8 @@ class AlpacaTradeUpdateStream(VendorStream):
         subscription the server dropped is a rejection whoever dropped it, and
         it records the rule, the inputs and the timestamp.
 
-        The flag is set **only** on an acknowledgement that names
-        :data:`TRADE_UPDATES_STREAM`. ``{"streams": []}`` is the server saying
-        it will send nothing, and reading the frame's name alone turned that
-        into confirmation -- the one piece of evidence that can detect a
-        non-functioning order socket, reporting healthy about a socket
-        listening to nothing.
+        The flag is set only when the acknowledgement names
+        :data:`TRADE_UPDATES_STREAM`; see :attr:`listening`.
         """
         data = message.get("data")
         streams = data.get("streams") if isinstance(data, Mapping) else None
@@ -1249,31 +1144,12 @@ class AlpacaTradeUpdateStream(VendorStream):
     def _publish(self, message: Mapping[str, Any]) -> None:
         """Translate one event and hand it to the sink.
 
-        An event this fails on is logged and skipped rather than fatal: one
-        unreadable message must not cost every *later* fill its notification,
-        which is what a raised exception here would do. The catch is scoped to
-        the translation for that reason.
-
-        **The sink is inside the containment too**, in its own block: called
-        after the ``try``, anything it raised propagated out of ``run()`` and
-        killed the order feed with **no** ``record_stream_closed`` and no
-        reconnect -- the engine blind to its own fills while rule 9 believed
-        the socket healthy. ``api/fanout.py``'s ``wire_action`` is a ``dict``
-        lookup with no exhaustiveness checking, so a fifth ``PositionIntent``
-        member is a ``KeyError`` on this line.
-
-        **The catch names the ``ArithmeticError`` family, not a member of
-        it.** A non-finite ``Decimal`` can no longer be built out of a wire
-        value -- ``corollary.wire._decimalise`` refuses one at the decode
-        boundary -- and this is the second line of defence, because this path
-        has now been broken twice by the same family arriving from different
-        corners: ``InvalidOperation`` out of a comparison, then
-        ``OverflowError`` out of ``int(Decimal('Infinity'))``, which was *not*
-        in this tuple and so escaped every frame above it -- all of which
-        catch only ``SocketClosed`` -- and killed the socket permanently with
-        rule 9's close condition never recorded. ``ValueError`` covered its
-        sibling ``int(Decimal('NaN'))``, which is exactly what made the path
-        look covered.
+        An unreadable event is logged and skipped so later fills still reach
+        the sink. The sink has its own block because an exception out of
+        ``run()`` ends the feed with no recorded close and no reconnect (and
+        ``api/fanout.py``'s ``wire_action`` lookup is not exhaustive). The
+        catch names the whole ``ArithmeticError`` family as a second line
+        behind ``corollary.wire._decimalise``.
         """
         try:
             update = _trade_update(message.get("data"))

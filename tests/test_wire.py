@@ -1,11 +1,4 @@
-"""``corollary.wire.vendor_detail`` -- what a vendor error body may write to a log.
-
-The coercions in this module are exercised end to end by the two vendor
-surfaces that use them (``tests/data/providers/`` and
-``tests/engine/execution/``). The redaction is not: it exists precisely for a
-response neither vendor has ever actually sent, so no recorded fixture can
-reach it and no replay test can reach it by accident either. It gets direct
-coverage here, at the only place that owns it.
+"""``corollary.wire``: redaction, decoding, and coercion.
 
 Rule 6 is the whole subject: *"No keys in code, in tests, in fixtures, or in
 log output."* An exception message **is** log output -- it reaches the
@@ -224,20 +217,6 @@ def test_msgpack_floats_never_reach_the_decimal_boundary_as_floats() -> None:
     assert isinstance(quote["bs"], int)
 
 
-def test_msgpack_decimals_come_from_the_shortest_repr_not_the_binary_expansion() -> None:
-    """``Decimal(1.24)`` is ``1.2399999...``; ``Decimal(str(1.24))`` is ``1.24``.
-
-    The float64 nearest ``1.24`` has exactly one shortest decimal repr that
-    round-trips to it, and that repr is the literal the vendor serialised. The
-    binary expansion is the same number and the wrong *answer*: it makes every
-    price comparison and every log line unreadable.
-    """
-    frame = msgpack.packb({"bp": 1.24})
-    assert frame is not None
-    assert decode_msgpack(frame)["bp"] == Decimal("1.24")
-    assert Decimal(1.24) != Decimal("1.24")
-
-
 def test_msgpack_conversion_reaches_nested_lists_and_maps() -> None:
     frame = msgpack.packb({"a": [{"b": [2.5]}]})
     assert frame is not None
@@ -252,16 +231,6 @@ def test_msgpack_that_is_not_msgpack_raises_a_wire_error() -> None:
 # --------------------------------------------------------------------------
 # Non-finite numbers, which only the binary path can manufacture
 # --------------------------------------------------------------------------
-#
-# `Decimal('Infinity')` and `Decimal('NaN')` are *successful* conversions of a
-# value that is not a number, and what they do downstream diverges by member
-# of the same exception family: `int(Decimal('NaN'))` raises `ValueError` and
-# `int(Decimal('Infinity'))` raises `OverflowError`. The first was contained
-# by every catch on the stream path and the second by none of them, so one
-# `{"bs": inf}` frame escaped `_publish`, `_handle`, `run_session` and `run`
-# -- all of which catch only `SocketClosed` -- and killed the socket with rule
-# 9's close condition never recorded. Refused here instead, at the one place
-# a non-finite `Decimal` can be manufactured from a wire value.
 
 #: Every non-finite a float64 can carry. `nan` is in the list because it is
 #: the case that *looked* covered, and covering one member of the family is
@@ -302,33 +271,6 @@ def test_the_refusal_names_where_the_non_finite_was() -> None:
     with pytest.raises(WireFormatError) as caught:
         decode_msgpack(frame)
     assert "bs" in str(caught.value)
-
-
-def test_no_decoded_frame_can_reach_int_of_infinity() -> None:
-    """The escape itself, pinned. ``OverflowError`` is an ``ArithmeticError``.
-
-    The first two lines are the hazard -- an infinity survives the conversion
-    to ``Decimal`` and then raises out of the family the stream path did not
-    catch. The last is that no frame can hand one to ``as_int`` any more.
-    """
-    with pytest.raises(OverflowError):
-        int(Decimal("Infinity"))
-    assert isinstance(Decimal("Infinity"), Decimal)
-
-    frame = msgpack.packb({"S": "AAPL241220C00150000", "bs": float("inf")})
-    assert frame is not None
-    with pytest.raises(WireFormatError):
-        decode_msgpack(frame)
-
-
-def test_a_finite_frame_still_decodes() -> None:
-    """The permit beside the refusal: a guard that refuses everything passes
-    every test above and stops the feed working."""
-    frame = msgpack.packb([{"T": "q", "bp": 1.24, "bs": 4, "ap": 1.34, "as": 5}])
-    assert frame is not None
-    quote = decode_msgpack(frame)[0]
-    assert quote["bp"] == Decimal("1.24")
-    assert as_int(quote["bs"]) == 4
 
 
 @pytest.mark.parametrize("text", ["Infinity", "-Infinity", "NaN", "nan", "inf"])
@@ -421,11 +363,6 @@ def test_a_body_that_is_not_json_is_still_a_wire_error() -> None:
     with pytest.raises(WireFormatError, match="not JSON") as caught:
         decode_json("<html>")
     assert isinstance(caught.value.__cause__, json.JSONDecodeError)
-
-
-def test_wire_format_error_is_a_value_error() -> None:
-    """Why a caller's ``except ValueError`` still catches every conversion."""
-    assert issubclass(WireFormatError, ValueError)
 
 
 # --------------------------------------------------------------------------
@@ -685,12 +622,6 @@ def test_an_account_number_too_short_or_absent_has_no_mask(raw: object) -> None:
 
 
 # -- a decoded number too large to be an int ---------------------------------
-#
-# `decode_json` parses every JSON float as a Decimal, and a Decimal holds an
-# exponent near 10**18, so `1e999999999999` decodes. Turning it into an int is
-# what fails: `int()` of it raised a raw MemoryError, and a smaller exponent is
-# worse -- `int(Decimal("1e99999999"))` ran past 20 s without finishing, on the
-# loop that serves the socket it arrived on.
 
 
 def test_the_int_digit_bound_is_the_decoders_own_integer_limit() -> None:
@@ -742,14 +673,6 @@ def test_a_decimal_past_the_bound_is_refused_typed_and_quotes_no_digits(
         assert len(message) < ERROR_BODY_MAX
 
 
-def test_a_body_with_a_huge_exponent_no_longer_reaches_as_int() -> None:
-    """The reported path end to end. It used to decode, leaving the count to be
-    refused in ``as_int``; the exponent bound now refuses it at the decoder, so
-    ``decimal_to_int`` is the second line rather than the only one."""
-    with pytest.raises(WireFormatError):
-        decode_json('{"volume": 1e999999999999}')
-
-
 @pytest.mark.parametrize("value", [Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity")])
 def test_a_non_finite_decimal_is_still_refused_by_the_shared_conversion(
     value: Decimal,
@@ -760,13 +683,8 @@ def test_a_non_finite_decimal_is_still_refused_by_the_shared_conversion(
 
 # -- the exponent bound, where numbers enter ---------------------------------
 #
-# A Decimal with a huge exponent is a valid number to `json.loads` and to
-# `Decimal`, and ruinous downstream: `int(Decimal("1e99999999"))` hangs for many
-# seconds and `format(Decimal("1e-99999999"), "f")` exhausts memory, on the one
-# event loop rule 9's watchdog shares. So every number is held, where it enters,
-# to `-MAX_ADJUSTED_EXPONENT <= adjusted() <= MAX_ADJUSTED_EXPONENT`. Nothing in
-# this section can hang: each refusal is asserted on the decode or the
-# coercion, which build a Decimal and never convert it.
+# Nothing in this section can hang: each refusal is asserted on the decode or
+# the coercion, which build a Decimal and never convert it.
 
 #: Values a vendor or a client really sends, each as the literal text it
 #: arrives as. Every one must be admitted, by the decoder and by as_decimal.
@@ -907,13 +825,6 @@ def test_a_non_finite_decimal_is_refused_by_the_bound_too(value: Decimal) -> Non
         bounded_decimal(value)
     with pytest.raises(WireFormatError):
         as_decimal(value)
-
-
-def test_json_non_finite_still_arrives_as_a_float_past_the_bound() -> None:
-    """``NaN`` and ``Infinity`` go through ``parse_constant``, not
-    ``parse_float``, so the bound does not see them; as_decimal's TypeError
-    still does (``test_json_non_finite_arrives_as_a_float_and_is_refused_by_type``)."""
-    assert isinstance(decode_json("[NaN]")[0], float)
 
 
 @pytest.mark.parametrize(

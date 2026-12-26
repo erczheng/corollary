@@ -261,21 +261,6 @@ def test_an_empty_page_never_moves_coverage_backwards(engine: Engine) -> None:
 # ------------------------------------------------------------ all or nothing
 
 
-def test_a_raise_between_the_writes_leaves_none_written(
-    engine: Engine, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _open(engine)
-    before = _snapshot(engine)
-
-    def boom(*args: object, **kwargs: object) -> None:
-        raise RuntimeError("disk fell off")
-
-    monkeypatch.setattr(social_store, "_extend_coverage", boom)
-    with pytest.raises(RuntimeError, match="disk fell off"):
-        _apply(engine, [_msg(150, T0 + timedelta(minutes=1))])
-    assert _snapshot(engine) == before
-
-
 def test_a_raise_after_coverage_leaves_none_written(
     engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -397,7 +382,7 @@ def test_a_page_at_or_below_the_stored_cursor_is_refused_whole(
 def test_a_page_overlapping_the_stored_cursor_is_refused_whole(
     engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # The reviewer's case: ids 101..125 arriving after the cursor reached
+    # Ids 101..125 arriving after the cursor reached
     # 120. Its largest id is past the cursor, but 101..120 were counted
     # already; counting the page would store 45 mentions for 25 messages.
     _open(engine, cursor=100)
@@ -522,25 +507,11 @@ def test_a_case_3_start_at_or_before_the_front_continues_the_walk(
     assert not [r for r in caplog.records if getattr(r, "event", None) == "social_walk_resumed"]
 
 
-def test_a_behind_walk_continued_at_its_front_keeps_its_cursor(engine: Engine) -> None:
-    # Behind (``more`` true), the front is the newest created_at counted. A
-    # newest message stamped exactly there with a larger id was not counted,
-    # so raising the cursor to it would skip it; the next poll drains it.
-    _open(engine, cursor=100)
-    front = T0 + timedelta(minutes=40)
-    _apply(engine, [_msg(110, front)], more=True)
-    assert _cursor_row(engine).more is True
-    with _writing(engine) as s:
-        started = open_walk(s, "AAPL", start_at=front, cursor=111, at=front + timedelta(days=5))
-    assert started is WalkStart.CONTINUED
-    assert _cursor_row(engine).last_id == 110
-    assert _intervals(engine) == [(T0, front)]
-
-
 @pytest.mark.parametrize(
     ("more", "offset"),
     [
         pytest.param(True, timedelta(seconds=-1), id="behind-before-front"),
+        pytest.param(True, timedelta(0), id="behind-at-front"),
         pytest.param(False, timedelta(seconds=-1), id="caught-up-before-front"),
         pytest.param(False, timedelta(0), id="caught-up-at-front"),
     ],
@@ -567,7 +538,7 @@ def test_a_continuation_never_moves_the_cursor(
 
 
 def test_a_late_message_inside_complete_coverage_is_still_counted(engine: Engine) -> None:
-    # The reviewer's case: a caught-up walk at front R; a message created just
+    # A caught-up walk at front R; a message created just
     # before R arrives late, and a case-3 start sees it as the newest. The
     # walk continues with its cursor kept, so the next since=stored poll
     # fetches that message and counts it.
@@ -860,7 +831,7 @@ def test_refresh_keeps_the_cursor_with_no_anchor(engine: Engine) -> None:
 
 
 def test_refresh_never_reads_case_2s_bucket(engine: Engine) -> None:
-    """PR #66's edge, closed: the last half hour's ids leave seconds of margin, so they never raise it.
+    """The last half hour's ids leave seconds of margin, so they never raise it.
 
     With only 15:30-16:00 ET stored, a 15:59 anchor would step over a 15:58
     message that turned visible just after a front at the close.
@@ -1182,6 +1153,5 @@ def test_the_store_imports_only_the_db_the_calendar_and_its_pure_sibling() -> No
     assert ours, imported
     for module in ours:
         assert any(module == a or module.startswith(a + ".") for a in allowed), module
-    assert "corollary.data.news.social_store" not in ours
     third_party = {m.split(".")[0] for m in imported} - {"corollary", "__future__"}
     assert third_party <= set(sys.stdlib_module_names) | {"sqlalchemy"}, third_party

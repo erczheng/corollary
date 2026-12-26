@@ -1,15 +1,7 @@
 """``GET /api/news/watch`` and ``POST``/``DELETE /api/news/watch/{ticker}``.
 
-The spec's *Testing* section, verbatim: *"add, remove, the 409 one past the
-34-manual-watch cap (Q13), and refusal to remove a non-manual member; exactly
-one ``audit_log`` row and one ``watchlist_changed`` emit per change; nothing
-emitted on a refused request"*. For the cap, also: the 34th add succeeds, a
-removal frees a slot, and the cap is the same with and without the seed and
-with and without positions. Beyond that: a 503 with no asset list (never
-an unvalidated ticker), a 422 for a ticker that is not an active US equity,
-re-adding after a removal, and the audit row rendering through the existing
-``/api/settings/audit`` route in the words ``web/src/lib/settings.ts`` and
-``mockData.ts`` already assume (``not watched`` -> ``watched``).
+Covers the spec's *Watch routes* list
+(``docs/superpowers/specs/2026-09-23-phase-3-context-design.md``).
 
 Emits are counted as ``notification`` rows written by the real runtime the
 lifespan starts -- the one path every operator action takes -- so "exactly

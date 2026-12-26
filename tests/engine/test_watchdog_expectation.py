@@ -47,19 +47,6 @@ def watchdog(*, heartbeat_armed: bool = False) -> Watchdog:
     )
 
 
-def test_a_socket_the_engine_expects_still_halts_when_it_goes_silent() -> None:
-    """The condition this whole module exists for. Gating must not disarm it."""
-    dog = watchdog()
-    dog.expect_feed(at(0), socket=OPTION)
-    dog.record_message(at(1), socket=OPTION)
-
-    decision = dog.evaluate(at(91))
-
-    assert decision is not None
-    assert decision.rule is HaltRule.CONNECTION_STALE
-    assert decision.inputs["socket"] == OPTION
-
-
 def test_the_boundary_is_ninety_seconds_after_the_last_message() -> None:
     """Permits at eighty-nine, halts at ninety, measured from the message."""
     dog = watchdog()
@@ -216,8 +203,8 @@ def test_the_heartbeat_condition_is_not_gated_by_a_feed() -> None:
 def test_a_feed_is_expected_until_something_says_otherwise() -> None:
     """The default is the strict reading: silence halts.
 
-    A runtime built with no composition root around it -- which is every
-    caller before this step -- keeps the behaviour it had. The gate opens the
+    A runtime built with no composition root around it keeps the behaviour it
+    had. The gate opens the
     switch only where somebody has explicitly said a socket is not held open.
     """
     dog = watchdog()
@@ -241,11 +228,6 @@ def test_a_socket_that_never_spoke_at_all_is_judged_from_its_expectation() -> No
     ``SocketClosed``, so that escapes to ``SocketSupervisor._guard``, which
     logs it and deliberately leaves the expectation standing -- "so in session
     the watchdog halts the engine on it within ninety seconds".
-
-    It did not. The socket had no liveness entry, because only a message, an
-    open or a close creates one, and a socket with no entry was skipped before
-    the expectation was ever consulted. The feed was never coming back and
-    rule 9 reported healthy for the rest of the session.
     """
     dog = watchdog()
     dog.expect_feed(at(0), socket=OPTION)

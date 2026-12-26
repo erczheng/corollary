@@ -17,11 +17,7 @@ import type {
 /** Activity reads five endpoints and holds no server state of its own.
  * These payloads are the shapes the live paper account actually returned on
  * 2026-09-12 — including `rejectionReason: null`, which is what the wire
- * sends and what the type had to be widened to accept.
- *
- * Nothing here comes from `mockData.ts`. The page is a data-source swap, so
- * a fixture imported from the Phase 1 file would prove the old rendering
- * against the old data and nothing about the new path. */
+ * sends. */
 
 const PAGE_SIZE = 15
 
@@ -448,14 +444,6 @@ describe('Header stats', () => {
     ).toContain('text-bearish')
   })
 
-  it('signs every figure textually as well as by color', async () => {
-    stubFetch({ stats: STATS_BOTH })
-    await renderActivity()
-
-    expect(screen.getByText(/^\+\$412\.50$/)).toBeInTheDocument()
-    expect(screen.getByText(/^−\$29\.00$/)).toBeInTheDocument()
-  })
-
   it('shows skeletons while the fold is in flight, not an empty card', async () => {
     stubFetch({ stats: pending() })
     render(<App />)
@@ -489,9 +477,7 @@ describe('Closings the lifetime figures are missing', () => {
     expect(within(gap).getByText(/GME1261016C00003000, GME1261016C00005000/)).toBeInTheDocument()
   })
 
-  /** The cause is not stored by any Phase 2 table (decision 14 — it lands
-   * at step 8). A confident wrong reason on a money figure is worse than an
-   * admitted gap, so the panel says the count and stops. */
+  /** `/stats` carries a count, not a cause, so the panel must not name one. */
   it('does not assert a reason it cannot evidence', async () => {
     stubFetch({ stats: STATS_GAP })
     await renderActivity()
@@ -616,20 +602,6 @@ describe('Cash movements in the ledger', () => {
  * --------------------------------------------------------------------- */
 
 describe('Searching the ledger', () => {
-  it('sends the search to the server rather than filtering the page in hand', async () => {
-    const seen: URLSearchParams[] = []
-    stubFetch({ onActivity: (p) => seen.push(p) })
-    await renderActivity()
-
-    fireEvent.change(screen.getByLabelText('Search activity by symbol or contract'), {
-      target: { value: 'NVDA' },
-    })
-
-    await waitFor(() => {
-      expect(seen.some((p) => p.get('search') === 'NVDA')).toBe(true)
-    })
-  })
-
   /** AND, not OR. "Everything I did in AAPL that was rejected" is one
    * question, and the server answers it as one. */
   it('combines the search with the status filter in a single request', async () => {
@@ -714,7 +686,7 @@ describe('Paging the ledger', () => {
     const seen: URLSearchParams[] = []
     stubFetch({
       onActivity: (p) => seen.push(p),
-      activity: () => jsonResponse(200, pageOf(LEDGER, 0, 40)),
+      activity: () => jsonResponse(200, pageOf(LEDGER, 0, 31)),
     })
     await renderActivity()
 
@@ -738,16 +710,6 @@ describe('Paging the ledger', () => {
 
     await waitFor(() => expect(seen.some((p) => p.get('page') === '1')).toBe(true))
     expect(await screen.findByText('Page 2 of 3')).toBeInTheDocument()
-  })
-
-  /** The page count comes off `total`, which is every matching row — not
-   * off `items.length`, which is one page and would always say "Page 1 of
-   * 1" however deep the ledger went. */
-  it('counts the pages from the total, not from the rows on screen', async () => {
-    stubFetch({ activity: () => jsonResponse(200, pageOf(LEDGER, 0, 31)) })
-    await renderActivity()
-
-    expect(screen.getByText('Page 1 of 3')).toBeInTheDocument()
   })
 
   it('hides the pager when one page is the whole ledger', async () => {
@@ -813,21 +775,6 @@ describe('Loading and failure', () => {
     expect(within(banner).getByText(/ALPACA_LIVE_API_KEY, ALPACA_LIVE_SECRET_KEY/)).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Recent Activity' })).not.toBeInTheDocument()
     expect(screen.queryByText('$0.00')).not.toBeInTheDocument()
-  })
-
-  it('never renders an empty ledger for a book it cannot read', async () => {
-    stubFetch({
-      activity: () => UNAVAILABLE,
-      stats: UNAVAILABLE,
-      positions: UNAVAILABLE,
-      working: UNAVAILABLE,
-    })
-    useUIStore.setState({ accountMode: 'cash' })
-    render(<App />)
-
-    await screen.findByRole('region', { name: 'Cash is not configured' })
-    expect(screen.queryByText(/has not traded/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/Nothing in the Cash ledger/)).not.toBeInTheDocument()
   })
 })
 

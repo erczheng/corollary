@@ -398,9 +398,6 @@ describe('payoff at expiry', () => {
   })
 })
 
-/** Sells fill at or above their limit and trigger at or below their stop;
- * buys are the mirror. The asymmetry is the whole point of the two order
- * types and is trivially easy to write backwards. */
 describe('expiry', () => {
   it('counts calendar days in UTC on both sides', () => {
     expect(daysToExpiry('2026-08-14', '2026-08-07')).toBe(7)

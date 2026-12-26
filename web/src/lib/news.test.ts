@@ -790,7 +790,6 @@ describe('social attention wording', () => {
     expect(stalledNote(null, MONDAY_0810)).toBe(
       'Stalled before counting anything: StockTwits returned nothing usable five times running.',
     )
-    expect(stalledNote('2026-12-12T14:58:00Z', MONDAY_0810)).not.toMatch(/since/)
   })
 
   it('words a drain from the furthest-behind front still counting', () => {

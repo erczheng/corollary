@@ -236,11 +236,8 @@ export function PositionRow({
             )}
           </button>
         </td>
-        {/* Days to expiry. The most time-sensitive fact about an option,
-            and the page said nothing about it until now — it lived only
-            inside the contract string, where nothing could count it down.
-            `caution`, never `error`: a position running out of time is
-            not a system failure, it's a deadline. */}
+        {/* Days to expiry. `caution`, never `error`: running out of time is
+            a deadline, not a system failure. */}
         <td className={`${CELL} ${urgency === 'normal' ? '' : 'text-caution'}`}>
           <span title={`Expires ${formatExpiry(position.expiry)}`}>
             {dte < 0 ? 'Expired' : dte === 0 ? 'Today' : `${dte}d`}
@@ -256,10 +253,7 @@ export function PositionRow({
         </td>
         <td className="whitespace-nowrap px-3 py-1 text-right">
           <div className="flex items-center justify-end gap-2">
-            {/* Close is the order button: it opens the ticket rather than
-                submitting. One word, one behaviour — the old fast-and-
-                irreversible Close and a slow deliberate one would have been
-                the same word doing two different things. */}
+            {/* Close opens the ticket; it does not submit. */}
             <button
               type="button"
               onClick={() => onSelectMode('close')}

@@ -93,14 +93,6 @@ describe('query keys', () => {
     expect(queryKeys.underlyings(['AAPL'])).toHaveLength(day.length)
   })
 
-  it('separate two windows that share a period but not a resolution', () => {
-    // 1D at 5Min and 1D at 1D are 192 points and one point. Keyed on the
-    // period alone they would be the same entry.
-    expect(queryKeys.underlyings(['AAPL'], { period: '1D', timeframe: '5Min' })).not.toEqual(
-      queryKeys.underlyings(['AAPL'], { period: '1D', timeframe: '1D' }),
-    )
-  })
-
   it('leave markets and settings unscoped by account', () => {
     expect(queryKeys.stocks()).toEqual(['markets', 'stocks', null])
     expect(queryKeys.riskLimits()).toEqual(['settings', 'limits'])

@@ -4,9 +4,8 @@ The database URL comes from ``corollary.db.session.database_url()`` unless
 alembic.ini or a caller overrides it, so ``alembic upgrade head`` and the
 running engine can never open different files.
 
-``render_as_batch`` is on because SQLite cannot ALTER a column in place;
-Alembic's batch mode rebuilds the table instead. Nothing in the initial
-migration needs it, but the first ALTER would fail obscurely without it.
+``render_as_batch`` makes ``--autogenerate`` emit batch operations, because
+SQLite cannot ALTER a column in place.
 """
 
 from logging.config import fileConfig
@@ -19,19 +18,10 @@ from corollary.db.session import create_db_engine, database_url
 config = context.config
 
 if config.config_file_name is not None:
-    # ``disable_existing_loggers=False`` is load-bearing, not tidiness.
-    #
-    # ``logging.config.fileConfig`` defaults it to **True**, which switches off
-    # every logger that already exists at the moment it runs. Decision 1 puts
-    # the engine and the API in one process, so the natural place to run
-    # ``upgrade head`` is the FastAPI lifespan -- and with the default, doing
-    # that silences every ``corollary.*`` logger for the life of the process.
-    #
-    # Rule 8: "A rejected order records the rule that rejected it, the inputs,
-    # and the timestamp. Silent rejection is a bug." This is exactly how that
-    # bug arrives: nothing raises, nothing is configured wrongly, and the
-    # rejection log is simply empty. ``test_migrating_does_not_silence_the_
-    # engines_loggers`` pins it.
+    # ``fileConfig`` defaults ``disable_existing_loggers`` to True, which
+    # switches off existing ``corollary.*`` loggers and silences rule 8's
+    # rejection log when ``upgrade head`` runs in the engine's process.
+    # ``test_migrating_does_not_silence_the_engines_loggers`` pins it.
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata

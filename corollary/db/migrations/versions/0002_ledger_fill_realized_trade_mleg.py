@@ -10,91 +10,20 @@ tables and both run against this schema. Two revisions each declaring
 ``alembic upgrade head`` outright — not subtly, and not only for whoever
 wrote the second one. So the schema for both lands here, ahead of either.
 
-**Why these tables exist at all: Alpaca computes no realized P&L.** There is
-no P&L field on any activity, no ``position_intent`` on a fill, and no leg
-grouping on a position — a four-leg iron condor is four unrelated position
-rows. Every figure the Activity page shows is therefore Corollary's
-arithmetic over the broker's raw record, and these four tables hold that
-record and that arithmetic. ``fill`` in particular exists because
-``page_size`` on the activities endpoint maxes at 100, so re-fetching all
-history per request is untenable.
+Key schema choices (full reasons in ``corollary/db/models.py``):
 
-Six choices here are not obvious, and each one is a way to be wrong about
-money:
-
-* **Every money column is VARCHAR(40), not NUMERIC or REAL** — the same
-  choice ``0001`` made for ``risk_limit.value``, for the same reason. SQLite
-  has no exact-decimal storage class and applies NUMERIC *affinity* to the
-  declared type, so a NUMERIC column converts ``'8.21'`` to an IEEE double on
-  the way in. ``corollary.db.types.Money`` resolves to ``String(40)`` on
-  SQLite and converts back to ``Decimal`` on read, so no float touches the
-  path. The storage types are written out **literally** here rather than
-  imported, because a migration is a frozen record of the schema on the day;
-  if they drift from the models, ``tests/db/test_migrations.py`` fails.
-
-* **The money CHECKs are a *shape* constraint, deliberately weaker than
-  ``ck_risk_limit_value``.** That constraint requires the text to start with a
-  digit, because a negative or zero risk ceiling silently stops the bot
-  trading. Copied onto ``pnl`` it would reject **every losing trade**, which
-  is the normal case. So these admit a leading ``-``, admit zero (an
-  ``OPEXP`` closes at zero; a scratch trade nets zero) and bound no
-  magnitude. What they still refuse is text that is not a number — because
-  ``Money`` reads the column back through ``Decimal(value)`` and
-  ``Decimal('NaN')`` *succeeds*. A stored NaN then **raises**
-  ``InvalidOperation`` on any ordering comparison -- unlike ``float('nan')``,
-  which answers False -- so the "biggest loser" sort fails outright rather
-  than mis-sorting. The silent half is the dangerous one: ``==`` is False
-  without raising, and ``sum()`` folds lifetime P&L to NaN. ``Infinity`` is
-  worse again, propagating through arithmetic without ever raising. Nothing
-  on the read path refuses either value, so this CHECK is the only guard.
-
-* **``pnl`` is signed, and SQL may not order, compare or aggregate it.** TEXT
-  storage buys exactness and costs ordering. That cost is handled in
-  ``corollary.db.types``, where the column raises ``MoneyComparisonError``
-  rather than answering, not here — it is a property of the type rather than
-  of the schema. The schema-level consequence worth knowing before step 7:
-  lifetime realized P&L, average win, average loss and win rate are **all
-  Python folds over loaded rows**, because ``SUM``, ``AVG``, ``MIN`` and
-  ``ORDER BY`` are unavailable to every one of them.
-
-* **``fill.activity_id`` is VARCHAR(128) and UNIQUE.** The activity id is
-  **composite** — ``20260910131125598::68cda3e9-…``, a 17-digit timestamp
-  concatenated with a UUID, 55 characters. It is not a bare UUID and a column
-  sized for one would truncate it. The UNIQUE is the whole of idempotent
-  ingestion: ingestion runs on startup and on an interval, re-pulling an
-  overlapping window every time, and without it the second pass doubles every
-  fill and the matcher books every position twice.
-
-* **``fill.order_id``, ``fill.group_id`` and ``fill.position_intent`` are all
-  nullable, and each absence means something specific.** Intent lives on the
-  *order*, not the fill, so it arrives through a join that can fail — and
-  guessing would defeat the column, since ``side`` takes three values
-  (``sell_short`` opens a short, ``sell`` closes a long) and ``buy`` is
-  *both* BTO and BTC. A non-trade activity has no ``order_id`` at all;
-  ``group_id`` is the only linkage it gets, and therefore the only way to
-  attribute a fee to an expiry, an assignment or an exercise.
-
-* **``fill.qty`` and ``mleg_leg.ratio`` assert ``typeof() = 'integer'``, not
-  merely ``> 0``.** SQLite's INTEGER *affinity* converts only when the
-  conversion is lossless, so ``VALUES (1.5)`` into an INTEGER column stores a
-  REAL and reports no error. Options trade in whole contracts, and a leg
-  ratio in simplest form is whole by definition. ``> 0`` because both columns
-  store the **normalised, unsigned** convention: a ``FILL`` carries an
-  unsigned ``qty`` with a separate ``side``, while a non-trade row carries a
-  *signed* ``qty`` and no ``side``, so ingestion turns the sign into a side
-  and keeps the magnitude. A negative value here means that did not happen,
-  which is how a matcher books an exercise backwards.
-
-``mleg_leg`` keys on ``(group_id, symbol)`` and carries no ``account`` of its
-own. Leg ratios arrive in simplest form — Alpaca requires the GCD across a
-group's ``ratio_qty`` values to be 1 — so two legs on one symbol would
-already have been combined into one, and a duplicate is a parse error rather
-than something to merge. The book comes from the group, because a
-denormalised copy is a second answer to "which book is this in", and two
-answers is how a cash leg ends up under a paper group. ``ON DELETE CASCADE``
-is on the foreign key as well as ``delete-orphan`` on the relationship, so
-raw SQL cannot leave an orphan either; an orphan leg is grouping evidence
-pointing at nothing, which is worse than no evidence.
+* Storage types are written literally because a migration is a frozen record.
+* Money columns are ``VARCHAR(40)`` with the weaker signed shape CHECK (see
+  ``_money_shape`` in ``models.py``); ``pnl`` is signed and SQL may not order,
+  compare or aggregate it (see ``RealizedTrade`` and ``corollary.db.types``).
+* ``fill`` holds raw activities because Alpaca computes no realized P&L;
+  ``fill.activity_id`` is ``VARCHAR(128)`` and UNIQUE (see ``Fill``).
+* ``fill.order_id``, ``fill.group_id`` and ``fill.position_intent`` are
+  nullable (see ``Fill`` and ``FILL_SIDES``).
+* ``fill.qty`` and ``mleg_leg.ratio`` assert ``typeof() = 'integer'`` and
+  ``> 0`` (see ``_positive_count`` and ``Fill``).
+* ``mleg_leg`` keys on ``(group_id, symbol)``, carries no ``account``, and
+  uses ``ON DELETE CASCADE`` (see ``MlegGroup.legs`` and ``MlegLeg``).
 
 **No seed rows.** ``0001`` seeds because a risk ceiling absent is a ceiling
 unenforced. Every row here is observed history, and a seeded fill would be an

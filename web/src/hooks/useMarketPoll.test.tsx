@@ -67,15 +67,7 @@ afterEach(() => {
 })
 
 describe('the shared cadence constants', () => {
-  /** **This test is the client half of a two-sided invariant.** The server
-   * holds `MARKETS_FOREGROUND_POLL_MS = 400` in
-   * `corollary/api/routes/markets.py` and derives `STOCK_SNAPSHOT_TTL` from
-   * it, so that N tabs polling at this interval cost one Alpaca request per
-   * interval rather than N. That claim holds only while the two numbers are
-   * equal, and the server's
-   * `test_the_cache_ttl_is_the_foreground_poll_interval` fails loudly if the
-   * server half moves. Nothing failed if *this* half moved, which is what
-   * this test closes. Move them together or not at all. */
+  /** The server holds the same number in `corollary/api/routes/markets.py`. */
   it('pins the foreground interval at the server cache TTL', () => {
     expect(MARKETS_FOREGROUND_POLL_MS).toBe(400)
   })
@@ -156,12 +148,7 @@ describe('useMarketPoll', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  /** The floor is **structural, not conventional**. The constant test above
-   * pins the number; this pins "no subscriber may ask for less than it".
-   * 200ms is 300/min against a hard 200/min bucket, and `ratelimit.py`
-   * *waits* rather than refusing — so an unclamped call site would overspend
-   * the vendor budget with nothing failing, surfacing as latency creep that
-   * looks like it worked. */
+  /** `subscribe` clamps faster intervals up to the foreground floor. */
   it('clamps a faster request up to the foreground floor', async () => {
     const fetchMock = stubFetch()
     const half = MARKETS_FOREGROUND_POLL_MS / 2
@@ -186,10 +173,7 @@ describe('useMarketPoll', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  /** The one value the clamp could not see. `NaN <= 0` is false, so it
-   * passed the opt-out, and `Math.max(NaN, floor)` is NaN, so it passed the
-   * clamp too — reaching `setInterval` as a zero delay. `Infinity` overflows
-   * the timer the other way and fires almost at once. Both mount nothing. */
+  /** Non-finite intervals mount nothing. */
   it.each([Number.NaN, Number.POSITIVE_INFINITY])(
     'mounts nothing for a non-finite interval (%s)',
     async (interval) => {
@@ -203,10 +187,6 @@ describe('useMarketPoll', () => {
   )
 })
 
-/** The three states are one hook and one constant pair, and the whole point
- * is that the app-level mount and the Markets mount never both hold a
- * timer: two intervals would double the vendor rate for as long as both
- * pages agreed to run. */
 describe('foreground superseding background', () => {
   function mountBoth() {
     const Wrapper = wrapper()

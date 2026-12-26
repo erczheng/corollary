@@ -41,18 +41,10 @@ caller's own cadence -- 180/hour by the spec's budget, leaving 20 for
 retries -- is what keeps a *fixed-window* server counter happy after an idle
 spell, and this bucket is the backstop.
 
-**The Alpaca hosts no longer have that hole** (2026-11-02). They used to be a
-bucket of depth 200 refilling at 200/min, so a cold start admitted 200 at
-once plus 200 more over the minute: 400 against a server ceiling of 200. That
-was not theoretical. The SPDR catch-up's sequential CUSIP lookups on
-``paper-api.`` were admitted at network speed, and on two starts in a row the
-server answered 429 at the same holding, lookup #233 of 474 (Fair Isaac,
-XLK), so the seed was never built. A host outside the table is now budgeted by
-:func:`ceiling_budget`: depth ``C // 20`` and refill ``C - 2 × depth``, so
-``depth + refill`` stays under the server's ``C`` with a margin for jitter.
-For Basic that is depth 10, steady 180/min, and a worst rolling minute of
-190. The steady 180 still covers the hottest planned load: the market poll
-at ~150/min on ``data.``, and the account trio at 12/min on ``paper-api.``.
+**The Alpaca hosts do not have that hole.** A bucket whose depth and refill
+both equal the ceiling drew real 429s on ``paper-api.``; hosts outside the
+table use :func:`ceiling_budget` so ``depth + refill`` stays under the
+server's ceiling with a margin for jitter.
 
 **Two hosts, one bucket** (Phase 3 step 4). SEC's fair-access policy caps a
 requester at 10 requests per second *across* EDGAR, and the N-PORT path spans
@@ -108,8 +100,7 @@ ALPACA_DATA_HOST = "data.alpaca.markets"
 #: ``/v2/options/contracts``, which is why the market-data path touches it.
 ALPACA_PAPER_TRADING_HOST = "paper-api.alpaca.markets"
 
-#: The live trading API. Named here so the third bucket exists the day Phase 7
-#: needs it; nothing in Phase 2 reaches it.
+#: The live trading API, used for Cash-mode reads when live keys are set.
 ALPACA_LIVE_TRADING_HOST = "api.alpaca.markets"
 
 #: Company reference data -- market cap today, and PRD section 7's news,
@@ -118,7 +109,9 @@ ALPACA_LIVE_TRADING_HOST = "api.alpaca.markets"
 FINNHUB_HOST = "finnhub.io"
 
 #: Alpaca's documented Basic-plan ceiling, per host. Algo Trader Plus raises
-#: this to 10,000/min, which is a constructor argument and not a code change.
+#: only ``data.alpaca.markets`` to 10,000/min while the trading host stays at
+#: 200; passing 10,000 to ``HostRateLimiter`` raises every Alpaca host, so an
+#: upgrade needs a per-host budget for ``data.alpaca.markets`` in code.
 DEFAULT_REQUESTS_PER_MINUTE = 200
 
 #: Finnhub's free-tier ceiling. A third of Alpaca's, on a host that is not
@@ -181,10 +174,9 @@ class HostBudget:
     per-hour vendor ends up metered per minute.
 
     ``burst`` is the bucket's depth, the most it grants back to back from
-    idle. ``None`` means ``requests``, which was the only shape before
-    2026-11-02. The worst count in any one rolling window is
-    ``burst + requests``. :func:`ceiling_budget` derives both from a server's
-    stated ceiling so that sum stays under it.
+    idle. ``None`` means ``requests``. The worst count in any one rolling
+    window is ``burst + requests``. :func:`ceiling_budget` derives both from
+    a server's stated ceiling so that sum stays under it.
     """
 
     requests: int
@@ -281,9 +273,9 @@ _TOKEN_EPSILON = 1e-9
 class TokenBucket:
     """A bucket of depth ``capacity``, refilled smoothly at ``refill`` per ``per_seconds``.
 
-    ``refill`` defaults to ``capacity``, the shape every bucket had before
-    2026-11-02. Over any window of ``per_seconds`` the bucket admits at most
-    :attr:`worst_case_per_window`, ``capacity + refill``.
+    ``refill`` defaults to ``capacity``. Over any window of ``per_seconds``
+    the bucket admits at most :attr:`worst_case_per_window`,
+    ``capacity + refill``.
 
     Not thread-safe and deliberately not trying to be: the design spec chose
     one process with an asyncio event loop, so the only concurrency here is
@@ -402,12 +394,11 @@ class HostRateLimiter:
         #: The **server's** ceiling for every host outside the table -- the
         #: Alpaca hosts. It is not the bucket's size: :func:`ceiling_budget`
         #: derives a depth and refill that keep the worst rolling minute
-        #: under it (module docstring, 2026-11-02).
+        #: under it.
         self._requests_per_minute = requests_per_minute
-        #: Derived, and so validated, here rather than at the first
-        #: ``bucket_for``: a ceiling too small to keep under (below 3) raised
-        #: ``ValueError`` from deep inside a provider's or broker's ``_get``,
-        #: where callers handling ``ProviderError``/``BrokerError`` missed it.
+        #: Validated here so an invalid ceiling raises ``ValueError`` at
+        #: construction instead of inside ``_get``, where callers catch
+        #: ``ProviderError``/``BrokerError``, not ``ValueError``.
         self._default_budget = ceiling_budget(requests_per_minute, 60.0)
         #: A bare ``int`` in ``per_host`` is requests **per minute**, which is
         #: what every caller before Phase 3 passed; a :class:`HostBudget`

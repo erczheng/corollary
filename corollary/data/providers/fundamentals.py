@@ -84,8 +84,9 @@ class FundamentalsError(RuntimeError):
     Note that :meth:`FundamentalsProvider.market_caps` does **not** raise this
     for a per-symbol failure -- that is a :attr:`MarketCapStatus.UNAVAILABLE`
     entry, so one bad symbol cannot cost the other twenty-five their answers.
-    It is raised for a condition that makes the whole call meaningless, such
-    as a malformed batch request.
+    It is raised when a vendor request fails or its body cannot be read;
+    ``market_caps`` catches it per symbol, while single-symbol methods let it
+    through.
     """
 
 
@@ -126,23 +127,10 @@ class MarketCap:
     def reported(cls, symbol: str, value: Decimal) -> "MarketCap":
         """A figure, **rounded to whole dollars here rather than by the caller**.
 
-        The rounding is not cosmetic, and it is on the constructor rather
-        than in one vendor's adapter so that a second fundamentals vendor
-        cannot reintroduce it by forgetting.
-
-        **A non-positive or non-finite figure is refused outright**, for
-        exactly that reason and with more at stake. ``REPORTED`` is the one
-        status carrying a value, so this is the only place a number enters
-        the dollar column, and ``0`` is the number that renders, sorts to the
-        top of an ascending list and states that a live company is worth
-        nothing -- the fund error quoted in the module docstring, one row
-        lower down. ``finnhub.market_cap_from_profile`` declines a
-        non-positive vendor figure before it gets here, with the
-        vendor-specific logging that answer needs; the *rule* lives on the
-        type so decision 12's SEC EDGAR path cannot arrive without it. A
-        caller that trips this has a bug, and a ``ValueError`` out of a
-        constructor is how it finds out; at the vendor boundary the residual
-        catch records it as an internal fault rather than a vendor outage.
+        The rounding and the non-positive/non-finite refusals live on this
+        constructor so any future vendor (decision 12's SEC EDGAR path) cannot
+        omit them. A ``ValueError`` here means a caller bug; vendor boundaries
+        catch it as an internal fault rather than a vendor outage.
 
         Finnhub computes market cap in a double and emits up to seventeen
         significant digits -- ``2913456.7891234567`` millions is a real
@@ -175,24 +163,15 @@ class MarketCap:
         # than ``decimal``'s default half-even, because half-even's
         # bias-cancelling only pays when rounded values are summed, and these
         # are displayed one per row and never added together -- while half-up
-        # is what a reader re-checking the arithmetic by hand computes. Every
-        # value reaching the ``quantize`` is positive, because zero and below
-        # are refused immediately below, so half-up and half-ceiling coincide
-        # and there is no sign asymmetry to reason about.
+        # is what a reader re-checking the arithmetic by hand computes.
         #
         # Named at the call site rather than left to the default because a
         # bare ``quantize`` reads ``decimal.getcontext().rounding`` -- global,
         # mutable process state. A money figure that moves because something
         # else in the process changed a global is not reproducible.
         #
-        # Finite first, and not only for tidiness: ``Decimal("NaN") <= 0``
-        # raises ``InvalidOperation`` rather than answering, so the ordering
-        # is what makes the comparison below safe to write as one. ``NaN``
-        # also survives ``quantize`` untouched -- it is returned, not raised
-        # on -- and would serialise as ``null``, which is both harmless and
-        # indistinguishable from a fund. ``Infinity`` would have overflowed
-        # the ``quantize``; refusing it here means both non-finite shapes
-        # fail on one stated line instead of one line and one accident.
+        # Finite check first because ``Decimal("NaN") <= 0`` raises
+        # ``InvalidOperation`` instead of comparing.
         if not value.is_finite():
             raise ValueError(
                 f"market cap for {symbol} is {value}, which is not a finite "
@@ -243,12 +222,6 @@ class FundamentalsProvider(ABC):
     Async for the reason ``MarketDataProvider`` is: one process, one event
     loop, and a synchronous call here would block the loop that answers the
     API.
-
-    Deliberately small. PRD section 7 gives this vendor three more jobs -- news,
-    the economic and earnings calendar, and analyst consensus -- and each of
-    those is its own method on this interface when its phase arrives, rather
-    than a generic ``fetch(endpoint)`` that would put the vendor's URL shapes
-    back in front of the engine.
     """
 
     @abstractmethod

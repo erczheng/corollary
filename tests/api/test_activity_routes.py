@@ -1,26 +1,4 @@
-"""The ledger surface: the realized-trade table, and the header cards above it.
-
-Two rules decide this module, and both are about arithmetic that SQL is not
-allowed to do.
-
-**Decision 11.** ``pnl`` is a ``Money`` column, which is TEXT on SQLite, so
-``SUM``, ``AVG``, ``MIN``, ``MAX`` and ``ORDER BY`` over it raise
-``MoneyComparisonError`` rather than answering lexicographically. Lifetime
-realized P&L, average win, average loss and the win counts are therefore
-Python folds over **every** loaded ``realized_trade`` row. A capped window
-would make four figures labelled "lifetime" mean something narrower than the
-word, so the *table* is what pages.
-
-**Open question 4, resolved.** An adjusted root reaching an ``OPEXC``/
-``OPASN`` branch is refused and produces no ``realized_trade`` row. The
-figures above are then *known-incomplete*, and the API has to say so -- hence
-``ActivityStats.notBooked``. A number that is quietly missing a trade is the
-failure this whole module exists to avoid.
-
-The router is mounted here rather than assumed: ``api/app.py`` belongs to a
-different dispatch, and a test that only passes once somebody else edits a
-file is a test that cannot fail for its own reason.
-"""
+"""The ledger surface: the realized-trade table, and the header cards above it."""
 
 import logging
 from collections.abc import Callable
@@ -459,20 +437,7 @@ def test_has_more_is_false_on_the_last_page(
 
 
 def test_the_table_is_paged_on_a_total_order() -> None:
-    """The tie-break is asserted on the statement, not on the rows.
-
-    ``at`` alone is not a total order: the composite activity id does not
-    sort chronologically -- stamps repeat and the UUID half breaks ties
-    arbitrarily -- and ``transaction_time`` does not either at microsecond
-    resolution. Page on an order that is only nearly total and one row lands
-    on two pages while another lands on none.
-
-    Asserted here rather than by paging tied rows because **that test has no
-    teeth**: SQLite answers a fully-tied ``ORDER BY`` in rowid order, so
-    dropping the tie-break leaves every behavioural assertion green while
-    removing the only thing that guarantees it. Written and watched to fail
-    both ways before it was kept.
-    """
+    """The tie-break is asserted on the statement, not on the rows."""
     from corollary.api.deps import AccountMode
     from corollary.api.routes.activity import fills_query
 
@@ -717,38 +682,11 @@ def test_the_module_asks_sql_no_question_about_money() -> None:
 # --------------------------------------------------------------------------
 
 
-def adjusted_exercise(session: Session) -> None:
-    """A ``GME1`` exercise: a fill row, and deliberately no realized trade.
+def unpriced_adjusted_exercise(session: Session) -> None:
+    """A ``GME1`` exercise as ingestion writes it: no price, no realized trade.
 
     An adjusted root delivers 100 GME **plus** 10 GME.WS while ``multiplier``
-    and ``size`` both report 100, so there is no honest dollar figure. The
-    matcher refuses, the contracts really are gone, and the page has to say
-    the lifetime figure is missing one.
-    """
-    add_fill(
-        session,
-        activity_id="gme-open",
-        symbol=GME1,
-        intent="buy_to_open",
-        price="1.20",
-        when=at(0),
-    )
-    add_fill(
-        session,
-        activity_id="gme-exercise",
-        symbol=GME1,
-        side="sell",
-        intent="sell_to_close",
-        price="2.50",
-        when=at(5),
-        order_id=None,
-        group_id="grp-1",
-    )
-
-
-def unpriced_adjusted_exercise(session: Session) -> None:
-    """The same ``GME1`` exercise as ingestion now writes it: with no price.
-
+    and ``size`` both report 100, so there is no honest dollar figure.
     ``OPEXC`` carries ``net_amount: "0"``, so the close price is synthesised
     as intrinsic value against the OCC strike -- and an adjusted root is
     exactly the finding that the strike is not what the deliverable changes
@@ -817,30 +755,6 @@ def test_a_close_with_no_price_is_still_counted_in_the_gap(
     assert stats["notBooked"] == 1
     assert stats["notBookedSymbols"] == [GME1]
     assert stats["lifetimePnl"] == 0.0
-
-
-def test_a_close_with_no_realized_trade_is_counted_rather_than_hidden(
-    registry: ServiceRegistry, db_engine: Engine
-) -> None:
-    seed(db_engine, adjusted_exercise)
-
-    with TestClient(build(registry, db_engine)) as client:
-        stats = client.get("/api/activity/stats").json()
-
-    assert stats["notBooked"] == 1
-    assert stats["lifetimePnl"] == 0.0
-
-
-def test_the_gap_names_the_contract_so_it_can_be_reconciled(
-    registry: ServiceRegistry, db_engine: Engine
-) -> None:
-    """A bare count cannot be checked by hand. The symbol can."""
-    seed(db_engine, adjusted_exercise)
-
-    with TestClient(build(registry, db_engine)) as client:
-        stats = client.get("/api/activity/stats").json()
-
-    assert stats["notBookedSymbols"] == [GME1]
 
 
 def test_a_fully_booked_ledger_reports_no_gap(

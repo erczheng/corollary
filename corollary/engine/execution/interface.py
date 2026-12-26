@@ -20,15 +20,15 @@ resolves that, and the resolution is the reason this file exists:
 ``Protocol`` is a type a route can reach; a method raising
 ``NotImplementedError`` is a method a route can call. Either turns the
 guarantee back into a convention, and rule 1 exists precisely so that there is
-no convention to rely on. ``tests/engine/execution/test_no_order_path.py``
-pins it.
+no convention to rely on. ``tests/test_hard_rules.py``
+(``test_no_module_declares_a_broker_execution_type``) pins it.
 
 Nothing in this module knows that Alpaca exists. The types below are the
 vocabulary the rest of the engine speaks — the ledger, the grouper and the API
 routes see these and never a vendor payload.
 
-Four things this file is deliberate about
------------------------------------------
+Two things this file is deliberate about
+----------------------------------------
 
 **Money is ``Decimal`` and signs are preserved, never normalised.** A short
 position reports ``qty: "-1"`` *alongside* ``side: "short"``, with
@@ -38,14 +38,6 @@ credit is a liability — the same rule ``web/src/lib/orders.ts`` states as a
 short's ``openUnitValue`` being negative. Take an absolute value anywhere on
 this path and every credit spread's payoff curve inverts.
 
-**Intent comes from the order, never from ``side``.** On the activities
-endpoint ``side`` takes three values: ``sell_short`` opens a short, ``sell``
-closes a long, and ``buy`` is *both* buy-to-open and buy-to-close. Two of the
-four actions are indistinguishable from ``side`` alone, which is what makes
-the fill-to-order join mandatory rather than convenient — see
-:attr:`FillSide.implied_intent`, which returns ``None`` for ``buy`` rather
-than guessing.
-
 **An order's legs are carried, because the join is two-hop.** A fill carries
 its *leg's* order id. For a simple order the leg id and the parent id
 coincide, which is what makes the mistake invisible; for an ``mleg`` order
@@ -53,14 +45,6 @@ each leg is a full order object with its own ``id`` and the parent id appears
 nowhere on the fill. So reaching the parent needs ``?nested=true`` and a
 leg-id → parent-id map built from :attr:`Order.leg_ids`. A one-hop join groups
 nothing at all, and does so silently.
-
-**Activities are two shapes, not one.** The ``200`` response is ``oneOf
-[TradingActivities, NonTradeActivities]``, discriminated on ``activity_type``,
-and the non-trade branch is modelled *permissively* because the published
-schema is demonstrably incomplete: ``description``, ``price`` and
-``execution_id`` all appear in live responses and none of the three is in it.
-An unnamed field is therefore kept in :attr:`NonTradeActivity.extra` rather
-than dropped at the boundary.
 """
 
 from abc import ABC, abstractmethod
@@ -96,17 +80,9 @@ __all__ = [
     "TradeUpdate",
 ]
 
-#: The composite activity id's separator. ``20260910131125598::68cda3e9-…`` is
-#: a 17-digit timestamp concatenated with a UUID. **It is not a bare UUID and
-#: must not be typed as one.**
-#:
-#: The whole id is a sound **unique key** — it is what ``fill(activity_id
-#: UNIQUE)`` rests on — and a sound **resume cursor for *fetching***, because
-#: Alpaca's ``page_token`` is the last row's id and the vendor consumes it
-#: opaquely. It is **not** a chronological **sort** key: only the 17-digit
-#: stamp half orders, and stamps repeat. Never ``ORDER BY`` it to sequence
-#: fills. :attr:`_ActivityBase.stamp` carries the measurement and the
-#: consequence, and is the one authority for this.
+#: The composite activity id's separator (``<17-digit stamp>::<uuid>``).
+#: A unique key and resume cursor, not a sort key; see
+#: :attr:`_ActivityBase.stamp` and ``db/types.ActivityId``.
 ACTIVITY_ID_SEPARATOR: Final = "::"
 
 
@@ -127,11 +103,7 @@ class BrokerError(RuntimeError):
 class BrokerAuthError(BrokerError):
     """The credentials were rejected — 401 or 403.
 
-    Its own type because the remedy is different from every other failure:
-    nothing in the code is wrong. This is not hypothetical. The Alpaca MCP
-    server is configured with non-paper keys and answers ``401 {'code':
-    40110000, 'message': 'request is not authorized'}`` on every trading
-    endpoint, which cost an afternoon once already.
+    Its own type because the remedy is the keys, not the code.
     """
 
 
@@ -153,12 +125,7 @@ class BrokerRateLimitedError(BrokerError):
 class MarginClass(StrEnum):
     """What the account's ``multiplier`` says about its buying power.
 
-    Named rather than left as a number because the number is the thing that
-    was wrong in prose: PRD §8.6 asserted *"Paper is a margin account at 2×
-    cash"* and the paper account reports ``multiplier: '4'`` — a pattern
-    day-trader margin account, and wrong in the direction that **overstates**
-    capacity. The figure on screen comes from here; nothing asserts a
-    constant.
+    Read from ``multiplier``, never assumed; a wrong class overstates capacity.
 
     :attr:`UNKNOWN` exists so an unexpected multiplier is not silently read as
     one of the three. A wrong margin class is a wrong sizing ceiling.
@@ -679,10 +646,7 @@ class TradeUpdate:
     #: **Signed on an ``mleg`` parent**: a negative average fill price is a net
     #: *credit*. The sign is the fact, not a presentation choice.
     filled_avg_price: Decimal | None
-    #: The resulting position size, signed, as the broker sees it. Carried
-    #: because rule 9 exists: reconnecting into an unverified position state is
-    #: how a bot doubles a position it already holds, and this is the broker's
-    #: own answer to what it holds.
+    #: Resulting position size, signed, as the broker sees it (rule 9).
     position_quantity: int | None
     #: The order this event is about, in full, exactly as the REST endpoint
     #: returns it. Kept rather than flattened away: a fill on an ``mleg`` leg
@@ -699,17 +663,9 @@ class TradeUpdate:
 
 @dataclass(frozen=True, slots=True)
 class EquityPoint:
-    """One point on the account equity curve.
+    """One point on the account equity curve, zipped at the boundary.
 
-    A record rather than four parallel arrays, which is how Alpaca sends it:
-    ``timestamp``, ``equity``, ``profit_loss`` and ``profit_loss_pct`` are
-    only a time series because their indices line up, so a length mismatch is
-    a silent off-by-one across the whole chart. Zipping them once, at the
-    boundary, with a length check, is the only place that can be caught.
-
-    Every value is ``Decimal | None`` and the ``None`` is load-bearing: a gap
-    in the curve is a gap. Coerced to zero it would draw a line to the x-axis
-    and assert the account was worth nothing that day.
+    Every value is ``Decimal | None``; ``None`` means a gap, never zero.
     """
 
     at: datetime
@@ -725,11 +681,6 @@ class PortfolioHistory:
     Decision 6: the Dashboard draws this rather than reconstructing anything,
     with ``engine_state.t0`` marked so the chart does not claim credit for
     pre-Corollary trading.
-
-    **Money arrives here as bare JSON numbers, not strings** — the one
-    endpoint on the trading host where that is true. A parser written on the
-    reasonable belief that "the trading API sends strings" would put the whole
-    curve through doubles and nothing would say so.
     """
 
     timeframe: str
@@ -761,10 +712,9 @@ class BrokerAccount(ABC):
     * **Anything that places, cancels or replaces an order.** That is
       ``BrokerExecution``, and it does not exist until Phase 6. See the module
       docstring for why absence rather than a stub.
-    * **Streaming.** ``trade_updates`` belongs to ``engine/stream.py`` along
-      with the two websocket budgets -- equity symbols and option quotes are
-      metered separately -- and their priority ordering; folding a
-      subscription in here would put budget policy behind a vendor interface.
+    * **Streaming.** ``trade_updates`` is ``AlpacaTradeUpdateStream`` in
+      ``engine/execution/alpaca.py``, held by ``engine/sockets.py``, and draws
+      on neither quote websocket budget.
     """
 
     @abstractmethod

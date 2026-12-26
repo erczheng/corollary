@@ -174,7 +174,7 @@ def test_a_void_writes_one_notification_to_the_bell_and_discord_once(
     out, err = capsys.readouterr()
     assert out.splitlines()[0] == f"database: {db_path.resolve()}"
     assert "restored massive: demoted -> unaudited (never audited)" in out
-    # The success line is the script's to log, after the void returned (F1).
+    # The success line is the script's to log, after the void returned.
     assert '"event": "sentiment_audit_run_voided"' in err
     notes, deliveries, run = _rows(db_path)
     assert (run.voided_at, run.void_reason) == (NOW, "graded twins twice")
@@ -241,9 +241,8 @@ def test_a_discord_sink_that_cannot_start_leaves_the_bell_and_exits_3(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """M2: ``DiscordNotifier.start()`` raises on this machine when
-    ``SSL_CERT_FILE`` is stale (``FileNotFoundError``). The app's lifespan
-    guards it; so must the script -- Discord unavailable means bell only."""
+    """If Discord cannot start (e.g. stale ``SSL_CERT_FILE``), the void stays
+    bell-only and exits 3."""
 
     def stale_certificates(self: object) -> None:
         raise FileNotFoundError("SYNTHETIC: SSL_CERT_FILE names no file")
@@ -303,10 +302,8 @@ def test_any_failure_after_the_commit_exits_3_and_says_the_run_is_voided(
 def test_a_reason_the_console_cannot_encode_is_notified_and_printed_replaced(
     script: ModuleType, db_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """M2: with stdout piped, a Windows console is cp1252 and strict, so a
-    reason holding ``→`` used to raise ``UnicodeEncodeError`` after the
-    commit -- exit 1, nothing sent. The notification goes first, and the
-    console gets a replacement character rather than a traceback."""
+    """On a strict cp1252 console, an unencodable reason still notifies first
+    and prints with replacement rather than failing with exit 1."""
     stdout = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
     stderr = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
     monkeypatch.setattr(sys, "stdout", stdout)
@@ -354,10 +351,8 @@ def test_a_void_interrupted_after_its_commit_is_read_back_notified_and_exits_3(
     monkeypatch: pytest.MonkeyPatch,
     interruption: type[BaseException],
 ) -> None:
-    """F1, the auditor's reproduction: a Ctrl-C between the void's COMMIT and
-    its return used to escape ``main``, leaving the run voided with no
-    notification and no exit 3. The script reads the run back; this
-    invocation's void landed, so it notifies and exits 3."""
+    """An interruption after the void commits is read back, notified, and
+    exits 3."""
     real = script.void_audit_run
 
     def interrupted_after_the_commit(*args: object, **kwargs: object) -> object:
@@ -494,10 +489,8 @@ def test_a_database_url_that_cannot_be_set_up_exits_2(
     monkeypatch: pytest.MonkeyPatch,
     url: str,
 ) -> None:
-    """F3: a malformed ``COROLLARY_DATABASE_URL`` used to escape as
-    ``ArgumentError``, exit 1, which says "refused". Any failure before the
-    void opens the database is bad input: exit 2, with the variable named
-    and the URL itself not echoed (it may carry a password, rule 6)."""
+    """A database URL that cannot be opened exits 2 (bad input, not refused)
+    without echoing the URL (rule 6)."""
     configured = url.format(path=db_path.as_posix())
     monkeypatch.setenv(DATABASE_URL_ENV, configured)
     recorder = Recorder(204)
@@ -542,11 +535,8 @@ def test_a_second_ctrl_c_during_the_read_back_says_check_voided_at_and_propagate
     monkeypatch: pytest.MonkeyPatch,
     first: type[BaseException],
 ) -> None:
-    """E2: the read back was guarded by ``except Exception`` only, so a second
-    Ctrl-C there escaped ``main`` with the void landed and nothing said: no
-    "check voided_at", and a re-run exits 1 (``already_voided``), so the
-    notification is never sent. Whether the void landed is then unknown, so
-    exit 5's sentence is printed before the interrupt propagates."""
+    """A second Ctrl-C during read-back still prints exit 5's check-voided_at
+    sentence before propagating."""
     _interrupt_after_the_commit(script, monkeypatch, first)
 
     def second_ctrl_c(*_args: object, **_kwargs: object) -> object:
@@ -575,10 +565,8 @@ def test_a_second_ctrl_c_in_the_post_commit_log_says_the_run_is_voided_and_exits
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """E2: the "interrupted after its commit" log line sat outside every
-    ``try``, so a Ctrl-C there escaped ``main`` with the void read back as
-    landed and nothing said. It is inside the ``try`` that guards
-    ``_after_commit`` now: the run IS voided, exit 3, do not re-run."""
+    """A second Ctrl-C in the post-commit log still reports the run voided and
+    exits 3."""
     _interrupt_after_the_commit(script, monkeypatch, KeyboardInterrupt)
 
     class CtrlCOnTheLogLine(logging.Filter):
@@ -626,10 +614,8 @@ def test_a_ctrl_c_on_the_voided_but_log_line_still_says_the_run_is_voided(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """P1: ``_voided_but`` logged first, guarded by ``except Exception`` only,
-    so a second Ctrl-C on its log call skipped "IS voided ... Do not re-run"
-    -- the one sentence that stops a re-run. The sentence goes out first now,
-    and the Ctrl-C is re-raised once it is out."""
+    """A Ctrl-C on the post-commit failure log still prints "IS voided ... Do
+    not re-run" before propagating."""
 
     async def broken(*_args: object, **_kwargs: object) -> object:
         raise RuntimeError("SYNTHETIC failure while notifying")
@@ -661,11 +647,8 @@ def test_a_ctrl_c_on_the_outcome_unknown_log_line_still_says_check_voided_at(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """P1: ``_outcome_unknown`` logged first, guarded by ``except Exception``
-    only, so a Ctrl-C on its log call skipped "check ``voided_at``" with the
-    void landed -- and a re-run is refused ``already_voided``, so nothing
-    would ever send the notification. The sentence goes out first now, and
-    the Ctrl-C is re-raised once it is out."""
+    """A Ctrl-C on the unknown-outcome log still prints "check ``voided_at``"
+    before propagating."""
     _interrupt_after_the_commit(script, monkeypatch, RuntimeError)
 
     def unreadable(*_args: object, **_kwargs: object) -> object:
@@ -713,10 +696,8 @@ def test_a_broken_stderr_after_a_failed_void_keeps_its_exit_status(
     readable: bool,
     expected: int,
 ) -> None:
-    """E4: the two sentences of a failed void were printed unguarded, so a
-    stderr that could not be written escaped ``main`` as Python's default
-    status 1, which says "refused". On the unreadable path the void may have
-    landed. Each keeps its own status now."""
+    """A broken stderr after a failed void preserves exit 4 or 5 instead of
+    Python's exit 1 ("refused")."""
     _fail_before_the_commit(monkeypatch, RuntimeError("SYNTHETIC archive failure"))
     if not readable:
 
@@ -766,9 +747,8 @@ def test_a_broken_stderr_on_bad_input_still_exits_2(
     monkeypatch: pytest.MonkeyPatch,
     url: str,
 ) -> None:
-    """E4: bad input says so on stderr. A stderr that cannot take it must
-    not turn 2 ("nothing was opened") into the 5 of an unknown outcome, nor
-    into Python's 1."""
+    """A broken stderr on bad input still exits 2 ("nothing was opened"), not
+    5 or 1."""
     monkeypatch.setenv(DATABASE_URL_ENV, url.format(path=db_path.as_posix()))
     monkeypatch.setattr(sys, "stderr", _BrokenStream())
     recorder = Recorder(204)
@@ -789,9 +769,8 @@ def test_any_stray_exception_exits_5_never_1(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """E4: Python's own status for an uncaught ``Exception`` is 1, the
-    status that says "refused, nothing written". ``main`` maps anything that
-    escapes its handling to 5 instead, with the row to check."""
+    """An unhandled exception exits 5 with the row to check, never Python's
+    exit 1 ("refused, nothing written")."""
     _interrupt_after_the_commit(script, monkeypatch, RuntimeError)
 
     def a_bug(*_args: object, **_kwargs: object) -> int:
@@ -817,8 +796,7 @@ def test_any_stray_exception_exits_5_never_1(
 def test_a_stray_exception_with_a_broken_stderr_still_exits_5(
     script: ModuleType, db_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """E4: the guard's own sentence is guarded. A console that cannot take
-    it leaves the status to say it, rather than escaping as 1."""
+    """An unhandled exception with a broken stderr still exits 5, never 1."""
     _interrupt_after_the_commit(script, monkeypatch, RuntimeError)
 
     def a_bug(*_args: object, **_kwargs: object) -> int:

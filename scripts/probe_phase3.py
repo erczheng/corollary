@@ -106,11 +106,9 @@ MARKETS_UNIVERSE: Final = (
     "ARKK", "ARM", "ALAB", "RDDT", "RBRK", "CRWV", "CRCL",
 )  # fmt: skip
 
-#: **APPROXIMATION -- not the seed.** Decision 6's committed seed of the top
-#: five holdings of each of the eleven SPDR sector ETFs does not exist until
-#: step 4. This is a hand-written approximation of it, from memory of those
-#: funds' largest holdings, good enough to size a label-volume estimate and
-#: for nothing else. Step 4 replaces it.
+#: **APPROXIMATION -- not the seed.** A from-memory approximation of the top
+#: five holdings of each of the eleven SPDR sector ETFs, kept only for step
+#: 0's figures (the committed seed lives under ``corollary/data/seeds``).
 SECTOR_LEADERS_APPROX: Final[Mapping[str, tuple[str, ...]]] = {
     "XLK": ("NVDA", "MSFT", "AAPL", "AVGO", "ORCL"),
     "XLF": ("BRK.B", "JPM", "V", "MA", "BAC"),
@@ -385,7 +383,7 @@ def one_line(tag: str, finding: str, results: dict[str, Any]) -> None:
 
 
 def completed_sessions(n: int, now: datetime) -> list[tuple[date, datetime]]:
-    """The last ``n`` sessions whose close is before ``now``, oldest first."""
+    """The ``n + 1`` latest sessions closed by ``now``, oldest first; the first is the window's lower bound."""
     found: list[tuple[date, datetime]] = []
     day = now.date()
     while len(found) < n + 1:
@@ -393,7 +391,7 @@ def completed_sessions(n: int, now: datetime) -> list[tuple[date, datetime]]:
         if close is not None and close <= now:
             found.append((day, close))
         day -= timedelta(days=1)
-    return list(reversed(found))  # n+1: the first is the window's lower bound
+    return list(reversed(found))
 
 
 class SessionBinner:

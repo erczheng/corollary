@@ -6,16 +6,9 @@ declares, a method nothing defines, a verb nothing calls, a package nothing
 imports. An absence has no runtime to observe, so the only way to test it is
 to parse the source and find nothing.
 
-**Why this file exists at all.** These guards used to live in files named
-after their *subject* -- ``test_no_order_path`` for the broker,
-``test_account_mode`` for the API, ``test_settings_routes`` for settings,
-``test_record_alpaca`` for the recorder -- and the result was the same
-assertion written eight times, each one scoped to whatever its file happened
-to be about. Eight copies is not eight times the coverage: it is one rule
-with seven blind spots, because a module nobody wrote a subject-file for was
-covered by nothing. A ninth pass would have found a ninth gap. So the guards
-are named after the *rule* and scoped to the *package*, and a new module is
-covered the moment it is written, by nobody's deliberate act.
+**Why this file exists at all.** The guards are named after the rule and
+scoped to the package, so a new module is covered the moment it is written,
+by nobody's deliberate act.
 
 Each guard here collects offenders across every module in scope and asserts
 the collection is empty, rather than being parametrised per module: one test
@@ -76,22 +69,12 @@ What is here and what is not:
 # guard, because it reports safety it is no longer checking.
 #
 # --------------------------------------------------------------------------
-# One amendment to that line, approved, and stated here because the canonical
-# copy is held by another agent as this is written
+# Approved amendment to that line
 # --------------------------------------------------------------------------
 #
-# The line in ``test_runtime.py`` says the marker means "this test protects a
-# money-safety rule". Read strictly, a leaked API key is a *security* failure
-# and not a money-safety one, and on that reading rule 6's guards would never
-# qualify. That reading is wrong and the wording should say so: **a leaked
-# credential is in scope for this marker.** A leaked key is somebody else
-# placing orders in this account, which is the worst money outcome available
-# in this project -- strictly worse than any limit this engine could compute
-# incorrectly, because it takes the engine out of the loop entirely.
-#
-# ``tests/engine/test_runtime.py`` needs these same words added to its note.
-# It is not edited from here because another agent holds that file; the
-# orchestrator reconciles the two copies.
+# A leaked credential is in scope for ``@pytest.mark.risk``: a leaked key is
+# somebody else placing orders in this account, which takes the engine out of
+# the loop entirely.
 
 import ast
 import functools
@@ -119,13 +102,8 @@ FIXTURES = REPO_ROOT / "tests" / "fixtures"
 #: vendor surface for the purposes of "nothing reaches a vendor with a write
 #: verb" even though they are not on it for anything else.
 #:
-#: **Discovered rather than listed, and that is the fix for a real miss.**
-#: This was a single path spelled ``record_alpaca.py``. ``record_finnhub.py``
-#: then arrived -- a second script loading ``.env`` and calling a live vendor
-#: with real credentials -- and was in the scope of no guard at all, while
-#: its own docstring claimed a test asserted it contained no write verb. A
-#: named list is a list somebody forgets to extend; a glob covers the third
-#: recorder on the day it is written, by nobody's deliberate act.
+#: Discovered by glob rather than listed: a named list is one somebody
+#: forgets to extend, whereas a glob covers a new recorder automatically.
 #:
 #: :data:`KNOWN_RECORDERS` is the floor under the glob, checked by
 #: :func:`recorders` at every point of use. A pattern that matched nothing --
@@ -137,24 +115,19 @@ FIXTURES = REPO_ROOT / "tests" / "fixtures"
 #:
 #: **The glob is deliberately non-recursive.** A future
 #: ``tests/fixtures/recorders/record_x.py`` would fall outside it, and so
-#: outside every guard below -- a recorder lives beside these two or the
-#: pattern changes with it. What ``KNOWN_RECORDERS`` does catch is a *move*
-#: of the two that exist, which is the case that matters: that is the one
-#: where the credentials are already written and the guard is the thing that
-#: goes missing. A recorder nobody has written yet leaks nothing.
+#: outside every guard below -- a recorder lives beside the existing ones or
+#: the pattern changes with it. What ``KNOWN_RECORDERS`` catches is a move
+#: of the known ones, which is where written credentials would lose their
+#: guard.
 RECORDER_GLOB = "record_*.py"
 RECORDERS = tuple(sorted(FIXTURES.glob(RECORDER_GLOB)))
 
-#: The recorders that exist today. The glob must find at least these.
+#: A minimum floor of recorders. The glob must find at least these.
 KNOWN_RECORDERS = frozenset({"record_alpaca.py", "record_finnhub.py"})
 
 #: The hand-run scripts under ``scripts/``. Same standing as the recorders,
-#: and in scope for the same reason: ``scripts/probe_phase3.py`` loads keyed
-#: credentials for Alpaca, Finnhub, FRED, Massive and StockTwits and calls
-#: every one of them live. It sat outside every guard in this file -- the
-#: exact miss :data:`RECORDER_GLOB`'s note records for ``record_finnhub.py``
-#: -- until the Phase 3 step 0 audit named it, and the spec has step 5 edit it
-#: again to re-measure while holding those keys.
+#: and in scope for the same reason: scripts like ``scripts/probe_phase3.py``
+#: load keyed vendor credentials and call them live.
 #:
 #: Globbed, not listed, so the next script is covered on the day it is
 #: written; non-recursive, for the reason given for the recorders. The floor
@@ -165,7 +138,7 @@ SCRIPTS = REPO_ROOT / "scripts"
 SCRIPT_GLOB = "*.py"
 SCRIPT_FILES = tuple(sorted(SCRIPTS.glob(SCRIPT_GLOB)))
 
-#: The scripts that exist today. The glob must find at least these.
+#: A minimum floor of scripts. The glob must find at least these.
 KNOWN_SCRIPTS = frozenset({"probe_phase3.py", "weekday_session.py", "weekly_audit.py"})
 
 #: The package's own two vendor directories -- the files that reach Alpaca
@@ -178,14 +151,8 @@ KNOWN_SCRIPTS = frozenset({"probe_phase3.py", "weekday_session.py", "weekly_audi
 #: over half its scope. That is this file's own stated failure mode -- a guard
 #: whose scope has evaporated passes in silence.
 #: ``corollary/sockets.py`` is the third entry and it is a *file*, which
-#: :func:`_sources` handles. It is here because step 8d part 2 moved the
-#: actual vendor I/O out of the two directories above and into it: it holds
-#: the only code in the tree that knows what a real socket is, opens one, and
-#: writes to one. For a while that left the one module performing vendor I/O
-#: outside the scope of both write-verb guards -- the transport moved out of
-#: the guarded directories as part of the change that created it, and the
-#: behavioural assertions that replaced the file-scope check live in three
-#: other files where nothing can see that they are the whole of it.
+#: :func:`_sources` handles: it holds the only code in the tree that opens a
+#: real socket and writes to one.
 VENDOR_PACKAGES = (
     PACKAGE / "engine" / "execution",
     PACKAGE / "data" / "providers",
@@ -238,16 +205,9 @@ def recorders() -> tuple[Path, ...]:
     A function rather than a constant, because the check has to run wherever
     the scope is used -- including from ``tests/fixtures/test_record_alpaca
     .py``, which walks these same files for the prose half of the same rule.
-    The floor used to be asserted only inside
-    ``test_every_fixture_recorder_is_inside_the_vendor_surface`` below, which
-    made one test load-bearing for three guards across two files: skip it or
-    delete it and all three quietly shrink back to :data:`VENDOR_PACKAGES`
-    with nothing failing. A guard whose scope can evaporate in silence is the
-    thing this file exists to refuse, so it does not get to live in this file.
 
-    That test stays, because a named ``-m risk`` gate with a written reason
-    is worth more than a raise nobody reads -- but it now *states* what this
-    function enforces rather than being the only thing enforcing it.
+    The named test below stays to state this rule with a written reason, while
+    this function enforces the floor at every point of use.
     """
     found = {path.name for path in RECORDERS}
     missing = sorted(KNOWN_RECORDERS - found)
@@ -732,17 +692,8 @@ def test_every_fixture_recorder_is_inside_the_vendor_surface() -> None:
     anybody would name if asked -- so renaming the convention, or moving the
     recorders, fails here rather than quietly somewhere downstream.
 
-    It no longer *is* the protection: :func:`recorders` raises on the same
-    condition at every point of use, so deleting or skipping this test
-    shrinks nobody's scope. It is the copy of that rule with a reason
-    attached, which a raise inside a helper cannot be.
-
-    It is also the missing half of a claim that was written down as done:
-    ``record_finnhub.py`` documented a ``test_record_finnhub.py`` asserting
-    it contained no write verb, and that file never existed. Generalising
-    this file's guard was preferred to writing that one, because a per-vendor
-    copy is how the eight-copies-with-seven-blind-spots problem in the module
-    docstring started.
+    It is the named copy of that rule with a reason attached, which a raise
+    inside a helper cannot be.
     """
     found = {path.name for path in recorders()}
     assert found >= KNOWN_RECORDERS, (
@@ -775,7 +726,7 @@ def test_nothing_on_the_vendor_surface_issues_a_non_get_request() -> None:
     """The files that touch Alpaca are read-only in this phase.
 
     Scoped to the vendor surface rather than to the whole package on purpose:
-    ``api/routes/`` will legitimately declare ``@router.post`` in step 7, and
+    ``api/routes/`` legitimately declares ``@router.post``, and
     a guard that broke on that is one somebody silences. What must stay true
     is that nothing *reaches Alpaca* with a verb that changes anything.
 
@@ -783,13 +734,11 @@ def test_nothing_on_the_vendor_surface_issues_a_non_get_request() -> None:
     else: they are the only other things in the tree holding live
     credentials, and a recorder that could POST is a write path to the broker
     sitting outside ``RiskManager.approve()``. **All** of them are in scope,
-    found by :data:`RECORDERS`, because the second one was in scope of
-    nothing while its own docstring said otherwise. So is every
-    ``scripts/*.py`` (:func:`scripts`), for the same reason a third time.
+    found by :data:`RECORDERS`, as is every ``scripts/*.py`` (:func:`scripts`).
 
     One test rather than one per verb: the failure message names the verb and
-    the line, so parametrising bought identity in the report and nothing in
-    coverage, and the gate is the thing that has to stay short.
+    the line, so parametrising buys identity in the report and nothing in
+    coverage.
 
     **One exemption, and it is as narrow as it can be made:**
     ``self._connection.send(...)`` inside ``corollary/sockets.py``.
@@ -1182,22 +1131,15 @@ def test_no_vendor_socket_frame_carries_an_action_outside_the_allowlist() -> Non
     fixture recorder and every ``scripts/*.py`` -- so this is not the quote streams' guard with
     the trading socket alongside: it is one set governing all three, and an
     action added to :data:`SOCKET_ACTIONS` for one of them is an action the
-    **order** socket may also carry. The name this test used to have listed
-    the allowlist's members, which went stale the first time one was added
-    and read as though the enumeration were the rule.
+    **order** socket may also carry.
 
     The behavioural assertions in ``tests/data/providers/test_alpaca_stream
     .py`` and ``tests/engine/execution/test_trade_update_stream.py`` are good
     and they stay -- they read back the whole transmitted list, which is
     stronger than any name check for the clients they cover. What they cannot
-    do is cover a client nobody has written yet, and three counts of that gap
-    were open at once: the vendor files transmit through
-    ``self._codec.transmit(...)``, a name no guard knows;
-    :data:`WRITE_SHAPED` is applied only to discovered *brokers*, and
-    ``AlpacaTradeUpdateStream`` is a ``VendorStream`` rather than a broker; and
-    the transport had left the guarded directories entirely. So a ``cancel``
-    method transmitting ``{"action": "cancel", "order_id": ...}`` on the
-    trading socket tripped nothing.
+    do is cover a client nobody has written yet, because vendor files transmit
+    through ``self._codec.transmit(...)`` and ``AlpacaTradeUpdateStream`` is a
+    ``VendorStream`` rather than a discovered broker.
 
     This reads the frames instead of the call sites, which is what makes it
     independent of how a message reaches the wire: every ``action`` key in a
@@ -1371,7 +1313,7 @@ TRIPS_IN_THE_EXEMPTED_FILE = {
     "concatenation": 'BASE = "https://api.openfigi.com"\n'
     + _post_with(f'BASE + "/v3/mapping", {_KW}'),
     "attribute_url": _post_with(f"self.url, {_KW}"),
-    # (finding 2) the URL by name: never resolved, however it is bound
+    # the URL by name: never resolved, however it is bound
     "constant": _MAPPING_CONSTANT + _post_with(f"OPENFIGI_MAPPING_URL, {_KW}"),
     "constant_rebound_via_globals": _MAPPING_CONSTANT
     + _post_with(f"OPENFIGI_MAPPING_URL, {_KW}")
@@ -1385,7 +1327,7 @@ TRIPS_IN_THE_EXEMPTED_FILE = {
     "two_call_sites_same_url": ADMITTED
     + "    async def again(self, jobs):\n"
     f"        return await self._client.post({_URL}, {_KW})\n",
-    # (finding 3) the keyword set is exact, and follow_redirects is literally False
+    # the keyword set is exact, and follow_redirects is literally False
     "no_keywords": _post_with(_URL),
     "missing_follow_redirects": _post_with(f"{_URL}, json=jobs, headers=self._headers()"),
     "missing_headers": _post_with(f"{_URL}, json=jobs, follow_redirects=False"),
@@ -1417,7 +1359,7 @@ TRIPS_IN_THE_EXEMPTED_FILE = {
     "put_to_mapping": "class P:\n"
     "    async def map(self, jobs):\n"
     f"        return await self._client.put({_URL}, {_KW})\n",
-    # (finding 4) httpx's streaming request takes the method as an argument
+    # httpx's streaming request takes the method as an argument
     "stream_post": "class P:\n"
     "    async def map(self, jobs):\n"
     f'        async with self._client.stream("POST", {_URL}, json=jobs) as r:\n'
@@ -1429,7 +1371,7 @@ TRIPS_IN_THE_EXEMPTED_FILE = {
     "other_receiver": "class P:\n"
     "    async def map(self, jobs):\n"
     f"        return await self._broker.post({_URL}, {_KW})\n",
-    # (finding 5) the write verb referenced rather than called, or looked up by name
+    # the write verb referenced rather than called, or looked up by name
     "bound_method_alias": ADMITTED
     + "    async def again(self, jobs):\n"
     "        f = self._client.post\n"
@@ -1469,8 +1411,8 @@ def test_a_second_call_site_voids_the_exemption_for_both() -> None:
     assert len(offenders) == 2, offenders
 
 
-#: Write verbs reached without a direct call, anywhere on the surface (finding
-#: 5). Checked at non-OpenFIGI paths, so that exemption is not in play.
+#: Write verbs reached without a direct call, anywhere on the surface.
+#: Checked at non-OpenFIGI paths, so that exemption is not in play.
 WRITE_VERBS_REACHED_INDIRECTLY = {
     "bound_method_alias": "def f(client):\n    p = client.post\n    return p('u')\n",
     "partial": "import functools\n"
@@ -1494,7 +1436,7 @@ WRITE_VERBS_REACHED_INDIRECTLY = {
     "getattr_aliased": "g = getattr\ndef f(client):\n    return g(client, 'post')('u')\n",
     "websocket_send_uncalled": "class S:\n"
     "    def f(self):\n        return self._connection.send\n",
-    # (OF-U1b finding 1) a write verb imported by name is a bare-name call
+    # a write verb imported by name is a bare-name call
     "from_httpx_import_post": "from httpx import post\n"
     "def f(base, auth, order):\n"
     "    return post(f'{base}/v2/orders', headers=auth, json=order)\n",
@@ -1505,7 +1447,7 @@ WRITE_VERBS_REACHED_INDIRECTLY = {
     "from_elsewhere_import_write_verb": "from corollary.sockets import send\n",
     "from_elsewhere_import_write_verb_as": "from somewhere import delete as d\n",
     "star_import": "from somewhere import *\n",
-    # (OF-U1b finding 2) dotted and multi-argument attrgetter; getattr_static
+    # dotted and multi-argument attrgetter; getattr_static
     "attrgetter_dotted": "import operator\n"
     "def f(self):\n    return operator.attrgetter('_client.post')(self)('u')\n",
     "attrgetter_second_argument": "import operator\n"
@@ -1519,7 +1461,7 @@ WRITE_VERBS_REACHED_INDIRECTLY = {
     "getattr_static_by_name": "from inspect import getattr_static\n"
     "def f(c):\n    return getattr_static(c, 'put')(c, 'u')\n",
     "getattr_static_uncalled": "import inspect\ng = inspect.getattr_static\n",
-    # (OF-U1b finding 4) attributes reached through a mapping, not a name
+    # attributes reached through a mapping, not a name
     "type_dict_subscript": "def f(c):\n    return type(c).__dict__['post'](c, 'u')\n",
     "vars_subscript": "def f(c):\n    return vars(type(c))['post'](c, 'u')\n",
     "vars_uncalled": "v = vars\n",
@@ -1528,14 +1470,14 @@ WRITE_VERBS_REACHED_INDIRECTLY = {
     "exec_text": "def f():\n    exec('import httpx; httpx.post(\"u\")')\n",
     "eval_text": "def f(c):\n    return eval('c.po' + 'st')('u')\n",
     "compile_text": "def f(src):\n    return compile(src, 'x', 'exec')\n",
-    # (OF-U1b finding 5) the transport layer under every client
+    # the transport layer under every client
     "handle_async_request": "async def f(transport, request):\n"
     "    return await transport.handle_async_request(request)\n",
     "handle_request": "def f(transport, request):\n"
     "    return transport.handle_request(request)\n",
     "httpx_private_send": "async def f(client, request):\n"
     "    return await client._send_single_request(request)\n",
-    # (OF-U1b, considered) a request object built with a non-GET method
+    # a request object built with a non-GET method
     "request_object_post": "import httpx\n"
     "def f(u):\n    return httpx.Request('POST', u)\n",
     "request_object_lowercase_post": "import httpx\n"
@@ -1886,7 +1828,7 @@ def test_relative_imports_resolve_against_the_right_package(
     ids=["dot_alpaca", "dot_alpaca_module"],
 )
 def test_a_package_init_reaching_the_alpaca_provider_is_refused(source: str) -> None:
-    """Finding 1: resolved against the parent, ``corollary.data.alpaca`` passed."""
+    """Resolved against the parent, ``corollary.data.alpaca`` would pass."""
     assert _broker_reach_offenders("corollary.data.providers", source, is_package=True) != []
 
 
@@ -1937,8 +1879,8 @@ def _openfigi_client_offenders(source: str) -> list[str]:
     :data:`OPENFIGI_CLIENT_KEYWORDS`. And no ``__dict__`` / ``__setattr__``
     reference, which could bind it without an attribute node.
 
-    **And once built, the client is used exactly two ways** (OF-U1b finding
-    3): the one exempt post (:func:`_is_mapping_post_shape`) and a call to
+    **And once built, the client is used exactly two ways**: the one exempt
+    post (:func:`_is_mapping_post_shape`) and a call to
     ``.aclose()``. Every other read of ``*._client`` is refused -- an
     attribute store (``self._client.event_hooks = ...``, ``.auth``,
     ``._transport``), a ``del``, a method that mutates (``.headers.update``),
@@ -2014,7 +1956,7 @@ def _openfigi_client_offenders(source: str) -> list[str]:
 
 @pytest.mark.risk
 def test_the_openfigi_provider_builds_its_own_bare_client() -> None:
-    """Finding 3: no injected client can carry the key, or the request, elsewhere.
+    """No injected client can carry the key, or the request, elsewhere.
 
     The exempt call pins its own keywords, but an ``httpx.AsyncClient`` handed
     in from outside could still bring a ``base_url``, default headers, event
@@ -2086,7 +2028,7 @@ def test_the_client_shape_check_passes_the_exempt_post_and_aclose() -> None:
     assert _openfigi_client_offenders(_BARE_CLIENT_IN_USE) == []
 
 
-#: OF-U1b finding 3: the client mutated, aliased or used after construction.
+#: The client mutated, aliased or used after construction.
 #: An event hook or an ``Auth.auth_flow`` sees the exempt request before it is
 #: sent and can rewrite its URL or headers, so the pinned call site is only
 #: the whole story if nothing else touches the client.
@@ -2183,10 +2125,8 @@ def test_no_module_imports_or_invokes_an_mcp_client() -> None:
 
 # The two guards below prove the one above reads *code* and not *text*, in
 # both directions -- a mention passes, an import fails. They loop over their
-# cases rather than being parametrised over them for the same reason the
-# write-verb guard is one test and not six: the gate has a hard ceiling, each
-# case names itself in the failure message, and eleven more node ids buy
-# nothing the message does not already say.
+# cases rather than being parametrised over them: each case names itself in
+# the failure message.
 
 #: Every way MCP is legitimately discussed in this codebase today, plus the
 #: near-miss that a sloppier pattern would catch.
@@ -2211,10 +2151,8 @@ WAYS_TO_REACH_AN_MCP_CLIENT = {
     "from-import-renamed": "from corollary.tools import client as mcp_sess",
     "call-on-a-name": 'mcp_client.call_tool("quotes", {})',
     "call-on-an-attribute": "session.mcp_invoke(payload)",
-    # The four below ran the letters into the next word and so matched
-    # nothing at all until ``MCP_TOKEN`` grew its ``A-Z`` suffix. The first
-    # is the one that had a constructible failure: an import and a call, in
-    # the data pipeline, with no string in either.
+    # The four below run the letters into the next word (camelCase,
+    # TitleCase, lowercase).
     "camelcase-import": "from vendor_tools import MCPClient",
     "camelcase-call": 'MCPClient().call_tool("get_quote", {"symbol": symbol})',
     "titlecase-name": "session = McpSession(endpoint)",
@@ -2283,15 +2221,7 @@ IMPORTS_THAT_ARE_USES = {
 
 @pytest.mark.risk
 def test_an_aliased_import_counts_as_a_use() -> None:
-    """Rule 1's Phase 6 tripwire, pinned while it still costs nothing.
-
-    Each of these passed the whole gate for one revision. They are harmless
-    *today* only because the name they import has to be defined somewhere
-    under ``corollary/`` for the import to resolve, and the definition site is
-    caught. The day rule 1's guard is relaxed to "``submit_order`` appears
-    only inside ``RiskManager``" -- which is what Phase 6 makes it -- the
-    second case is a live bypass with a green gate.
-    """
+    """Rule 1's Phase 6 tripwire, pinned while it still costs nothing."""
     missed = sorted(
         name
         for name, (source, forbidden) in IMPORTS_THAT_ARE_USES.items()
@@ -2320,13 +2250,6 @@ STRINGS_THAT_ARE_NOT_USES = {
 @pytest.mark.risk
 def test_a_quoted_annotation_counts_as_a_use_and_prose_does_not() -> None:
     """Found by injection, not by reading, and pinned so it cannot come back.
-
-    ``def dep() -> "BrokerExecution"`` passed every rule-1 guard in this
-    tree -- the four that lived in subject-named files as well as the
-    consolidated ones -- because a quoted forward reference parses to an
-    ``ast.Constant`` and never to an ``ast.Name``. It is also the only way to
-    annotate against a type that does not exist yet, so it is the *likeliest*
-    spelling of the violation, not an exotic one.
 
     The second half matters just as much: reading every string would make the
     guard fail on the docstrings that explain why the type is absent, and a

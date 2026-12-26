@@ -1,19 +1,12 @@
 """The vendor tier: Massive's per-ticker insights become sentiment labels. Pure.
 
-Phase 3 design, decision 4: *"Every headline in the store is labelled by every
-source that can reach it: ... Massive on the articles it carries an
-``insights[]`` entry for. Each label is its own ``sentiment_label`` row."*
-Decision 21: *"Massive insights need no attribution rule, because each one
-names its own ticker."* *Testing*: *"one Massive article tagging several
-tickers yields one label per ticker with its own direction; an article with no
-insight for a ticker yields no row for it."*
+Phase 3 design, decisions 4 and 21.
 
 The mapping
 -----------
 
 Massive's ``sentiment`` takes four values (step-0 probe, 2026-09-24):
-``positive``, ``neutral``, ``negative`` and ``mixed``. The spec: *"``mixed``
-... is neither directional value. The mapping has to say so explicitly."*
+``positive``, ``neutral``, ``negative`` and ``mixed``.
 
 * ``positive`` -> ``bullish``; ``negative`` -> ``bearish``.
 * ``neutral`` -> ``neutral``. Decision 4: *"A Massive ``neutral`` is a label

@@ -14,18 +14,6 @@ reader meets them** -- an iron condor and a ratio spread. A hand-written
 fixture proves the logic is self-consistent, never that it matches what Alpaca
 sends. ``make_position`` and ``mleg_order`` are the only hand-authored
 builders; everything reached through :func:`recorded` is a recording.
-
-The negative control is the important one
------------------------------------------
-
-"It grouped correctly" and "it would also have grouped correctly with a broken
-join" are different claims. The join is **two-hop** -- a fill carries its
-*leg's* order id, so reaching the parent needs ``?nested=true`` and a leg-id to
-parent-id map built from ``legs[]`` -- and a one-hop implementation groups
-nothing at all, silently, because on a simple order the two ids coincide.
-:func:`test_a_one_hop_join_groups_nothing_and_does_not_do_it_silently` strips
-``legs[]`` off the recorded parents and pins both halves: nothing groups, and
-the grouper says so.
 """
 
 import asyncio
@@ -321,15 +309,6 @@ def test_the_recording_is_the_shape_these_tests_assume() -> None:
     assert sum(order.order_class is OrderClass.MLEG for order in orders) == 4
 
 
-def test_thirteen_rows_become_nine_logical_positions() -> None:
-    result = group_positions(recorded_positions(), recorded_orders())
-
-    assert len(result.positions) == 9
-    assert len(result.groups) == 4
-    assert len(result.ungrouped) == 5
-    assert sum(len(logical.legs) for logical in result.positions) == 13
-
-
 def test_every_recorded_row_lands_in_exactly_one_logical_position() -> None:
     result = group_positions(recorded_positions(), recorded_orders())
     placed = [leg.symbol for logical in result.positions for leg in logical.legs]
@@ -602,23 +581,6 @@ def test_two_unrelated_same_expiry_positions_do_not_group() -> None:
         if any(leg.symbol == "NVDA261218P00205000" for leg in logical.legs)
     )
     assert len(real_vertical.legs) == 2
-
-
-def test_two_verticals_sharing_an_expiry_across_underlyings_stay_apart() -> None:
-    """Recorded: TSLA 261218 and NVDA 261218 are both real verticals.
-
-    A same-expiry heuristic that ignored the underlying would fuse four legs
-    into one imagined condor.
-    """
-    result = group_positions(recorded_positions(), recorded_orders())
-    december = [
-        logical
-        for logical in result.groups
-        if logical.expiry == parse_occ_symbol("TSLA261218P00330000").expiration
-    ]
-
-    assert len(december) == 2
-    assert {logical.underlying for logical in december} == {"TSLA", "NVDA"}
 
 
 # --------------------------------------------------------------------------

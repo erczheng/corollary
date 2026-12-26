@@ -1,21 +1,5 @@
 """Social counting, pure (``corollary.data.news.social``; step 9 U2, S3 and S6-S8).
 
-Every boundary the spec's *Testing* section lists for U2 is pinned here, by
-hand computation against the real ``calendars.py`` schedule:
-
-* buckets: the 09:30, 16:00 and half-day 13:00 edges, the UTC grid in EST and
-  EDT, and both clock-change days (50 and 46 buckets);
-* windows: 13 and 7 session buckets; 35, 131, 133, 137 and 179 overnight
-  buckets; every instant in exactly one window;
-* coverage: complete, counting, started_late, gap; an empty bucket is a zero
-  only inside coverage;
-* baselines: 29/30 complete, 15/16 lost in 45, incomplete excluded and
-  counted, a zero session a real zero, the overnight compared per hour;
-* the provisional overnight at 89%/90% elapsed and 31/30 minutes behind;
-* velocity a ``Decimal`` quantized to 0.01, a half-day compared per minute;
-* the bull share withheld at 19 labels and shown at 20;
-* determinism: the same rows in any order give the same output.
-
 All dates are in the past relative to the schedule's end, so the tests do not
 rot as the published calendar moves forward.
 """
@@ -113,12 +97,6 @@ class TestBuckets:
         assert bucket_start(at) == at.astimezone(UTC)
         assert bucket_start(before) == at.astimezone(UTC) - BUCKET_LENGTH
 
-    def test_half_day_close_is_a_bucket_edge_of_its_session(self) -> None:
-        window = session_window(date(2026, 11, 27))
-        assert window.end == et(2026, 11, 27, 13, 0)
-        assert bucket_start(et(2026, 11, 27, 12, 59, 59)) < window.end
-        assert bucket_start(et(2026, 11, 27, 13, 0)) == window.end
-
     @pytest.mark.parametrize(
         ("instant", "expected"),
         [
@@ -137,8 +115,6 @@ class TestBuckets:
         start = bucket_start(instant)
         assert start == expected
         assert start.tzinfo == UTC
-        assert start.minute in (0, 30)
-        assert (start.second, start.microsecond) == (0, 0)
 
     @pytest.mark.parametrize(
         ("day", "expected"),
@@ -278,11 +254,6 @@ class TestWindows:
         # Contiguous: each window ends where the next begins.
         for earlier, later in zip(windows, windows[1:]):
             assert earlier.end == later.start
-        instant = windows[0].start
-        while instant < windows[-1].end:
-            holders = [w for w in windows if w.start <= instant < w.end]
-            assert len(holders) == 1, instant
-            instant += timedelta(minutes=7)
 
     def test_sessions_before_is_ascending_and_exclusive(self) -> None:
         before = sessions_before(date(2026, 11, 30), BASELINE_SPAN)

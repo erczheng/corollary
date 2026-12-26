@@ -38,46 +38,6 @@ and at Phase 6 this stops being a display question, because
 ``max_daily_loss_pct`` is enforced against realized P&L and a phantom gain
 suppresses a halt that should have fired.
 
-What the count can and cannot say
----------------------------------
-
-:func:`unbooked_closes` counts *closings the realized-trade table does not
-fully account for* -- the test is on quantity, so a wholly refused close and a
-partly matched one both land in it. That is an arithmetic fact about the two
-tables and needs no guess. It does **not** assert each one's cause.
-
-The cause comes from a different table, and from :func:`read_rejections`
-rather than from this count. Step 8c-1 persisted the matcher's and
-ingestion's refusals to ``ledger_rejection``, each with rule 8's rule, inputs
-and timestamp; :func:`refusal_groups` serves them grouped by the rule that
-made them. **The two are still not the same number and must not be added.**
-``not_booked`` counts closings, computed from ``fill`` and ``realized_trade``;
-a group's ``count`` counts refusals, and one refused symbol can produce
-several closings or none at all. They join on the **symbol**, and a gap whose
-symbol appears in no group is a gap whose cause was not recorded -- a refusal
-that named no subject is logged rather than stored. The page says so; it does
-not infer. Guessing instead, from ``deliverables``,
-``allocation_percentage``, ``size`` or a split factor, is exactly what open
-question 4 forbade.
-
-Three smaller things that are easy to get backwards
----------------------------------------------------
-
-**``side`` has three values, not two.** ``sell_short`` opens a short (STO) and
-``sell`` closes a long (STC), so those two decide their own action. ``buy`` is
-*both* BTO and BTC, and only the order's ``position_intent`` separates them --
-which is why ``fill.position_intent`` is a column rather than something
-derived. A ``buy`` whose join never landed is **refused and logged**, never
-guessed: calling it BTO reports a position opened where one may have been
-closed.
-
-**A close that consumed two lots is two ``realized_trade`` rows.** The dollar
-figures add. The percentages do not -- the slices have different bases -- so
-:func:`_weighted_pct` weights by ``open_price x qty``. The multiplier is
-common to every slice of one contract and cancels out of the ratio, which is
-what lets an honest percentage be stated from stored columns alone, with no
-multiplier to look up and none to get wrong.
-
 **The broker dependency is the account boundary, not a call.** These rows come
 from SQLite -- that is what ``fill`` exists for, since ``page_size`` maxes at
 100 and re-fetching all history per request is untenable. :data:`BrokerDep` is
@@ -340,11 +300,7 @@ class LedgerRow:
     close_key: _CloseKey
 
     def matches(self, needle: str) -> bool:
-        """Substring, case-insensitive, over symbol, label and action.
-
-        The same three haystacks ``Activity.tsx`` already searches, so the
-        migration is a data-source swap rather than a behaviour change.
-        """
+        """Substring, case-insensitive, over symbol, label and action."""
         return (
             needle in self.symbol.lower()
             or needle in self.item.contract.lower()
@@ -572,10 +528,9 @@ def fills_query(mode: AccountMode) -> Select[tuple[Fill]]:
 def trades_query(mode: AccountMode) -> Select[tuple[RealizedTrade]]:
     """**All** of one book's realized trades. Decision 11, deliberately.
 
-    No ``LIMIT`` and no ``ORDER BY`` on money: the sort that matters here
-    happens in Python, over loaded ``Decimal`` values, because ``'-41' <
-    '-7'`` as text and the database would name the wrong trade with no error
-    anywhere.
+    No ``LIMIT``, because the cards fold every row; no ``ORDER BY`` on money,
+    because as text ``'-7' < '-80'`` and the database would name the wrong
+    trade with no error anywhere.
     """
     return select(RealizedTrade).where(RealizedTrade.account == mode.value)
 
@@ -714,25 +669,6 @@ def read_stats(
 #: written by the current writer is never truncated twice, while a row that
 #: somehow exceeds it still is -- SQLite does not enforce ``String(1280)``,
 #: so the column width is a statement of intent rather than a guarantee.
-#:
-#: **"Never truncated twice" is all this buys, and it is not the same claim
-#: as "carries no credential fragment".** That distinction cost a bug: the
-#: headroom means *this* pass does not cut, but it cannot un-cut what the
-#: *writer* already cut, and redaction is literal substitution -- half a
-#: credential matches nothing and is served. The audit of step 8c-2
-#: demonstrated it end to end, with the first ten characters of a key
-#: reaching the response. The fix is at the write site, where
-#: :meth:`~corollary.engine.ingest.IngestService._rejection_values` now
-#: passes the process's ``secrets`` into ``vendor_detail`` so redaction
-#: precedes **that** truncation too. This pass is defence in depth against a
-#: row written before that landed, or written by a process holding fewer
-#: credentials than this one -- both real, and neither a substitute for the
-#: other.
-#:
-#: One scrubber, two limits, still. Redaction happens inside
-#: ``vendor_detail`` and therefore always **before** the cut *at each bound*:
-#: the other order leaves half a credential in the response, which is worth
-#: no less to whoever reads it.
 RESPONSE_DETAIL_MAX: Final = STORED_DETAIL_MAX + 64
 
 #: The two vocabularies, narrowed from the column's ``str``. A mapping rather
@@ -861,22 +797,10 @@ def refusal_groups(
     Pure, and deterministic for a given set of rows: identical input produces
     an identical document, whatever order the rows arrived in.
 
-    **Grouped rather than flat because the page's question is "why".** The
-    count already exists on :attr:`ActivityStats.not_booked`; what a reader
-    looking at an incomplete lifetime P&L needs next is a cause with a size
-    and the contracts under it -- decision 14's own render is *"1 trade not
-    booked -- adjusted deliverable"* with the symbol beneath. A flat row dump
-    would make every client group the rows itself, and two clients would
-    eventually group them differently.
-
     **Ordered in Python, over values SQL can order correctly anyway.** Groups
     go most-affected first, ties broken by source then rule; refusals inside a
     group go newest first, tied on ``first_seen`` and then on the fingerprint,
-    which is total. Nothing here sorts on money: ``inputs`` carries
-    stringified ``strike``, ``multiplier``, ``net_amount`` and
-    ``paired_price`` as TEXT inside a JSON blob, where ``'10' < '9.5'`` and
-    neither ``Money``'s refusing comparator nor ``guard_money_sql`` can see
-    it. Those values are carried verbatim and never compared.
+    which is total.
     """
     grouped: dict[tuple[RejectionSource, str], list[LedgerRefusal]] = {}
     for row in rows:
@@ -930,11 +854,6 @@ def unexplained_symbols(
     the **symbol**, and a symbol behind the gap that appears in no group is a
     gap whose cause was not recorded. Decision 14's answer to that is to say
     so, never to infer one.
-
-    Left as prose for a client to act on, this was a contract nobody could
-    see: the audit of step 8c-2 generated the OpenAPI document and found
-    every field description on this response empty, with the join rule living
-    only in ``#:`` comments Pydantic drops. So it is a field.
 
     **Both sides are compared as text, which is right for a symbol** -- and
     both sides are already stripped and upper-cased: ``LedgerGap.symbols``
@@ -1043,8 +962,7 @@ def read_rejections(
     thing a client must not work out for itself is the join between the gap
     and its causes, and that join needs both sides:
     :func:`unexplained_symbols` names the contracts with a gap that no stored
-    refusal accounts for. Left as a set difference against ``/stats``, the
-    rule lived in prose the client cannot see -- see that function. The cost
+    refusal accounts for. The cost
     is one extra load of the book's fills and trades on a route that is read
     when somebody asks rather than polled; ``/stats`` already folds both on
     every poll.

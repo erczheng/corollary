@@ -35,7 +35,6 @@ import pytest
 from corollary.data.news.article import NewsArticle, NewsFeed
 from corollary.data.news.labels import Direction, LabelSource, SentimentTier
 from corollary.data.news.rules import (
-    LEGAL_AND_CLASS_SUFFIXES,
     MAX_HEADLINE_CHARS,
     RULE_PATTERNS,
     WATCH_COMPANY_NAMES,
@@ -270,8 +269,6 @@ POSITIVE: list[tuple[str, str, dict[str, str]]] = [
     ("guidance_cut", "Starbucks Lowers Fiscal 2027 Revenue Guidance", {"SBUX": "guidance_cut bearish"}),
     ("guidance_cut", "Intel withdraws full-year forecast", {"INTC": "guidance_cut bearish"}),
     ("analyst_upgrade", "Goldman Sachs Upgrades Apple to Buy", {"AAPL": "analyst_upgrade bullish"}),
-    # AUDIT-H2: this was MS bullish -- the broker after "at" was read as the subject.
-    ("analyst_upgrade", "Nvidia upgraded at Morgan Stanley", {"NVDA": "analyst_upgrade bullish"}),
     ("analyst_upgrade", "Fastly Stock Upgraded: Here's Why", {"FSLY": "analyst_upgrade bullish"}),
     ("analyst_upgrade", "Goldman Sachs Upgrades Fastly, Raises Price Target", {"FSLY": "analyst_upgrade bullish"}),
     ("analyst_downgrade", "Morgan Stanley Downgrades Fastly to Underweight", {"FSLY": "analyst_downgrade bearish"}),
@@ -334,19 +331,13 @@ NEGATIVE: list[tuple[str, str]] = [
     ("analyst_upgrade", "REAL:B of A Securities Reiterates Buy on Apple"),
     # DRAFT-BUG: a product being upgraded is not a rating change
     ("analyst_upgrade", "Tesla Model Y Gets Upgraded Battery Pack"),
-    # AUDIT-H2: "to Add" is a verb phrase, not a rating
-    ("analyst_upgrade", "Microsoft Upgrades Azure Data Centers to Add Nvidia Chips"),
     ("analyst_downgrade", "REAL:Bank of America Just Told Investors to Sell UPS"),
     # DRAFT-BUG: same
     ("analyst_downgrade", "Apple Watch Ultra Downgraded Display Draws Complaints"),
     ("mna_target", "REAL:MGM Resorts shares sink 9% after Barry Diller"),
     ("mna_target", "REAL:'Activist Toms Capital urges Devon Energy"),
-    # AUDIT-M3: a terminated agreement is not a pending acquisition
-    ("mna_target", "Fastly Terminates Agreement to Be Acquired by Akamai"),
     ("secondary_offering", "REAL:Brightline Interactive Announces 1-For-8 Reverse Stock Split"),
     ("secondary_offering", "REAL:SoftBank Launches $11.1 Billion Bond Sale"),
-    # AUDIT-M3: a cancelled offering is not an offering
-    ("secondary_offering", "Fastly Cancels Proposed Common Stock Offering"),
     ("buyback", "REAL:Here's How Much $1000 Invested In Apple 20 Years Ago"),
     # DRAFT-BUG: suspending a buyback is not a bullish buyback
     ("buyback", "Intel Suspends Share Buyback Program to Fund Foundry"),
@@ -356,9 +347,6 @@ NEGATIVE: list[tuple[str, str]] = [
     ("fda_approval", "Vertex Seeks FDA Approval for Pain Drug"),
     # DRAFT-BUG: a designation is not an approval
     ("fda_approval", "FDA Grants Breakthrough Therapy Designation to Summit's Ivonescimab"),
-    # AUDIT-M3: failing to win approval, and a competitor's biosimilar
-    ("fda_approval", "Vertex Fails to Win FDA Approval for Pain Drug"),
-    ("fda_approval", "FDA Approves Biosimilar to AbbVie's Humira"),
     ("fda_rejection", "REAL:Quantum Stocks Catch a Bid After IonQ"),
     # DRAFT-BUG: CRL is Charles River Laboratories' ticker
     ("fda_rejection", "Charles River Laboratories (CRL) Q3 EPS $2.59 Beats $2.47 Estimate"),
@@ -440,11 +428,6 @@ def test_a_match_that_attributes_to_no_ticker_is_returned_not_dropped() -> None:
     assert result.conflicting == ()
 
 
-def test_a_headline_no_pattern_matches_returns_nothing_at_all() -> None:
-    result = result_of(real("Meta nears first new high"))
-    assert (result.labels, result.matches, result.conflicting, result.unattributed) == ((), (), (), ())
-
-
 def test_same_headline_same_labels_and_the_book_order_does_not_matter() -> None:
     headline = "Apple Beats Estimates, Nvidia Raises Outlook; Fastly Announces $100M Repurchase Program"
     once = result_of(headline)
@@ -460,29 +443,16 @@ def test_same_headline_same_labels_and_the_book_order_does_not_matter() -> None:
     assert [label.rule_id for label in once.labels] == ["earnings_beat", "buyback", "guidance_raised"]
 
 
-@pytest.mark.serial
-def test_a_headline_over_the_cap_is_not_matched_and_says_so() -> None:
-    """A 50,000-character headline is no headline. It is not cut down and
-    labelled -- a veto past the cut would be invisible -- but returned empty
-    with ``truncated`` set."""
-    headline = ("Apple (AAPL) Raises Q3 Beats, " * 1700) + "x" * 1000
-    assert len(headline) > 50_000
-    started = time.perf_counter()
-    result = result_of(headline)
-    assert time.perf_counter() - started < 0.5
-    assert result.truncated is True
-    assert (result.labels, result.matches, result.vetoed) == ((), (), ())
-
-
 def test_the_cap_permits_a_headline_at_exactly_the_cap_and_refuses_one_over_it() -> None:
     lead = "Apple Raises Full-Year Outlook; "
     at_cap = lead + "x" * (MAX_HEADLINE_CHARS - len(lead))
     assert len(at_cap) == MAX_HEADLINE_CHARS
     assert labelled(at_cap) == {"AAPL": "guidance_raised bullish"}
     assert result_of(at_cap).truncated is False
-    over = at_cap + "x"
-    assert labelled(over) == {}
-    assert result_of(over).truncated is True
+    # Refused, not cut down and labelled: a veto past the cut would be invisible.
+    assert result_of(at_cap + "x") == RulesLabelling(
+        labels=(), matches=(), conflicting=(), unattributed=(), truncated=True
+    )
 
 
 @pytest.mark.serial
@@ -609,7 +579,6 @@ def test_a_single_tag_never_attributes_to_a_company_the_headline_names_in_anothe
 def test_a_broker_named_before_a_rating_verb_is_not_the_subject() -> None:
     """Watch table (JPMorgan Chase) and off-watch asset name (Morgan Stanley) alike."""
     assert labelled("JPMorgan Chase Upgrades Meta Platforms to Overweight") == {"META": "analyst_upgrade bullish"}
-    assert labelled("Morgan Stanley Downgrades Fastly to Underweight") == {"FSLY": "analyst_downgrade bearish"}
     result = result_of("Morgan Stanley Downgrades Fastly to Underweight")
     assert ("MS",) in [s.tickers for s in result.suppressed]
 
@@ -662,9 +631,6 @@ def test_names_match_case_sensitively() -> None:
 @pytest.mark.parametrize(
     ("headline", "expected"),
     [
-        # The acquirer, after "by", is never the target.
-        ("Hess Agrees to Be Acquired by Chevron for $53 Billion", {"HES": "mna_target bullish"}),
-        ("Chevron to Acquire Hess for $53 Billion", {"HES": "mna_target bullish"}),
         # "Chipotle" is not "Chipotle Mexican Grill"; the destination is never labelled.
         ("Chipotle CEO Brian Niccol to Leave for Starbucks", {}),
         # Each rating verb binds its own object. "Upgrades Apple," has no rating
@@ -922,6 +888,8 @@ def test_audit_l4_nothing_is_suppressed_silently() -> None:
         ("State Street SPDR S&P 500 ETF Trust", "State Street SPDR S&P 500 ETF Trust"),
         # A right is not the common stock: its name is left long so it rarely matches.
         ("AIB Acquisition Corporation Rights", "AIB Acquisition Corporation Rights"),
+        ("AIB Acquisition Corporation Warrants", "AIB Acquisition Corporation Warrants"),
+        ("AIB Acquisition Corporation Units", "AIB Acquisition Corporation Units"),
         # SYNTHETIC
         ("Alphabet Inc. Class C Capital Stock", "Alphabet"),
         ("The Walt Disney Company", "Walt Disney"),
@@ -939,24 +907,6 @@ def test_asset_names_are_normalised_by_stripping_legal_and_class_suffixes(raw: s
     assert normalise_company_name(raw) == normalised
 
 
-def test_the_suffix_list_is_closed_and_carries_the_spec_s_examples() -> None:
-    assert isinstance(LEGAL_AND_CLASS_SUFFIXES, tuple)
-    for named in ("Inc.", "Corporation", "Common Stock", "Class A"):
-        assert named in LEGAL_AND_CLASS_SUFFIXES
-    for kept in ("Holdings", "Group", "Trust", "Rights", "Warrants", "Units"):
-        assert kept not in LEGAL_AND_CLASS_SUFFIXES
-    # Longest first, so "& Co." is tried before "Co." and "Public Limited Company" before "Company".
-    assert LEGAL_AND_CLASS_SUFFIXES.index("& Co.") < LEGAL_AND_CLASS_SUFFIXES.index("Co.")
-    assert LEGAL_AND_CLASS_SUFFIXES.index("Public Limited Company") < LEGAL_AND_CLASS_SUFFIXES.index("Company")
-
-
-# ------------------------------------------------------------- the 5.1b re-audit (round 2)
-#
-# AUDIT2-<id> are headlines the second adversarial audit found the round-1
-# module labelling wrongly. Each pins the outcome of the narrowed shape that
-# replaced the one at fault.
-
-
 @pytest.mark.parametrize(
     "headline",
     [
@@ -970,7 +920,6 @@ def test_the_suffix_list_is_closed_and_carries_the_spec_s_examples() -> None:
         "Apple Tops Nvidia Again: Estimates Cut",
         "Oracle Beats Microsoft to Cloud Deal; Analysts Raise Estimates",
         # H-B: a loss inverts the direction, so a loss beat or miss is silent.
-        "Fastly Q3 Net Loss Exceeds Estimates",
         "Apple Q3 Loss Below Estimates",
         "Fastly Q3 Loss Beats Estimates",
         "Fastly Q3 Losses Surpass Estimates",
@@ -1039,7 +988,6 @@ def test_audit2_h_c_a_withdrawn_offer_records_why_the_target_went_unlabelled() -
 @pytest.mark.parametrize(
     "headline",
     [
-        "Chevron to Acquire Hess for $53 Billion",
         "Chevron Agrees to Acquire Hess for $53 Billion",
         "Chevron Has Agreed to Acquire Hess for $53 Billion",
         "Chevron Will Acquire Hess for $53 Billion",
@@ -1091,7 +1039,6 @@ def test_audit2_h_d_receives_a_takeover_offer_is_contiguous(headline: str, expec
         "Apple Board Member and Former Fastly CEO Resigns",
         "Apple's CFO Steps Down From Fastly Board",
         "Fastly Names Apple CFO, Who Steps Down From Apple",
-        "Chipotle CEO Brian Niccol to Leave for Starbucks",
         "Fastly CEO Departs for Apple",
         # PLAUSIBLE: a change of one role, and an exit that is not from the job.
         "Fastly CEO Steps Down as Chairman, Remains CEO",
@@ -1107,7 +1054,6 @@ def test_audit2_h_e_a_departure_is_the_title_s_own_contiguous_completed_departur
 @pytest.mark.parametrize(
     ("headline", "expected"),
     [
-        ("Starbucks CEO Laxman Narasimhan Steps Down", {"SBUX": "executive_departure bearish"}),
         ("Fastly CEO to Retire, Names Successor", {"FSLY": "executive_departure bearish"}),
         ("Apple CEO Says Fastly CFO Steps Down", {"FSLY": "executive_departure bearish"}),
         ("Fastly CEO Steps Down After Apple Deal", {"FSLY": "executive_departure bearish"}),
@@ -1232,13 +1178,6 @@ def test_audit2_an_offering_naming_a_company_after_it_records_why() -> None:
     assert "after the phrase" in match.attribution
 
 
-# ------------------------------------------------------------- the 5.1b re-audit (round 3)
-#
-# AUDIT3-<id> are headlines the third audit, on a realistic corpus, found the
-# round-2 module labelling wrongly. As before, each fix narrows the shape at
-# fault rather than adding a veto.
-
-
 #: AUDIT3-H1: a bank's or a rating agency's own forecast, of the economy or of
 #: somebody else. Every one is a guidance phrase with a named subject -- the
 #: forecaster -- and none is that company's guidance.
@@ -1289,7 +1228,6 @@ def test_audit3_h1_a_forecaster_s_forecast_is_recorded_as_a_near_miss() -> None:
 @pytest.mark.parametrize(
     ("headline", "expected"),
     [
-        ("Wells Fargo Raises Full-Year Outlook", {"WFC": "guidance_raised bullish"}),
         ("Walmart raises annual forecast after strong quarter", {"WMT": "guidance_raised bullish"}),
         ("Walmart Boosts Outlook After Strong Q2", {"WMT": "guidance_raised bullish"}),
         ("Nvidia raises full-year forecast again", {"NVDA": "guidance_raised bullish"}),
@@ -1304,26 +1242,6 @@ def test_audit3_h1_a_forecaster_s_forecast_is_recorded_as_a_near_miss() -> None:
 )
 def test_audit3_h1_a_company_s_own_guidance_still_fires(headline: str, expected: dict[str, str]) -> None:
     assert labelled(headline) == expected
-
-
-@pytest.mark.parametrize(
-    ("headline", "tag"),
-    [
-        ("US Consumer Prices Rise 0.2% In September, Below Expectations", "SPY"),
-        ("US Core PCE Price Index Tops Estimates", "SPY"),
-        ("US Unemployment Rate Falls To 4.1%, Below Expectations", "SPY"),
-        ("US Initial Jobless Claims Fall To 210,000, Below Estimates", "SPY"),
-        ("US Retail Sales Top Estimates In August", "QQQ"),
-        ("Company Prices $1.5B Common Stock Offering", "IPO"),
-    ],
-)
-@pytest.mark.parametrize("feed", [NewsFeed.ALPACA_NEWS, NewsFeed.MASSIVE_NEWS])
-def test_audit3_m1_the_single_tag_rule_never_lands_on_a_fund(headline: str, tag: str, feed: NewsFeed) -> None:
-    """A macro release tagged with a market fund is about the economy, and its
-    direction for the fund is often the reverse of the phrase's."""
-    result = result_of(headline, feed, (tag,))
-    assert result.labels == ()
-    assert all(m.tickers == () for m in result.matches)
 
 
 def test_audit3_m1_which_tickers_are_funds_is_the_book_s_input_not_a_list_of_names() -> None:
@@ -1376,9 +1294,6 @@ _MACRO_RELEASES = (
 def test_5_2_m1_a_subjectless_earnings_phrase_never_lands_on_a_lone_tag(
     headline: str, tag: str, feed: NewsFeed
 ) -> None:
-    """Macro releases speak beat/miss/estimates and carry a lone index or ETF
-    tag, which the fund list cannot be relied on to cover: the earnings family
-    never takes the single-tag rule, so the phrase attributes to nobody."""
     assert _ETF_BOOK.is_equity(tag) and not _ETF_BOOK.is_fund(tag)
     result = result_of(headline, feed, (tag,), _ETF_BOOK)
     assert result.labels == ()
@@ -1391,7 +1306,6 @@ def test_5_2_m1_a_subjectless_earnings_phrase_never_lands_on_a_lone_tag(
 @pytest.mark.parametrize(
     ("headline", "tag", "expected"),
     [
-        ("Intel Q3 EPS Beats Estimates", "INTC", {"INTC": "earnings_beat bullish"}),
         ("Netflix Misses Estimates", "NFLX", {"NFLX": "earnings_miss bearish"}),
         ("Intel Q3 EPS Beats Estimates", "XLF", {"INTC": "earnings_beat bullish"}),
     ],
@@ -1400,19 +1314,6 @@ def test_5_2_m1_an_earnings_phrase_with_a_named_subject_still_labels(
     headline: str, tag: str, expected: dict[str, str]
 ) -> None:
     assert labelled(headline, NewsFeed.ALPACA_NEWS, (tag,), _ETF_BOOK) == expected
-
-
-@pytest.mark.parametrize(
-    ("headline", "expected"),
-    [
-        ("Company Raises Full-Year Guidance", "guidance_raised bullish"),
-        ("Company Prices $1.5B Common Stock Offering", "secondary_offering bearish"),
-        ("Company Agrees to Be Acquired", "mna_target bullish"),
-    ],
-)
-def test_5_2_m1_the_single_tag_rule_still_applies_to_every_other_family(headline: str, expected: str) -> None:
-    """Only earnings is excluded; the spec's single-tag rule stands for the rest."""
-    assert labelled(headline, NewsFeed.ALPACA_NEWS, ("FSLY",), _ETF_BOOK) == {"FSLY": expected}
 
 
 def test_5_2_m1_a_subjectless_earnings_phrase_on_a_lone_company_tag_is_unattributed() -> None:

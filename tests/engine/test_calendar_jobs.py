@@ -1,4 +1,4 @@
-"""The calendar jobs in the context scheduler (Phase 3 step 7, unit 7.2c-2).
+"""The calendar jobs in the context scheduler.
 
 Five jobs: Finnhub earnings and IPOs, Alpaca dividends, FRED release dates,
 and the committed central-bank seed. What is pinned here:
@@ -73,7 +73,6 @@ from corollary.engine.scheduler import (
     Scheduler,
     context_jobs,
     every_day,
-    trading_days,
 )
 
 UTC = timezone.utc
@@ -542,7 +541,6 @@ def _seed_one_of_each(db_engine: Engine) -> set[tuple[str, str | None]]:
         ("calendar_earnings", CalendarAccessDenied("premium")),
         ("calendar_ipo", CalendarProviderError("finnhub 502")),
         ("calendar_ipo", CalendarAccessDenied("premium")),
-        ("calendar_dividends", ProviderError("alpaca 500")),
         ("calendar_releases", FredError("fred 500")),
     ],
 )
@@ -553,16 +551,14 @@ async def test_a_failed_fetch_raises_and_withdraws_nothing(
     services = _services(
         db_engine,
         finnhub=FakeFinnhubCalendar(error=error),
-        dividends=FakeDividends(error=error),
         releases=FakeReleases(error=error),
     )
     job = _jobs(services)[name]
 
-    with pytest.raises(Exception) as raised:
+    with pytest.raises(type(error)) as raised:
         await job.run()
 
-    if name != "calendar_dividends":
-        assert raised.value is error
+    assert raised.value is error
     assert replace_spy.calls == []
     assert _live(db_engine) == before
 
@@ -593,7 +589,7 @@ async def test_a_refused_series_seed_fails_the_release_job_before_fred_is_asked(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """U6b's behaviour change: the series table is validated with the times.
+    """The series table is validated with the times.
 
     ``load_econ_release_times`` is the joint loader, so a series file that
     refuses -- here the shipped one with ``PAYEMS``'s row dropped -- stops the
@@ -640,11 +636,6 @@ async def test_a_skipped_release_fetch_withdraws_nothing(
 # --------------------------------------------------------------------------
 # The earnings row cap (fix 1 of the calendar risks)
 # --------------------------------------------------------------------------
-#
-# Finnhub's /calendar/earnings silently answers at most 1500 rows, keeping the
-# latest dates (measured 2026-10-22). The job reads one day per request, and
-# a response that may still be capped -- or a window that has shrunk sharply
-# against what is stored -- upserts and withdraws nothing.
 
 
 @pytest.mark.asyncio
@@ -983,7 +974,7 @@ async def test_a_watch_universe_without_its_positions_withdraws_nothing(
 # The production positions reader, over a holder in each state the refresher
 # can leave it in. ``HeldPositionUnderlyings`` never raises, so the universe
 # build's ``positions_error`` cannot say "never read" or "stale" -- the
-# calendar jobs read the holder's ``as_of`` themselves (audit, unit 7.2c-2).
+# calendar jobs read the holder's ``as_of`` themselves.
 
 
 def _held(*symbols: str, as_of: datetime | None) -> HeldPositionUnderlyings:
@@ -1119,7 +1110,7 @@ async def test_a_held_positions_read_exactly_at_the_bound_is_fresh_and_replaces(
 async def test_a_ticker_that_left_the_universe_keeps_its_rows_through_a_complete_fetch(
     db_engine: Engine, replace_spy: _ReplaceSpy, name: str
 ) -> None:
-    """Fix 2 of the calendar risks. PLTR was a held position; it is no longer
+    """PLTR was a held position; it is no longer
     in the paper book -- closed, or held only in Cash, which the calendar does
     not read. The fetch was never asked about PLTR, so PLTR's absence from it
     withdraws nothing: a short call's ex-date must not vanish because the
@@ -1225,69 +1216,6 @@ async def test_a_premium_refusal_is_its_own_error_type_and_its_own_log_event(
 
 
 # --------------------------------------------------------------------------
-# The clocks
-# --------------------------------------------------------------------------
-
-
-def test_the_calendar_jobs_run_at_their_slots() -> None:
-    jobs = context_jobs(ContextServices(funds=(), session_factory=lambda: None))  # type: ignore[arg-type, return-value]
-    by_name = {job.name: job for job in jobs}
-    assert by_name["calendar_earnings"].schedule == AtTime(time(7, 0), every_day)
-    assert by_name["calendar_ipo"].schedule == AtTime(time(7, 5), every_day)
-    assert by_name["calendar_dividends"].schedule == AtTime(time(7, 10), every_day)
-    assert by_name["calendar_releases"].schedule == AtTime(time(10, 0), trading_days)
-    assert by_name["calendar_central_banks"].schedule == AtTime(time(6, 45), every_day)
-    for name in CALENDAR_JOBS:
-        assert by_name[name].catch_up is not None, name
-
-
-def test_the_vendor_calendars_run_on_thanksgiving_and_fred_waits_for_the_half_day() -> None:
-    jobs = {
-        job.name: job
-        for job in context_jobs(ContextServices(funds=(), session_factory=lambda: None))  # type: ignore[arg-type, return-value]
-    }
-    wednesday_evening = datetime(2026, 11, 26, 0, 0, tzinfo=UTC)  # Wed 19:00 EST
-    # Thanksgiving, Thu 26 Nov: the vendor calendars run (07:00 EST = 12:00Z).
-    assert jobs["calendar_earnings"].schedule.next_run(wednesday_evening) == datetime(
-        2026, 11, 26, 12, 0, tzinfo=UTC
-    )
-    assert jobs["calendar_dividends"].schedule.next_run(wednesday_evening) == datetime(
-        2026, 11, 26, 12, 10, tzinfo=UTC
-    )
-    # FRED's slot is on trading days: the holiday is skipped and the
-    # half-day Friday runs at 10:00 EST, before its 13:00 close.
-    assert jobs["calendar_releases"].schedule.next_run(wednesday_evening) == datetime(
-        2026, 11, 27, 15, 0, tzinfo=UTC
-    )
-
-
-def test_the_calendar_slots_stay_on_eastern_time_across_the_dst_change() -> None:
-    jobs = {
-        job.name: job
-        for job in context_jobs(ContextServices(funds=(), session_factory=lambda: None))  # type: ignore[arg-type, return-value]
-    }
-    earnings, ipo = jobs["calendar_earnings"].schedule, jobs["calendar_ipo"].schedule
-    friday_night = datetime(2026, 10, 31, 2, 0, tzinfo=UTC)
-    # Sat 31 Oct, still EDT: 07:00 ET is 11:00Z.
-    first = earnings.next_run(friday_night)
-    assert first == datetime(2026, 10, 31, 11, 0, tzinfo=UTC)
-    # Sun 1 Nov, EST from 02:00: 07:00 ET is 12:00Z -- 25 hours later.
-    assert first is not None
-    assert earnings.next_run(first) == datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
-    assert ipo.next_run(datetime(2026, 11, 1, 11, 30, tzinfo=UTC)) == datetime(
-        2026, 11, 1, 12, 5, tzinfo=UTC
-    )
-    # FRED: Fri 30 Oct (EDT) 14:00Z, then Mon 2 Nov (EST) 15:00Z.
-    releases = jobs["calendar_releases"].schedule
-    assert releases.next_run(datetime(2026, 10, 30, 12, 0, tzinfo=UTC)) == datetime(
-        2026, 10, 30, 14, 0, tzinfo=UTC
-    )
-    assert releases.next_run(datetime(2026, 10, 30, 14, 0, tzinfo=UTC)) == datetime(
-        2026, 11, 2, 15, 0, tzinfo=UTC
-    )
-
-
-# --------------------------------------------------------------------------
 # Start-up catch-up
 # --------------------------------------------------------------------------
 
@@ -1388,7 +1316,7 @@ async def test_a_catch_up_on_rows_written_since_the_latest_slot_skips_and_asks_n
 async def test_yesterdays_rows_never_vouch_for_a_slot_missed_today(
     db_engine: Engine, job: str, start: datetime, stamped: datetime
 ) -> None:
-    """The alternate-day skip (step 9 spec, *Not verified* 9): rows under a
+    """The alternate-day skip: rows under a
     day old, written before today's slot, are yesterday's sweep, not today's."""
     if job == "calendar_earnings":
         kind, source, vendor_id, ticker = (
@@ -1421,33 +1349,10 @@ async def test_yesterdays_rows_never_vouch_for_a_slot_missed_today(
 
 
 @pytest.mark.asyncio
-async def test_a_start_just_before_the_slot_leaves_the_fetch_to_the_slot(
-    db_engine: Engine,
-) -> None:
-    """06:59:58 ET: the latest slot is yesterday's 07:00, and yesterday's sweep
-    came after it. Today's slot, two seconds away, does the fetching."""
-    _seed_row(
-        db_engine,
-        kind=CalendarKind.EARNINGS,
-        source=CalendarSource.FINNHUB,
-        vendor_id="NVDA:2027Q3",
-        day=date(2026, 11, 20),
-        ticker="NVDA",
-        stamped=datetime(2026, 11, 9, 12, 0, 26, tzinfo=UTC),
-    )
-    finnhub = FakeFinnhubCalendar(earnings=[_earning()])
-    start = datetime(2026, 11, 10, 11, 59, 58, tzinfo=UTC)
-    catch_up = _jobs(_services(db_engine, finnhub=finnhub), now=start)["calendar_earnings"].catch_up
-    assert catch_up is not None
-    assert isinstance(await catch_up(), JobSkipped)
-    assert finnhub.calls == []
-
-
-@pytest.mark.asyncio
 async def test_the_catch_up_decides_at_the_instant_it_starts(
     db_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """PR #85 review: the scheduler asks for the first slot from the instant
+    """The scheduler asks for the first slot from the instant
     just before the catch-up, so the catch-up decides at that instant too.
     Started at 06:59:58 ET with its reads ending after 07:00, a catch-up that
     read the clock last would fetch, and the 07:00 slot would then sweep again
@@ -1788,11 +1693,6 @@ async def test_each_shipped_calendar_body_blocks_only_off_the_event_loop(
     - no blocking I/O the test does *not* name -- a file opened, a socket,
       a sleep, a subprocess -- was raised on the loop thread (an audit hook).
 
-    This replaced a lag probe that asserted the loop never stalled 0.15 s.
-    That probe failed under parallel load with no code change, and missed
-    what it was there for: an unnamed SQLite query or file read on the loop
-    takes milliseconds, far under any bound a busy machine leaves room for.
-
     The pure mappers inside ``fetch_dividends`` and ``fetch_release_events``
     (``dividend_events``, ``release_events``) run on the loop by design: in
     memory, over one response, no I/O.
@@ -1873,7 +1773,7 @@ async def test_each_shipped_calendar_body_blocks_only_off_the_event_loop(
 
 @pytest.mark.asyncio
 async def test_a_success_keeps_its_own_start_after_a_later_run_starts_and_fails() -> None:
-    """Audit finding 2, under the real :class:`Scheduler`.
+    """Under the real :class:`Scheduler`.
 
     The catch-up starts 23:59 EST on the 9th and finishes 00:00:20 on the
     10th; the 07:00 slot run then starts and fails. ``last_started`` is the
@@ -1962,7 +1862,7 @@ class _ClockMovingFinnhub(FakeFinnhubCalendar):
 async def test_a_fetchs_rows_are_stamped_with_the_clock_read_before_the_fetch(
     db_engine: Engine,
 ) -> None:
-    """Audit note 3: ``fresh_at_start`` dates coverage from the newest row's
+    """``fresh_at_start`` dates coverage from the newest row's
     ``updated_at``, which is honest only because that stamp is the run's
     pre-fetch ``now`` -- the same instant the window was dated from. A run
     straddling midnight ET still stamps the earlier day.

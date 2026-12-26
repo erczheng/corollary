@@ -11,10 +11,8 @@ in thousandths. ``AAPL241220C00150000`` is the AAPL $150 call expiring
 **Why this module exists at all rather than being three lines inline.** Two
 things downstream depend on getting it exactly right:
 
-* The strike is a **money** value and must arrive as an exact ``Decimal``.
-  ``int(digits) / 1000`` in floats gives ``280.49999999999994`` for an
-  IWM 280.5 put, and a payoff curve struck a fraction of a cent off is a
-  payoff curve for a contract that does not exist.
+* The strike is a **money** value and must arrive as an exact ``Decimal``: it
+  is compared and multiplied as money, so it must not pass through a float.
 * The root is how an **adjusted contract** is detected. After a split or a
   special dividend, OCC issues a modified root — ``AAPL1`` — and the
   deliverable is no longer 100 shares. Sizing that assumes a 100 multiplier

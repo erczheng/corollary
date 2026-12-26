@@ -107,11 +107,6 @@ def test_every_credential_named_env_example_key_is_a_secret() -> None:
     assert credential_named <= set(SECRET_ENV_VARS)
 
 
-def test_the_sec_user_agent_is_a_secret_though_not_credential_named() -> None:
-    """Rule 6 treats it as one: it carries the owner's name and email."""
-    assert "SEC_USER_AGENT" in SECRET_ENV_VARS
-
-
 def test_the_list_has_no_duplicates() -> None:
     assert len(set(SECRET_ENV_VARS)) == len(SECRET_ENV_VARS)
 

@@ -10,49 +10,12 @@ Design spec decision 3, which is this module's whole brief:
     API key presence, feed status and options level must be server-backed
     regardless: **only the server can see the environment.**
 
-Step 2 of the design spec claimed *"Settings goes server-backed"* and the
-spec's own amendment list records that the sentence over-claimed: the three
-config tables exist and are seeded, and nothing served them. This is that.
-
-Five things here are rules rather than choices
-----------------------------------------------
-
 **Rule 4: the UI displays limits and the engine enforces them.** Never trust a
 value that arrived from the client. ``validateRiskLimit`` in
 ``web/src/lib/settings.ts`` is the *client*; :func:`validate_risk_limit` in
 ``db.models`` is the authority, and the column carries
 ``ck_risk_limit_value`` underneath that for anything arriving as raw SQL.
 Three layers, because a caller can only reach one of them.
-
-**An unset ceiling is ``null``, never a substituted number.** The key is still
-served -- a page cannot say "no ceiling configured" about a row it never
-received -- but :attr:`RiskLimit.value` is ``None`` and nothing here invents a
-default. ``riskLimitFor`` returns ``number | null`` for the same reason, and
-the reason is not hypothetical: two order tickets once did this lookup
-themselves with different fallbacks, ``?? 7`` in one and ``?? 0`` in the
-other, so one reported a ceiling nobody had set and the other reported every
-trade as over-limit.
-
-**No ``Money`` column is ordered, compared or aggregated in SQL.** ``Money``
-is TEXT on SQLite, so ``MAX(value)`` over the five seeded ceilings answers
-``8``, ``MIN`` answers ``20``, ``WHERE value > '10'`` matches all five, and
-``ORDER BY value`` gives 20, 25, 40, 7, 8. None of those is an error and every
-one is a plausible number. :func:`~corollary.db.seed.risk_limits` loads the
-rows and this module compares them as ``Decimal`` in Python; the guard in
-``db.types`` raises on everything else, and working around it would be
-working around the feature.
-
-**Money crosses the request boundary as a string, never as a JSON float.**
-Responses serialize ``Decimal`` to a JSON number because the API boundary is a
-display boundary (design spec, *Three rule reinterpretations*). A request
-value is *stored*, so it gets the treatment ``corollary.wire.as_decimal``
-gives every vendor number: a string or a whole number parses exactly, and a
-float **raises** rather than being converted.
-
-**Rule 6: presence, and nothing else.** ``GET /keys`` never renders a key, not
-partially, not in an error body, not as a last-four. ``PK****4F2A`` renders
-four characters of one, and a wrong key cannot be diagnosed by squinting at
-its suffix anyway.
 
 What this module is not
 -----------------------
@@ -383,7 +346,8 @@ class _KeyMeta(NamedTuple):
     optional: bool
 
 
-#: Every credential named in ``.env.example``, with what it is for.
+#: Credentials listed by ``GET /keys`` (omits ``OPENFIGI_API_KEY`` and
+#: ``SEC_USER_AGENT``, which are in ``.env.example`` and ``secret_env``).
 #:
 #: ``COROLLARY_DATABASE_URL`` is absent on purpose: it is a SQLite path, not a
 #: credential, and listing it under "API keys" would imply otherwise.
@@ -1302,10 +1266,10 @@ def _alpaca_source(session: Session, env: Mapping[str, str]) -> DataSourceStatus
     """Alpaca's status, from the two facts the server actually has.
 
     ``connected`` here means *credentials are configured and the engine is not
-    halted*. There is no live connection probe: the watchdog that owns that
-    question lands with ``EngineRuntime``, and opening a vendor request every
-    time somebody renders Settings would spend the rate limit on a status
-    light. The detail says what the claim rests on rather than implying more.
+    halted*. The ``EngineRuntime`` watchdog owns live connection health;
+    there is no per-render probe, because opening a vendor request every time
+    somebody renders Settings would spend the rate limit on a status light.
+    The detail says what the claim rests on rather than implying more.
 
     A missing ``engine_state`` row reads as halted, for the same reason
     ``api/routes/engine.py`` recreates it halted: **absence of state is not
@@ -1388,20 +1352,12 @@ def _finnhub_source(env: Mapping[str, str]) -> DataSourceStatus:
 
 
 def _fred_source(env: Mapping[str, str]) -> DataSourceStatus:
-    """FRED: the three series it reads, named.
+    """FRED: the three stored series (``DGS3MO``, ``VIXCLS``, ``BAMLH0A0HYM2``).
 
-    Phase 3 step 3 made the risk-free rate behind derived greeks live -- the
-    latest stored ``DGS3MO`` observation, refreshed by the scheduler. Step 8
-    (U7) added two readers of stored observations: ``VIXCLS``, Market Pulse's
-    VIX close and the composite's volatility component, and ``BAMLH0A0HYM2``,
-    the composite's junk-bond component. The row names all three.
-
-    A present key still reads ``degraded`` rather than ``connected``: the job
-    that refreshes ``VIXCLS`` and ``BAMLH0A0HYM2`` is step 8's U4, and until
-    it lands those two are read from whatever is stored. There is no
-    per-render probe of FRED or of the stored observation's age; the chain
-    states which rate each derived greek used (``riskFreeRateSource``), and
-    Pulse and the composite date every value they show.
+    All three are refreshed by scheduled jobs. There is no per-render probe
+    of FRED or of the stored observation's age; the chain states which rate
+    each derived greek used (``riskFreeRateSource``), and Pulse and the
+    composite date every value they show.
     """
     name = "FRED (macro)"
     macro = (
@@ -1519,9 +1475,8 @@ def read_sources(
     inputs produce the same list, in the same order -- because a status panel
     that reshuffles is one nobody trusts.
 
-    Step 9, U5: the StockTwits row is no longer hard-coded. It is stated from
-    the same read ``GET /api/news/social`` serves (``corollary.api.social``),
-    so the row and the panel cannot disagree.
+    The StockTwits row comes from the same read ``GET /api/news/social`` serves
+    (``corollary.api.social``), so the row and the panel cannot disagree.
     """
     return [
         _alpaca_source(session, env),

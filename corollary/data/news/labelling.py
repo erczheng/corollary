@@ -49,11 +49,6 @@ Decisions this unit made, each pinned by ``tests/data/news/test_labelling.py``
   CHECK must not roll back a page of articles. Anything else that fails
   raises, and the whole store rolls back -- a labeller bug is a failed job
   the scheduler records, never news silently stored without labels.
-* **One structured line per store** (``news_labels_written``) counts what was
-  written per source, revisions ignored, unchanged, and every way a label was
-  not produced -- conflicts, unattributed matches, vetoes, suppressed names,
-  truncated headlines, unmapped, duplicate and non-equity insights, refusals
-  -- and whether the name book's inputs were available. Never silent.
 
 The name book
 -------------
@@ -303,9 +298,6 @@ def _equity_insights(
     """``article`` keeping only the insights ingest would keep as tags, and the
     tickers of those it dropped.
 
-    The same :func:`filter_tags`, over the same directory, that ingest applies
-    to the article's tags, so a vendor label never names a ticker with no
-    ``news_article_ticker`` row; kept insights take the directory's spelling.
     Filtering *before* :func:`vendor_labels` means two insights that
     normalise to one ticker still meet its conflict and duplicate rules.
     """

@@ -62,10 +62,8 @@ export function Header() {
     <header className="border-b border-outline-warm bg-surface">
       {/* The bar itself stays full-bleed so its bottom rule spans the window,
           but its contents ride the same 1425px container and the same 48px
-          side padding every page uses. Without this the wordmark sat hard
-          against the window edge while the page title below it started
-          ~100px in, and the two never lined up. Any change to the page
-          container has to be mirrored here or they drift apart again. */}
+          side padding every page uses. Any change to the page container has
+          to be mirrored here or they drift apart again. */}
       <div className="mx-auto flex max-w-[1425px] items-center gap-4 px-4 py-2 lg:px-12">
         {/* The wordmark is the way home, the way it is on every other site.
             A plain Link, not a NavLink: it carries no active styling, and a
@@ -146,10 +144,6 @@ export function Header() {
             <UserIcon className="h-4 w-4" />
           </IconNavLink>
 
-          {/* The feed landed with the routing matrix that feeds it, as the
-              placeholder here anticipated. The badge is real now: the count
-              comes from unread notifications in the book on screen, so it is
-              a number the panel underneath can always account for. */}
           <NotificationBell />
 
           <IconNavLink to="/settings" label="Settings">

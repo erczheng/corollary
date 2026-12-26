@@ -226,7 +226,7 @@ class RecordedBroker(BrokerAccount):
 
 
 class FakeProvider:
-    """A stand-in for ``MarketDataProvider``. Nothing in sub-step A reads it.
+    """A stand-in for ``MarketDataProvider``.
 
     It exists so the lifespan has something to close, and so the closing is
     observable.
@@ -481,14 +481,7 @@ def clientless_app(registry: ServiceRegistry, unmigrated_engine: Engine) -> Fast
 
 
 def probe_route(app: FastAPI, path: str, dependency: Any) -> None:
-    """Mount a one-line route that returns what a dependency resolved to.
-
-    The account-mode boundary is a *dependency*, and in sub-step A no shipped
-    route consumes a broker yet -- the account, positions, activity and
-    markets routes are separate dispatches. Testing the dependency through a
-    probe exercises the same resolution those routes will get, including the
-    409, rather than waiting for one of them to exist.
-    """
+    """Mount a one-line route that returns what a dependency resolved to."""
 
     @app.get(path)
     def _probe(resolved: Any = dependency) -> dict[str, str]:
@@ -667,10 +660,8 @@ def make_market_client(
 ) -> Iterator[Callable[..., tuple[TestClient, RecordingTransport]]]:
     """An app whose provider answers from the recordings, plus its transport.
 
-    Separate from the ``client`` fixture rather than replacing it: five other
-    test modules depend on ``client`` resolving to :class:`FakeProvider`, and
-    a provider that suddenly made HTTP calls underneath them would be a change
-    none of those files asked for.
+    Separate from ``client`` so tests that expect :class:`FakeProvider` keep
+    one that answers nothing.
     """
     stack = ExitStack()
 

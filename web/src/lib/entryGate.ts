@@ -72,8 +72,6 @@ export function entryGate(read: EngineStateRead): EntryGate {
   if (read.isPending || read.data === undefined) {
     return { open: false, kind: 'reading', reason: READING_REASON }
   }
-  // Open only on an explicit "running". An answer that says neither (a
-  // renamed field, an empty body) is not one, whatever its status code.
   if (read.data.halted !== false) {
     return {
       open: false,

@@ -107,11 +107,7 @@ function writeFailed(action: 'halt' | 'resume', error: unknown): Notice {
  * Running a command closes the palette first, so by the time a command has
  * anything to report there is no palette left to report it in. This is that
  * place: one dialog, rendered by the parent **outside** its `open` conditional,
- * for the same structural reason the flatten confirm was (see below).
- *
- * The `null` early return lives *here*, inside the child, exactly the way
- * `ConfirmDialog` does it — that is safe. The bug was the early return in the
- * **parent**, above this element. */
+ * so closing the palette cannot unmount it. */
 function PaletteNotice({ notice, onDismiss }: { notice: Notice | null; onDismiss: () => void }) {
   const dismissRef = useRef<HTMLButtonElement>(null)
 
@@ -178,11 +174,7 @@ function PaletteNotice({ notice, onDismiss }: { notice: Notice | null; onDismiss
  * sharper than usual — Halt is a real write (`POST /api/engine/halt`), and
  * Flatten cannot happen at all.
  *
- * **Flatten is listed, and says why it cannot run.** It used to call
- * `store.flatten()`, which emptied a fixture book that no page renders any
- * more; the confirm said "this cannot be undone", you accepted it, and not one
- * real position moved. A destructive command that reports success and does
- * nothing is the worst state of the three available.
+ * **Flatten is listed, and says why it cannot run.**
  *
  * The alternative was to omit it, the way Execute is omitted while the engine
  * is halted. That rule is about a command that *silently* does nothing, and it
@@ -201,22 +193,14 @@ export function CommandPalette() {
   const close = useUIStore((s) => s.closePalette)
   const navigate = useNavigate()
 
-  // The engine's halt is server state, and the only copy of it. The store's
-  // `isHalted` is the Phase 1 fixture halt — the Dashboard's pill reads the
-  // API now, so a palette Halt that flipped the store would have been the
-  // same silent no-op as the flatten below it.
+  // The engine's halt is the only halt read here.
   const engineQuery = useEngineState()
   const engineHalted = engineQuery.data?.halted ?? false
   const { mutate: mutateHalt } = useHaltEngine()
   const { mutate: mutateResume } = useResumeEngine()
 
-  // Whether Execute may open a position: the engine's halt, and closed while
-  // the engine has not answered or its read failed (spec decision C12). The
-  // same gate as Research's Execute and the chain ticket's Review, so the
-  // palette cannot disagree with the page a candidate lives on. It used to
-  // OR in the store's fixture halt to agree with Research; Research reads the
-  // engine now. Halting from this very palette still withdraws the Execute
-  // rows in the same breath, because the halt write lands in this query.
+  // Closed while the engine's answer is unknown. Halting from this palette
+  // withdraws Execute at once because the write lands in this query.
   const newEntriesStopped = !entryGate(engineQuery).open
   const dispositions = useUIStore((s) => s.dispositions)
   const executeRecommendation = useUIStore((s) => s.executeRecommendation)
@@ -366,20 +350,15 @@ export function CommandPalette() {
   function runActive() {
     if (!active) return
     // Closes first so the page underneath is what you see the result on. The
-    // flatten confirm is rendered outside this block for exactly that reason.
+    // notice is rendered outside this block for exactly that reason.
     close()
     active.run()
   }
 
   return (
     <>
-      {/* The palette body is conditional; the notice below is NOT.
-          `if (!open) return null` used to sit above this return, which meant
-          running Flatten — whose first act is to close the palette — unmounted
-          its dialog in the same tick it was asked for. The dialog could never
-          appear, so the most destructive command in the list was the one with
-          no guard behind it. The dialog's contents have changed; the hazard
-          has not, and it now covers halt and resume too. */}
+      {/* The palette body is conditional; the notice below is not, because
+          running a command closes the palette. */}
       {open ? (
       <div
         className="fixed inset-0 z-50 flex items-start justify-center pt-32"

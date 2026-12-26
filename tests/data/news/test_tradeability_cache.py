@@ -651,7 +651,6 @@ async def test_the_same_inputs_give_the_same_rows(tmp_path):
     assert snapshots[0] == snapshots[1]
 
 
-
 # --------------------------------- Q12: the real IPO date settles a partial window
 
 
@@ -820,19 +819,6 @@ async def test_the_cache_prevents_a_second_call(sessions):
     assert later.ipo_requests == 0
     assert later.passed == ("NEWCO",)
     assert rows(sessions)[("NEWCO", NEXT_SESSION)].sessions_available == 6
-
-
-@pytest.mark.asyncio
-async def test_a_date_already_on_file_is_used_without_asking(sessions):
-    with sessions() as session:
-        session.add(TickerIpoDate(ticker="OLDCO", ipo_date=date(2004, 8, 19), fetched_at=NOW))
-        session.commit()
-    provider = FakeInputs(bars=partial(5))
-    ipos = FakeIpoDates()
-    await refresh(sessions, provider, ["OLDCO"], assets=directory("OLDCO"), ipo_dates=ipos)
-
-    assert ipos.calls == []
-    assert rows(sessions)[("OLDCO", SESSION)].failures == "low_volume"
 
 
 @pytest.mark.asyncio

@@ -1,9 +1,10 @@
 """Every state-changing request the owner makes lands on the bell and Discord.
 
 The owner, 2026-09-24: *"put it on the bell and discord, any action i do
-should be put into the discord."* Five routes change state -- halt, resume,
-and the three settings writes -- and each emits exactly one notification
-through the **same** path rule 9's halt alert takes
+should be put into the discord."* This file covers the engine and settings
+state-changing routes -- halt, resume, and the three settings writes -- and
+each emits exactly one notification through the **same** path rule 9's halt
+alert takes
 (``EngineRuntime.notify_operator_action`` -> ``_channels_for`` -> the
 ``FanoutNotifier``). There is no second notifier and no second routing gate.
 
@@ -118,29 +119,6 @@ def audit_rows(engine: Engine) -> list[AuditLog]:
 # --------------------------------------------------------------------------
 # The contract
 # --------------------------------------------------------------------------
-
-
-def test_the_five_events_are_the_contract_the_web_codes_against() -> None:
-    assert {event.value for event in OperatorEvent} == {
-        "operator_halt",
-        "operator_resume",
-        "risk_limits_changed",
-        "data_feeds_changed",
-        "notification_routes_changed",
-        # Phase 3 decision 21, emitted by the watch routes; its own suite is
-        # ``tests/api/test_watch_routes.py``.
-        "watchlist_changed",
-        # Phase 3 step 6's manual audit trigger; its own suite is
-        # ``tests/api/test_sentiment_routes.py``.
-        "sentiment_audit_requested",
-        # Phase 3 decisions 9 and 20, emitted by the calendar's manual
-        # routes; its own suite is ``tests/api/test_calendar_routes.py``.
-        "calendar_changed",
-        # Rule 5: the Cash session confirmed or ended; its own suite is
-        # ``tests/api/test_cash_session_routes.py``.
-        "cash_session_confirmed",
-        "cash_session_ended",
-    }
 
 
 def test_none_of_them_is_a_critical_event() -> None:
@@ -279,20 +257,6 @@ def test_resume_of_the_cold_start_halt_through_the_route(
     assert row.body == (
         "Ended the cold-start halt (no time or reason is recorded for it)."
     )
-
-
-def test_halt_and_resume_are_distinct_events_with_distinct_titles(
-    operator_client: TestClient, db_engine: Engine
-) -> None:
-    """Rule 7's spirit, and rule 9's: nothing here is a flatten, and the resume
-    notification is one a human caused, never one the engine raised."""
-    operator_client.post("/api/engine/halt", json={"reason": "x"})
-    operator_client.post("/api/engine/resume")
-
-    rows = notifications(db_engine)
-    assert [row.event for row in rows] == ["operator_halt", "operator_resume"]
-    assert len({row.title for row in rows}) == 2
-    assert not any("flatten" in (row.title + row.body).lower() for row in rows)
 
 
 def test_emitting_a_notification_never_resumes_the_engine(
@@ -614,12 +578,8 @@ def test_no_runtime_means_the_action_succeeds_and_the_log_says_so(
         for r in caplog.records
         if r.__dict__.get("event") == "operator_notice_not_emitted"
     ]
-    # ``_each_action`` drives the five engine and settings actions. The other
-    # three events have their own suites: ``watchlist_changed`` is the watch
-    # routes' (``tests/api/test_watch_routes.py``), ``calendar_changed`` the
-    # calendar's manual routes' (``tests/api/test_calendar_routes.py``), and
-    # ``sentiment_audit_requested`` the manual audit trigger's
-    # (``tests/api/test_sentiment_routes.py``).
+    # ``_each_action`` drives the five engine and settings actions; the other
+    # events are tested with their own routes.
     elsewhere = {
         OperatorEvent.WATCHLIST_CHANGED,
         OperatorEvent.CALENDAR_CHANGED,

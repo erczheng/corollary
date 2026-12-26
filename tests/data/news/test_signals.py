@@ -72,20 +72,6 @@ def test_the_window_is_the_longest_bounded_lookback() -> None:
     assert signal_window_start(NOW) == datetime(2026, 9, 26, 4, 0, tzinfo=UTC)
 
 
-def test_a_rules_signal_on_an_untagged_ticker_is_a_candidate(engine: Engine) -> None:
-    """The audit's probe: tagged only MARKET, labelled ACME by the headline."""
-    story = _story(engine, "acme", at=NOW - timedelta(hours=1))
-    _rules(engine, story, "ACME")
-    assert _since(engine) == ["ACME"]
-
-
-def test_an_earlier_day_signal_is_still_a_candidate(engine: Engine) -> None:
-    """Deferred or errored yesterday: still in the window, so asked again today."""
-    story = _story(engine, "old", at=NOW - timedelta(days=5))
-    _rules(engine, story, "OLDR")
-    assert _since(engine) == ["OLDR"]
-
-
 def test_a_signal_before_the_window_is_not(engine: Engine) -> None:
     edge = signal_window_start(NOW)
     inside = _story(engine, "in", at=edge)
@@ -153,7 +139,7 @@ def test_two_member_copies_give_one_signal_the_lowest_member_ids(engine: Engine)
         (only,) = stored_signals(session, None)
     assert only.article_id == canonical
     assert only.source is LabelSource.RULES
-    # The lowest member id's, not the shorter text (Movers' old tie-break).
+    # The lowest member id's, not the shorter text.
     assert only.reasoning == "a longer reasoning text"
 
 
@@ -177,8 +163,7 @@ def _cached_row(ticker: str, day: date, *, passes: bool, avg_volume: int | None,
 def test_movers_reads_an_unreadable_cached_verdict_as_failing(
     engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Movers' reader fails closed, and this pins it as it stands -- Q24a left
-    it byte-identical. Friday's row, the newest, is damaged: a pass with no
+    """Movers' reader fails closed (decision 21). Friday's row, the newest, is damaged: a pass with no
     ADV or close, which every CHECK admits and ``CachedVerdict`` refuses
     (SYNTHETIC). ``latest_verdicts`` reads it as a *failing* verdict -- never
     absent, and never Thursday's older pass, which it superseded -- and logs

@@ -19,14 +19,8 @@ launchers -- the total stays near 60 MB however hard a runaway loop writes.
 grows until the server is restarted (see the failed-rollover paragraph
 below). Every line carries a UTC ``ts``, so "today" is a filter.
 
-A destination that cannot be written -- ``logs`` a regular file, a read-only
-``app.log``, one another process holds exclusively, a full disk -- never stops
-the server starting (the directory is created best-effort, the file opened
-lazily) and **never loses a record silently**: the handler holds records in a
-fallback file outside the repository, or in memory, and writes them back into
-``app.log`` by itself once it can -- within the run, or at the next start.
-See :class:`AppLogFileHandler`. Nobody is notified, by design: the remedy is
-the handler's own, and the outage is written into ``app.log`` itself.
+An unwritable destination never stops startup or drops records silently; see
+:class:`AppLogFileHandler`.
 
 **Redaction (rule 6) is the wire scrubber, not a second one.** Every string
 that reaches a line -- the rendered message, every key and value anywhere in
@@ -55,40 +49,13 @@ across two lines of one exception message is the one shape that defeats
 this; no producer here writes one.
 
 **Field-scoped exemptions from the shapes (steps 3-4), never from 1-2.**
-``CREDENTIAL_SHAPES`` takes any unbroken 32+ run, which is every canonical
-UUID, every sha256 digest and every long snake_case name. So, matched against
-the **whole** value, and by the **name** of the field it sits under:
-
-* the id fields that carry minted or Alpaca-issued UUIDs -- every key ending
-  ``correlation_id`` or ``correlation_ids``, and the named few in
-  :data:`UUID_ID_FIELDS` (``order_id``, ``activity_id``, ...), at any depth,
-  their list and tuple elements included; not any ``*_id``, since a vendor
-  key can be a UUID: a canonical UUID (lowercase 8-4-4-4-12 hex) or
-  Alpaca's ``<17 digits>::<uuid>`` activity id, either with a
-  ``#replan-<n>`` suffix (:data:`ID_VALUE`). A notification's ``String(32)``
-  id is ``uuid4().hex``, so its log lines write it through
-  :func:`corollary.engine.runtime.notification_log_id`, hyphenated: there is
-  no unhyphenated-hex exemption anywhere, because a FRED key is 32 lowercase
-  hex;
-* ``fingerprint`` -- exactly that key -- 64 lowercase hex, a sha256 digest
-  (:data:`SHA256_HEX`);
-* the top-level ``event`` and ``rule`` values, and every extra name and
-  mapping key at any depth: lowercase snake_case, at least one underscore,
-  every segment 1-19 characters (:data:`SNAKE_CASE_NAME`). The underscore
-  because a FRED key is 32 lowercase hex and has none; the bound because 20
-  characters is the shortest key shape in play, so ``key_<32 hex>`` is not a
-  name;
-* free text -- the message, each traceback and stack line: after the literal
-  pass over the whole text, a maximal 32+ run that is wholly snake_case and
-  that no other shape touches (a query value, a webhook URL's tail) is left
-  alone, so a constraint name in an ``IntegrityError`` survives
-  (:func:`_scrub_text`).
-
-An exempt-shaped value that holds a current secret literal gets the full
-scrub, so the literal pass applies everywhere. Anything else in those fields
--- unhyphenated hex, an uppercase UUID, a key --
-gets the full scrub too, and nothing outside them is exempt: a UUID under
-``detail``, ``id`` or ``symbol`` still reads ``<redacted>``.
+Matched against the whole value and field name: :data:`ID_VALUE` (only
+:data:`UUID_ID_FIELDS` and ``*correlation_id(s)``), :data:`SHA256_HEX`
+(``fingerprint``), :data:`SNAKE_CASE_NAME` (``event``, ``rule``, and extra/key
+names), and snake_case runs in free text (:func:`_scrub_text`). Any value
+carrying a secret literal still gets the full scrub (:func:`_scrub_exempt`);
+no other field is exempt, so a UUID under ``detail`` or ``symbol`` reads
+``<redacted>``. Text that matches no shape is written as it is.
 
 **Not captured here** (no excepthook is installed, by design for this unit):
 an uncaught exception in a non-asyncio thread (``threading.excepthook``),
@@ -97,17 +64,10 @@ calls ``logging.captureWarnings``) go to stderr, raw, and under the
 unattended launchers stderr is ``DEVNULL``. An exception the event loop or a
 logged ``except`` handles is captured as normal.
 
-**Nothing here may crash the app or leak raw text.** A record that fails to
-format becomes :func:`_fallback_line` -- ``ts``, ``level``, ``logger``,
-``event: "log_format_failed"`` and the failure's type name, nothing from the
-message or its arguments. Both handlers override ``handleError``, whose
-stdlib default prints the raw message and arguments to stderr. And a failed
-rollover -- Windows refuses to rename a file another process holds, which
-under ``--reload`` is all session -- keeps appending to the current file and
-retries without walking the backups again, once the file has grown by
-:data:`ROLLOVER_RETRY_BYTES` (1 MB) more, not on every record. Nothing is
-lost, but the size bound is: that file grows past 10 MB until the holder
-lets go. **A reader holding** ``app.log`` **without share-delete defers
+**Nothing here may crash the app or leak raw text.** Formatting failures emit
+:func:`_fallback_line`, handlers override ``handleError``, and failed
+rollovers keep appending and retry after :data:`ROLLOVER_RETRY_BYTES` (see
+:class:`AppLogFileHandler` and :func:`_report_write_failure`). **A reader holding** ``app.log`` **without share-delete defers
 rotation the same way** -- Python's own ``open()``, most editors, a script
 tailing it -- for as long as it holds the file.
 
@@ -365,7 +325,7 @@ _SKIPPED_ATTRS: Final = frozenset({"color_message"})
 
 #: A canonical UUID: 8-4-4-4-12 lowercase hex, as ``str(uuid4())`` writes it.
 _UUID: Final = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-#: What a field named like an id (``*_id``, ``*_ids``) may hold: a canonical
+#: What a :data:`UUID_ID_FIELDS` or ``*correlation_id`` field may hold: a canonical
 #: UUID, or Alpaca's activity id (17 digits, ``::``, a canonical UUID), either
 #: with the ``#replan-N`` suffix ``AlpacaProvider`` mints for a re-planned
 #: subscription. The counter is bounded at nine digits: it counts re-plans.

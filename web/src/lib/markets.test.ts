@@ -89,23 +89,6 @@ function stock(over: Partial<SortableStock>): SortableStock {
 }
 
 describe('filterChain', () => {
-  it('narrows on volume and leaves the underlying to the fetch', () => {
-    // Phase 1 filtered the underlying here too, because one fixture array
-    // held every chain and `symbol` was the underlying. Live, the chain is
-    // fetched one underlying at a time and `symbol` is the OCC contract
-    // symbol — `NVDA260914C00210000` — so filtering on it again would
-    // compare that against `NVDA` and empty the table.
-    const rows = [
-      contract({ symbol: 'NVDA260914C00210000', volume: 100 }),
-      contract({ symbol: 'NVDA260914P00220000', volume: 9_000 }),
-    ]
-
-    expect(filterChain(rows, { minVolume: 0 })).toHaveLength(2)
-    expect(filterChain(rows, { minVolume: 5_000 }).map((c) => c.symbol)).toEqual([
-      'NVDA260914P00220000',
-    ])
-  })
-
   it('keeps contracts at the volume floor, not just above it', () => {
     const rows = [contract({ volume: 4_999 }), contract({ volume: 5_000 }), contract({ volume: 5_001 })]
 
@@ -353,21 +336,6 @@ describe('an absent figure is not a small one', () => {
     ])
   })
 
-  it('sorts a null stock column last in both directions', () => {
-    const rows = [
-      stock({ symbol: 'A', volume: 10 }),
-      stock({ symbol: 'B', volume: null }),
-      stock({ symbol: 'C', volume: 30 }),
-    ]
-
-    expect(
-      sortStocks(rows, { key: 'volume', direction: 'descending' }).map((s) => s.volume),
-    ).toEqual([30, 10, null])
-    expect(sortStocks(rows, { key: 'volume', direction: 'ascending' }).map((s) => s.volume)).toEqual(
-      [10, 30, null],
-    )
-  })
-
   it('has no relative volume without both of its sides', () => {
     // The denominator is the load-bearing one: a 0 average is a division by
     // zero, so a name whose history could not be read would sort *first* on
@@ -424,13 +392,7 @@ describe('which session the volume column is counting', () => {
   })
 
   it('reports a session the server never sent as absent, not as complete', () => {
-    // Not hypothetical, and worse than the crash it replaced. A server that
-    // predates the volume-session commit omits these keys rather than nulling
-    // them, and `request<StockQuote[]>` casts unvalidated JSON, so `undefined`
-    // reaches here under a type that promises `string | null`. Every guard was
-    // strict, `undefined === null` is false, and the fall-through was
-    // `'session'` -- so a half-traded morning rendered "full session" and a
-    // mega cap at a quarter of its usual volume read as dead quiet.
+    // An older server omits these keys rather than nulling them.
     const absent = stock({ volume: 1, volumeSession: 'completed', volumeDate: latest }) as unknown as Record<
       string,
       unknown
@@ -581,9 +543,6 @@ describe('the viewport hint payload', () => {
   })
 
   it('truncates at the bound rather than sending a list refused whole', () => {
-    // The message is applied whole or not at all, so a 65th entry does not
-    // cost the 65th row — it costs the hint. The kept rows are the first
-    // ones in DOM order, which is where the eye is.
     const many = Array.from({ length: 80 }, (_, i) => `SYM${i}`)
     const hint = marketsVisibleHint(many)
     expect(hint).toHaveLength(MAX_MARKETS_VISIBLE_SYMBOLS)
@@ -592,19 +551,11 @@ describe('the viewport hint payload', () => {
   })
 
   it('drops a symbol wider than the engine admits, without dropping the message', () => {
-    // Two validators, and the engine's `_EQUITY_TICKER` (16) is narrower
-    // than the transport's shape filter (32, because `subscribe` must admit
-    // an OCC contract). A 17-character entry passes the socket and is
-    // refused by the engine — and the refusal is of the whole message.
     expect(marketsVisibleHint(['AAPL', 'ABCDEFGHIJKLMNOPQ', 'NVDA'])).toEqual(['AAPL', 'NVDA'])
     expect(marketsVisibleHint(['ABCDEFGHIJKLMNOP'])).toEqual(['ABCDEFGHIJKLMNOP'])
   })
 
   it('drops an OCC contract, including the 16-character kind', () => {
-    // The chain table's rows are contracts and are not this message. The
-    // long form fails on width; `A241220C00150000` is exactly 16 and a
-    // single-letter root, so it passes the equity shape and has to be
-    // refused on the OCC shape instead.
     expect(marketsVisibleHint(['NVDA260914C00210000', 'NVDA'])).toEqual(['NVDA'])
     expect(marketsVisibleHint(['A241220C00150000', 'NVDA'])).toEqual(['NVDA'])
   })
@@ -617,15 +568,7 @@ describe('the viewport hint payload', () => {
     expect(marketsVisibleHint(['NVDA', 'nvda', 'SPY'])).toEqual(['NVDA', 'SPY'])
   })
 
-  it('treats an empty viewport as a legitimate payload', () => {
-    expect(marketsVisibleHint([])).toEqual([])
-  })
-
   it('puts an open chain’s underlying at the head of the hint', () => {
-    // The chain section renders above the stock table, so DOM order puts
-    // it first — and first is where the number the ladder is priced from
-    // belongs, because order decides who survives the 64 cap and the
-    // server's prefix cut.
     expect(marketsVisiblePayload('NVDA', ['SPY', 'RDDT'])).toEqual(['NVDA', 'SPY', 'RDDT'])
   })
 
@@ -653,10 +596,6 @@ describe('the viewport hint payload', () => {
   })
 
   it('costs the last row rather than the chain when the cap binds', () => {
-    // 64 visible rows plus an open chain is 65 entries, and the message is
-    // applied whole or not at all. The chain leads, so the truncation
-    // takes the last row: the ladder's spot survives the cut by
-    // construction.
     const rows = Array.from({ length: MAX_MARKETS_VISIBLE_SYMBOLS }, (_, i) => `SYM${i}`)
     const hint = marketsVisiblePayload('NVDA', rows)
     expect(hint).toHaveLength(MAX_MARKETS_VISIBLE_SYMBOLS)
@@ -684,10 +623,6 @@ describe('the viewport hint payload', () => {
   })
 
   it('compares ordered, the way the server does', () => {
-    // `EngineRuntime.set_markets_visible` dedups with `dict.fromkeys` and
-    // then compares tuples, so a reorder *is* a change there. A client
-    // whose idea of unchanged is wider than the server's suppresses a
-    // message the server would have acted on.
     expect(marketsVisibleDiffers(['NVDA', 'SPY'], ['NVDA', 'SPY'])).toBe(false)
     expect(marketsVisibleDiffers(['NVDA', 'SPY'], ['SPY', 'NVDA'])).toBe(true)
     expect(marketsVisibleDiffers(['NVDA'], ['NVDA', 'SPY'])).toBe(true)

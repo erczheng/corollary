@@ -57,9 +57,9 @@ export function formatTenthsPct(tenths: number): string {
 /** A signed plain number — no currency, no percent.
  *
  * For quantities measured in their own units, where a `$` would be wrong and
- * a `%` would be a different number: the VIX moves in points. Uses the same
- * U+2212 minus as the money and percent formatters, so a column of signed
- * values lines up whatever produced it. */
+ * a `%` would be a different number — currently a sentiment component's
+ * z-score. Uses the same U+2212 minus as the money and percent formatters,
+ * so a column of signed values lines up whatever produced it. */
 export function formatSignedNumber(value: number, fractionDigits = 2): string {
   const sign = value > 0 ? '+' : value < 0 ? '−' : ''
   return `${sign}${Math.abs(value).toFixed(fractionDigits)}`
@@ -172,11 +172,8 @@ export function formatDateET(iso: string): string {
  * cannot ("3:55 PM" on which of five days) and `formatDateTimeET` is short a
  * weekday, which is the part that makes a concatenated week readable.
  *
- * An **instant**, in ET like every other timestamp here — not a date-only
- * value. `IntradayPoint.at` is UTC, stamped at the interval's open, and
- * carries its own offset, so it goes straight to `new Date`. Compare
- * `formatSessionDay`, which takes a bare `YYYY-MM-DD` and must format in UTC
- * for the opposite reason. */
+ * An **instant** in ET, stamped at the interval's open (`IntradayPoint.at`).
+ * Compare `formatExpiry` for calendar dates, which must format in UTC. */
 export function formatSessionDateTimeET(iso: string): string {
   return ET_SESSION_DATE_TIME.format(new Date(iso))
 }
@@ -207,10 +204,8 @@ const DATE_ONLY = new Intl.DateTimeFormat('en-US', {
 })
 
 /** A calendar date with its year — chart axis dates, a series start date.
- * Same rule as formatExpiry and for the same reason: a bare 'YYYY-MM-DD'
- * parses as UTC midnight, so rendering it in ET shows the previous day.
- * Use this for any date-only value, not formatDateET, which is for
- * instants. */
+ * Formatted in UTC for `formatExpiry`'s reason. Use this for date-only
+ * values, not `formatDateET`, which is for instants. */
 export function formatDateOnly(isoDate: string): string {
   return DATE_ONLY.format(new Date(`${isoDate}T00:00:00Z`))
 }
@@ -224,11 +219,8 @@ const SESSION_DAY = new Intl.DateTimeFormat('en-US', {
 
 /** A trading session's day, named — "Fri, Sep 11".
  *
- * Same UTC rule as formatDateOnly and formatExpiry, and for the same
- * reason: the argument is a bare 'YYYY-MM-DD', which is UTC midnight, so
- * rendering it in ET would name the *previous* day and label a Friday
- * session Thursday. An **instant** must be resolved to its market date
- * first (api.ts#latestSession) rather than handed straight to this.
+ * Formatted in UTC for `formatExpiry`'s reason. Resolve an **instant** to
+ * its market date first (`api.ts#latestSession`).
  *
  * The weekday is the point of the format. "Which day was the last market
  * day" is a question about the weekend or the holiday sitting between then
@@ -272,16 +264,14 @@ export function formatInteger(value: number): string {
   return value.toLocaleString('en-US')
 }
 
-/** Market capitalisation, carried in billions.
+/** Market capitalisation, in dollars.
  *
  * `null` is an ETF, which has no market capitalisation at all — it renders
  * an em dash rather than $0.00B, which would read as a fund worth nothing
  * and would sort below every real company. The unit is part of the value
  * here, so it is not left to the column header. */
 export function formatMarketCap(dollars: number | null): string {
-  // Dollars, as the wire carries them: the server scales Finnhub's millions
-  // with an exact Decimal. This took billions while the column was a fixture,
-  // and read a live $5.43T as "$5434790884.05T".
+  // Dollars: the server scales Finnhub's millions with an exact Decimal.
   if (dollars === null) return '—'
   if (dollars >= 1e12) return `$${(dollars / 1e12).toFixed(2)}T`
   if (dollars >= 1e9) return `$${(dollars / 1e9).toFixed(2)}B`

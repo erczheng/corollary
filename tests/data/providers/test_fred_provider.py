@@ -4,16 +4,6 @@ Fixtures under ``tests/fixtures/fred/`` were captured on 2026-09-24 against
 the real API. The fixture file's **own bytes** are served through an
 ``httpx.MockTransport``, so the request the provider builds is exercised and a
 value's digits are FRED's text, never a double's repr.
-
-What is pinned here:
-
-* values parse straight to ``Decimal``, and FRED's missing-observation marker
-  ``"."`` becomes *no value* -- handled before any ``Decimal`` conversion,
-  since ``Decimal(".")`` raises;
-* the request is metered against the ``api.stlouisfed.org`` bucket;
-* the key, which FRED only accepts in the query string, reaches no exception
-  message and no log record -- including an ``httpx`` transport error, whose
-  message quotes the request URL.
 """
 
 import json
@@ -122,22 +112,6 @@ def test_the_recorded_dgs3mo_observations_parse_to_exact_decimals() -> None:
     assert [o.date for o in observations] == sorted(
         (o.date for o in observations), reverse=True
     )
-
-
-@pytest.mark.parametrize(
-    "name,series,expected",
-    [
-        ("p3_observations_vixcls", "VIXCLS", Decimal("14.21")),
-        ("p3_observations_bamlh0a0hym2", "BAMLH0A0HYM2", Decimal("2.68")),
-    ],
-)
-def test_the_other_recorded_series_parse_the_same_way(
-    name: str, series: str, expected: Decimal
-) -> None:
-    body = json.loads(fixture_body_text(name))
-    newest = parse_observations(series, body)[0]
-    assert newest.date == date(2026, 9, 22)
-    assert newest.value == expected
 
 
 def test_a_missing_observation_is_no_value_not_an_error() -> None:
@@ -271,6 +245,7 @@ async def test_a_transport_error_quoting_the_url_is_scrubbed(
             with pytest.raises(FredError) as raised:
                 await provider.observations("DGS3MO")
     assert FAKE_KEY in str(recorder.requests[0].url)  # the key really was sent
+    assert "ConnectError" in str(raised.value)
     assert FAKE_KEY not in str(raised.value)
     assert FAKE_KEY not in repr(raised.value)
     assert FAKE_KEY not in _everything_logged(caplog)

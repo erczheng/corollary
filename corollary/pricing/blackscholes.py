@@ -1,17 +1,11 @@
 """Black-Scholes prices, greeks, and implied volatility.
 
 Phase 2 decision 10: **IV and greeks are computed locally, for the contracts
-the feed leaves empty.** The premise this rested on was stated too strongly
-and did not survive the fixtures: the ``indicative`` feed does not serve
-``impliedVolatility`` and ``greeks`` on *every* contract, it serves them on
-*some*. ``tests/fixtures/alpaca/option_chain_nvda_page1.json`` carries them on
-16 of its 100 contracts, ``option_chain_nvda_page2.json`` on 28 of 100, and
-``option_chain_nvda_dated.json`` on all 26. The original claim came from
-sampling a handful of contracts off an endpoint that returns them ordered by
-strike, so the sample was the deep-ITM tail -- where a vendor derivation has
-little to work with either.
-
-What survives is the design: vendor analytics pass through untouched and carry
+the feed leaves empty.** The ``indicative`` feed serves them on some
+contracts: ``tests/fixtures/alpaca/option_chain_nvda_page1.json`` carries them
+on 16 of 100, ``option_chain_nvda_page2.json`` on 28 of 100, and
+``option_chain_nvda_dated.json`` on all 26. Vendor analytics pass through
+untouched and carry
 :class:`~corollary.data.providers.interface.AnalyticsSource` ``VENDOR``; the
 gaps are filled here and carry ``DERIVED``. That is not a workaround for a
 missing measurement -- Alpaca's own OpenAPI document describes both fields as
@@ -42,14 +36,10 @@ arrives here, and every derived snapshot records which rate it was solved at
 and its observation date.
 ``rate`` is a **required** keyword on :func:`price`, :func:`greeks`,
 :func:`implied_volatility` and :func:`derive_analytics`: this module supplies
-no rate of its own. The fallback number,
-:data:`corollary.pricing.rates.FALLBACK_RISK_FREE_RATE`, lives beside its
-``default`` label and is chosen only by the rate source -- only while no
-``DGS3MO`` observation has ever been obtained (no ``FRED_API_KEY``, or FRED
-unreachable since the database was created). Once an observation exists it is
-never returned to, however stale the observation grows; its date is shown
-instead. A keyword default here would let a caller that forgot the rate -- a
-stress loss behind rule 4, say -- solve at the fallback with no label at all. The sensitivity is small at the tenors this
+no rate of its own; see :mod:`corollary.pricing.rates` for the fallback
+policy. A keyword default here would let a caller that forgot the rate -- a
+stress loss behind rule 4, say -- solve at the fallback with no label at all.
+The sensitivity is small at the tenors this
 app trades: at 30 DTE a 100bp error in ``r`` moves an ATM $150 call by
 roughly a cent and its implied vol by a fraction of a point. It is *not*
 small at a one-year LEAP, which is why the fallback is labelled wherever it
@@ -382,15 +372,10 @@ def implied_volatility(
 #: half a second to build XNYS, and importing that here would put all of it in
 #: the import path of the pricer.
 #:
-#: **Required, with no default**, for the reason the rate is: this module
-#: used to default to a hardcoded 16:00 ET close, which is right on every
-#: trading day except the ~10 half-days a year, and so was wrong exactly
-#: where nobody would look. A caller that forgot the calendar priced the
-#: last day of a half-day expiry three hours long, at the point theta is
-#: largest, with no symptom. Without a default, forgetting it is a
-#: ``TypeError`` at the call. The one 16:00 fallback left, for dates past
-#: the published calendar, lives in :mod:`corollary.calendars`, where it
-#: is documented.
+#: **Required, with no default**: a hardcoded 16:00 ET close would be
+#: silently wrong on the ~10 half-days a year (pricing the last day three
+#: hours long where theta is largest). The 16:00 fallback for dates past the
+#: published calendar lives in :mod:`corollary.calendars`.
 CloseAt = Callable[[date], datetime]
 
 

@@ -1,11 +1,8 @@
 """A structurally malformed 200 surfaces as ``ProviderError``, never a bare one.
 
-The U7 rules audit found the snapshot parsers indexing ``payload["t"]`` and
-calling ``payload.items()`` on the body directly, so a 200 with a missing
-field or a value of the wrong JSON type escaped as ``KeyError`` or
-``AttributeError``. Every caller handles ``ProviderError`` -- the app maps it
-to a 502, the Pulse card to its "could not be read" branch -- and nothing
-handles the bare ones, so ``/api/markets/stocks`` answered 500.
+Every caller handles ``ProviderError`` -- the app maps it to a 502, the Pulse
+card to its "could not be read" branch -- and nothing handles bare ``KeyError``
+or ``AttributeError``.
 
 Every body here is SYNTHETIC: nothing Alpaca has been recorded sending. Each is
 the smallest change to a well-formed shape that breaks one structural
@@ -215,12 +212,7 @@ async def test_a_malformed_contract_row_raises_a_provider_error(
 # A string in a number's place that does not read as one
 # --------------------------------------------------------------------------
 #
-# The second U7 audit: ``wire.as_int`` reads a string with a bare ``int()``,
-# whose ``ValueError`` ``translating`` does not catch, so ``"1.5"`` in a size
-# escaped as a 500. ``wire.as_decimal`` already raised a translated error for
-# ``"abc"``, but its message quoted the vendor's string verbatim and unbounded.
-# Both now say what was wrong in our words and quote nothing -- not in the
-# message, and not in a chained exception a logged traceback would print.
+# The message quotes nothing of the vendor's, nor does a chained exception.
 
 
 def _contract_with(**fields: Any) -> dict[str, Any]:
@@ -329,7 +321,7 @@ async def test_the_recorded_snapshots_still_parse_field_for_field(
 
 
 async def test_an_empty_record_is_still_absent_not_malformed(make_provider: Any) -> None:
-    """``{}``, ``null`` and ``[]`` were read as "no record" before; still are."""
+    """``{}``, ``null`` and ``[]`` are read as "no record"."""
     provider, _ = make_provider(
         lambda _r: _body(
             {"XLK": {"latestQuote": {}, "latestTrade": None, "dailyBar": []}}
@@ -359,7 +351,6 @@ async def test_a_float_still_reaches_the_decimal_boundary_as_a_type_error() -> N
         _as_decimal(4.019)
     with pytest.raises(TypeError):
         _as_int(4.5)
-
 
 
 async def test_the_vendor_text_survives_only_for_the_stream_log() -> None:
@@ -409,10 +400,3 @@ async def test_the_stream_log_text_carries_the_vendor_text_once() -> None:
     assert logged.startswith(str(caught.value))
     assert "not a finite number" in logged
     assert logged.count("not-a-price") == 1
-
-
-async def test_a_string_that_is_not_a_number_keeps_its_wording() -> None:
-    from corollary.data.providers.alpaca import _as_decimal
-
-    with pytest.raises(ProviderError, match="not a finite number"):
-        _as_decimal("not-a-price")

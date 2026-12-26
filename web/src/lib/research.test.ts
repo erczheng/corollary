@@ -42,8 +42,6 @@ describe('recommendation dispositions', () => {
     expect(visible).toHaveLength(RECOMMENDATIONS.length - 1)
   })
 
-  /** An executed row disappearing would make the list lie about what you
-   * just did. */
   it('keeps executed rows visible', () => {
     const visible = visibleRecommendations(RECOMMENDATIONS, { 'rec-2': 'executed' })
     expect(visible.map((r) => r.id)).toContain('rec-2')
@@ -65,9 +63,6 @@ describe('recommendationCsvRows', () => {
     expect(rows[1].disposition).toBe('open')
   })
 
-  /** §6.3: where no base rate exists confidence is an em dash on screen. In a
-   * CSV it has to be empty, not the character — you reconcile against this in
-   * a spreadsheet, and "—" in a numeric column is a parse error. */
   it('leaves a null confidence empty rather than writing an em dash', () => {
     const rows = recommendationCsvRows(RECOMMENDATIONS, {})
     const noBaseRate = rows.find((r) => r.id === 'rec-7')!
@@ -119,8 +114,6 @@ describe('chatReply', () => {
     expect(chatReply('how is my risk configured?')).toEqual(chatReply('how is my risk configured?'))
   })
 
-  /** Fluently improvising past the end of the script is the one failure mode
-   * that would make this panel actively misleading. */
   it('admits it is a shell rather than improvising', () => {
     const reply = chatReply('what is the capital of France?')
     expect(reply.text).toBe(CHAT_FALLBACK)
@@ -155,9 +148,6 @@ describe('strategy lifecycle', () => {
     expect(canTransition('active', 'paper')).toBe(false)
   })
 
-  /** Retiring is always available once a strategy has been somewhere, and it
-   * is terminal — a retired strategy comes back as a new version, not by
-   * being un-retired. */
   it('allows retiring from any traded stage but not from draft', () => {
     expect(canTransition('backtest', 'retired')).toBe(true)
     expect(canTransition('paper', 'retired')).toBe(true)
@@ -203,10 +193,6 @@ describe('activeStrategy', () => {
   })
 })
 
-/** §5.3. Auto-approval needs all three thresholds on the paper period, plus
- * the trade count. Missing it does not block a manual promotion — the gate
- * automates the obvious cases, it does not remove the decision — so this
- * returns *why* rather than a veto. */
 describe('promotionGate', () => {
   it('passes a strategy that clears every threshold', () => {
     const result = promotionGate(strategy('strat-1'))
@@ -262,8 +248,6 @@ describe('promotionGate', () => {
 describe('proposalToStrategy', () => {
   const proposal = CHAT_SCRIPT.find((s) => s.proposal !== null)!.proposal!
 
-  /** §5.3 exists so nothing skips it. An accepted proposal is a draft and
-   * cannot arrive any further along. */
   it('lands as a draft with no record of its own', () => {
     const created = proposalToStrategy(proposal, STRATEGIES)
 
@@ -320,8 +304,6 @@ describe('conversationTitle', () => {
     expect(title).toBe('How is my risk configured?')
   })
 
-  /** The assistant speaking first is reachable — a greeting can land before
-   * you have typed. The subject is still whatever *you* asked. */
   it('skips leading assistant messages', () => {
     const title = conversationTitle([
       msg('assistant', 'Ask about this account and its data.'),
@@ -351,8 +333,6 @@ describe('conversationTitle', () => {
     expect(long[stem.length]).toBe(' ')
   })
 
-  /** A single unbroken token has no late space to break on, and clipping to
-   * the first one would leave a title of almost nothing. */
   it('clips mid-token when there is no usable word boundary', () => {
     const title = conversationTitle([msg('user', `a ${'x'.repeat(80)}`)])
     expect(title).toHaveLength(49)
@@ -375,8 +355,6 @@ describe('archiveChat', () => {
     expect(filed?.messages).toEqual(messages)
   })
 
-  /** Opening the app and never typing is not a conversation. A history full
-   * of blank rows is how a useful list stops being read. */
   it('refuses to file an empty transcript', () => {
     expect(archiveChat([], at)).toBeNull()
   })

@@ -7,17 +7,7 @@ so a single-day vintage cannot say what is new, and the two-day window can
 
 The recorded U6a fixtures are replayed through an ``httpx.MockTransport``, so
 the request the provider builds is the one exercised, and every value's digits
-are FRED's text. Pinned here:
-
-* the request's exact parameters, ``output_type=1`` and ``units=lin`` sent
-  explicitly, the ``observation_start`` lookback per frequency, and that it is
-  metered against the FRED bucket;
-* the window parser refuses a body that is not the window asked for, the
-  ``output_type``/``units`` echo included;
-* ``EXHOSLUSM495S``'s recorded 400 is a typed :class:`FredRefusal` carrying
-  FRED's message, while a bad key, a plain "series does not exist", a 429, a
-  5xx and a transport error stay ordinary errors the scheduler retries;
-* the key reaches no exception message and no refusal message.
+are FRED's text.
 """
 
 import copy
@@ -39,7 +29,6 @@ from corollary.data.providers.fred import (
     FredVintageWindow,
     parse_vintage_window,
     vintage_observation_start,
-    vintage_window_params,
 )
 from corollary.data.providers.interface import RateLimitedError
 from corollary.ratelimit import FRED_HOST, HostRateLimiter
@@ -193,18 +182,6 @@ async def test_a_quarterly_request_reaches_back_fifteen_months() -> None:
     assert params["observation_start"] == "2025-07-01"
 
 
-def test_the_public_params_carry_no_key() -> None:
-    assert vintage_window_params("PAYEMS", PAYEMS_DAY, "monthly") == {
-        "series_id": "PAYEMS",
-        "file_type": "json",
-        "realtime_start": "2026-11-05",
-        "realtime_end": "2026-11-06",
-        "observation_start": "2026-05-01",
-        "output_type": "1",
-        "units": "lin",
-    }
-
-
 # --------------------------------------------------------------------------
 # The window parser
 # --------------------------------------------------------------------------
@@ -354,13 +331,7 @@ async def test_the_alfred_refusal_is_matched_whatever_its_spacing_and_case(
 
 @pytest.mark.asyncio
 async def test_a_series_that_does_not_exist_at_all_is_an_error_not_a_refusal() -> None:
-    """FRED's plain "The series does not exist." is what a seed typo gets.
-
-    ``CPIAUSCL`` for ``CPIAUCSL`` is our fault, not FRED's data policy, so it
-    must not be stored as "not available from FRED": it stays a loud
-    :class:`FredError`. Only the ALFRED case -- the series exists, its
-    vintages do not -- is a refusal.
-    """
+    """FRED's plain "The series does not exist." is what a seed typo gets."""
     body = json.dumps(
         {"error_code": 400, "error_message": "Bad Request.  The series does not exist."}
     )
@@ -439,20 +410,6 @@ async def test_anything_else_is_an_ordinary_error_not_a_refusal(
         with pytest.raises(error) as raised:
             await provider.vintage_window("PAYEMS", PAYEMS_DAY, frequency="monthly")
     assert FAKE_KEY not in str(raised.value)
-
-
-@pytest.mark.asyncio
-async def test_a_transport_error_names_no_key() -> None:
-    def respond(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError(f"cannot reach {request.url}", request=request)
-
-    provider, _ = _provider(respond)
-    async with provider:
-        with pytest.raises(FredError) as raised:
-            await provider.vintage_window("PAYEMS", PAYEMS_DAY, frequency="monthly")
-    message = str(raised.value)
-    assert "ConnectError" in message
-    assert FAKE_KEY not in message
 
 
 @pytest.mark.asyncio

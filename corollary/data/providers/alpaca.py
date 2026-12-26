@@ -35,13 +35,6 @@ having never existed as a float. ``httpx``'s ``.json()`` offers no hook for
 this and neither does ``alpaca-py``. :func:`corollary.wire.decode_json` is the
 whole reason this argument matters, and it is four lines.
 
-The coercions themselves moved to :mod:`corollary.wire` in step 4, when
-``engine/execution/alpaca.py`` turned out to need exactly the same decode
-path -- including the nanosecond truncation in
-:func:`~corollary.wire.as_datetime`, which is thirty lines that must not exist
-twice. They are re-bound below under the private names this file already used,
-so nothing here changed but where the source sits.
-
 The supporting three:
 
 * The two-bucket rate limiter is ours regardless — ``alpaca-py`` has no
@@ -247,11 +240,8 @@ _DELAY_MARGIN: Final = timedelta(seconds=60)
 
 #: How many pages one call may follow before it gives up.
 #:
-#: **Deliberately well under the per-host minute ceiling.** It used to be 200,
-#: which is exactly :data:`~corollary.ratelimit.DEFAULT_REQUESTS_PER_MINUTE` —
-#: so a single runaway call consumed 100% of the ``data.`` budget, stalled
-#: every concurrent poll for the best part of a minute, and only then raised.
-#: A quarter of the budget leaves the 2s market poll and the account trio
+#: **A quarter of :data:`~corollary.ratelimit.DEFAULT_REQUESTS_PER_MINUTE`:**
+#: leaves the market poll and the account trio
 #: running while a bulk download is in flight. At 10,000 bars a page this is
 #: still half a million bars, or ~1,300 trading days of one symbol's minute
 #: bars, before a caller is told to narrow the request.
@@ -272,15 +262,8 @@ ALPACA_NEWS_PAGE_LIMIT: Final = 50
 ALPACA_NEWS_MAX_PAGES: Final = 10
 
 #: How far past ``max_pages`` one call may read while its cursor cannot yet
-#: advance past ``start`` -- a hard ceiling of ``max_pages x`` this many pages.
-#: Stopping at the cap with the cursor still at ``start`` hands the next call
-#: the same ``start``, which reads the same pages and stops in the same place:
-#: a permanent stall behind which every later article goes unread. So the call
-#: keeps following the keyset token (which orders ties by id) until the cursor
-#: can move. Past this ceiling -- more than 1,500 articles (at the default
-#: cap) sharing one second, or pages of nothing but malformed rows -- it stops
-#: and logs
-#: ``alpaca_news_cursor_stalled`` at ERROR rather than loop without bound.
+#: advance past ``start`` (hard ceiling ``max_pages x`` this factor; see
+#: :meth:`AlpacaProvider.news`).
 #: 3, not more: during a vendor schema change every row is malformed and the
 #: cursor never moves, and each poll then spends ``cap x factor`` pages of the
 #: shared 200/min data bucket the Markets snapshots also draw on.
@@ -355,11 +338,7 @@ class AlpacaNews:
 class FeedConfigError(RuntimeError):
     """A feed environment variable is missing or not a value Alpaca accepts.
 
-    Deliberately fatal. CLAUDE.md's reasoning is specific and worth repeating
-    at the raise site: defaulting the historical equity feed to IEX measures
-    ``min_avg_volume`` against ~2.5% of real volume, so a 5,000,000 threshold
-    filters on a fortieth of what the strategy author wrote — and nothing
-    errors, the scanner just quietly returns a different universe.
+    Deliberately fatal: IEX is ~2.5% of real volume (see the error message).
     """
 
 
@@ -483,11 +462,7 @@ class AlpacaCredentials:
     def live_from_env(
         cls, env: Mapping[str, str] | None = None
     ) -> "AlpacaCredentials":
-        """The live pair. Nothing in Phase 2 calls this — see rule 5.
-
-        Present so the Settings page can report *presence* of live keys
-        without a second code path, and so Phase 7 has one place to change.
-        """
+        """The live pair, used for the Cash account once it is confirmed (rule 5)."""
         return cls._from_env(
             env, ALPACA_LIVE_KEY_ENV, ALPACA_LIVE_SECRET_ENV,
             LIVE_TRADING_BASE_URL, is_paper=False,
@@ -713,17 +688,6 @@ def _price_or_none(value: Any) -> Decimal | None:
     The distinction is the difference between "this is worth nothing" and "no
     one is quoting it", and collapsing them puts an invented mid into the
     input of a derived implied volatility.
-
-    **A non-finite value is neither, and is refused rather than read as
-    either.** ``decode_msgpack`` converts a non-finite float64 to
-    ``Decimal('NaN')`` or ``Decimal('Infinity')`` *successfully* -- the
-    conversion is exact about a value that is not a number -- and ``<=`` on a
-    NaN raises ``InvalidOperation``, an ``ArithmeticError`` that the stream's
-    publish path does not catch, so one malformed price took the whole socket
-    down. Returning ``None`` instead would be worse than raising: "nobody is
-    quoting it" is a legitimate market state, and reporting a vendor fault as
-    one hides it. Raising costs exactly the one quote, logged, via the catch
-    the publish path already has.
     """
     parsed = _as_decimal(value)
     if parsed is None:
@@ -1034,13 +998,8 @@ class AlpacaProvider(MarketDataProvider):
         ``not_found_ok`` makes a 404 return :data:`_NOT_FOUND` instead of
         raising -- a sentinel, not ``None``, because a 200 whose body is JSON
         ``null`` also decodes to ``None`` and must not read as "not found".
-        **Only a 404 whose body is Alpaca's own asset-not-found envelope**
-        (:func:`_is_asset_not_found`) counts: a gateway, a moved route or a
-        wrong URL prefix answering 404 to everything -- HTML, empty, or any
-        other JSON -- falls through and raises like every other status, so
-        it can never record every CUSIP as unresolvable. Only
-        :meth:`asset_by_cusip` passes it; every other status still raises
-        exactly as before.
+        Only Alpaca's own 404 envelope counts (:func:`_is_asset_not_found`);
+        any other 404 raises. Only :meth:`asset_by_cusip` passes it.
         """
         url = f"{base_url}{path}"
         host = httpx.URL(base_url).host
@@ -1094,17 +1053,9 @@ class AlpacaProvider(MarketDataProvider):
     ) -> list[Any]:
         """Follow the page token, but stop once ``limit`` bars are in hand.
 
-        Alpaca's ``limit`` is **per page**. Passing a caller's cap straight
-        through and then paginating to exhaustion gives a parameter that reads
-        like a bound and bounds nothing: ``stock_bars(["NVDA"], MINUTE,
-        start=a year ago, limit=200)`` — a caller deliberately narrowing the
-        request — used to spend a page per 200 bars until it hit the page
-        ceiling, then raise and tell them to narrow a request they had already
-        narrowed.
-
-        Here ``limit`` is a cap on the total bars returned, as the ABC now
-        says, and the page size is derived from what is left of it. The number
-        of requests is therefore at most ``ceil(limit / _BARS_PAGE_LIMIT)``.
+        Alpaca's ``limit`` is per page; here ``limit`` is a cap on the total
+        bars returned, and each page size is derived from what is left
+        (at most ``ceil(limit / _BARS_PAGE_LIMIT)`` requests).
         """
         if limit is not None and limit <= 0:
             raise ValueError(
@@ -1165,12 +1116,7 @@ class AlpacaProvider(MarketDataProvider):
     # ------------------------------------------------------------- feeds
 
     def _historical_cutoff(self) -> datetime:
-        """The newest ``end`` the historical feed will serve.
-
-        Fifteen minutes plus a minute of slack. The boundary is evaluated
-        against Alpaca's clock, not ours, and a request landing a second
-        inside it answers with an auth error rather than less data.
-        """
+        """The newest ``end`` the historical feed will serve (see :data:`_DELAY_MARGIN`)."""
         return self._now() - REALTIME_DELAY - _DELAY_MARGIN
 
     def _historical_end(
@@ -1182,13 +1128,6 @@ class AlpacaProvider(MarketDataProvider):
         feed.** CLAUDE.md draws the line at the endpoint rather than at the
         timestamp: *"Only the latest/snapshot endpoints and the live stream
         are IEX-limited."* So ``stock_realtime`` has no call site here at all.
-
-        The bug this replaces looked only at ``end``, and an *explicit* one
-        was used verbatim. ``stock_bars(u, start=T-20d, end=datetime.now(tz))``
-        therefore put the **entire twenty-day window** on IEX — ~2.5% of US
-        volume — so the scanner's 20-day average volume came out at a fortieth
-        of the real figure and a ``min_avg_volume`` of 5,000,000 filtered on
-        125,000. Nothing errored and nothing logged.
 
         Splitting the request was considered and rejected as both too clever
         for the engine and wrong: on any timeframe coarser than the embargo
@@ -1395,10 +1334,7 @@ class AlpacaProvider(MarketDataProvider):
             },
             limit=limit,
         )
-        # Mapping to `Bar` builds Decimals for every price on every row, which
-        # over a composite history load is ~100,000 bars a call: long enough
-        # on the event loop to stall the socket readers the watchdog judges
-        # (rule 9). It is pure, so it runs in a worker thread.
+        # Off the event loop, as in stock_bars.
         return await asyncio.to_thread(_collect_bars, pages)
 
     async def option_snapshots(
@@ -1560,15 +1496,6 @@ class AlpacaProvider(MarketDataProvider):
         against ``data.alpaca.markets``. One logical operation, two budgets —
         which is why :class:`~corollary.ratelimit.HostRateLimiter` keys on the
         host rather than holding a single counter.
-
-        ``status`` was a hardcoded ``"active"`` here, and that was a hole in
-        the ledger rather than a tidiness issue: a contract drops off the
-        active list when it expires, which is **exactly** when the matcher
-        needs its multiplier to book the expiry. The value is sent rather than
-        assumed now, and it still defaults to the vendor's own default so no
-        existing caller moves. See :class:`ContractStatus` for the enum, which
-        is read from Alpaca's schema and is ``active``/``inactive`` — not
-        ``expired``.
         """
         pages = await self._paginate(
             self._credentials.trading_base_url,
@@ -2010,9 +1937,8 @@ class AlpacaProvider(MarketDataProvider):
         an adjusted contract answers ``False`` -- failing closed -- rather
         than passing.
 
-        ``expiration_date_lte`` is sent on purpose: it **defaults to the next
-        weekend**, and without it a name with no weekly expiry this week
-        (XRX on 2026-09-24) reads as having no standard contract at all.
+        ``expiration_date_lte`` is sent explicitly (see
+        :data:`_ROOT_CHECK_HORIZON`).
 
         A ticker that is not an equity symbol raises ``ValueError`` before any
         request -- a comma in it would widen ``underlying_symbols`` to several
@@ -2269,15 +2195,12 @@ def _option_snapshot(symbol: str, raw: Mapping[str, Any]) -> OptionSnapshot:
 
     ``impliedVolatility`` and ``greeks`` are both optional in Alpaca's schema
     — neither appears in any ``required`` list — and on ``feed=indicative``
-    they arrive **per contract**, not per feed: 16 of the 100 snapshots in
-    ``tests/fixtures/alpaca/option_chain_nvda_page1.json`` carry both, 28 of
-    100 in ``page2``, and all 26 in ``option_chain_nvda_dated``. The design's
-    "the feed serves none" came from a sample of the deep-ITM tail, which is
-    where a vendor derivation has least to work with.
+    they arrive **per contract**, not per feed (16/100 in
+    ``option_chain_nvda_page1.json``, 28/100 in ``page2``, 26/26 in
+    ``option_chain_nvda_dated``).
 
-    That matters beyond accuracy of comment: :attr:`analytics_note` is what
-    §8.5 renders as the reason an absence is an absence, so it is a sentence
-    the user reads. It says what is true of *this* contract.
+    :attr:`analytics_note` is shown to the user as the reason an absence is
+    an absence, so it says what is true of *this* contract.
     """
     vendor_iv = _as_decimal(raw.get("impliedVolatility"))
     vendor_greeks_raw = raw.get("greeks")
@@ -2427,12 +2350,8 @@ def _row_instant(row: Mapping[str, Any], name: str) -> datetime:
 def _news_cursor(newest: datetime | None, floor: datetime, ceiling: datetime) -> datetime:
     """The next call's ``start``: the newest ``updated_at`` read, bounded both ways.
 
-    Truncated to the second, which loses nothing: the feed stamps whole
-    seconds (every recorded ``updated_at``, and the page tokens' nanosecond
-    keys, ``1790170717000000000|61945779``, have a zero fraction), and
-    ``start`` is inclusive, so the next call re-reads that whole second.
-    Clamped above to ``ceiling`` (the request's ``end``, else its clock) and
-    below to ``floor`` (the ``start`` sent). Nothing read gives ``floor``.
+    Truncated to the second and clamped to ``[floor, ceiling]``; see
+    :meth:`AlpacaProvider.news`.
     """
     candidate = floor if newest is None else newest.replace(microsecond=0)
     return max(min(candidate, ceiling), floor)
@@ -2623,13 +2542,8 @@ _ACTION_ID_RE: Final = re.compile(
 def _name_change(row: Any) -> CusipChange:
     """One ``name_changes`` row, or ``ValueError`` naming the field. The caller scrubs.
 
-    Every field the row is read into is shape-checked, because every one of
-    them reaches a log line (audit, 2026-11-02, rule 6): the id must be
-    UUID-shaped (:data:`_ACTION_ID_RE`), both CUSIPs CUSIP-shaped, and each
-    symbol, when present, an equity symbol once normalised
-    (:data:`~corollary.data.seeds.EQUITY_SYMBOL_RE`). A blank or absent
-    symbol is read as ``""`` -- an absence, not text -- and the builder
-    refuses a successor whose ticker disagrees.
+    Every field is shape-checked before it can reach a log line (see
+    :data:`_ACTION_ID_RE`).
     """
     if not isinstance(row, Mapping):
         raise ValueError(f"row is a {type(row).__name__}, not an object")
@@ -2780,13 +2694,10 @@ CAP_EXCEEDED_CODE: Final = 405
 #: loop would turn a stated problem into a silent one -- and a wrong key
 #: would look exactly like a flaky network.
 #:
-#: **406 and 407 were the two omissions worth naming**, because both are
-#: reachable and neither is transient: 406 is what a second process on the
-#: same key gets, and looping on it forever is indistinguishable from a flaky
-#: network while the *other* process holds the slot. 405 is deliberately
-#: absent -- it is the server stating a cap, which is answered by re-planning
-#: rather than by ending the session. A 500 is absent for the opposite
-#: reason: a vendor's internal error is exactly what a reconnect is for.
+#: A 405 is deliberately absent -- it is the server stating a cap, which is
+#: answered by re-planning rather than by ending the session. A 500 is absent
+#: for the opposite reason: a vendor's internal error is exactly what a
+#: reconnect is for.
 FATAL_STREAM_CODES: Final = frozenset({400, 401, 402, 403, 404, 406, 407, 409, 410})
 
 #: How many outstanding ``subscription`` replies ``AlpacaQuoteStream`` will
@@ -2860,16 +2771,9 @@ class AlpacaQuoteStream(VendorStream):
     how a bot doubles a position it already holds, so recovery stays a
     human's act.
 
-    **The reconnect does not take the close away, and that correction is the
-    point.** This said the reopen *"stops the watchdog complaining about the
-    socket"*, which it did -- it stopped a complaint nothing had heard. The
-    supervisor evaluates every ``WATCHDOG_INTERVAL_SECONDS`` and
-    ``reconnect_delay(1)`` is one second, so the ordinary 1006 closed and
-    reopened inside a single period and the condition was gone before any
-    tick asked: no halt, no notification, no resume, for a connection that
-    was genuinely lost. ``Watchdog.record_stream_open`` now holds a close no
-    ``evaluate`` has seen, so this client's job is unchanged and unchanged on
-    purpose -- it reports what happened and never when it is judged.
+    The close is held across a reconnect (see
+    :meth:`Watchdog.record_stream_open`), so this client reports what happened
+    and never when it is judged.
     """
 
     def __init__(
@@ -2948,17 +2852,9 @@ class AlpacaQuoteStream(VendorStream):
         #: instead. Emptied the moment every frame is answered, and pruned by
         #: each reply that acknowledges one of them. Per connection.
         self._unanswered_additions: frozenset[str] = frozenset()
-        #: The two per-frame warnings, loud once per rule and then counted.
-        #: 2026-09-29: the option stream's msgpack Timestamp ``t`` was refused
-        #: on every quote and logged 632 identical lines in ~25 minutes. See
-        #: :class:`corollary.sockets.RepeatedWarning`. The quote bucket is
-        #: keyed on the field that failed (:meth:`_unreadable_field`), the
-        #: frame bucket on the failure's class chain (:meth:`_undecodable_kind`)
-        #: -- never on one class every fault shares. Due counts are reported
-        #: on every frame (:meth:`_messages`) and flushed when a session
-        #: ends, so a count is never left unsaid. Logging only -- neither
-        #: touches rule 9's inputs, which ``VendorStream`` records before a
-        #: frame is decoded.
+        #: Per-frame warnings, keyed on :meth:`_unreadable_field` and
+        #: :meth:`_undecodable_kind` (see
+        #: :class:`corollary.sockets.RepeatedWarning`).
         self._unreadable_quotes = RepeatedWarning(
             logger,
             event="stream_quote_unreadable",
@@ -3041,10 +2937,7 @@ class AlpacaQuoteStream(VendorStream):
         explanation into a parse failure loses exactly the thing worth
         reading.
         """
-        # Any frame, readable or not, is the clock that reports a burst's
-        # tail: a fault that stopped is still counted within about one
-        # interval, not whenever it next recurs. Logging only -- the frame was
-        # already recorded as activity by `VendorStream`, before this.
+        # Report due counts on every frame (see RepeatedWarning).
         self._unreadable_quotes.report_due()
         self._undecodable_frames.report_due()
         try:
@@ -3096,29 +2989,13 @@ class AlpacaQuoteStream(VendorStream):
         catch is scoped to the translation for that reason -- a protocol error
         or a closed socket is not swallowed here.
 
-        **The sink is inside the containment too**, in a second block with its
-        own message. It used to be called after the ``try``, so anything it
-        raised propagated out of ``run()``: the socket died with **no**
-        ``record_stream_closed``, so rule 9's condition was lost rather than
-        fired and no reconnect was attempted either. Today's sink cannot
-        raise, but ``api/fanout.py``'s ``wire_action`` is a ``dict`` lookup
-        with no exhaustiveness checking and the composition root is where a
-        sink grows a body. Two blocks rather than one because the two
-        failures are different news: an unreadable quote is the vendor's
-        shape changing, and a failing sink is ours.
+        **The sink is inside the containment too:** a raising sink would kill
+        the socket with no ``record_stream_closed``. Two blocks rather than one
+        because the two failures are different news: an unreadable quote is the
+        vendor's shape changing, and a failing sink is ours.
 
-        **The catch names the ``ArithmeticError`` family, not a member of
-        it.** A non-finite ``Decimal`` can no longer be built out of a wire
-        value -- ``corollary.wire._decimalise`` refuses one at the decode
-        boundary -- and this is the second line of defence, because this path
-        has now been broken twice by the same family arriving from different
-        corners: ``InvalidOperation`` out of a comparison, then
-        ``OverflowError`` out of ``int(Decimal('Infinity'))``, which was *not*
-        in this tuple and so escaped every frame above it -- all of which
-        catch only ``SocketClosed`` -- and killed the socket permanently with
-        rule 9's close condition never recorded. ``ValueError`` covered its
-        sibling ``int(Decimal('NaN'))``, which is exactly what made the path
-        look covered.
+        **The catch names the ``ArithmeticError`` family** as the second line
+        of defence behind ``corollary.wire``'s refusal of non-finite values.
         """
         symbol = message.get("S")
         try:
@@ -3247,9 +3124,7 @@ class AlpacaQuoteStream(VendorStream):
         try:
             await super().run_session()
         finally:
-            # A count still pending when the connection ends is reported now,
-            # not whenever the next bad frame happens to arrive -- which, if
-            # the fault or the socket is gone, would be never.
+            # Flush pending counts when the session ends (see RepeatedWarning).
             self._unreadable_quotes.flush()
             self._undecodable_frames.flush()
 
@@ -3315,12 +3190,7 @@ class AlpacaQuoteStream(VendorStream):
             # that actually reached the vendor.
             return PlanRevision(added=0, removed=0, dispatched=False)
 
-        # What the connection is holding *now*, taken before the plan is
-        # swapped: the state the last unanswered frame asked for, else the
-        # server's own last word, else the plan being replaced. The
-        # expectations recorded below are states of the wire and not of the
-        # plan -- a symbol the server refused is not on this socket however
-        # the plan reads, and an unsubscribe cannot remove it again.
+        # Held symbols, taken before the plan is swapped (see _held_symbols).
         held = self._held_symbols(was)
 
         self._plan = plan
@@ -3512,42 +3382,8 @@ class AlpacaQuoteStream(VendorStream):
         ``client_not_streamed`` exists to keep them out of. Once per viewport
         scroll, which is a rare anomaly path turned hot path.
 
-        The same is true of **any** reply still in flight when a revision
-        goes out: a handshake subscribe's, or the first revision's when a
-        second lands inside one round trip. So the test is not *"is one reply
-        outstanding"* -- a flag or a counter, either of which the reply
-        already in flight steals -- but *"is this the state some frame I have
-        since superseded asked for"*. :meth:`_expect_replies` records one
-        state per frame sent and :meth:`_is_superseded` spends them in order,
-        by exact symbol set.
-
-        A skipped reply records **nothing**, because rule 8 is about
-        rejections and the answer to a frame we have moved past is not one.
-        It is never a mute button, which is the property that matters here:
-        an ``error`` frame answering the unsubscribe clears the expectations
-        (see :meth:`_error`), a coalesced reply whose content is neither
-        interim state is read as news, and a server that answers the
-        *subscribe* without a symbol we added has genuinely refused it and
-        still gets its record. The one reply this does suppress that a
-        different reading would not is the coalesced answer that *equals* the
-        interim state, which :meth:`_is_superseded` states in full and a test
-        pins. Rule 8's failure mode is silence, and silence is the one thing
-        this must not buy.
-
-        **A reply that matches nothing is news about the wire, not about
-        every symbol in the plan.** The same window produces it: the
-        handshake's reply arrives after a revision has gone out and says
-        ``{AAPL}`` because the server refused TSLA, while the subscribe
-        carrying NVDA is still unanswered. Read against the plan in force
-        that is *"the server refused NVDA"* -- loud, wrong, and carrying the
-        viewport hint's symbols into ``absent``. So the claim is scoped by
-        :attr:`_unanswered_additions`: symbols a revision added whose frame
-        is still owed an answer are held out of the refusal record and
-        reported as a counts-only ``stream_subscription_out_of_step``
-        instead. Not a mute -- a record that says what is actually known,
-        which is that our model of the wire and the server's have diverged.
-        The scope lifts the moment the last frame is answered, and a symbol
-        genuinely never added is named then.
+        See :meth:`_is_superseded` (content matching and the no-mute rule) and
+        :attr:`_unanswered_additions` (symbols whose frame is still unanswered).
         """
         acknowledged = message.get(self._channel)
         symbols = (
@@ -3658,12 +3494,8 @@ class AlpacaQuoteStream(VendorStream):
         always strictly below what was just refused, so the correction cannot
         loop.
 
-        The surplus is subtracted for a reason worth stating: a symbol the
-        server acknowledged that is not in our plan is not room we have, so
-        counting it overstates the cap by the surplus count. The old figure
-        still converged and could never widen, which is why this was a
-        wrinkle rather than a fault -- but ``AcknowledgedSubscription.surplus``
-        exists precisely to name that case, so it is used.
+        Surplus symbols are not room we have, so subtracting them avoids
+        overstating the cap.
         """
         previous = self._plan.cap
         acknowledged = (

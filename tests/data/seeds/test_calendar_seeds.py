@@ -228,9 +228,7 @@ def test_banks_without_seed_reads_unpublished_from_file(tmp_path: Path) -> None:
 # Each malformed case is its baseline with exactly one defect. The baselines
 # must parse on their own -- ``test_malformed_case_baselines_parse`` pins it --
 # or a case could pass on the baseline's own error rather than the defect it
-# names. (An audit finding: the event baseline once stated BOJ ``full`` with no
-# BOJ row, and that error alone satisfied the ``"date"`` and ``"bank"`` cases
-# whatever the bad row said.)
+# names.
 
 _COVERAGE_BASELINE: tuple[str, ...] = (
     f"FOMC,full,,2026-10-10,{_URL},{_URL},",
@@ -322,9 +320,9 @@ def test_one_malformed_event_rejects_the_file(bad_row: str, match: str) -> None:
 
 @pytest.mark.parametrize("coverage_word", ["full", "from"])
 def test_covered_bank_with_no_decision_rows_rejects_the_file(coverage_word: str) -> None:
-    # Audit finding 1: BoJ stated as covered, every BoJ row lost (a bad merge,
-    # a hand edit). Accepted, the panel would go quietly empty for BoJ with no
-    # gap reported -- exactly what decision 8 forbids.
+    # BoJ stated as covered, every BoJ row lost (a bad merge, a hand edit).
+    # Accepted, the panel would go quietly empty for BoJ with no gap reported
+    # -- exactly what decision 8 forbids.
     covers_from = "2027-01-01" if coverage_word == "from" else ""
     note = "partial" if coverage_word == "from" else ""
     coverage = [
@@ -342,7 +340,7 @@ def test_covered_bank_with_no_decision_rows_rejects_the_file(coverage_word: str)
 
 
 def test_timed_row_needs_the_banks_time_source() -> None:
-    # Audit finding 2: a displayed announcement time with no cited source.
+    # A displayed announcement time with no cited source.
     # BoE's coverage row has an empty time_source_url.
     events = [
         f"FOMC,2027-01-26,2027-01-27,14:00,America/New_York,{_URL},",

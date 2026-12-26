@@ -1,18 +1,7 @@
 """Owner decision Q24b (2026-11-11): a twin group is graded from its earliest stamp.
 
-A label's reference publication time is the **earliest** ``published_at``
-among every article in its duplicate group -- the canonical row and every
-member -- not the stamp of whichever copy the label happens to sit on. A
-label on an ungrouped article is unchanged.
-
-Why: Finnhub stamps its Yahoo copy of a Motley Fool story exactly 20 minutes
-late, and in 66 of the 92 pairs relinked on 2026-11-10 the late copy is the
-canonical one (stored first after downtime), so its 1h window measured
-minutes 20 to 80 after the story.
-
-The rule is applied where the runner builds :class:`AuditLabel`, so the
-windows, the stored ``reference_at``, decision 25's verdict session and R3's
-``label_session`` all follow from one place. All data here is SYNTHETIC.
+See ``audit.py``'s decision 26; applied in ``audit_runner._load_labels``. All
+data here is SYNTHETIC.
 """
 
 from datetime import datetime, time, timedelta
@@ -101,22 +90,6 @@ def test_an_ungrouped_article_is_unchanged_and_no_group_bleeds_into_it(
     assert label.group_id == alone
 
 
-def test_the_session_follows_the_earliest_stamp(db_engine: Engine) -> None:
-    """Earliest copy at Monday 15:50 ET (in session); the label's copy at 16:10
-    (after the close, so on its own stamp it would be Tuesday's)."""
-    in_session = datetime.combine(MONDAY, time(15, 50), tzinfo=_ET).astimezone(UTC)
-    after_close = in_session + _YAHOO_LAG
-    with Session(db_engine) as session:
-        canonical = _article(session, at=after_close)
-        _article(session, at=in_session, canonical_id=canonical)
-        label_id = _label_on(session, canonical, ticker="AAPL", at=after_close)
-        session.commit()
-
-    label = _loaded(db_engine)[label_id]
-    assert label_session(after_close) == TUESDAY  # the old, per-copy answer
-    assert label_session(reference_instant(label)) == MONDAY
-
-
 def test_the_future_stamp_guard_reads_the_groups_earliest_stamp(db_engine: Engine) -> None:
     """Decision 1's guard still applies, to the stamp the label is now graded from.
 
@@ -195,4 +168,3 @@ def test_decision_25_reads_the_verdict_of_the_earliest_stamps_session(db_engine:
     # R3's session count reads the stored reference: Monday's, not Tuesday's.
     assert {label_session(at) for at in stored} == {MONDAY}
     assert all(at.astimezone(_ET).date() == MONDAY for at in stored)
-

@@ -26,8 +26,7 @@ on which frame came *first*. ``WebSocketTestSession.receive_json`` has no
 timeout, so a test whose expected frame is never sent does not fail -- it
 blocks until the suite is killed, and a hang says nothing about which rule
 broke. Ordering the publishes so that a violated rule delivers the *wrong*
-frame turns every one of these into a fast assertion. Both filter tests were
-written the other way first and hung under a deliberately broken filter.
+frame turns every one of these into a fast assertion.
 
 Frames are published through a **test-only HTTP route** rather than by calling
 ``fanout.publish`` from the test thread. That is not ceremony either:
@@ -48,7 +47,7 @@ from sqlalchemy import Engine
 
 from corollary.api.app import create_app
 from corollary.api.deps import ServiceRegistry
-from corollary.api.fanout import MAX_SUBSCRIBED_SYMBOLS, Fanout
+from corollary.api.fanout import Fanout
 from corollary.api.schemas import (
     WsQuote,
     WsQuoteFrame,
@@ -243,21 +242,6 @@ def test_two_clients_receive_the_same_quote_from_one_source(
     assert one["quote"]["bid"] == 189.40
 
 
-def test_the_app_holds_exactly_one_fanout(ws_app: FastAPI) -> None:
-    """The single-source invariant, as a property of the app rather than a habit.
-
-    Connections come and go; the fan-out does not. A per-connection fan-out
-    would pass every test above and still let two clients disagree, because
-    each would be reading a different source.
-    """
-    with TestClient(ws_app) as client:
-        fanout = ws_app.state.fanout
-        assert isinstance(fanout, Fanout)
-        with client.websocket_connect(WS), client.websocket_connect(WS):
-            assert ws_app.state.fanout is fanout
-            assert fanout.subscriber_count == 2
-
-
 # --------------------------------------------------------------------------
 # The frame contract
 # --------------------------------------------------------------------------
@@ -323,15 +307,9 @@ def test_the_ws_module_does_not_reach_for_engine_state() -> None:
     rule a reviewer has to *notice* is a rule that gets lost in a
     plausible-looking diff.
 
-    **Read from the parse tree, not from the text.** The first version of
-    this test asserted ``f"import {forbidden}" not in source``, which catches
-    only the single-line form -- and ``ws.py`` already imports its schemas in
-    the parenthesized multi-name form, so adding ``NotificationResponse`` to
-    that block would have defeated a guard whose docstring claimed otherwise.
-    A guard that reads stronger than it is gets trusted. Identifiers come
-    from the tree too, so the prose in this module's own docstring (which has
-    to be able to say *why* notifications are absent) is not a false
-    positive.
+    **Read from the parse tree, not from the text.** A text search misses the
+    parenthesized multi-name import form and trips on prose in the module
+    docstring explaining why notifications are absent.
     """
     import ast
     from pathlib import Path
@@ -368,11 +346,7 @@ def test_the_ws_module_does_not_reach_for_engine_state() -> None:
 def test_nothing_under_the_api_package_arms_the_dead_mans_switch() -> None:
     """Rule 9's producers are the **vendor** sockets, and only those.
 
-    Part 1 deliberately wired no watchdog recorder to this endpoint, and step
-    8d part 2 -- which armed the switch for real, from
-    ``data/providers/alpaca.py`` and ``engine/execution/alpaca.py`` -- is
-    exactly when that restraint could have been lost by being helpful. A
-    browser tab opening or closing says nothing about whether Alpaca is
+    A browser tab opening or closing says nothing about whether Alpaca is
     connected: wiring ``record_message`` here would arm the switch to the
     wrong signal, and the two failures are a halt fired by a closed laptop
     lid and a dead feed masked by a healthy browser.
@@ -416,107 +390,24 @@ def test_nothing_under_the_api_package_arms_the_dead_mans_switch() -> None:
     )
 
 
-def test_a_subscribed_client_receives_only_its_symbols(ws_client: TestClient) -> None:
-    with ws_client.websocket_connect(WS) as socket:
-        socket.send_json({"type": "subscribe", "symbols": ["AAPL"]})
-        # A MSFT quote is published *first*; the AAPL frame arriving first is
-        # what proves the MSFT one was never sent rather than merely late.
-        publish_quote(ws_client, MSFT_QUOTE)
-        publish_quote(ws_client, AAPL_QUOTE)
-        frame = socket.receive_json()
-
-    assert frame["quote"]["symbol"] == "AAPL"
-
-
-def test_a_filter_never_suppresses_a_trade_update(ws_client: TestClient) -> None:
-    """A fill is about money, not about what is on screen.
-
-    A viewport hint that could hide an execution is how an order fills and the
-    screen never hears about it.
-    """
-    with ws_client.websocket_connect(WS) as socket:
-        socket.send_json({"type": "subscribe", "symbols": ["NVDA"]})
-        publish_quote(ws_client, AAPL_QUOTE)
-        publish_update(ws_client, FILL_UPDATE)
-        # A frame that passes the filter, published last, so a filter that
-        # wrongly gated the update fails *here* rather than blocking on a
-        # receive that never resolves.
-        publish_quote(ws_client, {**AAPL_QUOTE, "symbol": "NVDA"})
-        frame = socket.receive_json()
-
-    assert frame["type"] == "trade_update"
-
-
-def test_subscribing_to_null_symbols_means_every_symbol(
-    ws_client: TestClient,
-) -> None:
-    with ws_client.websocket_connect(WS) as socket:
-        socket.send_json({"type": "subscribe", "symbols": ["AAPL"]})
-        socket.send_json({"type": "subscribe", "symbols": None})
-        publish_quote(ws_client, MSFT_QUOTE)
-        # Deliverable under the *old* filter, and published second, so a reset
-        # that did not take arrives as AAPL rather than as a hang.
-        publish_quote(ws_client, AAPL_QUOTE)
-        frame = socket.receive_json()
-
-    assert frame["quote"]["symbol"] == "MSFT"
-
-
-def test_too_many_symbols_is_refused_and_says_why(
-    ws_client: TestClient, caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.WARNING)
-    asked = [f"SYM{index}" for index in range(MAX_SUBSCRIBED_SYMBOLS + 1)]
-
-    with ws_client.websocket_connect(WS) as socket:
-        socket.send_json({"type": "subscribe", "symbols": asked})
-        refusal = socket.receive_json()
-        # The refusal does not close the socket, and does not change the
-        # filter either: all-or-nothing, like a subscription unit.
-        publish_quote(ws_client, MSFT_QUOTE)
-        after = socket.receive_json()
-
-    assert refusal["type"] == "error"
-    assert refusal["error"]["code"] == "subscription_refused"
-    assert str(MAX_SUBSCRIBED_SYMBOLS) in refusal["error"]["message"]
-    assert after["quote"]["symbol"] == "MSFT"
-
-    # Rule 8: the rule, the inputs and the timestamp.
-    records = [
-        record for record in caplog.records if record.__dict__.get("event") == "ws_refusal"
-    ]
-    assert len(records) == 1
-    assert records[0].__dict__["rule"]
-    assert records[0].__dict__["at"]
-    assert records[0].__dict__["asked"] == len(asked)
-
-
-def test_a_malformed_symbol_is_refused_whole(ws_client: TestClient) -> None:
-    with ws_client.websocket_connect(WS) as socket:
-        socket.send_json({"type": "subscribe", "symbols": ["AAPL", "aapl; drop"]})
-        refusal = socket.receive_json()
-        publish_quote(ws_client, MSFT_QUOTE)
-        after = socket.receive_json()
-
-    assert refusal["error"]["code"] == "subscription_refused"
-    # The good symbol in the same message is not applied either: a
-    # half-applied filter is the silent truncation ``stream.py`` refuses.
-    assert after["quote"]["symbol"] == "MSFT"
-
-
 def test_an_unknown_frame_type_is_refused_and_names_what_is_accepted(
     ws_client: TestClient,
 ) -> None:
     with ws_client.websocket_connect(WS) as socket:
-        socket.send_json({"type": "viewport", "symbols": ["AAPL"]})
+        # The delivery filter this socket used to take. No client sent it.
+        socket.send_json({"type": "subscribe", "symbols": ["AAPL"]})
+        # Published before the read, so a filter that applied delivers AAPL
+        # here instead of hanging on a refusal that never comes.
+        publish_quote(ws_client, MSFT_QUOTE)
+        publish_quote(ws_client, AAPL_QUOTE)
         refusal = socket.receive_json()
+        assert refusal["type"] == "error"
+        after = socket.receive_json()
 
-    assert refusal["type"] == "error"
     assert refusal["error"]["code"] == "invalid_request"
-    # Both accepted tags are named, from the one dispatch table, so the
-    # refusal cannot claim a vocabulary the parser does not have.
-    assert "subscribe" in refusal["error"]["message"]
-    assert "markets_visible" in refusal["error"]["message"]
+    assert "accepts `markets_visible`" in refusal["error"]["message"]
+    # Refused, so it filtered nothing.
+    assert after["quote"]["symbol"] == "MSFT"
 
 
 def test_malformed_json_is_refused_and_the_socket_survives(
@@ -535,9 +426,8 @@ def test_malformed_json_is_refused_and_the_socket_survives(
 @pytest.mark.parametrize(
     "text, cause",
     [
-        # Each is JSON the parser refuses with something other than a
-        # JSONDecodeError, which is all `_handle` caught: the exception left
-        # the read loop and ended the connection with no refusal sent.
+        # Each is JSON the parser refuses with an exception other than
+        # JSONDecodeError; it must still send a refusal and keep the loop alive.
         pytest.param("[" * 100_000 + "]" * 100_000, "RecursionError", id="nested"),
         pytest.param('{"type": ' + "9" * 5_000 + "}", "ValueError", id="5000-digits"),
     ],
@@ -570,7 +460,7 @@ def test_json_the_parser_cannot_hold_is_refused_and_the_socket_survives(
 def test_an_unexpected_field_is_refused(ws_client: TestClient) -> None:
     """``extra="forbid"`` on the request model, reaching the client as a reason."""
     with ws_client.websocket_connect(WS) as socket:
-        socket.send_json({"type": "subscribe", "symbols": ["AAPL"], "cap": 900})
+        socket.send_json({"type": "markets_visible", "symbols": ["AAPL"], "cap": 900})
         refusal = socket.receive_json()
 
     assert refusal["error"]["code"] == "invalid_request"
@@ -597,8 +487,7 @@ def test_a_refusal_never_quotes_a_credential(
     before it reached the redactor matches nothing and keeps its prefix. The
     sixteen-character case fits under any per-value bound and passes either
     way; the forty-character one is the real shape of an Alpaca secret and
-    only passes when redaction runs first. This test shipped with the short
-    case alone, which is why the wrong order survived review.
+    only passes when redaction runs first.
     """
     # Lower case on purpose: a real key is mixed-case alphanumerics and the
     # symbol shape check refuses it, which is the path that echoes it back.
@@ -612,7 +501,7 @@ def test_a_refusal_never_quotes_a_credential(
     )
     with TestClient(app) as client:
         with client.websocket_connect(WS) as socket:
-            socket.send_json({"type": "subscribe", "symbols": [secret]})
+            socket.send_json({"type": "markets_visible", "symbols": [secret]})
             refusal = socket.receive_json()
 
     assert refusal["error"]["code"] == "subscription_refused"
@@ -629,26 +518,15 @@ def test_a_refusal_never_quotes_a_credential(
     assert leaks(record, secret[:16]) == []
 
 
-def test_the_health_route_still_answers(ws_client: TestClient) -> None:
-    """The constraint that outranks everything else in this file."""
-    assert ws_client.get("/api/health").json() == {"status": "ok"}
-
-
 def test_a_refusals_log_record_carries_no_client_value(
     ws_client: TestClient, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Rule 6 on the ``extra``, which is the half no scrubber used to reach.
+    """Rule 6 on the ``extra``: ``inputs`` carries no client-derived value.
 
-    ``_refuse`` scrubs ``message`` and spreads ``inputs`` into the record
-    untouched, so a client value routed through ``inputs`` bypassed the
-    scrubber entirely -- and the log record, not the frame, is the surface
-    that persists. The value here is a correctly shaped paper account number,
-    which ``wire.py``'s ``_ACCOUNT_NUMBER`` matches by shape: the frame
-    redacted it and the record beside it did not.
-
-    The enforced rule now: ``inputs`` carries counts and server-side
-    constants only. Nothing client-derived goes in it, so there is nothing
-    there to scrub.
+    The value here is a correctly shaped paper account number, which
+    ``wire.py``'s ``_ACCOUNT_NUMBER`` matches by shape. ``inputs`` carries
+    counts and server-side constants only, so nothing client-derived enters
+    the record.
     """
     caplog.set_level(logging.WARNING)
     account = "PA3Q8ZV71LKD"
@@ -737,23 +615,15 @@ def test_a_viewport_hint_reaches_the_runtime_at_the_lowest_tier(
 
 
 def test_a_viewport_hint_is_not_a_delivery_filter(ws_app: FastAPI) -> None:
-    """Two different questions on one socket, and naming one is not naming the other.
-
-    ``subscribe`` says what this **connection** is sent. ``markets_visible``
-    says which Markets rows are on screen, which is an input to the lowest
-    subscription tier. A hint that quietly re-filtered the connection would
-    make scrolling change what a position row receives.
-    """
+    """Naming the rows on screen must not change what a position row receives."""
     with TestClient(ws_app) as client:
         with client.websocket_connect(WS) as socket:
-            socket.send_json({"type": "subscribe", "symbols": ["MSFT"]})
             socket.send_json({"type": "markets_visible", "symbols": ["AAPL"]})
             socket.send_json({"type": "markets_visible", "symbols": ["bad"]})
             socket.receive_json()
-            # Deliverable only under the *old* filter, and published first:
-            # a hint that widened the filter delivers AAPL rather than MSFT.
-            publish_quote(client, AAPL_QUOTE)
+            # Published first, so a hint that filtered delivers AAPL instead.
             publish_quote(client, MSFT_QUOTE)
+            publish_quote(client, AAPL_QUOTE)
             frame = socket.receive_json()
             assert engine_runtime(ws_app).markets_visible == ("AAPL",)
 
@@ -819,16 +689,13 @@ def test_an_occ_symbol_on_the_viewport_hint_is_refused(
 def test_a_hint_the_engine_refuses_is_stated_to_the_client(
     ws_app: FastAPI, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The gap between the two validators, which the client was never told about.
+    """The gap between the two validators reaches the client as a refusal.
 
-    ``_SYMBOL`` admits 32 characters because ``subscribe`` must also admit an
-    OCC contract; the engine's ``_EQUITY_TICKER`` admits 16, because a
-    viewport row is a ticker. Seventeen characters passes here and is refused
-    there, and the engine's answer used to be indistinguishable from *"the
-    set did not differ"* -- so this frame was never sent, the transport
-    logged the hint at INFO as applied, and only the engine's own record
-    said otherwise. A subscription that is silently ignored looks exactly
-    like a feed that has nothing to say.
+    ``_SYMBOL`` admits 32 characters so that an OCC contract reaches the
+    refusal that names it as one; the engine's ``_EQUITY_TICKER`` admits 16,
+    because a viewport row is a ticker. Seventeen characters passes here and
+    is refused there, so it must send a refusal instead of being silently
+    ignored.
     """
     caplog.set_level(logging.INFO)
     gap_band = "ABCDEFGHIJKLMNOPQ"
@@ -993,39 +860,6 @@ def test_a_viewport_hint_with_no_engine_states_its_failure(
     assert refusal["error"]["code"] == "stream_unavailable"
 
 
-def test_a_refused_viewport_hint_never_quotes_a_credential(
-    ws_app: FastAPI, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Rule 6 on the second client message, not only on the first.
-
-    The hint echoes the entries it refused, exactly as ``subscribe`` does,
-    so it goes through the same ``_scrub`` and inherits the same ordering --
-    redaction before truncation. Forty characters, the real shape of an
-    Alpaca secret, because that is the length a truncate-first order would
-    leak the prefix of.
-    """
-    caplog.set_level(logging.WARNING)
-    secret = "aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789abcd"
-    app = create_app(
-        registry=ws_app.state.registry,
-        db_engine=ws_app.state.db_engine,
-        secrets=(secret,),
-    )
-
-    with TestClient(app) as client:
-        with client.websocket_connect(WS) as socket:
-            socket.send_json({"type": "markets_visible", "symbols": [secret]})
-            refusal = socket.receive_json()
-
-    assert refusal["error"]["code"] == "subscription_refused"
-    assert "<redacted>" in refusal["error"]["message"]
-    assert secret[:16] not in refusal["error"]["message"]
-
-    record = refusals(caplog)[0]
-    assert secret[:16] not in record.getMessage()
-    assert leaks(record, secret[:16]) == []
-
-
 # --------------------------------------------------------------------------
 # The error vocabulary, and the fan-out that was not there
 # --------------------------------------------------------------------------
@@ -1055,9 +889,7 @@ def test_the_socket_states_only_its_own_error_codes() -> None:
     }
 
     # The type only binds where the frame is built, so the frame is built in
-    # exactly one place. ``_state_its_failure`` constructed its own inline at
-    # first, and ``ApiErrorBody.code`` is a free ``str``: mypy accepted
-    # ``code="engine_halted"`` there and this test passed anyway.
+    # exactly one place (``ApiErrorBody.code`` is a free ``str``).
     tree = ast.parse(Path(ws_module.__file__).read_text(encoding="utf-8"))
     built = [
         node

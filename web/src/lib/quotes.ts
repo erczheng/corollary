@@ -137,25 +137,9 @@ export function orderable(at: string): boolean {
  * move them together — or change the test and this docstring in the same
  * commit that parts them.
  *
- * **Both quantities are local-against-local, which is what makes either one
- * trustworthy.** The pill compares the local clock against `lastTickAt`,
- * which `store.markStreamed` wrote from that same clock. This compares the
- * local clock against the moment the merge adopted the entry. Neither is the
- * age of the vendor's *observation*, which is not measurable on this side of
- * the wire at all — its two ends come from two different clocks. See
- * {@link heldPastAgeOut}, where an earlier version of this file tried.
- *
- * **What this map holds, stated as what is actually true of it.** Its only
- * reader is {@link liveStockRows}, which resolves equity rows — that half
- * was checked. The *writer* side is not filtered: `storeHandlers().onQuote`
- * routes every priced quote frame into `applyStreamedQuote`, and the
- * server's fan-out is sized for 30 equity symbols plus 200 option quotes, so
- * an OCC-symbol entry can sit in this map. It sits there inertly, because
- * nothing reads the non-equity entries. Which feed wrote it no longer bears
- * on this threshold either way: a held-age is the same measurement whatever
- * the vendor's delay, so a 15-minute-delayed options quote is held and
- * released on exactly the terms an IEX one is. The delay shows up in the
- * price — the vendor's business — and not in the merge. */
+ * An OCC-symbol entry can sit in this map and nothing reads it
+ * (`liveStockRows` only resolves equity rows). Held-age ignores vendor
+ * delay, so delayed options quotes age out on the same terms as IEX. */
 export const MAX_HELD_AGE_MS = 15_000
 
 /** Has this entry been *held* for longer than {@link MAX_HELD_AGE_MS}?
@@ -165,44 +149,18 @@ export const MAX_HELD_AGE_MS = 15_000
  * `Date.now()` are two reads of the *same* clock, so whatever that clock is
  * doing cancels exactly: a machine five minutes slow, an hour fast, or
  * restored from a snapshot onto a wrong date still releases a held entry
- * after fifteen seconds of elapsed time. `Date.now() - Date.parse(at)`, which
- * this was first written as, subtracts a *remote* stamp from a local clock,
- * and that does not cancel in either direction:
+ * after fifteen seconds of elapsed time. Do not subtract `at` from
+ * `Date.now()`: that is two clocks, and skew then lengthens the hold or
+ * switches rule 2 off.
  *
- * - a local clock slow by Δ fires the branch only once the true age passes
- *   `15s + Δ`, so a resumed laptop or an unsynced VM holds the entry for
- *   minutes, and at Δ of hours — a snapshot restore, a clock set back — the
- *   branch never fires all session and the whole fix is a no-op. Nothing
- *   checks for this and it produces no signal;
- * - a local clock fast by Δ fires it on *every* call, so `replacesPrice`
- *   returns true unconditionally and rule 2 is switched off entirely rather
- *   than merely losing its tie-breaks. With one writer, last-write-wins was
- *   monotone in observation order; with two it is not, and an *older*
- *   observation overwriting a newer one is precisely the flicker rules 1 and
- *   2 exist to prevent. The first version of this docstring analysed only
- *   this direction and called it "the pre-stream behaviour". It is not.
- *
- * The same asymmetry is why `LiveStatus.streamState` is trustworthy and this
- * would not have been: the pill compares `now` against `lastTickAt`, which
+ * The same local-against-local shape is why `LiveStatus.streamState` is
+ * trustworthy: the pill compares `now` against `lastTickAt`, which
  * `storeHandlers().onQuote` wrote with `new Date().toISOString()`, so both
  * ends are the same clock and skew cancels. This is the same shape for a
  * different consumer, which is the point rather than a coincidence.
  *
- * **This is the only read of the local clock in this file, and it is not the
- * thing the file forbids.** What is forbidden is a fabricated *observation
- * stamp*: `Date.now()` must never become an `at`, because a synthesised time
- * is newer than every real one by construction and would win the merge
- * forever. That is the server's rule too (`api/routes/markets.py`: never a
- * clock on this side of the wire), and it is why {@link orderable} refuses an
- * entry rather than defaulting its stamp. A held-since marker is none of
- * that: it never orders one observation against another, it is never
- * rendered, and it never goes on the wire. There is precedent in this repo
- * and it is worth naming — `store.markStreamed`'s docstring is explicit that
- * its `at` is *when the update arrived, not the vendor's observation time*,
- * because the Basic plan's `indicative` options feed is 15 minutes delayed
- * and a pill fed the vendor stamp would read `stale` forever on a healthy
- * socket. Same reasoning, different consumer. The line to hold, stated once
- * so the next reader does not have to infer it:
+ * The local clock is never a fabricated observation stamp (see `orderable`
+ * and `store.markStreamed`). The line to hold:
  *
  * - the local clock may decide **whether a held entry still wins**;
  * - the local clock may **never be written into `at`**.
@@ -211,26 +169,7 @@ export const MAX_HELD_AGE_MS = 15_000
  * Only {@link mergeQuote} writes the field, so absence means the value was
  * never adopted by this map: a freshly-produced observation handed straight
  * to {@link mergeQuote} by a caller that is not the map. Nothing has held it
- * for any length of time, so it cannot have been held too long.
- *
- * Two entries that behaved badly under the observation-age version and do
- * not under this one. A **bar-stamped** entry, whose `at` is hours old the
- * moment it lands, aged out on contact — which quietly degraded that symbol
- * to last-arrival-wins with no ordering at all; here it is ordered normally
- * for fifteen seconds and then released. A **far-future** stamp
- * (`9999-12-31`, a vendor bug or a bad parse) produced a large *negative*
- * age, so it never aged out and pinned the entry permanently — `Date.parse`
- * returns no `+Infinity`, so nothing else bounded it; here it is released
- * like anything else. That second one is the same arithmetic as the slow
- * clock above, reached from the other end.
- *
- * **Why the branch has to actually fire, post-WEB-2.** Before the eviction
- * gate, a malformed stream frame deleted the entry and the row fell back to
- * the query row's fresh price, which was self-correcting. It no longer does:
- * the entry survives a bad frame, and this age-out is the only remaining
- * bound on it. A thin name, a bar-fallback snapshot, one good streamed
- * quote, then malformed frames and a slow clock was a frozen row with the
- * rescue path removed. */
+ * for any length of time, so it cannot have been held too long. */
 function heldPastAgeOut(existing: HeldQuote): boolean {
   const heldSince = existing.heldSinceLocalMs
   // Never held by this map, so never held too long. See above.
@@ -293,15 +232,6 @@ function heldPastAgeOut(existing: HeldQuote): boolean {
  * computed and never rendered, and the global `Read HH:MM:SS ET` header
  * advances on every successful fetch.
  *
- * The age-out was chosen over the two alternatives deliberately. A
- * server-side refusal to serve bar-stamped rows drops thinly-traded names off
- * the Markets table entirely; rendering the staleness per row labels the
- * problem but leaves the wrong price driving the change, the ranking and the
- * moneyness sentence, with fresh polls still discarded. What this buys: no
- * row vanishes, no timestamp is fabricated, and the row recovers on the first
- * poll after {@link MAX_HELD_AGE_MS} — a bounded ~15s of staleness instead of
- * a session of it.
- *
  * ## What it costs when the stream is *not* quiet
  *
  * "A bounded ~15s of staleness" is the quiet-stream case, and saying only
@@ -315,12 +245,8 @@ function heldPastAgeOut(existing: HeldQuote): boolean {
  * that period, and a contract can be watched going ITM → OTM → ITM with
  * nothing touched.
  *
- * That is an accepted consequence of the ruling rather than an open defect,
- * and it is recorded here so the next reader meets it in a docstring instead
- * of on a screen. Both alternating figures are real, recently-observed prices
- * of the same symbol; what this replaced showed one price nobody had observed
- * since the morning, for the rest of the session, with nothing on screen
- * saying so. */
+ * This alternation is accepted, not a defect: both figures are real,
+ * recently-observed prices of the same symbol. */
 function replacesPrice(existing: HeldQuote, incoming: LiveQuote): boolean {
   // First, and ahead of both stamps: a held entry that has gone quiet stops
   // being evidence about the present. See `heldPastAgeOut` for why reading
@@ -429,14 +355,7 @@ export function mergeQuote(existing: HeldQuote | undefined, incoming: LiveQuote)
  * carrying a valid mid whose `at` is absent or unparseable. A frame that
  * prices nothing never reaches `markStreamed` at all — `liveSocket` returns
  * early on a null mid — so the pill never claims a price arrived when none
- * did. **Nor does this one, as of WEB-12:** `storeHandlers().onQuote` now
- * gates the liveness stamp on {@link orderable} too, so the frame that is
- * ignored here stamps nothing either. An earlier revision argued the other
- * way — that `lastTickAt` answers *"did a frame arrive"* and one had, with
- * a price — and it was defensible only while nothing rendered `lastTickAt`.
- * The day a stream pill returns to Markets or Activity it would read `Live`
- * over a map that took nothing from the frame, which is the same *badge
- * over a frozen timestamp* the delete was reverted for.
+ * did.
  *
  * Ignoring cannot freeze a row the way an ignored *poll* would. The held
  * entry stays only until the next orderable observation, the poll produces
@@ -453,11 +372,6 @@ export function mergeQuote(existing: HeldQuote | undefined, incoming: LiveQuote)
  * off screen, so *last push, then only polls* is the ordinary case rather
  * than the broken one.
  *
- * **Why that mix is reachable.** `dc09147` shipped `/api/ws` with
- * `WsQuote.at` already required; `86a239f`, two commits later, is what put
- * `at` on the REST rows. A browser at HEAD against a server anywhere in
- * that window gets stamped pushes and unstamped polls at the same time.
- *
  * **Why dropping the entry costs nothing.** The map has exactly one reader,
  * {@link liveStockRows}, and a symbol with no entry there renders the query
  * row's own price — from the very response the unstamped observation
@@ -468,27 +382,9 @@ export function mergeQuote(existing: HeldQuote | undefined, incoming: LiveQuote)
  * of the same symbol, where rule 1's flicker is an *older* price
  * overwriting a newer one.
  *
- * The *entry-level* decision is this function's alone: {@link mergeQuote}
- * answers the field-level question — what does the entry *become* — and an
- * unorderable observation can only reach it from a caller that is not the
- * map. It is no longer defenceless when one does, though. WEB-10 put an
- * {@link orderable} guard on the age-out branch of `replacesPrice` — the
- * branch that could adopt such an observation *over a perfectly good held
- * entry* — so a direct caller now gets the held entry back rather than one
- * stamped `undefined`.
- *
- * **That is a guard on the branch, not a proof about the function**, and
- * the difference is worth stating so a later reader does not take it for
- * one. One route still adopts an unorderable `at`: the equal-stamp tie
- * where *both* sides are unorderable, `instant` sending each to
- * `-Infinity`, which {@link instant} already documents as deliberate
- * ("two unparseable ones fall through to the later-read rule"). It needs
- * an `existing` that is itself unorderable, and this filter is what makes
- * that unreachable — no map entry can ever be in that state, and
- * `mergeQuotes` is `mergeQuote`'s only production caller. So the invariant
- * is enforced in two places for two different readers: here for the map,
- * and on the age-out branch for anyone reading the exported function on
- * its own. */
+ * The *entry-level* decision is this function's alone; {@link mergeQuote}
+ * handles the field-level merge (and its `orderable` guard on the age-out
+ * branch keeps direct callers safe). */
 export function mergeQuotes(
   map: Readonly<Record<string, HeldQuote>>,
   incoming: readonly LiveQuote[],
@@ -519,15 +415,7 @@ export function mergeQuotes(
  * **A straight read of the basis, never a subtraction.** Rule 4 needs the
  * previous close rather than the change: a streamed price arriving a moment
  * later has to be measurable against *something*, and a change the server
- * computed is a fact about the poll's price, not about the stream's.
- *
- * This read replaces `price - change`, which was exact in the server's
- * `Decimal`s and lossy on the wire — every money field serializes to an
- * independent IEEE double, so the subtraction was a third rounding over two
- * rounded inputs and moved the rendered cent whenever the true change landed
- * on a half-cent. `_spot` prefers the quote mid, so a penny-wide quote puts
- * it there routinely; at the limit it printed a bullish-green `+$0.00` for a
- * move that happened. `previous_close` is now on the wire instead. */
+ * computed is a fact about the poll's price, not about the stream's. */
 export function liveFromStockQuote(row: StockQuote): LiveQuote {
   return {
     symbol: row.symbol,
@@ -539,15 +427,8 @@ export function liveFromStockQuote(row: StockQuote): LiveQuote {
     // inventing a stamp. See `orderable`.
     at: row.at,
     source: 'poll',
-    // `?? null`, not a bare read: nullable *and* absent are both reachable
-    // here, the same distinction `markets.ts#latestVolumeDate` spells out.
-    // An older server omits the key entirely and `request<StockQuote[]>`
-    // casts rather than validating, so `undefined` arrives as a value the
-    // types say cannot exist. `changeOf` would survive it -- its guard is
-    // `== null`, which catches both -- so this is not rescuing the
-    // selector; it is keeping one canonical absence in the map, because
-    // `mergeQuote` compares these fields and `undefined` vs `null` is a
-    // difference the merge would have to know about and does not.
+    // `?? null` keeps one canonical absence in the map (an older server
+    // omits this key and `request<T>` casts without validating).
     previousClose: row.previousClose ?? null,
     volume: row.volume,
     volumeSession: row.volumeSession,
@@ -592,19 +473,8 @@ export function liveFromUnderlyingQuote(row: UnderlyingQuote): LiveQuote {
 
 /** A pushed quote as a live entry.
  *
- * **The producer is the browser websocket client, and it now exists** —
- * `web/src/lib/liveSocket.ts`, whose `storeHandlers().onQuote` routes a
- * `quote` frame here through `store.applyStreamedQuote`. **Where that
- * client is mounted is deliberately not stated here**, and the omission is
- * the point: this docstring is about the merge, and a sentence about the
- * mount is a sentence that goes stale somewhere else. The one that used to
- * sit here said nothing called `startLiveSocket` yet, and it was false the
- * moment something did. `startLiveSocket`'s own docstring names its caller.
- * Either way the merge is tested directly and against a fake socket, and it
- * exists now rather than later because
- * the *merge* is what has to be in place before the second writer arrives —
- * landing the rules afterwards means shipping the flickers-backwards-in-time
- * bug first and fixing it second.
+ * Produced by `liveSocket.ts#storeHandlers().onQuote` via
+ * `store.applyStreamedQuote`.
  *
  * Price and stamp only: every other field on a `LiveQuote` belongs to the
  * poll, and a stream write must never blank them. The nulls here are what a
@@ -634,11 +504,7 @@ export function streamedQuote(symbol: string, price: number, at: string): LiveQu
  * Structural rather than `LiveQuote`, because the same two selectors answer
  * for a `LiveQuote` on the Markets table and an `UnderlyingQuote` on a
  * position row, and the day's move must not be computed two ways in two
- * places. Both guards below are `== null`, not `===`: these fields are
- * nullable by contract and *absent* on any server predating the commit that
- * added them, and `request<T>` casts unvalidated JSON — the strict check
- * lets `undefined` through and renders `$NaN`. Same rule, same reason, as
- * `markets.ts#latestVolumeDate`. */
+ * places. */
 export interface Measured {
   price: number
   previousClose: number | null

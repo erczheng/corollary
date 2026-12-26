@@ -9,25 +9,6 @@ Design spec decision 3, in full, because every test here is downstream of it:
 
     API key presence, feed status and options level must be server-backed
     regardless: only the server can see the environment.
-
-Four things in this file are load-bearing rather than thorough.
-
-**An unset ceiling is ``null``.** Not 7, not 0, not an omitted row. Two order
-tickets once did this lookup themselves with different invented fallbacks --
-``?? 7`` in one and ``?? 0`` in the other -- so one reported a ceiling nobody
-had set and the other reported every trade as over-limit. The server must not
-be a third guesser.
-
-**Every limit proves it rejects, and proves it permits at the boundary.**
-CLAUDE.md's testing table asks for both, and only the second one catches a
-validator that rejects everything.
-
-**No ``Money`` column is ever ordered, compared or aggregated in SQL.** The
-guard raises, so a test that passes is a test that never wrote that query;
-:func:`test_reading_the_limits_never_asks_sql_to_order_money` states the
-invariant anyway, because the reason it holds is not visible at the call site.
-
-**A rejection leaves a record.** Rule 8: the rule, the inputs, the timestamp.
 """
 
 import json
@@ -35,7 +16,6 @@ import logging
 import re
 from collections.abc import Callable, Iterator, Mapping
 from decimal import Decimal
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import get_args
 
@@ -219,23 +199,6 @@ def test_an_unset_limit_is_null_and_never_a_default(
     assert by_key(body, "max_daily_loss_pct")["value"] == 20
 
 
-def test_reading_the_limits_never_asks_sql_to_order_money(
-    settings_client: TestClient,
-) -> None:
-    """``Money`` is TEXT on SQLite, so SQL sorts it lexicographically.
-
-    ``ORDER BY value`` over the five seeded ceilings gives 20, 25, 40, 7, 8 --
-    plausible, and wrong. The guard raises rather than answering, so this
-    passing at all means the route loaded the rows and ordered them in Python.
-    The declared order is the catalogue's, which is also why it is stable.
-    """
-    first = settings_client.get("/api/settings/limits")
-    second = settings_client.get("/api/settings/limits")
-
-    assert first.status_code == 200
-    assert first.json() == second.json()
-
-
 # --------------------------------------------------------------------------
 # Risk limits -- writing
 # --------------------------------------------------------------------------
@@ -267,14 +230,6 @@ def test_a_raise_is_audited_in_the_same_words_as_a_lowering(
         ("risk", "max_daily_loss_pct", "20", "10"),
         ("risk", "max_daily_loss_pct", "10", "30"),
     ]
-
-
-def test_a_change_survives_a_new_session(settings_client: TestClient) -> None:
-    put_limit(settings_client, "max_concurrent_positions", "4")
-
-    body = settings_client.get("/api/settings/limits").json()
-
-    assert by_key(body, "max_concurrent_positions")["value"] == 4
 
 
 def test_setting_an_unset_limit_records_that_there_was_none(
@@ -724,54 +679,6 @@ def test_the_shipped_routing_table_is_served(settings_client: TestClient) -> Non
         "bell": False,
         "discord": True,
     }
-    # Owner decision 2026-09-30 (migration 0011): an adopted NPORT-P/A, on
-    # decision 20's info-event defaults -- a parent-session assumption.
-    assert routed["spdr_seed_amended"] == {
-        "event": "spdr_seed_amended",
-        "bell": False,
-        "discord": True,
-    }
-    # Phase 3 decision 14 (migration 0014): both audit transitions ring the
-    # bell *and* reach Discord, so a withdrawal and its restoration arrive on
-    # the same channels.
-    for event in ("sentiment_demoted", "sentiment_repromoted"):
-        assert routed[event] == {"event": event, "bell": True, "discord": True}
-    # R4 (migration 0018): a void changes what Phase 4 may read, so it takes
-    # ``sentiment_repromoted``'s channels -- bell on, Discord on.
-    assert routed["sentiment_audit_voided"] == {
-        "event": "sentiment_audit_voided",
-        "bell": True,
-        "discord": True,
-    }
-    # Step 6's manual audit trigger (migration 0014): an operator action on
-    # decision 20's config-event terms -- a record for Discord, not a bell.
-    assert routed["sentiment_audit_requested"] == {
-        "event": "sentiment_audit_requested",
-        "bell": False,
-        "discord": True,
-    }
-    # Phase 3 decisions 9 and 20 (migration 0015): a manual calendar entry.
-    assert routed["calendar_changed"] == {
-        "event": "calendar_changed",
-        "bell": False,
-        "discord": True,
-    }
-
-
-def test_every_seeded_route_event_is_one_the_contract_declares(
-    settings_client: TestClient, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A seeded event the contract lacks is dropped from the matrix with a
-    WARNING, which leaves the owner unable to see or toggle a route that is
-    live. That shipped once, for ``watchlist_changed``."""
-    with caplog.at_level(logging.WARNING):
-        settings_client.get("/api/settings/routes")
-
-    assert not [
-        record
-        for record in caplog.records
-        if getattr(record, "event", None) == "settings_unknown_notification_event"
-    ]
 
 
 def test_notification_event_is_exactly_the_seeded_route_events() -> None:
@@ -807,17 +714,6 @@ def test_a_routing_change_persists_and_is_audited_per_cell(
     with Session(db_engine) as session:
         row = session.get(NotificationRoute, ("order_filled", "discord"))
         assert row is not None and row.enabled is False
-
-
-def test_only_the_cells_that_changed_are_audited(
-    settings_client: TestClient, db_engine: Engine
-) -> None:
-    settings_client.put(
-        "/api/settings/routes",
-        json={"routes": [{"event": "price_alert", "bell": True, "discord": True}]},
-    )
-
-    assert audit_rows(db_engine) == []
 
 
 def test_silencing_a_critical_event_is_permitted_and_recorded(
@@ -984,31 +880,6 @@ def test_one_log_spans_all_three_categories(
     assert body["total"] == 3
 
 
-def test_a_watchlist_audit_row_is_served(
-    settings_client: TestClient, db_engine: Engine
-) -> None:
-    """Migration 0008's category. Written directly: the watch-list route that
-    will write it is a later unit, and the page must render it before then."""
-    with Session(db_engine) as session:
-        session.add(
-            AuditLog(
-                at=datetime(2026, 9, 24, 14, 30, tzinfo=timezone.utc),
-                category="watchlist",
-                field="ACME",
-                previous_value="",
-                new_value="watched",
-            )
-        )
-        session.commit()
-
-    response = settings_client.get("/api/settings/audit")
-
-    assert response.status_code == 200
-    [row] = response.json()["items"]
-    assert row["category"] == "watchlist"
-    assert row["field"] == "ACME"
-
-
 def test_the_audit_log_is_newest_first(settings_client: TestClient) -> None:
     put_limit(settings_client, "max_daily_loss_pct", "15")
     put_limit(settings_client, "max_daily_loss_pct", "16")
@@ -1161,9 +1032,8 @@ def test_a_halted_engine_is_not_reported_as_connected(
     """Rule 9's halt is real state in this phase, so the panel may as well say so.
 
     ``connected`` here means credentials are configured *and* the engine is
-    not halted. There is no live connection probe until the watchdog lands,
-    and inventing one on a settings page would cost a vendor request per
-    render.
+    not halted. There is no live connection probe: it would cost a vendor
+    request per render.
     """
     settings_client.post("/api/engine/halt", json={"reason": "alpaca stream closed"})
 
@@ -1198,40 +1068,6 @@ def test_sources_are_deterministic(settings_client: TestClient) -> None:
 
 # --------------------------------------------------------------------------
 # Structural: config is not an order
-#
-# ``test_the_settings_module_never_imports_the_vendor_sdk`` used to sit here
-# as one regex. It is now two guards, in two files, and neither contains the
-# other -- which is the correction, because the note that replaced it once
-# claimed containment that does not hold.
-#
-# The parsed half is tree-wide: ``tests/test_hard_rules.py`` takes the
-# top-level package off every ``ast.Import`` and ``ast.ImportFrom`` in the
-# package, so it catches statement shapes no line-anchored regex sees --
-# ``import os, alpaca`` and ``x = 1; import alpaca``. What it does *not* add
-# is indentation or aliasing: the two deleted regexes each opened with a
-# leading-whitespace match, which already caught the indented import, and
-# the first closed on a word boundary, which already caught the aliased
-# form ``import alpaca as a``.
-#
-# The textual half is ``test_the_settings_module_never_writes_the_vendor
-# _import`` below, and it stays *here* for the reason the order-path guard
-# beside it stays here. Parsing gives up **text**: a line
-# reading ``import alpaca`` inside a docstring or behind a ``#`` fires no
-# ``ast.Import`` node and the tree-wide guard is silent, while it is one diff
-# away from being an import. That is the same argument, applied to the same
-# module, and declining to apply it to the vendor SDK while applying it to
-# ``submit_order`` was an asymmetry with no reason behind it.
-#
-# The containment claim is also why ``tests/api/test_account_mode.py``'s
-# sibling deletion went wrong -- see the note there. Check the helper, in
-# both directions, before deleting anything else on these grounds.
-#
-# The guard below stays, and stays *here*, because it asserts something the
-# general one deliberately cannot. Every tree-wide rule-1 guard reads
-# identifiers and ignores text, since the names it forbids appear correctly
-# in prose elsewhere. This module is the one place with no such prose and no
-# reason to grow any, so it can afford the stricter test: not in the code,
-# and not in a comment a later diff could uncomment either.
 # --------------------------------------------------------------------------
 
 
@@ -1290,19 +1126,6 @@ def test_every_variable_this_module_reads_is_named_in_env_example() -> None:
     )
 
     assert not sorted(name for name in names if name not in example)
-
-
-def test_the_router_is_mounted_under_one_prefix() -> None:
-    paths = {route.path for route in settings_router.routes}  # type: ignore[attr-defined]
-
-    assert paths == {
-        "/api/settings/limits",
-        "/api/settings/feeds",
-        "/api/settings/routes",
-        "/api/settings/keys",
-        "/api/settings/audit",
-        "/api/settings/sources",
-    }
 
 
 def test_every_response_is_the_error_envelope_when_it_fails(

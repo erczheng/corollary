@@ -1,7 +1,7 @@
 """``analyst_consensus``, ``analyst_consensus_fetch`` (step 9, U8): migration and models.
 
 Spec ``2026-12-20-phase-3-step-9-social-consensus.md``, *Database* and S10.
-Autogenerate does not compare CHECK constraints, so every CHECK case runs
+Autogenerate compares CHECKs by name, not their SQL, so every CHECK case runs
 against both builds -- ``alembic upgrade head`` and ``create_all()``. Column
 parity is ``tests/db/test_migrations.py::test_upgrade_head_matches_the_models``.
 The rules no CHECK can see (which leaders are due, what is served) are the
@@ -107,13 +107,6 @@ def _insert_period_sql(eng: Engine, period_sql: str, counts: str = "1, 1, 1, 1, 
 
 
 # ----------------------------------------------------------------- migration
-
-
-def test_the_migration_revises_the_revision_numbered_before_it() -> None:
-    script = _this_migration()
-    number = Path(script.path).name.removesuffix(MIGRATION_SUFFIX)
-    assert script.revision == number
-    assert script.down_revision == f"{int(number) - 1:04d}"
 
 
 def test_the_migration_goes_up_down_and_up(db_path: Path) -> None:

@@ -40,34 +40,8 @@ hardcoded 100 computes max loss wrong on exactly those, which is the failure
 CLAUDE.md rule 4 exists to prevent. A symbol with no multiplier is refused,
 not defaulted.
 
-**``contracts`` is optional, and an exercise without it books no money.** The
-terms are read in two places, and only one of them is about dollars.
-
-:class:`ShareDelivery` reads them for the underlying's real ticker and the
-deliverable behind a share count -- neither of which any P&L figure depends
-on. Omitting them leaves both unstated; it never substitutes a number.
-
-The **matcher** reads one field, on the ``OPEXC``/``OPASN`` branch alone:
-``root_symbol != underlying_symbol``, which the design spec names as the
-detection test for an adjusted contract. An exercise settles against the
-*underlying's* price, so booking it as ``(close - open) x qty x multiplier``
-asserts that the contract delivers ``multiplier`` shares of the underlying at
-the strike -- and on an adjusted contract that is false by construction. It is
-the same premise :func:`_deliverable_shares` already declines to make thirty
-lines away, for the same reason: a ``GME1`` reports ``multiplier: "100"``
-while delivering 100 GME **plus** 10 GME.WS, so the multiplier cannot detect
-its own wrongness. Declining to state a share count from it and then using it
-to state a *dollar* P&L would be one rule applied in one direction.
-
-So an ``OPEXC`` or ``OPASN`` on an adjusted contract -- **or on one whose
-terms are absent, because then the comparison has only one side** -- books no
-trade and produces a :attr:`RejectionRule.UNVERIFIED_DELIVERABLE` instead.
-Two paths are deliberately *not* refused, because the hazard is not on them:
-a closing **fill** on any contract, where a premium difference times the
-multiplier is right whatever the deliverable, and ``OPEXP``, which closes at
-zero and asks the underlying nothing. See :func:`_unverified_deliverable` for
-what booking a correct number here would require, which is an open spec
-question rather than an omission.
+**``contracts`` is optional, but an ``OPEXC``/``OPASN`` without terms books
+no P&L**; see :func:`_unverified_deliverable`.
 
 **Two quantity conventions normalise on the way in.** A ``FILL`` row carries
 an unsigned ``qty`` with a separate ``side``; a non-trade row carries a
@@ -106,11 +80,11 @@ how the most common ending of an option position arrives.
   the one deliberate deviation in this module. The spec says these *"close at
   the strike"*; taken literally that books an exercised NVDA 205 call bought
   at 14.20 as a **+$19,080 gain** -- ``(205 - 14.20) x 100`` -- where the
-  account's equity moved by -$103. The strike is an *input* to the close
+  account's equity moved by -$91. The strike is an *input* to the close
   price, not the close price: what the lot is worth at settlement is its
   **intrinsic value**, which needs the strike *and* the underlying's
-  settlement price. With NVDA closing at 218.17 the 205 call is worth 13.17
-  and the loss is ``(13.17 - 14.20) x 100 = -$103``, which reconciles against
+  settlement price. With NVDA closing at 218.29 the 205 call is worth 13.29
+  and the loss is ``(13.29 - 14.20) x 100 = -$91``, which reconciles against
   cash and shares exactly. The spec's earlier wording -- *"close at
   intrinsic"* -- was right, and the amendment that replaced it was correcting
   where the *number* comes from, not what the number is.
@@ -126,31 +100,13 @@ how the most common ending of an option position arrives.
   :class:`ShareDelivery` stating the underlying, the signed share count and
   the strike it settled at, and no lot is opened for it.
 
-  Two of those three come off the *contract terms* rather than off the OCC
-  symbol, because the symbol answers both questions wrongly on an adjusted
-  contract. ``AAPL1`` is a modified root, not a ticker, so the underlying is
-  ``contract.underlying_symbol`` -- the same preference ``grouping._leg``
-  makes, one convention rather than two. And the deliverable is
-  ``contract.deliverables``, never ``qty x multiplier``: a ``GME1`` delivers
-  100 GME **plus** 10 GME.WS while reporting ``multiplier: "100"`` and
-  ``size: "100"`` like anything else, so the multiplier cannot detect its own
-  wrongness, and Alpaca's spec says of ``size`` in as many words that it
-  *"should not be used as a multiplier"*. Absent terms both go unstated --
-  ``shares`` is ``Decimal | None`` -- rather than being answered with 100.
-  Nothing derives P&L from this record, so the cost of saying "unknown" is a
-  quieter sentence; the cost of the alternative was a confident wrong one.
-
-**These three branches have no real data yet, and that is stated rather than
-hidden.** Every ``OPEXP``/``OPEXC``/``OPASN`` fixture in
-``tests/engine/test_ledger_option_events.py`` is authored from Alpaca's
-published doc examples, so it proves this module is self-consistent and
-proves nothing about what Alpaca sends. The reconciliation checkpoint is
-already dated: three NVDA contracts expiring **2026-09-11** are held on the
-paper account -- ``NVDA260911C00205000`` long and ITM (auto-exercise, so
-``OPEXC``), ``NVDA260911C00240000`` long and OTM (``OPEXP``), and
-``NVDA260911P00230000`` **short** and ITM (``OPASN``) -- and their activity
-rows land by **2026-09-14**. Whoever records them should replace the authored
-fixtures named after those symbols, in that file, first.
+**All three branches were reconciled live on 2026-09-11**
+(``docs/superpowers/specs/2026-09-10-phase-2-real-data-design.md``,
+lines 456–512): ``OPEXP``, ``OPEXC`` and ``OPASN`` posted, ``OPEXC`` and
+``OPASN`` each paired with an ``OPTRD`` by ``group_id``, and the ledger
+matched broker equity to the cent. The recorded fixtures still hold no option
+event, so ``tests/engine/test_ledger_option_events.py`` remains authored, and
+adjusted contracts remain untested live.
 
 The failure mode being guarded is silent and directional: nothing raises,
 because ``net_amount: 0`` is a well-formed number. Every ITM expiry would
@@ -163,30 +119,11 @@ Fees attribute down a chain, and the tail is reported rather than dropped
 
 ``order_id``, then ``execution_id``, then ``group_id``. The design spec routes
 this through ``group_id`` alone, on the grounds that a non-trade activity has
-no ``order_id``; measured against the real account **``group_id`` is null on
-every non-trade row**, and what is actually present is ``execution_id``, on 15
-of the 19 ``FEE`` rows -- a third field absent from the published
-``NonTradeActivities`` schema, after ``description`` and ``price``.
-``group_id`` stays in the chain because it is still the documented linkage for
-an option-event pair, which this account has never produced.
-
-Two things about the hops that are easy to get wrong:
-
-* ``NonTradeActivity`` has **no ``order_id`` field**, so the first hop is
-  reachable only through ``extra`` -- which is exactly what ``extra`` is for,
-  the published schema being demonstrably incomplete.
-* ``TradeActivity`` has no ``execution_id`` field either, and that looks like
-  a dead end for the second hop until you notice where Alpaca puts the
-  execution's identity: **the uuid half of the composite activity id is the
-  execution**. So hop 2 joins ``fee.execution_id`` against
-  ``fill.id.rpartition("::")[2]`` and needs no new field at all. Measured on
-  the recording, 15 of 15 match across 15 distinct tails -- a relation, not a
-  coincidence. See :func:`_execution_of`.
-
-  This was nearly recorded as "hop 2 is unreachable". It read that way only
-  because the fixture recorder pseudonymised ``id`` and left ``execution_id``
-  raw, so the two sides could never match; the measurement was an artifact of
-  the scrubber rather than a fact about Alpaca. Both halves are fixed.
+no ``order_id``; on the recorded ``FEE`` rows ``group_id`` is null, and
+what is actually present is ``execution_id``, on 15 of the 19 ``FEE`` rows --
+a third field absent from the published ``NonTradeActivities`` schema, after
+``description`` and ``price``. ``group_id`` stays in the chain because it
+links an option-event pair to its ``OPTRD`` row (confirmed live 2026-09-11).
 
 That leaves **15 of 19 recorded fees attributed and 4 not**, and the four are
 not a failure of the chain: ``CAT``, ``REG``, ``ORF`` and ``TAF`` are charged
@@ -201,27 +138,6 @@ in :attr:`Ledger.total_fees` exactly as an unattributed one does. That is what
 keeps the reconciliation invariant (realized + unrealized + fees == the
 account's own P&L) closing to the cent regardless of how many of them the
 chain manages to place.
-
-**A fee with no ``net_amount`` is refused, never booked at zero.**
-``net_amount`` is ``Decimal | None`` and ``wire.as_decimal("")`` answers
-``None``, so an absent field and an empty string reach this module as the same
-thing: *unknown*, which is not a number. Substituting ``Decimal(0)`` would
-drop the charge out of :attr:`Ledger.total_fees` in full and stop the
-reconciliation closing with nothing anywhere to say why -- the failure is
-silent in both directions at once, which is the worst kind here. All 19
-recorded ``FEE`` rows carry an amount, so this is unobserved rather than
-impossible, and unobserved is the reason to write it down rather than a reason
-to wait.
-
-Every refusal is recorded
--------------------------
-
-Silent rejection is a bug. Each declined activity produces a
-:class:`LedgerRejection` carrying the rule, the inputs and the timestamp, and
-each one is also logged -- returning it is the contract, logging it is so a
-human sees it without a caller remembering to look. Nothing is dropped on the
-floor, including the activities this module deliberately does not model: a
-cash journal is declined with a reason, not ignored.
 """
 
 import dataclasses
@@ -384,8 +300,8 @@ class RejectionRule(StrEnum):
 #: declined on every pass, both are expected, and neither is a trade missing
 #: from lifetime P&L. They log at info rather than warning for that reason --
 #: expected and still not silent -- and ``ledger_rejection`` does not store
-#: them: nineteen ``FEE`` rows' worth of *"this was never a fill"* per pass
-#: would make the count that table exists to state mean nothing.
+#: them: a journal or stock trade repeated every pass would drown the count of
+#: real gaps.
 BY_DESIGN_RULES: Final = frozenset(
     {RejectionRule.NOT_A_LEDGER_ACTIVITY, RejectionRule.NOT_AN_OPTION}
 )
@@ -653,7 +569,7 @@ class Ledger:
 
     @property
     def unattributed_fees(self) -> Decimal:
-        """Reported, never dropped. On the recorded history this is all of them."""
+        """Reported, never dropped. On the recorded history, 4 of the 19."""
         return sum(
             (charge.amount for charge in self.fees if not charge.is_attributed),
             Decimal(0),
@@ -749,26 +665,10 @@ def _reject(
 
 
 def _redacted(text: str | None) -> str | None:
-    """Vendor free text, fit to leave this module in a log line or a return.
+    """Vendor free text, de-identified via :func:`~corollary.wire.vendor_detail`.
 
-    Rule 6 -- *"no keys in code, in tests, in fixtures, or in log output"* --
-    and the account identifiers are in this project's scanned set for a
-    specific reason: **field-name redaction cannot see inside prose**. A
-    ``FEE`` row's ``description`` reads *"CAT fee for proceed of 15 trades on
-    <date> by PA..."*, so a rule that blanks a field called ``account_number``
-    never fires on it. The first fixture recording wrote the real number into
-    eight rows in plain text before this was caught, which is why redaction
-    became a substring pass rather than a field pass.
-
-    :func:`~corollary.wire.vendor_detail` already owns that pass and is
-    deliberately vendor-neutral -- no ``alpaca`` import, no ``.json()`` -- so
-    it is reused here rather than reimplemented. A second redactor is a second
-    thing to keep current, and the one that falls behind is the one that
-    leaks. It also collapses whitespace and bounds the length, both of which a
-    string bound for a log record wants anyway.
-
-    ``None`` stays ``None``: an absent description is not an empty one, and
-    the two say different things about what the vendor sent.
+    ``None`` stays ``None``; see :attr:`FeeRecord.description` for why prose
+    needs substring redaction.
     """
     if text is None:
         return None
@@ -1315,14 +1215,9 @@ def _realize(
     against an unknown one. The caller narrows it; there is no fallback here
     to narrow it wrongly.
 
-    **Precondition on the exercise/assignment path:** ``close_price`` there is
-    intrinsic value per underlying share, so ``x multiplier`` below is
-    asserting that the contract delivers ``multiplier`` shares of the
-    underlying at the strike. The caller establishes that with
-    :func:`_unverified_deliverable` before calling and refuses instead where
-    it cannot. On a closing fill and on ``OPEXP`` there is nothing to
-    establish -- both are premium, and premium times the multiplier is right
-    on any contract, adjusted or not.
+    Precondition on ``OPEXC``/``OPASN``: the caller must have checked
+    :func:`_unverified_deliverable`, because multiplying by ``multiplier``
+    assumes ``multiplier`` shares of the underlying.
     """
     move = (close_price - lot.price) * qty * multiplier
     pnl = -move if lot.is_short else move
@@ -1476,27 +1371,10 @@ def match_movements(
     adjusted contract that silently used it would make every figure derived
     from this row wrong by the ratio.
 
-    ``contracts`` is the reference data from the same endpoint, and it is read
-    for two different purposes. :class:`ShareDelivery` takes the underlying's
-    real ticker and, from ``deliverables``, how many shares an exercise
-    actually moved; omitting it costs a delivery its share count and its
-    adjusted flag and never substitutes 100, for the same reason
-    ``multipliers`` has no fallback.
-
-    The ``OPEXC``/``OPASN`` **money** path reads one field from it --
-    ``root_symbol`` against ``underlying_symbol`` -- and refuses the trade
-    where they differ or where the terms are absent, because the settlement
-    price is synthesised from the underlying and that arithmetic assumes a
-    deliverable an adjusted contract does not have. See
-    :func:`_unverified_deliverable`, and the module docstring for why the
-    multiplier cannot check this for itself.
-
-    So ``contracts`` stays optional, but "optional" now costs an exercise its
-    P&L rather than costing a delivery a share count: omitting it is still
-    safe, in the sense that nothing wrong is reported, and it is no longer
-    free. Closing fills and ``OPEXP`` are unaffected either way. The name
-    matches ``grouping.group_positions`` deliberately, one convention rather
-    than two.
+    ``contracts`` is optional, but without it a :class:`ShareDelivery` loses
+    its share count and adjusted flag (never defaulted to 100), and an
+    ``OPEXC``/``OPASN`` books no P&L; closing fills and ``OPEXP`` are
+    unaffected. See :class:`ShareDelivery` and :func:`_unverified_deliverable`.
     """
     terms: Mapping[str, OptionContract] = contracts if contracts is not None else {}
     trades: list[RealizedTradeRecord] = []
@@ -1526,7 +1404,18 @@ def match_movements(
             continue
 
         contract = _option(symbol)
-        if contract is None:  # pragma: no cover - normalisation refuses these
+        if contract is None:  # normalisation refuses these; a direct caller may not
+            for movement in by_symbol[symbol]:
+                _reject(
+                    rejections,
+                    RejectionRule.NOT_AN_OPTION,
+                    f"{symbol!r} is not an OCC option symbol, so it is not a "
+                    "contract this ledger holds lots for",
+                    activity_id=movement.activity_id,
+                    symbol=symbol,
+                    at=movement.at,
+                    activity_type=movement.activity_type,
+                )
             continue
 
         # Sorted *within* the symbol, which is the ordering the real recording
@@ -1619,8 +1508,7 @@ def match_movements(
                     f"delivers {multiplier} shares of the underlying at the "
                     f"strike -- but {reason}. No realized P&L is booked for it, "
                     "because the number that would be booked is wrong by the "
-                    "adjustment ratio and nothing downstream could tell. The "
-                    "shares it moved are still reported as a delivery",
+                    "adjustment ratio and nothing downstream could tell",
                     activity_id=movement.activity_id,
                     symbol=symbol,
                     at=movement.at,
@@ -1730,18 +1618,11 @@ def build_ledger(
     :class:`Ledger`, because ordering is resolved per contract symbol rather
     than globally.
 
-    ``contracts`` is optional and reaches only :class:`ShareDelivery` -- see
-    :func:`match_movements`.
+    ``contracts`` is optional, but without it an ``OPEXC``/``OPASN`` books no
+    P&L; see :func:`match_movements`.
 
-    **The movements it returns are the normalised ones with one amendment**:
-    an exercise or assignment the matcher refused for an unverified
-    deliverable comes back with :attr:`LotMovement.price` set to ``None``. The
-    normaliser derived that price as intrinsic value against the OCC strike,
-    and the refusal is precisely the finding that the adjustment invalidates
-    that strike -- so the number is the same guess about money that open
-    question 4 forbade deriving from ``deliverables`` or ``size``, one column
-    over. It reaches ``fill.price`` and the Activity page's Price cell, where
-    it would read as a price paid.
+    Exercises and assignments refused for an unverified deliverable come back
+    with :attr:`LotMovement.price` set to ``None`` (see :class:`LotMovement`).
 
     The amendment is driven by the **matcher's own refusals** rather than by a
     second call to :func:`_unverified_deliverable`, so the two answers cannot
@@ -1809,8 +1690,8 @@ class LedgerStats:
     preference: ``pnl`` is a ``Money`` column, which is TEXT on SQLite, and
     ``SUM``, ``AVG``, ``MIN``, ``MAX`` and ``ORDER BY`` over it all raise
     ``MoneyComparisonError`` rather than answering lexicographically. Against
-    two trades of -7 and -41, ``MIN`` would report -41 as the larger loss only
-    by coincidence of the digits and ``ORDER BY`` would invert them.
+    two trades of -700 and -41, text ``MIN`` answers ``-41`` instead of
+    ``-700``.
 
     ``None`` means "no trades of that kind", never zero -- an average of
     nothing is not 0.00, and a card reading +$0.00 average win would say
@@ -1874,7 +1755,7 @@ def biggest_loser(trades: Iterable[TradeT]) -> TradeT | None:
     """The worst closed trade, or ``None`` if nothing lost.
 
     A Python ``min`` over loaded rows, never ``ORDER BY pnl``: that column is
-    TEXT on SQLite, so the database would answer ``'-41' < '-7'`` and name the
+    TEXT on SQLite, so the database would answer ``'-41' < '-700'`` and name the
     wrong trade with no error anywhere.
     """
     candidates = [trade for trade in trades if trade.pnl < 0]

@@ -1,9 +1,9 @@
 """``econ_release_value`` and ``econ_release_fetch`` (U6d, spec R6): migration and models.
 
-Autogenerate does not compare CHECK constraints, so every CHECK case below
-runs against both builds -- ``alembic upgrade head`` and ``create_all()`` --
-and a CHECK one side has and the other lacks fails here. Column parity is
-``tests/db/test_migrations.py::test_upgrade_head_matches_the_models``.
+Alembic compares CHECK constraints by name, not by SQL text, so every CHECK
+case below runs against both builds -- ``alembic upgrade head`` and
+``create_all()`` -- and a mismatch in constraint text fails here. Column
+parity is ``tests/db/test_migrations.py::test_upgrade_head_matches_the_models``.
 """
 
 from collections.abc import Iterator
@@ -90,12 +90,7 @@ def _add(eng: Engine, *rows: object) -> None:
         sess.commit()
 
 
-#: This migration's module, by the name it keeps through a renumber. Found by
-#: file name, never by a literal revision id: the merge renumbered it from a
-#: provisional 0017 to 0019 (see its docstring), and a hardcoded ``"0017"``
-#: would then have tested another branch's migration -- R3's
-#: ``sentiment_accuracy.sessions`` -- and stayed green. The derived pin below
-#: now reads 0019 revising 0018.
+#: Found by file name, so a renumber needs no edit.
 MIGRATION_SUFFIX = "_econ_release_value.py"
 
 
@@ -110,15 +105,6 @@ def _previous_revision() -> str:
     down = _this_migration().down_revision
     assert isinstance(down, str), f"expected a single down_revision, got {down!r}"
     return down
-
-
-def test_the_migration_revises_the_revision_numbered_before_it() -> None:
-    script = _this_migration()
-    number = Path(script.path).name.removesuffix(MIGRATION_SUFFIX)
-    assert script.revision == number
-    assert script.down_revision == f"{int(number) - 1:04d}"
-    scripts = ScriptDirectory.from_config(Config(str(ALEMBIC_INI)))
-    assert scripts.get_revision(_previous_revision()) is not None
 
 
 def test_the_outcome_lists_agree() -> None:

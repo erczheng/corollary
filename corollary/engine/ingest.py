@@ -128,7 +128,7 @@ arriving on the ledger instead of in a backtest.
 something else.** The three tempting substitutes are all well-formed numbers
 and all wrong: the strike books a phantom five-figure gain (an exercised NVDA
 205 call bought at 14.20 would report ``(205 - 14.20) x 100 = +$19,080``
-against an equity move of -$103), ``net_amount`` books a total loss, and the
+against an equity move of -$91), ``net_amount`` books a total loss, and the
 last quote prices a contract that no longer exists.
 
 Every refusal names its rule, its inputs and its timestamp
@@ -328,24 +328,13 @@ class IngestRefusal:
     detail: str
     at: datetime
     symbol: str | None = None
-    #: The ticker the contracts endpoint was asked about, which is **not** the
-    #: OCC root on an adjusted contract.
+    #: The OCC root on the two terms rules, and the real underlying on the
+    #: settlement rules.
     underlying: str | None = None
     order_id: str | None = None
     activity_ids: tuple[str, ...] = ()
     activity_types: tuple[str, ...] = ()
     inputs: Mapping[str, str] = field(default_factory=dict)
-
-    @property
-    def carries_option_event(self) -> bool:
-        """Whether an ``OPEXP``, ``OPEXC`` or ``OPASN`` is among the activities.
-
-        The distinction the step-7 amendment turns on. A closing **fill** with
-        no terms is refused too, but an option event is the case where the
-        refusal is the *only* thing between a position ending and a realized
-        loss going unrecorded.
-        """
-        return any(kind in OPTION_EVENT_TYPES for kind in self.activity_types)
 
 
 @dataclass(frozen=True, slots=True)
@@ -736,31 +725,10 @@ class IngestService:
         # Any symbol this run could not fully account for. Its existing rows
         # are left alone below: a provider outage must not erase lifetime P&L.
         #
-        # Canonicalised, because the two sides of that comparison are written
-        # by different hands. `_write_trades` tests `RealizedTrade.symbol`,
-        # which is always the parser's form -- it comes from
-        # `LotMovement.symbol`, which is `parse_occ_symbol(...).symbol`,
-        # stripped and upper-cased. This side is the **vendor's** spelling:
-        # `_demand` keys on `activity.symbol`, and seven ledger rules reject
-        # before a contract is resolved and pass `activity.symbol` through
-        # verbatim -- FRACTIONAL_QUANTITY (on a fill; the event path's copy
-        # carries `contract.symbol`), INTENT_CONTRADICTS_SIDE, UNKNOWN_INTENT,
-        # MISSING_SYMBOL, NOT_AN_OPTION, NOT_A_LEDGER_ACTIVITY and
-        # MISSING_FEE_AMOUNT. The last three add nothing to the guard in
-        # practice -- a non-OCC symbol, a cash journal's, and a FEE row's,
-        # which Alpaca sends with no symbol at all -- but they are inputs to
-        # it all the same, and the fold below is what keeps any of them from
-        # mattering if that stops being true.
-        #
-        # Left raw, a padded or lower-cased spelling misses the held row and a
-        # **booked trade is deleted**: a short closed by a `buy` books while
-        # the order is still in the orders window, and on the pass after that
-        # window rolls off `implied_intent` is None, the close is refused with
-        # UNKNOWN_INTENT under the vendor's spelling, no trade is re-derived,
-        # and lifetime P&L silently loses one it had already stated. Folding
-        # can only *widen* the guard, which is the direction to be wrong in:
-        # too broad leaves a row that should have gone, too narrow erases
-        # money.
+        # Canonicalised because `_write_trades` compares `parse_occ_symbol`'s
+        # form while this side holds vendor spellings; see `_canonical_symbol`.
+        # Folding only widens the guard so a mismatched spelling cannot drop a
+        # booked trade.
         guarded: set[str] = set()
         for spelling in [item.symbol for item in refusals] + [
             rejection.symbol for rejection in ledger.rejections
@@ -834,6 +802,7 @@ class IngestService:
                 "rejections_written": result.rejections_written,
                 "rejections_cleared": result.rejections_cleared,
                 "unfetched_terms": len(result.unfetched_terms),
+                "unpriced_settlements": len(result.unpriced_settlements),
                 "cursor": result.cursor,
             },
         )
@@ -864,11 +833,8 @@ class IngestService:
         2. the root with its numeric suffix stripped, active — an adjusted
            contract is filed under the underlying, and ``AAPL1`` is a modified
            root rather than a ticker;
-        3. the OCC root, **inactive** — a contract leaves the active list when
-           it **expires**, which is exactly when the matcher needs its
-           multiplier to book that expiry. Without this pass a process started
-           after an expiry could never book it, and no amount of retrying
-           would help because the answer never changes;
+        3. the OCC root, **inactive** — expired contracts leave the active list
+           and still need their multiplier; see the module docstring;
         4. the stripped root, inactive — both exceptions at once.
 
         Active before inactive, and verbatim before stripped, because almost
@@ -1002,47 +968,10 @@ class IngestService:
     ) -> dict[str, Decimal]:
         """The underlying's official close for every exercise and assignment.
 
-        ``OPEXC`` and ``OPASN`` carry ``net_amount: "0"`` and no price of
-        their own, so what the lot was worth when it settled is its
-        **intrinsic value** — which needs the strike (on the OCC symbol) *and*
-        the underlying's settlement price (here). Booking the strike itself as
-        the close price is the reading the design spec's own wording invites
-        and it is wrong by five figures: an exercised NVDA 205 call bought at
-        14.20 would report ``(205 - 14.20) x 100 = +$19,080`` against an
-        equity move of -$103.
-
-        **The settlement session is ``min(event_date, expiration)``.** One
-        rule, and it is the same rule in both directions rather than a special
-        case bolted onto either:
-
-        * A **late-posted expiry** — Alpaca auto-exercises an ITM contract at
-          a Friday expiry and the activity row lands on Monday. ``min(Mon,
-          Fri)`` is Friday, and Monday's close is a different number about a
-          different day.
-        * An **early exercise or assignment** — ordinary on American-style
-          equity options: a short call called away before an ex-dividend date,
-          a deep-ITM long put exercised for the interest. ``min(Tue, Fri)`` is
-          Tuesday, which is the day the lot actually settled.
-
-        Taking the expiration unconditionally is a **look-ahead bug**, and
-        naming it as one is the point: it prices a Tuesday assignment against
-        a close three sessions in that event's future. It fails silently in
-        the common direction — ingestion runs on an interval, so the future
-        bar usually exists by the time anyone asks, and a well-formed wrong
-        number is booked with no refusal and no log line. Run before the
-        expiry it fails loudly instead, naming a date the event had nothing to
-        do with.
-
-        A symbol whose events settled on **more than one** session is refused
-        whole: ``settlements`` is keyed by symbol and holds one price, and one
-        price cannot be right for two days.
-
-        Bars go through :meth:`MarketDataProvider.stock_bars`, which is the
-        historical surface and therefore **SIP** by the provider's own feed
-        configuration. No feed is named here and none should be: CLAUDE.md's
-        point about IEX being ~2.5% of volume applies to a close as much as to
-        a volume threshold, and the one place that decision lives is
-        ``ALPACA_STOCK_FEED_HISTORICAL`` inside the provider.
+        Prices intrinsic value using ``min(event_date, expiration)`` on SIP
+        daily bars; see the module docstring. Symbols whose events settled on
+        more than one session are refused with
+        :attr:`IngestRule.SETTLEMENT_SESSION_AMBIGUOUS`.
 
         Symbols whose *terms* are missing are skipped rather than refused
         twice: the terms refusal already says that contract books nothing, and
@@ -1215,20 +1144,7 @@ class IngestService:
         contract: OptionContract,
         sessions: set[date],
     ) -> None:
-        """One symbol, two settlement sessions, one place to put a price.
-
-        Part of a short called away early and the rest at expiry is an
-        ordinary way for a position to end, and it needs two different closes.
-        ``settlements`` is keyed by symbol and holds one, so whichever session
-        were chosen the other event would book a well-formed wrong number with
-        nothing to show it -- the same silent, directional failure the
-        ``min(event_date, expiration)`` rule exists to stop.
-
-        So the symbol is refused whole rather than half-priced. The raw
-        ``fill`` and activity rows are kept, which is what makes the gap
-        recomputable once a per-event price has somewhere to live; a booked
-        wrong number is only reversible once somebody notices.
-        """
+        """One symbol, two settlement sessions, one place to put a price."""
         kinds = tuple(sorted(entry.activity_types))
         days = ",".join(day.isoformat() for day in sorted(sessions))
         detail = (
@@ -1315,7 +1231,7 @@ class IngestService:
                 # key claiming the root *is* the underlying would be wrong on
                 # exactly the adjusted contracts this table is here for.
                 #
-                # `IngestRefusal.underlying` below carries the same value, but
+                # `IngestRefusal.underlying` above carries the same value, but
                 # `ledger_rejection` has no column for it: without this key
                 # the root never reaches the wire on the two terms rules, and
                 # a reader holding only the OCC symbol cannot tell an
@@ -1646,16 +1562,8 @@ class IngestService:
         well: this set is what licenses a *delete*, so it names only what the
         pass could actually have re-derived a refusal from.
 
-        Canonicalised on the way in, because the other side of the comparison
-        is: see :func:`_canonical_symbol`. This side is whatever the vendor
-        sent. The stored side is canonical because :meth:`_rejection_values`
-        folds it on the way in -- **not** because every matcher rule supplies
-        the parser's form. Four do not: ``FRACTIONAL_QUANTITY``,
-        ``INTENT_CONTRADICTS_SIDE``, ``UNKNOWN_INTENT`` and ``MISSING_SYMBOL``
-        reject before a contract is resolved and carry ``activity.symbol``
-        verbatim. The conclusion holds, but the fold is the reason for it, and
-        a guard justified by a premise that is not true is a guard someone
-        deletes later.
+        Canonicalised on the way in to match the stored side; see
+        :func:`_canonical_symbol`.
         """
         symbols: set[str] = set()
         for activity in self._history.values():
@@ -1697,7 +1605,8 @@ class IngestService:
           cash journal is not a fill, a stock trade is not an option -- are
           expected on every pass and are not missing trades. They are still
           logged and still in :attr:`IngestResult.rejections`; what they are
-          not is rows, because nineteen of them a pass would drown the count.
+          not is rows, because expected declines repeated every pass would
+          drown the count of real gaps.
         * **Clear what this pass re-examined and no longer refuses**, and
           nothing else. ``_re_examined`` is deliberately narrow: a pass that
           pulled ten activities may not delete a refusal about an eleventh it
@@ -1736,15 +1645,9 @@ class IngestService:
             if rejection.rule in BY_DESIGN_RULES:
                 continue
             named = (rejection.activity_id,) if rejection.activity_id else ()
-            # Through `_canonical_symbol`, so the gate and the value it admits
-            # read the same string rather than agreeing by the vendor's
-            # habits. They part on exactly one class of input: whitespace-only,
-            # which `_identity` counts as a subject and `_rejection_values`
-            # folds to NULL. A refusal admitted on a subject its row does not
-            # carry is stored **subject-less**, and every subject-less refusal
-            # of one rule digests identically -- two genuinely different gaps
-            # collapse into one row and the count under-states, which is the
-            # one direction of error nothing about the row reveals.
+            # Through `_canonical_symbol` so a whitespace-only symbol is not
+            # counted as a subject by `_identity` and then folded to NULL in the
+            # row; see `_identity`.
             if not _identity(
                 "ledger", named, None, _canonical_symbol(rejection.symbol)
             ):
@@ -1873,28 +1776,11 @@ class IngestService:
         anyway; the unabridged text is in the log record this refusal already
         emitted, under the same ``correlation_id``.
 
-        The bound is ``STORED_DETAIL_MAX`` and **not** the log's
-        ``ERROR_BODY_MAX``. One scrubber, two limits: redaction still runs
-        before truncation, so the longer cut is no weaker, but a stored
-        refusal is mostly our own prose and its closing clause is the severity
-        qualifier -- at 300 characters the sentence saying *the position ended
-        and its P&L is permanently gone* was cut deterministically whenever a
-        fetch failure was present, leaving the row saying only that a
-        multiplier is unknown.
-
-        **The credentials are substituted here, before the cut, and the
-        ordering is the point.** ``self._secrets`` goes to both calls below,
-        so ``vendor_detail`` replaces a key and *then* truncates. The other
-        order -- truncate here, redact on the read path -- reads as
-        equivalent and is not: a credential straddling ``STORED_DETAIL_MAX``
-        is cut in half in the committed row, redaction is literal
-        substitution, so the later pass matches nothing and the surviving
-        prefix is served. The audit of step 8c-2 demonstrated exactly that,
-        with the first ten characters of a key reaching the response, and it
-        is reachable from ordinary prose: :meth:`_refuse_terms` writes some
-        366 characters of our own sentence and then appends *"The contracts
-        endpoint did not answer: {failure}"*, so a 600-character vendor body
-        puts the tail of that answer past offset 1024.
+        **Redaction runs before truncation.** ``self._secrets`` goes to both
+        calls below so ``vendor_detail`` replaces a key and *then* cuts; the
+        other order leaves a credential straddling ``STORED_DETAIL_MAX`` half
+        cut, where literal substitution matches nothing and the surviving
+        prefix is served.
 
         ``api/routes/activity.py`` redacts again on the way out, against the
         API process's own environment. That is defence in depth for a row
@@ -2123,21 +2009,11 @@ def _re_examined(
     ordinary: ``LedgerRejection.activity_id`` defaults to ``None``, so the
     first whole-symbol matcher refusal lands in exactly this shape.
 
-    **Truthiness, not ``is not None``, and the gap between them is permanent.**
-    These predicates have to mean by ``symbol`` and ``order_id`` exactly what
-    :func:`_identity` means by them, because the fingerprint is built from that
-    reading: ``""`` is no subject there. Tested for ``is not None`` instead, a
-    row carrying ``symbol=""`` failed this check on **every** pass, forever --
-    ``examined_symbols`` holds truthy symbols and can never contain it -- so
-    the refusal stopped being derived, the row survived anyway, and the table
-    went on claiming lifetime P&L was short a trade that had in fact been
-    booked, with ``at`` frozen at the last pass that asserted it. That is
-    decision 14's own *worse than no table at all*, and it was reachable:
-    Alpaca sends ``symbol: ""`` on structure rows, and ``MISSING_SYMBOL`` --
-    which fires exactly when the symbol is empty, and is not by-design -- is
-    stored with what it was given. ``_rejection_values`` now folds it to
-    ``NULL`` on the way in; this half also covers the rows an older build
-    already wrote.
+    **Truthiness, not ``is not None``**: these checks must match
+    :func:`_identity`'s idea of no subject, where ``""`` is none. Stored rows
+    from an older build may still hold an empty string (``_rejection_values``
+    now folds it to ``NULL``); an ``is not None`` test leaves those rows
+    permanently un-clearable.
 
     Both sides of the symbol comparison are canonicalised for a second reason
     of the same shape -- see :func:`_canonical_symbol`.

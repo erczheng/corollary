@@ -1,35 +1,10 @@
-"""The Phase-2 configuration, engine-state and ledger tables.
-
-Nine of the ten tables the design spec lists, plus ``ledger_rejection``, which
-the spec does not list: decision 14 added it at step 8 so that a gap in
-lifetime P&L can state its cause after the process that found it has gone. The
-tenth of the original ten — ``notification`` — is still deliberately absent.
+"""The ORM tables: configuration, engine state, ledger, notifications, news, audit, calendar, macro, social.
 
 Three config tables rather than one key/value table, because the risk limits
 need an exact decimal and the other two do not; collapsing them would push
 every limit through a text column and lose the type at the boundary. One
 ``audit_log`` spanning all three, per PRD §8.7: "one log rather than three"
 — on a bad day the question is simply whether *anything* changed first.
-
-**The ledger half — ``fill``, ``realized_trade``, ``mleg_group`` and
-``mleg_leg`` — exists because Alpaca computes no realized P&L at all.** There
-is no P&L field on any activity, no ``position_intent`` on a fill, and no leg
-grouping on a position. Every figure the Activity page shows is therefore
-Corollary's arithmetic over the broker's raw record, and these four tables are
-where that record and that arithmetic are kept. ``fill`` exists in particular
-because ``page_size`` on the activities endpoint maxes at 100 and re-fetching
-all history per request is untenable.
-
-**Money on these tables is signed, and that changes what SQL may do with it.**
-``Money`` is TEXT on SQLite (see ``corollary.db.types``), so SQL compares it
-lexicographically and every ordering, aggregate and arithmetic operation
-raises ``MoneyComparisonError`` instead of answering. On ``risk_limit`` that
-cost is small — five rows, read whole. On ``realized_trade`` it has a
-second-order consequence worth knowing before step 7: **lifetime realized
-P&L, average win, average loss and win rate are all Python folds over loaded
-rows**, because ``SUM``, ``AVG``, ``MIN`` and ``ORDER BY`` are unavailable to
-every one of them. That bounds how many rows the Activity page can afford to
-load, and the bound is real rather than an optimisation to defer.
 """
 
 import datetime as dt
@@ -251,10 +226,7 @@ POSITION_INTENTS = (
 
 #: The four ways a lot stops existing. ``fill`` is a closing trade; the other
 #: three are option events, which arrive as their own activity types
-#: (``OPEXP``, ``OPEXC``, ``OPASN``) and are not fills at all. Phase 1's
-#: ledger had four statuses and no concept of expiry, which left the most
-#: common way an option position ends with no render path — and it is a
-#: realized loss.
+#: (``OPEXP``, ``OPEXC``, ``OPASN``) and are not fills at all.
 CLOSE_KINDS = ("fill", "expiry", "exercise", "assignment")
 
 
@@ -310,12 +282,9 @@ def _money_shape(column: str, *, nullable: bool = False) -> str:
     * ``Decimal('Infinity')`` is worse, because arithmetic on it propagates
       silently rather than raising at all.
 
-    So the failure is a mix of loud and silent, and the silent half is the
-    dangerous one. Nothing on the read path catches either value --
-    ``Decimal(value)`` accepts both, and ``wire.as_decimal('NaN')`` returns
-    a NaN quite happily -- so this CHECK is the only guard, and it sits at
-    the write boundary on purpose: the cheapest place to refuse a value is
-    before it is stored, not on every fold that later reads it.
+    Money's read side passes a non-finite value through
+    (``types._within_exponent_bound``), so it is refused here, before it is
+    stored.
 
     Rejected: ``''``, ``'-'``, ``'+7'``, ``'--7'``, ``' 7'``, ``'7.'``,
     ``'7.5.5'``, ``'1E+2'``, ``'NaN'``, ``'Infinity'``, ``'-Infinity'``.
@@ -406,8 +375,7 @@ RISK_LIMIT_RANGES: Mapping[str, LimitRange] = {
 
 #: Exclusive upper bound for a key that has no entry above.
 #:
-#: Unknown keys are tolerated — ``seed.risk_limit_value`` answers ``None`` for
-#: one and says so — but "no configured range" is not "no rules". Every limit
+#: Unknown keys are tolerated, but "no configured range" is not "no rules". Every limit
 #: this app has is a percentage or a count, so three integer digits is a
 #: generous structural bound rather than a guess at a policy. It is the same
 #: bound the CHECK constraint enforces, expressed the only way SQL can
@@ -503,14 +471,11 @@ def validate_risk_limit(key: str | None, value: Decimal) -> None:
 class RiskLimit(Base):
     """One risk ceiling, as edited in Settings and enforced by the engine.
 
-    ``value`` is exact. It is the single column in this file where CLAUDE.md's
-    money rule bites — see ``corollary.db.types.Money`` for why a plain
-    ``Numeric`` would not hold on SQLite, and why comparing this column in SQL
-    raises rather than answering.
+    ``value`` is exact; SQL may not compare it (see ``corollary.db.types.Money``).
 
     A key with no row means **no ceiling is configured**, not zero and not a
-    default. Nothing in this package invents one; ``seed.risk_limit_value``
-    returns ``None`` and says so.
+    default. Nothing in this package invents one: ``seed.risk_limits`` leaves
+    the key out.
 
     What the value may *be* is enforced twice, because rule 4 says the engine
     enforces limits and a caller can only reach one of the two layers:
@@ -783,25 +748,9 @@ class Fill(Base):
     #:
     #: It is the **idempotency key** — ``uq_fill_activity_id`` above rests on
     #: it — and the **resume cursor Alpaca itself takes**, since ``page_token``
-    #: is the last row's id. It is **not** a chronological **sort** key.
-    #: ``ORDER BY activity_id`` does not sequence fills: only the 17-digit
-    #: stamp half orders, stamps repeat, and the UUID half then breaks the tie
-    #: arbitrarily. On this account's real data the first pair it inverts is
-    #: the two legs of one vertical — wrong lot order into the FIFO matcher,
-    #: wrong ``open_price`` out of it. Sequence by :attr:`at`, per contract
-    #: symbol, which is what ``ix_fill_account_at`` and ``ix_fill_symbol``
-    #: exist for. The measurement and the full reasoning live on
+    #: is the last row's id. Never order or ``MAX()`` this column; sequence by
+    #: :attr:`at` instead. See :class:`~corollary.db.types.ActivityId` and
     #: :attr:`~corollary.engine.execution.interface._ActivityBase.stamp`.
-    #:
-    #: The type is :class:`~corollary.db.types.ActivityId` rather than a bare
-    #: ``String`` so that ordering, comparison and aggregation **raise** —
-    #: decision 13, and in particular ``MAX(activity_id)``, which is not a
-    #: resume cursor but the bug: non-trade rows carry a **zeroed** time, so
-    #: every ``FEE``, journal, ``OPEXP``, ``OPEXC`` and ``OPASN`` of a day
-    #: sorts *below* that day's last fill and a ``MAX`` cursor steps straight
-    #: over them. ``ActivityId`` is a ``TypeDecorator`` over ``String(128)``
-    #: with no bind or result processing, so this emits the same
-    #: ``VARCHAR(128)`` it always did and revision ``0002`` still matches.
     activity_id: Mapped[str] = mapped_column(ActivityId(128), nullable=False)
     #: The **leg's** order id on an ``mleg`` order, not the parent's — each leg
     #: is a full order object with its own id, and the parent id appears
@@ -867,16 +816,6 @@ class RealizedTrade(Base):
     ``SUM``, ``AVG``, ``MIN`` and ``ORDER BY`` are unavailable to every one of
     them. That bounds how many rows the page can afford to load, and the bound
     is real rather than an optimisation to defer.
-
-    The money CHECKs here are ``_money_shape``, not ``ck_risk_limit_value``,
-    and the difference is the whole point: a risk ceiling may not be negative
-    or zero, whereas a P&L is negative on every losing trade and zero on a
-    scratch. What ``_money_shape`` still refuses is text that is not a number,
-    because ``Decimal('NaN')`` *succeeds* on the way out. A stored NaN then
-    **raises** ``InvalidOperation`` on any ordering comparison — so the
-    "biggest loser" sort fails rather than mis-sorting — while ``sum()``
-    folds lifetime P&L to NaN *silently*. See ``_money_shape`` for why the
-    silent half is the one that matters.
     """
 
     __tablename__ = "realized_trade"
@@ -931,9 +870,7 @@ class RealizedTrade(Base):
     #: nothing is not zero percent, and reporting 0% would read as a flat
     #: trade.
     pnl_pct: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
-    #: How the lot stopped existing. Three of the four are not fills at all;
-    #: Phase 1's ledger had no concept of expiry, which left the most common
-    #: ending with no render path — and it is a realized loss.
+    #: How the lot stopped existing; see CLOSE_KINDS.
     close_kind: Mapped[str] = mapped_column(String(16), nullable=False)
 
 
@@ -1051,10 +988,7 @@ class RejectionRecord(Base):
 
     Decision 14: *"A gap with a stated cause is a decision the reader can
     agree with; a gap without one is indistinguishable from a bug, and the
-    reader's only honest response is to stop trusting the number."* The
-    ledger's refusals are computed on every pass and were, until this table,
-    thrown away with the process — so the Activity page could say lifetime
-    P&L was short a trade only for as long as the run that noticed lasted.
+    reader's only honest response is to stop trusting the number."*
 
     **The class is not named for the table, and that is deliberate.** The
     table is ``ledger_rejection`` because that is the name the design records;
@@ -1063,10 +997,7 @@ class RejectionRecord(Base):
     refused before ``build_ledger`` is called at all. ``source`` says which
     vocabulary ``rule`` is drawn from:
     :class:`~corollary.engine.ledger.RejectionRule` for ``ledger``,
-    :class:`~corollary.engine.ingest.IngestRule` for ``ingest``. Two enums,
-    one table, no third spelling — a refusal to *fetch* and a refusal to
-    *book* are different failures with different remedies, and collapsing
-    them into one vocabulary would lose that.
+    :class:`~corollary.engine.ingest.IngestRule` for ``ingest``.
 
     **No money column, on purpose.** A refusal is the absence of a figure; if
     it could state one it would not be a refusal. Nothing here is ``Money``,
@@ -1202,8 +1133,7 @@ class RejectionRecord(Base):
 class NotificationRecord(Base):
     """One notification the engine raised, whichever channels it reached.
 
-    Phase 3 decision 14; the table Phase 2's Database section described and
-    never landed. Named ``NotificationRecord`` rather than ``Notification``
+    Phase 3 decision 14. Named ``NotificationRecord`` rather than ``Notification``
     because :class:`corollary.engine.runtime.Notification` is the in-flight
     value this row records, and two classes of one name one import apart is a
     bug waiting for an autocomplete. Same convention as :class:`RejectionRecord`.
@@ -1221,8 +1151,7 @@ class NotificationRecord(Base):
     happens to be selected is the one event you most need to see.
 
     ``event`` carries **no** CHECK, following ``notification_route.event``:
-    the seeded routes and the engine's constants are the authority, and
-    Phase 3 step 6 adds two events.
+    the seeded routes and the engine's constants are the authority.
     """
 
     __tablename__ = "notification"
@@ -1522,10 +1451,8 @@ def _source_tier_pairing() -> str:
 class SentimentLabelRow(Base):
     """One label on one ticker of one article, by one source (Phase 3 decision 4).
 
-    Design, *Database*: ``sentiment_label(id, article_id, ticker, source, tier,
-    direction, reasoning, rule_id, labeled_at)``, UNIQUE ``(article_id,
-    ticker, source)``. **No ``confidence`` column.** An item with no row
-    displays ``Unclassified``: the table stores labels, never their absence.
+    **No ``confidence`` column.** An item with no row displays
+    ``Unclassified``: the table stores labels, never their absence.
 
     ``direction``, ``tier`` and ``source`` are CHECK-constrained to the enums
     in :mod:`corollary.data.news.labels`, and the source/tier pairing to
@@ -1928,10 +1855,7 @@ SENTIMENT_WINDOWS: tuple[str, ...] = ("1h", "1d")
 #: invents a price. Like the other two, a ``price_unavailable`` row carries no
 #: prices (``ck_label_outcome_shape``).
 #:
-#: **When to give up and write it is unit 6.2's policy, not the schema's** --
-#: for example only once the window ended more than a week before the run, so
-#: a transient outage is retried next Saturday rather than recorded. The
-#: schema cannot tell a permanent gap from a transient one; the grader must.
+#: ``audit.PRICE_UNAVAILABLE_AFTER`` decides when to give up and write this.
 #:
 #: * ``duplicate_copy`` -- **also extends the spec** (orchestrator decision,
 #:   unit 6.4a's audit fix). One story stored twice -- an Alpaca and a Finnhub
@@ -2001,9 +1925,6 @@ ACCURACY_BASES: tuple[str, ...] = ("trailing_28d", "since_demotion")
 #: act on ``all``; ``watch`` and ``discovery`` are the display splits.
 ACCURACY_SCOPES: tuple[str, ...] = ("all", "watch", "discovery")
 
-#: ``SENTIMENT_SOURCE_STATUSES`` -- decision 13's per-source state -- is
-#: defined beside ``AUDIT_CATEGORIES``, because ``AuditLog``'s CHECK reads it.
-
 
 def _non_negative_count(column: str) -> str:
     """A whole number, zero allowed. ``typeof`` for the reason ``_positive_count`` gives."""
@@ -2033,11 +1954,9 @@ def _price_check(column: str) -> str:
 #: here checks the two are equal on a ``MARKET`` row: the ticker lives on
 #: ``sentiment_label``, which a CHECK cannot read, and unit 6.2 tests it.
 #:
-#: ``correct`` is NULL on any graded neutral label (Q5), which a CHECK cannot
-#: see either, for the same reason. **A directional graded row with
-#: ``correct`` NULL silently drops out of every count** -- it is in neither
-#: ``graded`` nor ``neutral`` -- so unit 6.2 must give a zero excess return an
-#: explicit rule (correct, incorrect, or neutral) rather than leave it NULL.
+#: ``correct`` is NULL on neutral labels (Q5). A directional row never has
+#: ``correct`` NULL, because it would drop out of every count (not in
+#: ``graded`` or ``neutral``).
 _LABEL_OUTCOME_SHAPE = (
     "(skip_reason IS NOT NULL "
     "AND reference_at IS NULL AND reference_price IS NULL "
@@ -2102,11 +2021,6 @@ _SOURCE_STATUS_TRANSITION = (
 class AuditRun(Base):
     """One self-audit run (decision 12): when, why, and how it ended.
 
-    Design, *Database*: ``audit_run(id, started_at, finished_at, trigger,
-    status, detail)``. ``trigger`` in :data:`AUDIT_RUN_TRIGGERS`, ``status``
-    in :data:`AUDIT_RUN_STATUSES`, both CHECK-constrained; ``finished_at`` is
-    NULL exactly while ``running``.
-
     ``detail`` "carries the count of labels and tickers skipped by the
     discovery cap" -- a JSON **object**, so a later key needs no migration,
     and a failed run's error goes in the same place. The CHECK refuses
@@ -2126,13 +2040,10 @@ class AuditRun(Base):
     **A stale ``running`` row blocks the next run loudly, by design.** A
     process that dies mid-run leaves its row ``running`` with ``finished_at``
     NULL, and the next run's insert fails the index rather than quietly
-    starting beside it. Unit 6.4's scheduler must close a stale row first --
-    set ``status = 'failed'`` and ``finished_at``, with ``detail`` saying it
-    was found abandoned -- and only then insert the new run. That closing
-    order puts the next run's ``started_at`` no earlier than the previous
-    run's ``finished_at``; 6.4 must take ``started_at >=`` the closed row's
-    ``finished_at`` (one clock reading may serve both), and the half-open
-    join interval keeps two such spans disjoint even when the two are equal.
+    starting beside it. ``audit_runner._open_run`` closes a stale ``running``
+    row as ``failed`` with ``finished_at`` equal to the new run's
+    ``started_at`` before inserting the new run. The half-open join interval
+    keeps the spans disjoint even when the two instants are equal.
 
     Audit history is kept indefinitely (decision 21), so nothing that names a
     run cascades: every FK onto this table has no ``ON DELETE`` action.
@@ -2216,16 +2127,8 @@ def _label_outcome_checks(prefix: str) -> tuple[CheckConstraint, ...]:
 class LabelOutcome(Base):
     """One label's grade in one window, or the record that it was not graded.
 
-    Design, *Database*: ``label_outcome(label_id, window, reference_at,
-    reference_price, outcome_at, outcome_price, benchmark_return,
-    excess_return, correct, skip_reason, audit_run_id)``, UNIQUE ``(label_id,
-    window)`` -- the primary key here, as ``ticker_tradeability``'s UNIQUE is.
-    ``window`` in :data:`SENTIMENT_WINDOWS`; ``skip_reason`` in
-    :data:`LABEL_SKIP_REASONS` or NULL when graded; a skipped row carries no
-    prices and a graded one carries all of them, ``benchmark_return``
-    included (``ck_label_outcome_shape``). ``correct`` is NULL for a neutral
-    label (Q5), and must not be NULL for a directional one -- see
-    ``_LABEL_OUTCOME_SHAPE`` for why that is unit 6.2's rule to enforce.
+    ``correct`` is NULL for a neutral label (Q5), and must not be NULL for a
+    directional one (see ``_LABEL_OUTCOME_SHAPE``).
 
     **``scope`` extends the spec's column list** (orchestrator decision, unit
     6.3; migration 0014 amended in place). ``sentiment_accuracy`` stores
@@ -2249,13 +2152,8 @@ class LabelOutcome(Base):
     *sign* is the grade. ``Money``'s refused comparisons cost nothing here:
     ``correct`` is decided in Python from the ``Decimal`` and stored, and
     accuracy is counted from ``correct``, never from comparing return text.
-    The width is ``Money``'s 40 characters, and the shape CHECK refuses
-    anything longer, so **the grader must quantize** every return to a fixed
-    exponent before storing it. A ``Decimal`` quotient carries the context's
-    28 significant digits, and a small one written out in plain notation --
-    sign, ``0.``, leading zeros, then 28 digits -- can exceed 40 characters.
-    Quantize the ticker's and SPY's returns, then subtract: the difference
-    keeps their exponent. Unit 6.2 tests the widest case it can produce.
+    Returns are quantized to ``audit.RETURN_EXPONENT`` before storing, because
+    a raw ``Decimal`` quotient can exceed 40 characters.
 
     The label and run FKs carry no ``ON DELETE`` action: outcomes and labels
     are kept indefinitely (decision 21).
@@ -2332,11 +2230,8 @@ class LabelOutcomeVoided(Base):
 class SentimentAccuracy(Base):
     """One run's counts for one source, window, basis and scope (decisions 12, 13).
 
-    Design, *Database*: ``sentiment_accuracy(audit_run_id, source, window,
-    basis, scope, graded, correct, neutral)``, UNIQUE on everything but the
-    counts -- the primary key here. **Counts only; the percentage is derived
-    on read**, so no rounded figure is ever stored beside the numbers it came
-    from.
+    **Counts only; the percentage is derived on read**, so no rounded figure is
+    ever stored beside the numbers it came from.
 
     What the three counts mean, since the spec names them and no more:
 
@@ -2398,9 +2293,8 @@ class SentimentAccuracy(Base):
 class SentimentSourceStatus(Base):
     """One source's audit state (decision 13): one row per source, ever.
 
-    Design, *Database*: ``sentiment_source_status(source, status, changed_at,
-    reason, audit_run_id)``, ``status`` in :data:`SENTIMENT_SOURCE_STATUSES`.
-    Both rows (``rules``, ``massive``) are seeded ``unaudited`` by migration
+    ``status`` in :data:`SENTIMENT_SOURCE_STATUSES`. Both rows (``rules``,
+    ``massive``) are seeded ``unaudited`` by migration
     0014 and by ``db.seed.seed()``, which only fills an absent row.
 
     **Only an audit run, scheduled or manual, decides a status, and a void
@@ -2426,7 +2320,7 @@ class SentimentSourceStatus(Base):
        (``ck_audit_log_sentiment_row`` holds that shape);
     2. joined to the **one** ``audit_run`` whose span contains that row's
        ``at``. The interval is **half-open**: ``started_at < audit_log.at <=
-       finished_at``. Each run starts strictly after the previous finished --
+       finished_at``. Each run starts no earlier than the previous finished --
        ``uq_audit_run_one_running`` allows one ``running`` row, and a stale
        one is closed (``finished_at`` set) before the next is inserted, see
        :class:`AuditRun` -- so the spans are disjoint and at most one matches;
@@ -2445,25 +2339,9 @@ class SentimentSourceStatus(Base):
        A source transitions **at most once per run**, so ``(run, source)``
        names at most one ``audit_log`` row and the selection is unambiguous.
 
-    Unit 6.4 (the runner) must meet three requirements for that join to hold:
-
-    * it writes the ``audit_log`` row **inside the run's span** -- strictly
-      after ``started_at``, and no later than ``finished_at``. So
-      ``audit_log.at`` is the clock reading that sets ``finished_at`` in the
-      closing transaction, **never** the transition's ``changed_at`` when the
-      run took that from the same reading as ``started_at``: equal to
-      ``started_at``, ``at`` falls outside the half-open span and the join
-      finds no run, with no error (``audit.AuditLogFields``). ``changed_at``
-      itself stays the run instant -- only ``since_demotion`` reads it;
-    * it commits the ``audit_log`` rows and the ``sentiment_source_status``
-      updates **in the same transaction** that sets the run's terminal
-      ``status`` and ``finished_at``. A run that crashes after committing a
-      transition but before closing would otherwise leave transitions whose
-      run is still ``running`` with no ``finished_at``, which the join's
-      interval cannot contain -- the join would find zero runs. In one
-      transaction, either the run closed with its transitions or neither
-      happened;
-    * it never runs beside another run, which the unique index enforces.
+    The runner writes ``audit_log.at = finished_at`` and commits the
+    ``audit_log`` rows and status updates in the closing transaction, so the
+    join always finds one run; the unique index prevents overlapping runs.
     """
 
     __tablename__ = "sentiment_source_status"

@@ -51,12 +51,7 @@ DEFAULT_DATABASE_PATH = Path("corollary.db")
 #: How long a second writer waits for the write lock before giving up and
 #: raising ``OperationalError: database is locked``. Milliseconds.
 #:
-#: A hardcoded module constant, and deliberately not configuration: the feed
-#: names in ``data/providers/alpaca.py`` are env vars because they vary with
-#: the data plan, and nothing about a deployment makes this vary. It is named
-#: rather than inlined for a different reason -- a tuning value buried in a
-#: pragma string is one nobody finds when it is wrong. Change it here, in a
-#: commit, against the argument below.
+#: A hardcoded constant, not configuration; change it here.
 #:
 #: **Why a value is set at all.** SQLite permits exactly one writer; a second
 #: one waits. Absent this pragma the sqlite3 driver's implicit ~5s applies,
@@ -74,10 +69,8 @@ DEFAULT_DATABASE_PATH = Path("corollary.db")
 #: with the default connect args this changes no behaviour, and that is the
 #: point: the value was nobody's decision before, and an inherited default is
 #: not a choice anyone can defend or revisit. It is now named, exported, and
-#: asserted against a floor read from the driver at runtime --
-#: ``test_the_wait_is_never_shorter_than_the_drivers_own_default`` goes red
-#: both if this is lowered and if the pragma statement below is deleted, which
-#: the two equality tests beside it do not.
+#: asserted against a floor read from the driver at runtime
+#: (``tests/db/test_session.py``).
 #:
 #: **It overrides the URL, and silently.** The pragma runs *after*
 #: ``sqlite3.connect``, so it replaces whatever the connection already
@@ -90,10 +83,7 @@ DEFAULT_DATABASE_PATH = Path("corollary.db")
 #: has to read it rather than precede it.
 #:
 #: **Deliberately not lower.** A shorter wait makes ``database is locked``
-#: *more* likely, and that is the exact error this whole line of work came
-#: from -- one refused write used to leave the dead-man's switch disarmed for
-#: the life of the process. Trading a rare hard failure for a more frequent
-#: one is the wrong direction, whatever the retry now catches.
+#: more likely; see ``tests/db/test_session.py``.
 #:
 #: **Deliberately not higher, yet.** ``EngineRuntime.check_watchdog()`` is
 #: synchronous and runs on the API's asyncio event loop, so every millisecond
@@ -105,9 +95,7 @@ DEFAULT_DATABASE_PATH = Path("corollary.db")
 #: this past the point where a collision is survivable would trade a rare
 #: failure for a visible hang there. The honest fix is to stop doing blocking
 #: SQLite work on the loop; once that lands, this can go up. Until then 5s is
-#: the ceiling worth paying, and the cases that genuinely hold the file -- an
-#: AV or backup handle, a full disk -- outlast any timeout worth waiting on a
-#: loop anyway. Those are the retry's job, not this one's.
+#: the ceiling worth paying; AV handles and full disks are the retry's job.
 SQLITE_BUSY_TIMEOUT_MS = 5_000
 
 _engine: Engine | None = None
@@ -152,18 +140,8 @@ def create_db_engine(url: str | None = None) -> Engine:
 def _attach_column_guards(engine: Engine) -> None:
     """Refuse to execute a statement that orders or aggregates a guarded column.
 
-    Two columns types answer a plausible wrong number rather than erroring, and
-    both do it in ``ORDER BY`` and in an aggregate — the two forms a column's
-    comparator never sees, because neither is an operator call.
-
-    * ``Money`` is TEXT on SQLite, so ``MAX(value)`` over the five seeded
-      ceilings (7, 20, 8, 25, 40) answers 8.
-    * ``ActivityId`` is the broker's composite id, and non-trade rows carry a
-      **zeroed** timestamp half, so ``MAX(activity_id)`` answers with the
-      day's last *fill* and a cursor built on it steps over that day's
-      expiries and assignments without trace. Decision 13; no carve-out.
-
-    See ``corollary.db.types``.
+    The comparator cannot see ``ORDER BY`` or an aggregate, so both are refused
+    at execution. See ``corollary.db.types``.
     """
 
     @event.listens_for(engine, "before_execute")
@@ -253,23 +231,6 @@ def take_write_lock(session: Session) -> None:
     session without a commit rolls it back. **Hold it briefly**: every other
     writer in the process waits on it, the watchdog's write among them, and
     that one runs on the API's event loop (the constant's comment above).
-
-    The two writers that must not interleave, the void
-    (``corollary.data.news.audit_void.void_audit_run``) and a run's open
-    (``corollary.data.news.audit_runner._open_run``), each call this first
-    and read their clock after it. Whichever takes the lock first therefore
-    has the earlier instant, and the other sees its committed result before
-    deciding anything.
-
-    The ``social_attention`` job (step 9, U4,
-    ``corollary.data.news.social_walk.SocialWalker``) calls this first in
-    every write transaction it opens: applying a page, opening, restarting or
-    continuing a walk, refreshing a cursor, and recording a no-progress poll.
-    Each is one poll's writes. The store's reads of the cursor and the front
-    then happen under the lock, so a second process on the same database (a
-    ``dev_app`` beside the weekday launcher) waits rather than counting the
-    same page twice (PR #66 review). ``load_symbol_counts`` is read-only and
-    takes no lock of its own.
 
     No other ``BEGIN IMMEDIATE`` exists under ``corollary/``. This is the
     only one, and it is explicit on the session's own connection rather than

@@ -232,8 +232,6 @@ function Cell({
 
 interface ExecutionsTableProps {
   items: ActivityItem[]
-  /** `summary` — Dashboard: Time, Asset / Action, Qty, Price, P&L.
-   *  `full` — Activity: Time, Asset, Action, P&L, Price, Qty, Status. */
   layout?: ExecutionsLayout
   /** Activity spells the rejection reason out inline; the Dashboard leaves
    * it on hover. PRD.md §8.2 makes Activity the page of record for

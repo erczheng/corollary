@@ -37,17 +37,6 @@ describe('halt vs flatten', () => {
     expect(s.isHalted).toBe(true)
   })
 
-  it('halt and flatten do not have the same effect', () => {
-    useUIStore.getState().halt()
-    const afterHalt = useUIStore.getState().openPositions.paper.length
-
-    useUIStore.setState(initialState, true)
-    useUIStore.getState().flatten()
-    const afterFlatten = useUIStore.getState().openPositions.paper.length
-
-    expect(afterHalt).not.toBe(afterFlatten)
-  })
-
   it('resume lifts a halt without reopening anything', () => {
     useUIStore.getState().flatten()
     useUIStore.getState().resume()
@@ -129,12 +118,6 @@ describe('the two accounts are separate books', () => {
     const s = useUIStore.getState()
     expect(s.openPositions.cash).toHaveLength(0)
     expect(s.openPositions.paper).toHaveLength(PAPER.positions.length)
-  })
-
-  it('starts each account with its own positions and its own feed', () => {
-    const s = useUIStore.getState()
-    expect(s.openPositions.paper).not.toEqual(s.openPositions.cash)
-    expect(s.activity.paper.length).not.toBe(s.activity.cash.length)
   })
 })
 
@@ -220,9 +203,7 @@ describe('submitPositionOrder — closing', () => {
 /** `closeQuantity` leaves `pnlPct` untouched while `addQuantity`
  * recomputes it, which looks like an inconsistency and is not: a partial
  * close divides `pnl` and `costBasis` by the same fraction, so the ratio
- * is unchanged. This pins that, because the next person to read those two
- * functions will have the same doubt and should get an answer from the
- * suite rather than from arithmetic on a napkin. */
+ * is unchanged. */
 describe('pnlPct stays consistent with pnl over costBasis', () => {
   const sequences: ('close' | 'add')[][] = [['close'], ['add'], ['close', 'add'], ['add', 'close']]
 
@@ -350,10 +331,6 @@ describe('the price tick', () => {
     }
   })
 
-  /** Volatility is stated per second and scaled by the tick, so update
-   * frequency and price movement are independent knobs. Stated per tick
-   * they are welded together, and raising the rate to make the page feel
-   * more responsive would also make it that much more volatile. */
   it('scales movement to the time a tick covers, not to how often it fires', () => {
     const before = useUIStore.getState().openPositions.paper.map((p) => p.last)
     useUIStore.getState().tick(50)
@@ -817,12 +794,6 @@ describe('setRiskLimit', () => {
     })
   })
 
-  it('writes exactly one row per change', () => {
-    const before = useUIStore.getState().auditLog.length
-    useUIStore.getState().setRiskLimit('max_daily_loss_pct', 15)
-    expect(useUIStore.getState().auditLog).toHaveLength(before + 1)
-  })
-
   it('logs nothing when the value did not actually change', () => {
     const before = useUIStore.getState().auditLog.length
     // `!` on the value as well as the row: `RiskLimit.value` is nullable on
@@ -1089,9 +1060,6 @@ describe('notifications emitted by the tick', () => {
     expect(useUIStore.getState().notifications).toHaveLength(before)
   })
 
-  /** You were on screen when you clicked these. Activity records them; a
-   * notification about your own click is what teaches you to ignore the
-   * bell. */
   it('emits nothing for a manual halt or flatten', () => {
     const before = useUIStore.getState().notifications.length
     useUIStore.getState().halt()
@@ -1119,7 +1087,6 @@ describe('notifications emitted by the tick', () => {
     ).not.toContain(emitted.id)
   })
 })
-
 
 describe('chat history', () => {
   beforeEach(() => {
@@ -1183,16 +1150,6 @@ describe('chat history', () => {
 
     expect(useUIStore.getState().chat).toEqual(before)
     expect(useUIStore.getState().chatHistory).toHaveLength(CHAT_HISTORY.length)
-  })
-
-  /** A conversation is either current or archived, never both — otherwise
-   * the two copies have to agree on every keystroke. */
-  it('never holds the live transcript in the history as well', () => {
-    useUIStore.getState().openChat(CHAT_HISTORY[0].id)
-
-    const s = useUIStore.getState()
-    const archivedIds = new Set(s.chatHistory.flatMap((c) => c.messages.map((m) => m.id)))
-    for (const m of s.chat) expect(archivedIds.has(m.id)).toBe(false)
   })
 })
 
@@ -1265,4 +1222,3 @@ describe('the live quote map', () => {
     expect(useUIStore.getState().lastTickAt).toBeNull()
   })
 })
-

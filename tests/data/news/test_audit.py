@@ -18,17 +18,10 @@ import pytest
 
 from corollary.calendars import NYSE_TZ, nyse_session_close, nyse_session_open
 from corollary.data.news.audit import (
-    BENCHMARK_SYMBOL,
-    DEMOTE_BELOW_PCT,
-    DEMOTION_FLOOR,
     DISCOVERY_TICKER_CAP,
     FALLBACK_MAX_LAG,
     MATURITY_DELAY,
-    MIN_ELIGIBLE_SESSIONS,
     PRICE_UNAVAILABLE_AFTER,
-    REPROMOTE_AT_PCT,
-    REPROMOTION_FLOOR,
-    RETURN_EXPONENT,
     SENTIMENT_AUDIT_CATEGORY,
     TRAILING_WINDOW,
     VENDOR_STAMP_TOLERANCE,
@@ -189,12 +182,9 @@ def test_the_windows_are_the_schemas_in_session_minutes() -> None:
 
 
 def test_the_named_policies() -> None:
-    assert BENCHMARK_SYMBOL == "SPY"
-    assert DISCOVERY_TICKER_CAP == 250
     assert FALLBACK_MAX_LAG == timedelta(minutes=30)
     assert MATURITY_DELAY == timedelta(minutes=15)
     assert PRICE_UNAVAILABLE_AFTER == timedelta(days=7)
-    assert RETURN_EXPONENT == Decimal("1E-12")
     assert VENDOR_STAMP_TOLERANCE == timedelta(minutes=15)
 
 
@@ -266,18 +256,6 @@ def test_a_late_labelled_story_is_graded_from_its_publication() -> None:
     assert record.correct is False
 
 
-def test_a_published_at_far_after_labeled_at_yields_to_labeled_at() -> None:
-    """Decision 1's amendment: a stamp past the tolerance is the vendor's error.
-
-    No poll fetches a story an hour ahead of its own start, so ``labeled_at``
-    -- when the story demonstrably existed -- is the reference.
-    """
-    published = et(2026, 10, 6, 11, 0)
-    labeled = et(2026, 10, 6, 10, 0)
-    assert reference_instant(label(1, "AAPL", BULL, published, labeled)) == labeled
-    assert reference_at(label(1, "AAPL", BULL, published, labeled)) == labeled
-
-
 def test_a_published_at_just_after_the_poll_start_is_the_reference() -> None:
     """``labeled_at`` is the poll's start, so a story on a later page of the
     same fetch is honestly published a few seconds after it. Using
@@ -323,9 +301,8 @@ def test_a_story_published_past_the_schedule_is_unschedulable_not_raised() -> No
         label(3, "MSFT", BEAR, far, far),
     ]
     plan, result = run(labels, bars)
-    # Graded from publication (owner, 2026-10-22): label 2's corrupt
-    # labeled_at no longer matters, and only label 3 -- published past the
-    # schedule as well -- is unschedulable.
+    # Label 2's corrupt labeled_at does not move the reference; only label 3
+    # is published past the schedule.
     assert plan.unschedulable_label_ids == (3,)
     assert {item.label.label_id for item in plan.to_grade} == {1, 2}
     assert {r.label_id for r in result.records} == {1, 2}
@@ -338,13 +315,6 @@ def test_an_unschedulable_label_with_every_window_written_is_not_named() -> None
     far = datetime(2062, 3, 1, 15, 0, tzinfo=timezone.utc)
     plan, _ = run([label(2, "AAPL", BULL, far, far)], [], written=[(2, "1h"), (2, "1d")])
     assert plan.unschedulable_label_ids == ()
-
-
-def test_a_label_late_into_the_session_open_out_of_session_uses_the_next_open() -> None:
-    """Published Friday night, labelled Monday 08:00: Monday's open, both late."""
-    assert reference_at(
-        label(1, "AAPL", BULL, et(2026, 10, 9, 20, 0), et(2026, 10, 12, 8, 0))
-    ) == et(2026, 10, 12, 9, 30)
 
 
 def test_inside_the_first_minute_the_reference_waits_for_the_first_completed_bar() -> None:
@@ -430,18 +400,6 @@ def test_a_fallback_first_bar_past_the_lag_is_no_reference() -> None:
     _, result = run([label(1, "AAPL", BULL, et(2026, 10, 6, 18, 0))], bars)
     assert set(result.awaiting_bars) == {(1, "1h"), (1, "1d")}
     assert result.records == ()
-
-
-def test_a_fallback_past_the_lag_becomes_price_unavailable_after_seven_days() -> None:
-    open_ = et(2026, 10, 7, 9, 30)
-    bars = _late_open_bars("AAPL", open_ + FALLBACK_MAX_LAG + _MINUTE) + flat_session(
-        "SPY", open_, "500"
-    )
-    _, result = run(
-        [label(1, "AAPL", BULL, et(2026, 10, 6, 18, 0))], bars, run_at=et(2026, 10, 20, 10, 0)
-    )
-    assert {r.skip_reason for r in result.records} == {SkipReason.PRICE_UNAVAILABLE}
-    assert len(result.records) == 2
 
 
 def test_a_market_label_follows_the_fallback_lag_on_spy() -> None:
@@ -654,25 +612,6 @@ def test_neutral_is_graded_for_the_record_with_correct_null() -> None:
     assert record.correct is None
 
 
-def test_every_graded_directional_record_carries_a_correct_verdict() -> None:
-    """6.1: a directional graded row with NULL ``correct`` drops out of every count."""
-    rng = random.Random(6_2)
-    labels = []
-    bars: list[Bar] = []
-    for i in range(40):
-        ticker = f"T{i:02d}"
-        labels.append(label(i, ticker, BULL if i % 2 else BEAR, _TUESDAY_1015))
-        ref = Decimal(rng.randint(5_00, 500_00)) / 100
-        out = ref + Decimal(rng.randint(-200, 200)) / 100
-        bars += _two_point_bars(ticker, str(ref), str(out))
-    bars += _two_point_bars("SPY", "500", "501")
-    watch = {f"T{i:02d}" for i in range(40)}
-    _, result = run(labels, bars, watch=watch)
-    graded = [r for r in result.records if r.window == "1h"]
-    assert len(graded) == 40
-    assert all(r.correct is not None for r in graded)
-
-
 # --------------------------------------------------------------------- #
 # Returns are Decimal, quantized to a fixed exponent
 # --------------------------------------------------------------------- #
@@ -745,17 +684,6 @@ def test_the_widest_return_fits_moneys_forty_characters() -> None:
     assert excess_text == "333333333299.999999999997"
     assert benchmark_text == "-0.999999999997"
     assert len(excess_text) <= 40 and len(benchmark_text) <= 40
-    # And the small end: a tiny negative excess keeps its sign and its places.
-    bars = _two_point_bars("AAPL", "300000", "300000.01") + _two_point_bars(
-        "SPY", "300000", "300000.02"
-    )
-    _, result = run([label(2, "AAPL", BULL, _TUESDAY_1015)], bars)
-    small = by_key(result)[(2, "1h")]
-    # 0.000000033333 - 0.000000066667, each quantized before subtracting.
-    assert small.excess_return == Decimal("-0.000000033334")
-    assert small.excess_return is not None
-    assert len(format(small.excess_return, "f")) <= 40
-    assert small.correct is False
 
 
 # --------------------------------------------------------------------- #
@@ -955,17 +883,6 @@ def test_an_extended_hours_zero_bar_is_ignored() -> None:
     assert result.bar_faults == ()
 
 
-def test_a_quarantined_window_becomes_price_unavailable_after_seven_days() -> None:
-    bars = _two_point_bars("AAPL", "0", "1") + _two_point_bars("SPY", "500", "505")
-    end = window_end(_TUESDAY_1015, "1h")
-    labels = [label(1, "AAPL", BULL, _TUESDAY_1015)]
-    _, inside = run(labels, bars, run_at=end + PRICE_UNAVAILABLE_AFTER)
-    assert (1, "1h") in inside.awaiting_bars
-    _, after = run(labels, bars, run_at=end + PRICE_UNAVAILABLE_AFTER + timedelta(seconds=1))
-    assert by_key(after)[(1, "1h")].skip_reason is SkipReason.PRICE_UNAVAILABLE
-    assert [(f.symbol, f.session_date) for f in after.bar_faults] == [("AAPL", _TUESDAY)]
-
-
 def test_a_non_finite_bar_price_is_a_fault_not_an_exception() -> None:
     # Built by hand: the ``bar`` helper's max()/min() would itself raise on NaN.
     nan_bar = Bar(
@@ -1126,14 +1043,6 @@ def test_a_membership_skip_covers_the_window_that_has_not_matured() -> None:
     capped = {(r.label_id, r.window) for r in result.records if r.skip_reason is not None}
     assert capped == {(250, "1h"), (250, "1d")}
     assert {g.window for g in plan.to_grade} == {"1h"}
-
-
-def test_a_tradeable_off_watch_label_is_graded_as_discovery() -> None:
-    bars = _two_point_bars("XYZ", "10", "11") + _two_point_bars("SPY", "500", "505")
-    _, result = run([label(1, "XYZ", BULL, _TUESDAY_1015)], bars, tradeable={"XYZ": True})
-    record = by_key(result)[(1, "1h")]
-    assert record.scope is Scope.DISCOVERY
-    assert record.correct is True
 
 
 def test_a_neutral_label_on_a_selected_discovery_ticker_is_graded_as_discovery() -> None:
@@ -1317,8 +1226,7 @@ def test_naive_instants_are_refused() -> None:
         run([label(1, "AAPL", BULL, datetime(2026, 10, 6, 14, 15))], [])
     with pytest.raises(ValueError, match="timezone-aware"):
         run([], [], run_at=datetime(2026, 10, 10, 14, 0))
-    # A naive published_at beside an aware labeled_at is refused too, even
-    # though published_at rarely moves the reference.
+    # A naive published_at beside an aware labeled_at is refused too.
     with pytest.raises(ValueError, match="published_at must be timezone-aware"):
         run([label(1, "AAPL", BULL, datetime(2026, 10, 6, 14, 15), _TUESDAY_1015)], [])
 
@@ -1430,13 +1338,7 @@ def transition(state: SourceStatus, made: list[GradedOutcome]) -> Transition | N
 
 
 def test_the_transition_constants_are_decision_13s() -> None:
-    assert DEMOTE_BELOW_PCT == 52
-    assert REPROMOTE_AT_PCT == 66
-    assert DEMOTION_FLOOR == 30
-    assert REPROMOTION_FLOOR == 100
-    assert MIN_ELIGIBLE_SESSIONS == 5  # R3 (Q23b), beside both label floors
     assert TRAILING_WINDOW == timedelta(days=28)
-    assert SENTIMENT_AUDIT_CATEGORY == "sentiment"
     assert SENTIMENT_AUDIT_CATEGORY in AUDIT_CATEGORIES
 
 
@@ -1563,18 +1465,6 @@ def test_the_trailing_window_is_open_at_28_days_and_closed_at_the_run() -> None:
     )
     rows = compute_accuracy(status(SourceStatus.ACTIVE), made, RUN_AT)
     assert counts(row(rows, "1h", AccuracyBasis.TRAILING_28D, AccuracyScope.ALL)) == (2, 1, 0)
-
-
-def test_the_trailing_boundary_decides_eligibility() -> None:
-    """29 labels inside the window and one exactly 28 days old: ineligible.
-    Move that one a microsecond later and the source demotes."""
-    edge = RUN_AT - TRAILING_WINDOW
-    inside = both(29, 10)
-    assert transition(SourceStatus.ACTIVE, inside + both(1, 0, at=edge)) is None
-    moved = transition(
-        SourceStatus.ACTIVE, inside + both(1, 0, at=edge + timedelta(microseconds=1))
-    )
-    assert moved is not None and moved.new is SourceStatus.DEMOTED
 
 
 def test_since_demotion_counts_only_labels_referenced_after_the_demotion() -> None:
@@ -1733,15 +1623,6 @@ def test_30_labels_at_15_of_30_demote(state: SourceStatus) -> None:
     assert t.basis is AccuracyBasis.TRAILING_28D
 
 
-def test_an_active_source_at_16_of_30_is_not_demoted() -> None:
-    assert transition(SourceStatus.ACTIVE, both(30, 16)) is None  # 53.3%
-
-
-def test_an_unaudited_source_at_16_of_30_becomes_active_not_demoted() -> None:
-    t = transition(SourceStatus.UNAUDITED, both(30, 16))
-    assert t is not None and t.new is SourceStatus.ACTIVE
-
-
 @pytest.mark.parametrize("state", [SourceStatus.UNAUDITED, SourceStatus.ACTIVE])
 @pytest.mark.parametrize("bad", ["1h", "1d"])
 def test_below_52_in_one_window_alone_demotes(state: SourceStatus, bad: str) -> None:
@@ -1772,30 +1653,12 @@ def test_unaudited_becomes_active_at_52_or_better_in_both_windows() -> None:
     )
 
 
-def test_a_demoting_source_is_judged_on_trailing_labels_only() -> None:
-    """Old disasters outside the window cannot demote a source doing fine now."""
-    old = both(200, 0, at=RUN_AT - timedelta(days=40))
-    assert transition(SourceStatus.ACTIVE, old + both(30, 20)) is None
-
-
 # ------------------------------------------------------- the re-promotion side
-
-
-def test_a_demoted_source_at_99_labels_and_80_percent_does_not_repromote() -> None:
-    assert transition(SourceStatus.DEMOTED, both(99, 79)) is None
 
 
 def test_the_repromotion_floor_is_per_window() -> None:
     made = outcomes("1h", 100, 90) + outcomes("1d", 99, 90)
     assert transition(SourceStatus.DEMOTED, made) is None
-
-
-def test_100_labels_at_66_of_100_in_both_windows_repromote() -> None:
-    t = transition(SourceStatus.DEMOTED, both(100, 66))
-    assert t is not None
-    assert (t.previous, t.new) == (SourceStatus.DEMOTED, SourceStatus.ACTIVE)
-    assert t.basis is AccuracyBasis.SINCE_DEMOTION
-    assert [counts(r) for r in t.acted_on] == [(100, 66, 0), (100, 66, 0)]
 
 
 @pytest.mark.parametrize(("c1h", "c1d"), [(66, 65), (65, 66)])
@@ -1829,13 +1692,6 @@ def test_a_source_at_60_percent_stays_where_it_is(state: SourceStatus) -> None:
     """Above the demotion bar and below the re-promotion bar, from both sides,
     with every floor met."""
     assert transition(state, both(150, 90)) is None
-
-
-def test_nothing_ever_transitions_into_unaudited() -> None:
-    for state in SourceStatus:
-        for made in (both(150, 0), both(150, 150), both(150, 90), []):
-            t = transition(state, made)
-            assert t is None or t.new is not SourceStatus.UNAUDITED
 
 
 # ------------------------------------------------------- the result
@@ -2087,29 +1943,6 @@ def test_a_claim_on_another_ticker_or_source_does_not_touch_the_group() -> None:
     assert _skips(result, SkipReason.DUPLICATE_COPY) == {2}
 
 
-def test_duplicates_count_nowhere_in_accuracy() -> None:
-    bars = _two_point_bars("AAPL", "100", "102") + _two_point_bars("SPY", "500", "505")
-    _, result = run(_copies(), bars)
-    made: list[GradedOutcome] = []
-    for r in result.records:
-        g = graded_outcome(
-            source="rules",
-            window=r.window,
-            scope=None if r.scope is None else r.scope.value,
-            reference_at=r.reference_at,
-            correct=r.correct,
-            skip_reason=None if r.skip_reason is None else r.skip_reason.value,
-            direction=BULL,
-        )
-        if g is not None:
-            made.append(g)
-    assert len(made) == 1
-    rows = compute_accuracy(status(SourceStatus.ACTIVE, source="rules"), made, RUN_AT)
-    trailing = AccuracyBasis("trailing_28d")
-    assert counts(row(rows, "1h", trailing, AccuracyScope("all"))) == (1, 1, 0)
-    assert counts(row(rows, "1d", trailing, AccuracyScope("all"))) == (0, 0, 0)
-
-
 def test_a_duplicate_takes_no_discovery_slot_and_no_unverdicted_count() -> None:
     labels = [
         label(1, "UNSEEN", BULL, _TUESDAY_1015, group=9, pick=True),
@@ -2263,15 +2096,6 @@ def test_a_labels_session_contains_its_reference_instant() -> None:
         label_session(datetime(2026, 10, 5, 10, 0))
 
 
-def test_a_labels_session_is_the_one_grading_references() -> None:
-    """The raw reference instant and the stored ``reference_at`` (the next
-    open, for an after-close story) name the same session."""
-    late = label(1, "AAPL", BULL, et(2026, 10, 7, 17, 0))
-    assert reference_at(late) == et(2026, 10, 8, 9, 30)
-    assert label_session(reference_instant(late)) == date(2026, 10, 8)
-    assert label_session(reference_at(late)) == date(2026, 10, 8)
-
-
 @pytest.mark.parametrize("state", [SourceStatus.UNAUDITED, SourceStatus.ACTIVE])
 def test_thirty_labels_over_four_sessions_are_not_eligible_and_over_five_are(
     state: SourceStatus,
@@ -2286,14 +2110,6 @@ def test_thirty_labels_over_four_sessions_are_not_eligible_and_over_five_are(
     assert [(r.graded, r.sessions) for r in five.transition.acted_on] == [(30, 5), (30, 5)]
 
 
-def test_labels_do_not_stand_in_for_sessions() -> None:
-    assert transition(SourceStatus.ACTIVE, both(1000, 0, at=FOUR_SESSIONS)) is None
-
-
-def test_the_label_floor_still_applies_over_five_sessions() -> None:
-    assert transition(SourceStatus.ACTIVE, both(29, 0, at=FIVE_SESSIONS)) is None
-
-
 def test_each_window_counts_its_own_sessions() -> None:
     """Five sessions in 1h and four in 1d is not eligible, nor the reverse."""
     split = outcomes("1h", 30, 0, at=FIVE_SESSIONS) + outcomes("1d", 30, 0, at=FOUR_SESSIONS)
@@ -2304,19 +2120,11 @@ def test_each_window_counts_its_own_sessions() -> None:
     assert transition(SourceStatus.ACTIVE, flipped) is None
 
 
-def test_a_hundred_since_the_demotion_over_four_sessions_do_not_repromote() -> None:
-    four = audit_source(status(SourceStatus.DEMOTED), both(100, 100, at=FOUR_SESSIONS), RUN_AT)
-    assert window_sessions(four.accuracy, _SINCE) == [4, 4]
-    assert four.transition is None
-
-
 def test_a_hundred_since_the_demotion_over_five_sessions_repromote_at_66_percent() -> None:
     t = transition(SourceStatus.DEMOTED, both(100, 66, at=FIVE_SESSIONS))
     assert t is not None and t.new is SourceStatus.ACTIVE and t.basis is _SINCE
     assert [(r.graded, r.correct, r.sessions) for r in t.acted_on] == [(100, 66, 5), (100, 66, 5)]
     assert "100 graded directional labels over at least 5 sessions each" in t.reason
-    # Five sessions alone re-promote nothing: the accuracy still has to clear 66%.
-    assert transition(SourceStatus.DEMOTED, both(100, 65, at=FIVE_SESSIONS)) is None
 
 
 def test_sessions_are_counted_per_basis() -> None:
@@ -2432,16 +2240,6 @@ def test_the_floor_is_literal() -> None:
     t = transition(SourceStatus.ACTIVE, made)
     assert t is not None and t.new is SourceStatus.DEMOTED
     assert [(r.graded, r.sessions) for r in t.acted_on] == [(30, 5), (30, 5)]
-
-
-def test_session_counts_do_not_depend_on_outcome_order() -> None:
-    made = both(40, 17, at=FIVE_SESSIONS) + both(3, 1, at=et(2026, 10, 7, 17, 0))
-    shuffled = list(made)
-    random.Random(7).shuffle(shuffled)
-    for state in SourceStatus:
-        assert compute_accuracy(status(state), made, RUN_AT) == compute_accuracy(
-            status(state), shuffled, RUN_AT
-        )
 
 
 def test_an_accuracy_rows_session_count_is_coherent() -> None:

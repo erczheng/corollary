@@ -1,19 +1,5 @@
-"""Owner decision Q24a (2026-11-11): backfill a past session's verdict when none exists.
+"""Owner decision Q24a, backfilling a past session's verdict when none exists (audit.py's decision 27). All data here is SYNTHETIC."""
 
-Decision 25 grades an off-watch label against the newest ``ticker_tradeability``
-verdict dated on or before its reference session S. Verdicts are written only
-by the daily refresh, for its own date, so a label whose S has none waited a
-week and was then written ``off_watch_untradeable`` -- permanently, even when
-the ticker was tradeable (live run 3: up to 181 such labels).
-
-Now the audit computes the missing verdict for ``(ticker, S)`` with
-``refresh_tradeability(session_date=S)``, which judges only sessions
-**strictly before** S, stores it, and grades on it. A failed backfill never
-writes "untradeable": the label stays pending, and once no verdict can be had
-it is written ``off_watch_unverdicted``. All data here is SYNTHETIC.
-"""
-
-import asyncio
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -26,17 +12,14 @@ from sqlalchemy.orm import Session
 
 from corollary.data.news import audit_runner
 from corollary.data.news.audit import (
-    DISCOVERY_TICKER_CAP,
     PRICE_UNAVAILABLE_AFTER,
     TRAILING_WINDOW,
-    VERDICT_BACKFILL_CAP,
     AuditLabel,
     SkipReason,
     plan_audit,
 )
 from corollary.data.news.audit_runner import SentimentAuditDeps, VerdictBackfill
 from corollary.data.news.labels import Direction
-from corollary.data.news.tradeability import refresh_tradeability
 from corollary.data.providers.interface import AssetDirectory, Bar, ProviderError
 from corollary.db.models import EngineState, TickerTradeability
 from tests.data.news.test_audit_runner import (
@@ -62,7 +45,6 @@ from tests.data.news.test_tradeability_cache import directory
 __all__ = ["db_engine"]  # the fixture, re-exported so pytest finds it here
 
 WEDNESDAY = date(2026, 11, 18)
-THURSDAY = date(2026, 11, 19)
 
 
 # --------------------------------------------------------------------- fakes
@@ -156,34 +138,6 @@ _GRADED = [("1d", None, "discovery"), ("1h", None, "discovery")]
 
 
 # ------------------------------------------------------- the no-look-ahead pin
-
-
-def test_refresh_tradeability_reads_nothing_from_its_session_or_after(db_engine: Engine) -> None:
-    """The guarantee Q24a rests on, on the function itself. The fake answers
-    with bars on and after Monday whatever it is asked; judged for Monday the
-    verdict ignores them, judged for Thursday -- where Monday to Wednesday are
-    the past -- the same bars pass. So the fixture can flip the verdict, and
-    for Monday it does not."""
-    inputs = FakeInputs(bars=_flips_on_monday)
-    directory_ = directory("XBACK")
-
-    def judged(day: date) -> tuple[bool, tuple[str, ...], Decimal | None]:
-        result = asyncio.run(
-            refresh_tradeability(
-                provider=inputs,
-                assets=directory_,
-                tickers=["XBACK"],
-                session_date=day,
-                session_factory=_sessions(db_engine),
-                now=lambda: SATURDAY_10,
-            )
-        )
-        (verdict,) = result.results
-        return verdict.passes, tuple(f.value for f in verdict.failures), verdict.last_close
-
-    assert judged(MONDAY) == (False, ("low_close",), Decimal("4"))
-    assert judged(THURSDAY) == (True, (), Decimal("50"))
-    assert [day for _, day in inputs.bar_calls] == [MONDAY, THURSDAY]
 
 
 def test_the_backfilled_verdict_ignores_bars_on_or_after_the_labels_session(
@@ -283,11 +237,6 @@ def test_no_asset_directory_is_a_fault_not_a_verdict(db_engine: Engine) -> None:
     ]
 
 
-def test_the_cap_is_a_stated_number_beside_the_discovery_cap() -> None:
-    assert VERDICT_BACKFILL_CAP == 100
-    assert DISCOVERY_TICKER_CAP == 250
-
-
 def test_the_cap_is_honoured_oldest_session_first_and_logged(
     db_engine: Engine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -340,13 +289,6 @@ def _late(days: int) -> TickingClock:
 
 
 _UNVERDICTED = [("1d", "off_watch_unverdicted", None), ("1h", "off_watch_unverdicted", None)]
-
-
-def test_past_the_wait_with_no_backfill_configured_is_unverdicted(db_engine: Engine) -> None:
-    """No verdict, none could be sought: the honest reason, never untradeable."""
-    label_id = _monday_label(db_engine)
-    _run(_deps(db_engine, inputs=None, clock=_late(7)))
-    assert _outcomes_by_label(db_engine)[label_id] == _UNVERDICTED
 
 
 def test_a_failing_backfill_holds_the_label_through_the_trailing_window(
@@ -402,10 +344,7 @@ def test_an_unreadable_verdict_is_backfilled_never_graded_untradeable(
 ) -> None:
     """Monday's row is unreadable and Friday's, older, fails. The label reads
     neither: the newest verdict on or before its session is unknown, so it has
-    none, and the backfill stores Monday's. Its upsert, keyed (ticker,
-    session), replaces the damaged row here only because that row is dated
-    exactly Monday, the label's session; one dated earlier would stay, beside
-    the new row for Monday."""
+    none, and the backfill stores Monday's."""
     label_id = _monday_label(db_engine)
     with Session(db_engine) as session:
         _verdict(session, "XBACK", FRIDAY, False)

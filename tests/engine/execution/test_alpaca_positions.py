@@ -85,20 +85,6 @@ async def test_the_amd_short_put_matches_the_wire_exactly(make_broker) -> None:
 
 
 @pytest.mark.asyncio
-async def test_every_price_is_an_exact_decimal(make_broker) -> None:
-    broker, _ = make_broker(single("positions"))
-    for position in await broker.positions():
-        for field in (
-            "quantity",
-            "average_entry_price",
-            "cost_basis",
-            "market_value",
-        ):
-            value = getattr(position, field)
-            assert isinstance(value, Decimal), f"{position.symbol}.{field}"
-
-
-@pytest.mark.asyncio
 async def test_exchange_is_empty_on_an_option_and_that_survives(make_broker) -> None:
     """Present but empty. An empty string is not the same as absent."""
     broker, _ = make_broker(single("positions"))

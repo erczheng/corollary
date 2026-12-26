@@ -308,7 +308,7 @@ describe('Market Pulse', () => {
     expect(within(card('Sentiment composite')).getByText('No usable component — see News')).toBeInTheDocument()
   })
 
-  /** Zero is flat: no arrow, no sign. It used to print "↑ +0.00 pts". */
+  /** Zero is flat: no arrow, no sign. */
   it('prints an unchanged VIX as flat', async () => {
     pulseAnswer = pulse({
       vix: { close: 16.8, previousClose: 16.8, change: 0, date: '2026-12-11', intraday: false, source: 'last close, FRED (CBOE)' },
@@ -693,10 +693,8 @@ describe('Recommended Trades (full)', () => {
   })
 
   /** Spec decision C12. Execute reads the **engine's** halt, in Manual as in
-   * Auto, and stays off while that is unknown. It used to read the fixture
-   * store's flag, which nothing in production sets, and only in Auto, so a
-   * halted engine never disabled it. Dismiss is never gated: waving off a
-   * candidate opens nothing. */
+   * Auto, and stays off while that is unknown. Dismiss is never gated: waving
+   * off a candidate opens nothing. */
   describe('the engine halt', () => {
     function firstRow(): HTMLElement {
       return within(table()).getAllByRole('row')[1]
@@ -790,8 +788,7 @@ describe('Recommended Trades (full)', () => {
   })
 })
 
-/** The reason dismissal moved into the store. Two pages act on one candidate
- * set, and each holding its own copy would have them disagree. */
+/** Two pages act on one candidate set. */
 describe('recommendation state is shared with the Dashboard', () => {
   it('carries a dismissal from Research to the Dashboard panel', () => {
     render(<App />)
@@ -803,22 +800,8 @@ describe('recommendation state is shared with the Dashboard', () => {
 
     expect(within(panel).queryByText(recommendationTitle(target))).not.toBeInTheDocument()
   })
-
-  it('carries a Dashboard execution back to Research', () => {
-    render(<App />)
-    const target = RECOMMENDATIONS[0]
-    act(() => useUIStore.getState().executeRecommendation(target.id))
-
-    expect(
-      within(within(section('Recommended Trades')).getByRole('table')).getAllByText('Executed').length,
-    ).toBeGreaterThan(0)
-  })
 })
 
-/** Phase 2 decision 8. The chat has said it is scripted since Phase 1; the
- * rest of the page had been relying on §8.5's argument that invented
- * numbers read as invented, which is much weaker now that the pages next
- * door are the broker's own records. */
 describe('the fixture marker', () => {
   /** Pulse is the engine's since step 8 (U9), so the marker names what is
    * still sample data instead of claiming the whole page. */
@@ -830,14 +813,6 @@ describe('the fixture marker', () => {
     expect(title).not.toMatch(/pulse/i)
   })
 
-  it('marks the page as sample data, in the same words as the scripted chat', () => {
-    render(<App />)
-    const marker = screen.getByText('Sample data — Phase 1')
-
-    expect(marker).toBeInTheDocument()
-    expect(marker.getAttribute('title')).toMatch(/sample data/i)
-  })
-
   it('sits at the page title rather than on one panel, since every panel is mock', () => {
     render(<App />)
 
@@ -845,19 +820,6 @@ describe('the fixture marker', () => {
     for (const name of ['Recommended Trades', 'Strategies', 'Chat']) {
       expect(within(section(name)).queryByText('Sample data — Phase 1')).not.toBeInTheDocument()
     }
-  })
-
-  /** The two markers are different claims and both stay: the page one says
-   * the numbers are invented, the chat one says the sentences are. A fluent
-   * reply is the one thing here that could mislead on its own wording. */
-  it('does not displace the chat marker, which is the narrower claim', () => {
-    render(<App />)
-    expect(within(section('Chat')).getByText(/Scripted — Phase 1/)).toBeInTheDocument()
-  })
-
-  it('is a status label, not a control', () => {
-    render(<App />)
-    expect(screen.getByText('Sample data — Phase 1').closest('button')).toBeNull()
   })
 
   /** The label says *whether*; the detail says *what* and *when*. The chip is

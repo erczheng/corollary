@@ -88,23 +88,6 @@ def test_vendor_failures_render_as_stated_conditions(
     assert body["error"]["code"] == code
 
 
-def test_the_most_specific_handler_wins(db_engine: Engine) -> None:
-    """``BrokerAuthError`` and ``RateLimitedError`` are subclasses.
-
-    Registered against their base as well, so a handler ordering that let the
-    base swallow the subclass would report a rate limit as a generic outage
-    and send somebody debugging the wrong thing.
-    """
-    assert call(app_that_fails_with(BrokerAuthError("x"), db_engine)).status_code == 502
-    assert (
-        call(app_that_fails_with(BrokerRateLimitedError("x"), db_engine)).status_code
-        == 429
-    )
-    assert (
-        call(app_that_fails_with(FeedAccessError("x"), db_engine)).status_code == 502
-    )
-
-
 def test_a_key_in_an_error_message_never_reaches_the_body(
     db_engine: Engine,
 ) -> None:

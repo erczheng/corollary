@@ -6,11 +6,6 @@ This module is the Python half of a contract whose other half is
 compares field names -- because the failure mode otherwise is a renamed field
 that typechecks on both sides and renders an empty column.
 
-Models for routes this dispatch does not implement are here anyway. The
-account, positions, activity, markets and settings routes are separate
-dispatches; the *contract* is one document, and splitting it across five
-files is how two routes end up disagreeing about what a ``Position`` is.
-
 Three conventions, all of which are load-bearing
 ------------------------------------------------
 
@@ -21,7 +16,7 @@ hand-written alias in this file -- :attr:`AccountSnapshot.volume24h` -- and it
 is there because ``to_camel`` provably cannot produce the name the frontend
 uses. It carries a comment saying so.
 
-**Money is :data:`JsonMoney`, and that is the only float in the codebase.**
+**Money is :data:`JsonMoney`, the only float a money field is ever turned into.**
 See its docstring.
 
 **A date-only value is :data:`CalendarDate`, never a datetime.** An option
@@ -37,9 +32,7 @@ What is deliberately absent
 Corollary's own five ``Position`` fields have no Alpaca source in Phase 2 and
 are typed to say so rather than filled in: ``strategyId``, ``managedExit`` and
 ``attachedExit`` are ``None`` because nothing Corollary opened exists yet, and
-every position is legitimately detached. ``openedByStrategyId`` is typed
-non-nullable in ``types.ts`` and has no source either; it is ``str | None``
-here, and that mismatch is real rather than an oversight -- see the field.
+every position is legitimately detached.
 """
 
 import logging
@@ -181,13 +174,11 @@ __all__ = [
     "WatchList",
     "WorkingOrder",
     "WorkingOrderType",
-    "WsClientFrame",
     "WsErrorFrame",
     "WsMarketsVisibleRequest",
     "WsQuote",
     "WsQuoteFrame",
     "WsServerFrame",
-    "WsSubscribeRequest",
     "WsTradeUpdate",
     "WsTradeUpdateFrame",
     "AuditRunStatus",
@@ -256,7 +247,7 @@ approved* -> *``Decimal`` serializes as a JSON number*:
     matcher and engine are ``Decimal`` throughout. **The API boundary is a
     display boundary and serializes to a JSON number.**
 
-**This is the single sanctioned float in the codebase, and it exists only
+**This is the only float a money field is ever turned into, and it exists only
 inside serialization.** CLAUDE.md's rule is otherwise absolute: money is
 ``Decimal``, never ``float``, and SQLite money columns are
 ``corollary.db.types.Money`` precisely so that no IEEE double touches the
@@ -266,10 +257,7 @@ consume one -- the value is produced at the last possible moment, handed to
 ``json``, and forgotten.
 
 The constraint the spec attaches, restated because it is the half people
-drop: **client-side money arithmetic is display-only.** ``account.ts`` sums
-position value and equity in the browser; the server computes both
-authoritatively and the client's version is the live estimate between
-refreshes.
+drop: **client-side money arithmetic is display-only.**
 
 ``when_used="json"`` is deliberate. ``model_dump()`` in Python mode still
 yields the ``Decimal``, so a test, a log line or any server-side consumer
@@ -518,7 +506,7 @@ class IntradayPoint(ApiModel):
     """One point on a price series finer than a day.
 
     A second point type rather than a nullable field on :class:`PricePoint`,
-    for the same reason :class:`PortfolioPoint` is one: ``PricePoint.date`` is
+    for the same reason :class:`EquityCurvePoint` is one: ``PricePoint.date`` is
     a **day**, and a day cannot carry a ``5Min`` or ``1H`` stamp at all.
     Seventy-eight five-minute points would share one ``date``, so a chart
     keyed on it would draw them all at the same x -- which looks like working
@@ -609,12 +597,9 @@ class Position(ApiModel):
     #: every position is legitimately detached and this is ``None`` rather
     #: than invented.
     strategy_id: str | None
-    #: **Typed ``string`` -- non-nullable -- in ``types.ts``, and it has no
-    #: source either.** Modelled nullable here because the alternative is to
+    #: **No Alpaca source.** Modelled nullable because the alternative is to
     #: put a made-up strategy id on every broker position, and an id that
-    #: resolves to nothing is worse than an admitted absence. The frontend
-    #: type needs widening to ``string | null``; flagged rather than fixed,
-    #: because ``types.ts`` belongs to the frontend dispatch.
+    #: resolves to nothing is worse than an admitted absence.
     opened_by_strategy_id: str | None
     #: No source this phase. See :attr:`strategy_id`.
     managed_exit: ManagedExit | None
@@ -687,11 +672,7 @@ class ActivityItem(ApiModel):
     #: the two would overstate performance.
     amount: JsonMoney | None
     status: ActivityStatus
-    #: **``types.ts`` declares this optional (``rejectionReason?: string``) and
-    #: this model always emits the key, as ``null``.** Flagged rather than
-    #: worked around: ``string | undefined`` and ``string | null`` are
-    #: different types under ``strict``, and the frontend dispatch owns which
-    #: one it wants.
+    #: Always emitted as ``null`` when there is no rejection reason.
     rejection_reason: str | None = None
 
 
@@ -728,15 +709,11 @@ class ActivityStats(ApiModel):
     #: lifetime figure is genuinely incomplete and the page says so beside
     #: the cards: *"N trades not booked"*.
     #:
-    #: **Not in ``types.ts`` yet.** The field is new with the activity route;
-    #: the frontend half is a separate dispatch's to land.
-    #:
     #: What this counts is exactly *"closings that produced no realized
     #: trade"* -- an arithmetic fact about the two tables. It deliberately
-    #: does **not** claim each one's *cause*: ``RejectionRule`` is logged by
-    #: ``engine/ledger.py`` and no Phase 2 table stores it, and an
-    #: unverified-deliverable refusal is the case this exists for rather
-    #: than provably the only one that can produce it.
+    #: does **not** claim each one's *cause*: see :class:`LedgerRefusals` for
+    #: the recorded causes (an unverified-deliverable refusal is the case this
+    #: exists for rather than provably the only one that can produce it).
     not_booked: int = 0
     #: The contracts behind :attr:`not_booked`, OCC-spelled and sorted. A
     #: bare count cannot be reconciled by hand; a symbol can be looked up in
@@ -962,14 +939,6 @@ class LedgerRefusals(ApiModel):
     questions over different tables -- *how much is missing* against
     ``realized_trade``, *why* against ``ledger_rejection`` -- and the cards
     are polled while this is read when somebody asks.
-
-    **The one figure a client must not compute for itself.**
-    :attr:`unexplained_symbols` is the set difference between the gap and the
-    causes, stated rather than derived. It used to be prose in this
-    docstring's neighbours and prose does not reach a generated client; the
-    audit of step 8c-2 found every field description here empty, and the
-    consumer of this response is a dispatch whose entire input is the
-    response and its schema.
     """
 
     total: int = Field(
@@ -1047,14 +1016,7 @@ class AccountSnapshot(ApiModel):
 class MarginSummary(ApiModel):
     """What ``multiplier`` says, in the words the Account card renders.
 
-    This exists because the sentence on screen was **wrong**. PRD §8.6
-    asserted *"Paper is a margin account at 2× cash"* and the Account page
-    hard-coded ``'Margin account — 2× cash'``; the live paper account reports
-    ``multiplier: '4'``, a pattern day-trader margin account. At 4× that
-    sentence is wrong in the direction that **overstates capacity**, which is
-    the direction that costs money.
-
-    So :attr:`label` and :attr:`note` are **built from** :attr:`multiplier` on
+    :attr:`label` and :attr:`note` are **built from** :attr:`multiplier` on
     the server and rendered verbatim. The page must not compose this sentence
     itself, because composing it is how a constant gets into it again.
     """
@@ -1264,9 +1226,9 @@ class UnderlyingQuote(ApiModel):
     #: the first point of the series -- a 60-session chart's left edge is two
     #: months ago, and "today" measured against it is not today.
     #:
-    #: **Nullable, against ``types.ts``'s ``number``.** A snapshot carries no
-    #: ``prevDailyBar`` for a name that had no prior session; asserting a
-    #: previous close there would anchor a change to a number nobody measured.
+    #: **Nullable.** A snapshot carries no ``prevDailyBar`` for a name that had
+    #: no prior session; asserting a previous close there would anchor a change
+    #: to a number nobody measured.
     previous_close: JsonMoney | None
     #: Daily closes, oldest first, ending at today's live price. Served when
     #: ``?timeframe=1D`` -- the default -- and **empty at every other
@@ -1359,11 +1321,10 @@ class StockQuote(ApiModel):
     #: same mega caps every session. Completed sessions only, from the same
     #: historical feed as :attr:`volume`.
     #:
-    #: **Nullable, against ``types.ts``'s ``number``, and this one is the
-    #: load-bearing null of the four.** A zero here is a division by zero in
-    #: the relative-volume ranking, so a symbol whose history could not be
-    #: fetched would sort *first* on the screen built to find unusual
-    #: activity. Absent is not zero.
+    #: **Nullable, and this one is the load-bearing null of the four.** A zero
+    #: here is a division by zero in the relative-volume ranking, so a symbol
+    #: whose history could not be fetched would sort *first* on the screen
+    #: built to find unusual activity. Absent is not zero.
     avg_volume: int | None
     #: **``None`` for a fund, never 0.** An ETF has no market capitalisation;
     #: coerced to zero it would sort SPY to the top of an ascending list and
@@ -1401,11 +1362,6 @@ class OptionContract(ApiModel):
     and a mid taken from an invented bid is half the ask -- which would then
     be the input to a derived implied volatility. An invented number built on
     an invented number, printed under the word "IV".
-
-    ``types.ts`` declares most of these non-nullable. That mismatch is real
-    and is flagged rather than fixed here, matching how
-    :attr:`Position.opened_by_strategy_id` is handled: the frontend type
-    belongs to the frontend dispatch.
     """
 
     symbol: str
@@ -1428,28 +1384,22 @@ class OptionContract(ApiModel):
     ask: JsonMoney | None
     #: Contracts traded this session. ``None`` before the first print.
     volume: int | None
-    #: **Nullable, against ``types.ts``'s ``number``.** Populated on most
-    #: contracts (98 of 100 NVDA, 79 of 100 AAPL) and genuinely absent on
-    #: newly-listed ones with no settled interest yet. Decision 10: *"A null
-    #: still means absent and must survive as null"* -- and the "highest open
-    #: interest" screen must not rank on one.
+    #: **Nullable.** Populated on most contracts (98 of 100 NVDA, 79 of 100
+    #: AAPL) and genuinely absent on newly-listed ones with no settled interest
+    #: yet. Decision 10: *"A null still means absent and must survive as null"*
+    #: -- and the "highest open interest" screen must not rank on one.
     open_interest: int | None
-    #: **Nullable, against ``types.ts``'s ``number``.** Alpaca serves an
-    #: implied volatility on the indicative feed only where its own
-    #: Black-Scholes solve succeeds; Corollary derives the rest. A contract
-    #: where neither is available has no IV, and inventing one is the failure
-    #: PRD §8.5 names.
+    #: **Nullable.** Alpaca serves an implied volatility on the indicative feed
+    #: only where its own Black-Scholes solve succeeds; Corollary derives the
+    #: rest. A contract where neither is available has no IV, and inventing one
+    #: is the failure PRD §8.5 names.
     iv: JsonMoney | None
-    #: **Not in ``types.ts`` at all**, and required by decision 10: a chain
-    #: silently mixing vendor and derived analytics is worse than either
-    #: alone. ``None`` where :attr:`iv` is.
+    #: Required by decision 10: a chain silently mixing vendor and derived
+    #: analytics is worse than either alone. ``None`` where :attr:`iv` is.
     iv_source: AnalyticsSource | None = None
-    #: **Not in ``types.ts``.** The annual risk-free rate a ``derived``
-    #: :attr:`iv` was solved at, as a fraction, and **continuously
-    #: compounded** -- the ``r`` pricing actually used, not FRED's quoted
-    #: yield (owner decision Q16). A quoted ``DGS3MO`` of 4.16% is served as
-    #: ``0.0413857528``, ``ln(1 + 0.0416 * 91/365) / (91/365)``; the
-    #: fallback's 4.25% as ``0.0422764153``. See
+    #: The annual risk-free rate a ``derived`` :attr:`iv` was solved at, as a
+    #: fraction, and **continuously compounded** -- the ``r`` pricing actually
+    #: used, not FRED's quoted yield (owner decision Q16). See
     #: :mod:`corollary.pricing.rates`. Decision 19: derived greeks state which
     #: rate they used. ``None`` unless :attr:`iv_source` is ``derived`` -- a
     #: vendor IV used no rate of ours.
@@ -1493,19 +1443,11 @@ class RiskLimit(ApiModel):
 
     key: RiskLimitKey
     label: str
-    #: **Nullable, against ``types.ts``'s ``number``** -- and the nullability
-    #: is the point rather than an oversight. ``None`` means **no ceiling is
-    #: configured**: not zero, not the shipped default, and not an omitted row
-    #: (the key is still served, because a page cannot say "no ceiling
-    #: configured" about a row it never received).
-    #:
-    #: ``riskLimitFor`` already returns ``number | null`` for this reason, and
-    #: the reason is not hypothetical: the two order tickets once did this
-    #: lookup themselves with different fallbacks, ``?? 7`` in one and ``?? 0``
-    #: in the other, so one reported a ceiling nobody had set and the other
-    #: reported every trade as over-limit. The server must not be the third
-    #: guesser. ``types.ts`` needs widening to ``number | null``; flagged
-    #: rather than fixed, because it belongs to the frontend dispatch.
+    #: **Nullable** -- and the nullability is the point rather than an
+    #: oversight. ``None`` means **no ceiling is configured**: not zero, not
+    #: the shipped default, and not an omitted row (the key is still served,
+    #: because a page cannot say "no ceiling configured" about a row it never
+    #: received). The server must not be a guesser.
     value: JsonMoney | None
     unit: RiskLimitUnit
     min: JsonMoney
@@ -1698,11 +1640,6 @@ class NewsItem(ApiModel):
     ``otherLabel`` is the label that did **not** win display, when both
     sources labelled the item, and ``None`` otherwise. It is served so the
     client may show a disagreement; it never changes ``sentiment``.
-
-    ``demoted`` is gone (Q22, *rejected: a boolean ``demoted: false`` in step
-    5*): it would claim a source passed an audit that has never run.
-    ``sourceStatus`` replaces it, ``unaudited`` until an audit run first
-    moves it (a void can restore it).
     """
 
     #: ``"{canonical article id}:{ticker}"`` -- unique per row served.
@@ -2383,12 +2320,9 @@ class WsQuote(ApiModel):
     invariant CLAUDE.md states for the frontend's ``underlyings`` map, held
     here by the fan-out rather than by convention.
 
-    **No ``mid``.** The midpoint is a derivation the client can make from the
-    two sides it already has, and the judgement worth keeping -- a crossed
-    quote has *no* midpoint, because a bid above an ask is a data error rather
-    than a tradeable market -- lives on ``Quote.mid``, where the vendor half
-    reads it. A second copy on the wire is a second thing to disagree with the
-    first.
+    **No ``mid``.** The client can derive it from the two sides, and the rule
+    that a crossed quote has none lives on ``Quote.mid``. A second copy on the
+    wire is a second thing to disagree with the first.
     """
 
     #: OCC for a contract, a plain ticker for an underlying. This socket
@@ -2511,32 +2445,6 @@ nullable field, and one of these kinds is about money.
 """
 
 
-class WsSubscribeRequest(ApiModel):
-    """The client naming the symbols whose **quotes** it wants.
-
-    A delivery filter on this connection and nothing more. It does **not**
-    reach the vendor sockets: which symbols Corollary streams from Alpaca is
-    decided by ``engine/stream.py``'s two budgets in priority order, and a
-    client-supplied list is admitted there at the lowest priority there is --
-    see :class:`WsMarketsVisibleRequest`, which is the message that feeds it.
-    A browser asking for a *delivery filter* has never been a reason to spend
-    a stream slot, and still is not.
-
-    ``symbols`` has **no default**, on the same reasoning
-    ``plan_stream_subscriptions`` gives for its two lists: an omitted list is
-    a silent choice. ``null`` means *every symbol the fan-out publishes* and
-    spells itself, which reads differently from a forgotten field.
-
-    Applied **whole or not at all**. One malformed symbol refuses the entire
-    message and leaves the previous filter in place, for the reason
-    ``stream.py`` refuses a partial subscription: the client would believe it
-    is watching a list it is not watching.
-    """
-
-    type: Literal["subscribe"] = "subscribe"
-    symbols: list[str] | None
-
-
 class WsMarketsVisibleRequest(ApiModel):
     """The Markets viewport hint: which rows the client says are on screen.
 
@@ -2547,15 +2455,7 @@ class WsMarketsVisibleRequest(ApiModel):
     viewport, and only when the set actually differs -- every resubscribe is
     a gap in the marks.
 
-    **It is a hint, and it can only ever occupy the lowest tier.** It becomes
-    :attr:`~corollary.engine.stream.SubscriptionPriority.MARKETS_VISIBLE`
-    units and nothing else. There is no priority field and no stream field,
-    because there is no other priority or stream this could take: a client
-    that could outrank a held contract could make a position mark stale by
-    scrolling, which is rule 4 -- the engine enforces, the UI displays --
-    applied to a stream budget. Churn is harmless by construction: every
-    Markets row is polled anyway, so losing a slot costs freshness, never a
-    price.
+    **It is a hint, lowest tier only** (``engine/stream.py``).
 
     ``symbols`` are **equity tickers**. An OCC contract here is a caller bug
     rather than a chain subscription; pointing this tier at option contracts
@@ -2565,39 +2465,17 @@ class WsMarketsVisibleRequest(ApiModel):
     length is bounded server-side at
     :data:`~corollary.engine.runtime.MAX_MARKETS_VISIBLE_SYMBOLS`; the bound
     is checked in ``routes/ws.py`` rather than here so that the refusal can
-    name it, the way ``subscribe``'s does.
+    name it.
 
-    Applied **whole or not at all**, like ``subscribe``: one bad entry
-    refuses the message and the previous hint stands.
+    Applied **whole or not at all**: one bad entry refuses the message and
+    the previous hint stands.
 
-    **A refusal is always stated, and the client must handle it.** There is
-    no acknowledgement frame -- the server frame contract has three kinds and
-    a fourth would be the thing it exists to forbid -- so silence means the
-    hint landed and an
-    :class:`WsErrorFrame` with ``code="subscription_refused"`` means it did
-    not. Both validators can produce one: the transport's shape and bound
-    checks here, and the engine's own, which are **narrower** (a viewport row
-    is an equity ticker of at most 16 characters, while this endpoint's shape
-    filter must also admit a 21-character OCC contract for ``subscribe``). A
-    client that treats no-reply as success will therefore be wrong about the
-    band between them, which is why the engine's refusal is forwarded rather
-    than logged and dropped.
+    **Silence means it landed; a refusal is a :class:`WsErrorFrame`**
+    (see ``routes/ws.py``).
     """
 
     type: Literal["markets_visible"] = "markets_visible"
     symbols: list[str]
-
-
-WsClientFrame: TypeAlias = WsSubscribeRequest | WsMarketsVisibleRequest
-"""Everything a client may send. Two kinds: a delivery filter and a hint.
-
-An alias rather than a bare model, because the two are genuinely different
-questions. ``subscribe`` decides what this **connection** is delivered;
-``markets_visible`` is an input to what Corollary subscribes to **from the
-vendor**, at the lowest priority there is. The name is what the transport
-dispatches on, and conflating them would let scrolling the Markets page
-change what a position row receives.
-"""
 
 
 # --------------------------------------------------------------------------

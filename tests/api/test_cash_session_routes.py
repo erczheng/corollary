@@ -237,7 +237,7 @@ def test_a_mismatch_is_a_409_and_records_nothing(
 def test_a_mismatch_ends_an_existing_session(
     live_client: TestClient, db_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fail-off (orchestrator decision P3): a mismatch means the UI is wrong
+    """Fail-off: a mismatch means the UI is wrong
     about which account is live, so a session confirmed earlier does not
     survive it. The end is audited and notified like any other."""
     live_client.post("/api/account/cash-session", json={"accountNumber": LIVE_MASK})
@@ -395,7 +395,7 @@ def test_confirm_and_end_notify_bell_and_discord_at_info(
         assert LIVE_MASK in row.body
         assert _channels(db_engine, row.id) == {"bell", "discord"}
     assert LIVE_EQUITY in rows[0].body
-    # One correlation id per decision: the session's is the confirm's notice's.
+    # Each decision has its own correlation id.
     session_ids = {row.correlation_id for row in rows}
     assert len(session_ids) == 2
 
@@ -415,13 +415,6 @@ def test_neither_action_touches_the_halt_state(
 # --------------------------------------------------------------------------
 # Masking -- responses, logs, audit rows, notifications (rule 6)
 # --------------------------------------------------------------------------
-
-
-def test_the_account_route_serves_the_mask_only(live_client: TestClient) -> None:
-    response = live_client.get("/api/account?account=cash")
-    assert response.status_code == 200
-    assert response.json()["accountNumberMasked"] == LIVE_MASK
-    assert FULL_NUMBER not in response.text
 
 
 @pytest.mark.parametrize(
@@ -505,7 +498,7 @@ def test_a_delete_during_a_confirmation_answers_at_once_and_refuses_it(
         assert entered.wait(10), "the confirm never reached the live account read"
         deleter.start()
         deleter.join(10)
-        # Re-audit LOW-1: switching to Paper never waits behind the confirm's
+        # Switching to Paper never waits behind the confirm's
         # slow live read -- the DELETE answers while the read is still blocked.
         assert not deleter.is_alive(), "DELETE waited on an in-flight confirm"
         assert results["delete"].status_code == 204
@@ -533,7 +526,7 @@ def test_switching_to_paper_during_a_slow_reconfirm_ends_cash_at_once(
     db_engine: Engine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Re-audit LOW-1: Cash is on, a re-confirm is stuck on a slow live read,
+    """Cash is on, a re-confirm is stuck on a slow live read,
     and the owner switches to Paper. Cash must be off at once -- not after the
     read returns. The DELETE's own answer does wait for the read: its audit row
     is written under the writer lock the re-confirm holds."""
@@ -680,7 +673,7 @@ def test_a_failed_confirm_commit_with_no_prior_session_ends_inactive(
             "/api/account/cash-session", json={"accountNumber": LIVE_MASK}
         )
     assert response.status_code == 503
-    # L2: the audit row is written before the session exists, so a failed
+    # The audit row is written before the session exists, so a failed
     # write never had a visible session behind it.
     assert seen_active == [False]
     assert holder.active() is False
@@ -712,7 +705,7 @@ def test_a_failed_confirm_commit_ends_a_prior_session_and_says_so(
     assert response.status_code == 503
     assert holder.active() is False
     assert live_client.get("/api/account/cash-session").json() == INACTIVE
-    # L3: the prior session ended, and the owner hears about it.
+    # The prior session ended, and the owner hears about it.
     assert seen == ["cash_session_ended"]
 
 

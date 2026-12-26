@@ -5,9 +5,8 @@ Switching to Cash requires an explicit confirmation naming the account and
 balance. Never default to live, never persist Cash across a restart without
 re-confirmation."*
 
-Until this module the confirmation lived only in the browser, so the engine
-had no record of it and no engine job could ever read Cash. A
-:class:`CashSession` is that record, and three properties are the rule:
+A :class:`CashSession` is the engine's record of a confirmation, and three
+properties are the rule:
 
 * **It is never persisted.** Not to the database, not to a file. The holder
   is a plain attribute on a plain object built by ``create_app``, so a process
@@ -40,15 +39,12 @@ broker. The Cash broker itself stays in the lifespan, behind
 Single event loop, one assignment per change, so a reader sees the old session
 or the new one, never half of each.
 
-**Two writers, serialised, and an end always wins.** The confirm route awaits
-the live account read and its audit write, so without care an end could land
-in between and be undone when the confirm finished -- Cash back on after the
-human turned it off (audit M1). Two guards, either sufficient on its own for
-the routes:
+**Two writers, and an end always wins.** ``DELETE`` calls :meth:`end` before
+taking :attr:`writer_lock` (and returns without it when nothing was active),
+so only :attr:`generation` protects a confirmation in flight:
 
-* :attr:`CashSessionHolder.writer_lock` -- one ``asyncio.Lock`` both routes
-  hold for their whole bodies, so a confirm and an end never interleave and
-  their notices go out in the order the changes happened.
+* :attr:`CashSessionHolder.writer_lock` -- an ``asyncio.Lock`` that keeps
+  audit rows and notices in order across confirming and ending.
 * :attr:`CashSessionHolder.generation` -- bumped by every :meth:`end`, never
   by :meth:`confirm`. A confirmation captures it before reading the broker and
   passes it back; if an end happened meanwhile, by any path, the confirm is
@@ -73,7 +69,7 @@ __all__ = [
 
 #: The only shape of account identifier this module will hold: four bullets
 #: and the last four characters. Kept in step with ``wire.mask_account_number``
-#: by ``tests/engine/test_cash_session.py``.
+#: by ``tests/api/test_cash_session_routes.py``.
 MASKED_ACCOUNT_NUMBER: Final = re.compile(r"^••••[A-Za-z0-9]{4}$")
 
 
@@ -107,16 +103,16 @@ class CashSessionHolder:
     """The process's one Cash session, or none. Built empty by ``create_app``.
 
     Two writers, both API routes (``POST`` and ``DELETE
-    /api/account/cash-session``); readers are the ``GET`` route and, from
-    unit 2, the lifespan's Cash positions reader through
-    :class:`CashSessionReader`.
+    /api/account/cash-session``); readers are the ``GET`` route and the
+    lifespan's Cash positions reader through :class:`CashSessionReader`.
     """
 
     def __init__(self) -> None:
         self._session: CashSession | None = None
         self._generation = 0
-        #: Held by both writing routes for their whole bodies. Created unbound:
-        #: an ``asyncio.Lock`` binds to a loop only when first contended.
+        #: Orders audit rows and notices across confirming and ending (see
+        #: module docstring). Created unbound: an ``asyncio.Lock`` binds to a
+        #: loop only when first contended.
         self.writer_lock = asyncio.Lock()
 
     @property

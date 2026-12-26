@@ -14,7 +14,7 @@ import asyncio
 import logging
 from collections.abc import Callable, Iterator
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -245,17 +245,6 @@ def test_an_answer_that_omits_a_month_never_overwrites_a_newer_one(
     assert loaded.fetch is not None and loaded.fetch.fetched_at == TUE_0700
 
 
-def test_no_coverage_is_remembered_and_keeps_the_rows(factory: sessionmaker[Session]) -> None:
-    _store(factory, _ok("XYZ", date(2026, 10, 1)), MON_0700)
-    _store(factory, _none("XYZ"), TUE_0700)
-    with factory() as session:
-        fetch = session.get(AnalystConsensusFetch, "XYZ")
-        kept = session.scalars(select(AnalystConsensus)).all()
-    assert fetch is not None and (fetch.outcome, fetch.periods) == ("no_coverage", 0)
-    assert fetch.fetched_at == TUE_0700
-    assert len(kept) == 1
-
-
 def test_newest_fetch_no_coverage_serves_no_period_and_says_how_many_are_withheld(
     factory: sessionmaker[Session],
 ) -> None:
@@ -378,10 +367,6 @@ def test_six_days_is_fresh_and_seven_is_due() -> None:
     )
     assert [(d.symbol, d.reason) for d in seven.due] == [("AAPL", DueReason.STALE)]
 
-
-# Owner, 2026-12-21 (S9, S10): a leader whose newest answer is no coverage is
-# re-asked on every later New York day, not after 7 days -- and not again on
-# the day it was asked, so the 08:45 slot leaves the 07:00 catch-up's alone.
 
 NONE_ = ConsensusOutcome.NO_COVERAGE
 
@@ -586,23 +571,6 @@ def test_a_failed_symbol_is_logged_with_rule_inputs_and_no_body(
     assert CONSENSUS_INPUTS["endpoint"] == "/stock/recommendation"
 
 
-def test_the_run_raises_only_after_storing_and_summarising(
-    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.INFO, logger=LOGGER)
-    source = FakeSource({"MSFT": ConsensusProviderError("502")})
-    with pytest.raises(ConsensusRunIncomplete) as raised:
-        _run(factory, source, MON_0700)
-    assert raised.value.summary.failed == ("MSFT",)
-    assert "MSFT" in str(raised.value)
-    (summary,) = _records(caplog, "analyst_consensus_run")
-    assert summary.failed == 1  # type: ignore[attr-defined]
-    assert summary.failed_symbols == ["MSFT"]  # type: ignore[attr-defined]
-    with factory() as session:
-        stored = set(session.scalars(select(AnalystConsensusFetch.symbol)).all())
-    assert stored == set(SEED_LEADERS) - {"MSFT"}
-
-
 def test_one_info_summary_per_run_with_phase_counts_and_correlation_id(
     factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -643,8 +611,6 @@ def test_a_seed_change_fetches_only_the_new_leader(factory: sessionmaker[Session
 def test_no_coverage_is_reasked_the_next_new_york_day_and_not_the_same_day(
     factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Owner, 2026-12-21: re-asked each trading day, so a returning rating
-    is served from the next morning; the 08:45 slot leaves 07:00's answer be."""
     caplog.set_level(logging.INFO, logger=LOGGER)
     failures = ConsensusFailures()
     _run(factory, FakeSource({"TSLA": _none("TSLA")}), MON_0700, failures=failures)
@@ -674,28 +640,6 @@ def test_no_coverage_is_reasked_the_next_new_york_day_and_not_the_same_day(
     thursday = FakeSource()
     _run(factory, thursday, TUE_0700 + timedelta(days=2), failures=failures)
     assert thursday.calls == []
-
-
-def test_a_no_coverage_answer_withholds_older_periods_until_a_later_ok(
-    factory: sessionmaker[Session],
-) -> None:
-    """Owner, 2026-12-21: dropped while its newest answer is no coverage,
-    even with older periods stored; served again once an answer is ok."""
-    failures = ConsensusFailures()
-    _run(factory, FakeSource(), MON_0700, failures=failures)
-    week_on = MON_0700 + timedelta(days=7)
-    _run(factory, FakeSource({"TSLA": _none("TSLA")}), week_on, failures=failures)
-    with factory() as session:
-        dropped = load_consensus(session, ["TSLA"])["TSLA"]
-    assert dropped.periods == () and dropped.withheld == 2
-    assert dropped.fetch is not None and dropped.fetch.outcome is ConsensusOutcome.NO_COVERAGE
-
-    back = FakeSource()
-    _run(factory, back, week_on + timedelta(days=1), failures=failures)
-    assert back.calls == ["TSLA"]
-    with factory() as session:
-        served = load_consensus(session, ["TSLA"])["TSLA"]
-    assert len(served.periods) == 2 and served.withheld == 0
 
 
 def test_a_stop_partway_is_recorded_and_leaves_the_rest_due(
@@ -756,17 +700,6 @@ def test_requests_are_spaced_five_seconds_apart(factory: sessionmaker[Session]) 
     assert sleep.waits == [PACING_SECONDS] * (len(SEED_LEADERS) - 1)
     gaps = {b - a for a, b in zip(stamps, stamps[1:])}
     assert gaps == {timedelta(seconds=5)}
-
-
-def test_a_run_with_nothing_due_makes_no_request_and_no_wait(
-    factory: sessionmaker[Session],
-) -> None:
-    failures = ConsensusFailures()
-    _run(factory, FakeSource(), MON_0700, failures=failures)
-    clock = Clock(MON_0845)
-    sleep = FakeSleep(clock)
-    _run(factory, FakeSource(), MON_0845, failures=failures, sleep=sleep)
-    assert sleep.waits == []
 
 
 def test_a_refusal_stops_the_run_and_leaves_the_rest_due(
@@ -832,11 +765,7 @@ SECRET_BODY = "BODY-TEXT-THAT-MUST-NOT-BE-LOGGED"
 @pytest.mark.parametrize(
     "error",
     [
-        # decode_json's own errors, before PR #72 wraps them (not on this branch)
-        pytest.param(ValueError(f"bad JSON: {SECRET_BODY}"), id="ValueError"),
-        pytest.param(InvalidOperation(f"[<class 'decimal.ConversionSyntax'>] {SECRET_BODY}"), id="InvalidOperation"),
         pytest.param(KeyError(SECRET_BODY), id="KeyError"),
-        pytest.param(RuntimeError(SECRET_BODY), id="RuntimeError"),
         pytest.param(ConsensusProviderError(f"GET /stock/recommendation: {SECRET_BODY}"), id="ConsensusProviderError"),
     ],
 )

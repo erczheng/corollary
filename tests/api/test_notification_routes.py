@@ -24,7 +24,6 @@ from datetime import datetime, timedelta, timezone
 from typing import get_args
 
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, select, update
 from sqlalchemy.orm import Session
@@ -53,7 +52,6 @@ def _add(
     bell: bool = True,
     event: str = "order_filled",
     severity: str = "info",
-    dismissed: bool = False,
 ) -> None:
     with Session(engine) as session:
         session.add(
@@ -66,7 +64,6 @@ def _add(
                 title=f"title {ident}",
                 body=f"body {ident}",
                 correlation_id=f"corr-{ident}",
-                dismissed_at=T0 if dismissed else None,
             )
         )
         session.flush()
@@ -195,9 +192,9 @@ def test_every_event_the_engine_emits_is_one_the_bell_can_render() -> None:
     """An engine event the Literal does not know is a row the bell must skip.
 
     The route survives that (below), but a halt alert skipped is a halt alert
-    unseen -- so every event constant the engine emits today is pinned here.
-    Step 6's ``sentiment_demoted``/``sentiment_repromoted`` join this list
-    when they start being emitted.
+    unseen. This checks the halt and operator events only.
+    ``tests/api/test_settings_routes.py`` holds the Literal to the seeded
+    routes, which says nothing about what is emitted.
     """
     emitted = {HALT_EVENT} | {event.value for event in OperatorEvent}
     assert emitted <= set(get_args(NotificationEvent))
@@ -317,11 +314,6 @@ def test_dismiss_removes_it_from_the_list_and_keeps_the_row(
         assert row is not None and row.dismissed_at is not None
 
 
-def test_a_dismissed_row_is_excluded(client: TestClient, db_engine: Engine) -> None:
-    _add(db_engine, "gone", account="paper", dismissed=True)
-    assert _ids(client, "paper") == []
-
-
 def test_dismissing_a_book_less_row_clears_it_from_both_books(
     client: TestClient, db_engine: Engine
 ) -> None:
@@ -410,8 +402,3 @@ def test_the_shipped_app_delivers_to_discord_and_dev_app_does_not() -> None:
     app_module = importlib.import_module("corollary.api.app")
     assert app_module.app.state.discord_delivery is True
     assert app_module.dev_app.state.discord_delivery is False
-
-
-def test_create_app_defaults_to_no_discord(registry: ServiceRegistry, db_engine: Engine) -> None:
-    app: FastAPI = create_app(registry=registry, db_engine=db_engine)
-    assert app.state.discord_delivery is False

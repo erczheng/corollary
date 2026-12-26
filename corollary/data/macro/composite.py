@@ -36,18 +36,12 @@ takes a required ``loaded_from``, the first session the caller's load covers
 (every stored row dated on or after it is in ``rows``), and once *D* is known
 it checks that ``load_start(D) >= loaded_from``. If not, it raises
 :class:`IncompleteLoad`, whose ``needed_from`` is ``load_start(D)``. It never
-computes on a truncated window. The intended caller (U7) does::
-
-    loaded_from = load_start(expected_as_of(now))
-    try:
-        reading = read_composite(load(loaded_from), now=now, loaded_from=loaded_from)
-    except IncompleteLoad as short:
-        reading = read_composite(
-            load(short.needed_from), now=now, loaded_from=short.needed_from
-        )
+computes on a truncated window; :func:`corollary.api.composite.read_stored_composite`
+loads from ``load_start(expected_as_of(now))`` and reloads once on
+:class:`IncompleteLoad`.
 
 The reload cannot raise again unless rows are deleted between the two loads.
-*D* is a maximum over the Alpaca rows (Q29, below), and in the call above
+*D* is a maximum over the Alpaca rows (Q29, below), and there
 every row in the first load is dated on or after its ``loaded_from``, so *D*
 is too. The reload adds only rows dated before that, which are older than
 *D*, and a maximum does not move for rows below it: the reload cannot move
@@ -96,9 +90,6 @@ The as-of rule (C8, Q28 option b, Q29 option ii), as implemented
   whose close + 60 minutes has not passed. Forming components count: they
   have values. The five need not share a session, so one Alpaca component
   that stopped or never started does not hold *D* back for the other six.
-* No Alpaca row at all on or before ``expected_as_of`` means no *D* and no
-  composite: :attr:`UnavailableReason.NO_ROWS`, returned, never raised. FRED
-  rows alone do not make a *D*.
 * Every component, Alpaca or FRED, then uses its newest value dated on or
   before *D*. A value dated *D* has ``lag_sessions`` 0; the session before
   *D*, 1 (included, and makes the result ``provisional``, named in the note
@@ -118,9 +109,8 @@ The as-of rule (C8, Q28 option b, Q29 option ii), as implemented
 * ``provisional_note`` names each lagged component by its key (C2's table
   gives no display name per component) with its value date, ISO-formatted;
   C8's own example is "VIX: Nov 13 close".
-* ``change`` and ``change_note`` are both ``None`` when there is no composite
-  today: there is nothing to compare, and no set changed to say so about.
-  ``previous`` is still served, so U8 can show yesterday's figure.
+* When there is no composite today, ``previous`` is still served, so U8 can
+  show yesterday's figure.
 """
 
 from collections.abc import Iterable, Mapping, Sequence

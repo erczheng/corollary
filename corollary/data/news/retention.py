@@ -58,18 +58,6 @@ Decisions this unit made, each pinned by ``tests/data/news/test_retention.py``
   no summary to null and no group to delete, and returns zeros.
 * **It never commits.** The caller owns the transaction, and a failure
   anywhere rolls the whole prune back -- summaries included.
-
-Labels
-------
-
-Which articles carry a label is **injected**: ``labelled_article_ids`` is
-called once, under the write lock, and returns the ids of every labelled
-article. The news store passes
-:func:`corollary.data.news.labelling.labelled_article_ids`, which reads
-``sentiment_label`` (unit 5.2). That table's article FK has no delete action,
-so a predicate that missed a labelled article would make the prune's
-``DELETE`` fail and roll back, never delete the labels.
-:func:`no_labels` remains for tests of the group logic alone.
 """
 
 import logging

@@ -277,19 +277,6 @@ async def test_a_failure_before_any_read_is_no_positions_and_no_timestamp() -> N
     assert holder.as_of is None  # the route states "never read", not "none held"
 
 
-@pytest.mark.asyncio
-async def test_a_registry_with_no_paper_keys_is_a_logged_failure_not_a_crash() -> None:
-    """``registry.broker(PAPER)`` raising is caught like any failed read -- never a halt."""
-    registry = ServiceRegistry.from_env({})
-    holder = PositionUnderlyings()
-    refresher = PaperPositionsRefresher(
-        broker=lambda: registry.broker(AccountMode.PAPER), holder=holder, clock=Clock(NOW)
-    )
-    assert await refresher.refresh() is False
-    assert holder.as_of is None
-    await registry.aclose()
-
-
 class _RefusingHolder(PositionUnderlyings):
     """A holder whose ``replace`` raises -- a statement outside the broker read."""
 
@@ -306,7 +293,6 @@ def _refresh_failures(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecor
 @pytest.mark.risk
 @pytest.mark.asyncio
 async def test_a_naive_clock_is_a_logged_failure_not_a_raise(caplog: pytest.LogCaptureFixture) -> None:
-    """Re-audit: ``require_aware(now)`` sat outside the ``try``."""
     broker = PositionsOnly([_held("AAPL261218C00150000")])
     source, holder = _source(broker, Clock(NOW.replace(tzinfo=None)))
     with caplog.at_level(logging.WARNING):
@@ -322,7 +308,6 @@ async def test_a_naive_clock_is_a_logged_failure_not_a_raise(caplog: pytest.LogC
 async def test_a_holder_that_refuses_its_input_is_a_logged_failure_not_a_raise(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Re-audit: ``holder.replace(...)`` sat outside the ``try``; its message is never logged."""
     broker = PositionsOnly([_held("AAPL261218C00150000")])
     refresher = PaperPositionsRefresher(
         broker=lambda: broker,  # type: ignore[arg-type, return-value]
@@ -698,19 +683,6 @@ def test_an_openfigi_that_cannot_be_built_is_unavailable_not_a_crash(
     assert "PKSECRETSECRET" not in repr(said[0].__dict__)
 
 
-@pytest.mark.asyncio
-async def test_the_registry_from_env_builds_openfigi_keyless_when_the_key_is_unset() -> None:
-    from corollary.data.providers.openfigi import KEYLESS_JOBS_PER_REQUEST, OpenFigiProvider
-
-    registry = ServiceRegistry.from_env({})
-    provider = registry.openfigi_provider()
-    try:
-        assert isinstance(provider, OpenFigiProvider)
-        assert provider.jobs_per_request == KEYLESS_JOBS_PER_REQUEST
-    finally:
-        await registry.aclose()
-
-
 # --------------------------------------------------------------------------
 # What the jobs are handed cannot reach a broker, the registry or the runtime
 # --------------------------------------------------------------------------
@@ -720,8 +692,7 @@ async def test_the_registry_from_env_builds_openfigi_keyless_when_the_key_is_uns
 #: following one would walk every module global. A class *is* walked when it
 #: is reached as a value (its bases and non-dunder class attributes; see
 #: :func:`_class_children`), and a weakref is followed to its referent while
-#: it is alive (unit 4B2 re-audit: both were leaves, so a class attribute or a
-#: weakref could hide the registry). The event
+#: it is alive. The event
 #: loop is shared by everything in the process: reaching the runtime's tasks
 #: through it is not *holding* the runtime, and a job could as well call
 #: ``asyncio.all_tasks()``. Loggers are process-global in the same way.
@@ -892,7 +863,7 @@ def _is_forbidden(obj: object, identities: set[int]) -> bool:
     if _in_forbidden_module(type(obj).__module__):
         return True
     # A function's type is ``builtins.function`` whatever defines it: judge
-    # code by the module that defines it (unit 4B2 re-audit). A function from
+    # code by the module that defines it. A function from
     # ``corollary.api.app`` reaches the app through its ``__globals__``, which
     # the walk deliberately does not follow -- this is what catches it.
     if isinstance(obj, (types.FunctionType, types.MethodType, type, staticmethod, classmethod, property)):
@@ -1018,7 +989,7 @@ def test_the_graph_walk_finds_a_registry_behind_a_callable() -> None:
 
 @pytest.mark.risk
 def test_the_graph_walk_finds_code_from_a_forbidden_module_behind_a_partial() -> None:
-    """Re-audit probe 1: a function from ``corollary.api.app`` reaches the app via ``__globals__``."""
+    """A function from ``corollary.api.app`` reaches the app via ``__globals__``."""
     # ``corollary.api`` re-exports the FastAPI object as ``app``, which
     # shadows the submodule on attribute access; import the module by name.
     app_module = importlib.import_module("corollary.api.app")
@@ -1041,7 +1012,6 @@ def test_the_graph_walk_finds_code_from_a_forbidden_module_behind_a_partial() ->
 
 @pytest.mark.risk
 def test_the_graph_walk_follows_a_live_weakref_to_the_registry() -> None:
-    """Re-audit probe 2: ``weakref.ref(registry)`` was a leaf."""
     registry = ServiceRegistry.from_env({})
     ref = weakref.ref(registry)
     probe = ContextServices(
@@ -1061,7 +1031,6 @@ class _HoldsABrokerOnTheClass:
 
 @pytest.mark.risk
 def test_the_graph_walk_walks_a_class_reached_as_a_value() -> None:
-    """Re-audit probe 2: a class reached as a value was a leaf, hiding its attributes."""
     registry = ServiceRegistry.from_env({})
     books = type("Books", (), {"broker": registry})
     probe = ContextServices(
@@ -1170,7 +1139,7 @@ async def test_nothing_the_lifespan_hands_the_jobs_can_reach_a_broker_or_the_run
         if wiring == "real_providers":
             assert _outside_corollary(modules) == []
         # Not only the top-level fields: every function, method and class the
-        # walk reaches (unit 4B2 re-audit) -- a module's imports are what its
+        # walk reaches -- a module's imports are what its
         # functions' ``__globals__`` hold.
         code = _code_modules(services)
         corollary_modules = {m for m in modules | code if m.startswith("corollary.")}

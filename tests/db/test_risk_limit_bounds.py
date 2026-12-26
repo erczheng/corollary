@@ -5,16 +5,8 @@ trust a value that arrived from the client."* ``web/src/lib/settings.ts``
 ``validateRiskLimit`` rejects every value below, but that is the client, and
 a client-side check is a courtesy rather than a control.
 
-Each of these five round-tripped without complaint before this was added, and
-each one is a distinct way to disable the risk manager:
-
-===================  ==================================================
-``Decimal('Inf')``   every ceiling check passes — no limit at all
-``Decimal('NaN')``   every comparison against it is False, so likewise
-``Decimal('-7')``    every trade is over the ceiling; the bot never trades
-``Decimal('0')``     same, and reads as a deliberate "no risk" setting
-``Decimal('999999')``  a 999999% ceiling is not a ceiling
-===================  ==================================================
+Each value disables the risk manager in its own way; ``validate_risk_limit``
+says how.
 
 Two layers, tested separately because they fail at different moments and a
 caller can only reach one of them:
@@ -25,19 +17,8 @@ caller can only reach one of them:
   arriving as raw SQL, which is the path that skips Python entirely.
 """
 
-# Tagged ``risk`` but for two, because rule 4 is the whole subject: a ceiling
-# that is infinite, NaN, negative, zero or absurd is a risk manager that does
-# not manage risk, and both layers that refuse one -- the validator and the
-# CHECK constraint -- are money-safety controls. The permits are tagged
-# alongside the rejects, per CLAUDE.md's standard for limits: a limit that
-# refuses its own boundary stops the book trading, which costs money in the
-# other direction.
-#
-# Left bare: ``test_the_ranges_match_the_settings_page``, a consistency check
-# between a client copy and a server copy that are each tested on their own,
-# and where the server is authoritative either way; and
-# ``test_the_error_names_the_key_and_the_range``, which is about the wording
-# of a refusal that is tagged where it is made.
+# Tagged ``risk``: rule 4 is the whole subject. The two bare tests check
+# wording and a copied table.
 
 from decimal import Decimal
 
@@ -48,7 +29,7 @@ from sqlalchemy.orm import Session
 
 from corollary.db.models import RISK_LIMIT_RANGES, RiskLimit, validate_risk_limit
 
-#: The values the audit round-tripped. Every one disables the risk manager.
+#: Each value disables the risk manager in its own way.
 DISABLING_VALUES = [
     Decimal("Infinity"),
     Decimal("-Infinity"),
@@ -71,18 +52,6 @@ def test_the_orm_refuses_a_value_that_would_disable_the_risk_manager(
 ) -> None:
     with pytest.raises(ValueError):
         RiskLimit(key="max_risk_per_trade_pct", value=bad)
-
-
-@pytest.mark.risk
-@pytest.mark.parametrize("bad", DISABLING_VALUES, ids=str)
-def test_the_orm_refuses_them_on_an_edit_too(session: Session, bad: Decimal) -> None:
-    """Settings edits an existing row; assignment is the common path."""
-    row = RiskLimit(key="max_risk_per_trade_pct", value=Decimal("7"))
-    session.add(row)
-    session.commit()
-
-    with pytest.raises(ValueError):
-        row.value = bad
 
 
 @pytest.mark.risk

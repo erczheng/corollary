@@ -33,12 +33,8 @@ What it enforces, in order, before anything is written:
 * **All or nothing, and no overwrite.** All three files are rendered and
   checked before the first is written; an existing fixture refuses the run.
 * **No number is re-serialised.** A mapping reply carries only text, so a
-  JSON number is a shape change; abort rather than round it. The decoded
-  reply is walked before rendering and every leaf must be a string, a
-  boolean or null -- a ``Decimal`` (a JSON fraction), an ``int`` (a JSON
-  integer) and a ``float`` (``NaN`` / ``Infinity``, which Python's decoder
-  accepts) are all refused, and the render itself runs with
-  ``allow_nan=False`` as a backstop.
+  JSON number is a shape change; abort rather than round it. See
+  :func:`check_text_only`.
 
 The issuer names in each file are the N-PORT names, carried for the record
 only. **They are never sent** -- the provider takes identifiers alone.

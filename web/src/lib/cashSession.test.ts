@@ -101,10 +101,6 @@ describe('switchToPaper', () => {
   })
 })
 
-/* -------------------------------------------------------------------------
- * Audit item 2: a skipped check is owed a re-run
- * ---------------------------------------------------------------------- */
-
 const ACTIVE_BODY = JSON.stringify({
   active: true,
   accountNumberMasked: '••••1234',

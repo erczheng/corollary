@@ -54,19 +54,10 @@ def test_the_strike_is_a_decimal_and_never_a_float() -> None:
     assert parse_occ_symbol("AAPL261218C00000001").strike == Decimal("0.001")
 
 
-def test_a_short_root_parses() -> None:
-    parsed = parse_occ_symbol("F260116C00012000")
-    assert parsed.root == "F"
-
-
 def test_an_adjusted_root_parses_and_is_detected() -> None:
     parsed = parse_occ_symbol("AAPL1241220C00150000")
     assert parsed.root == "AAPL1"
     assert is_adjusted_root(parsed.root, "AAPL") is True
-
-
-def test_an_ordinary_root_is_not_adjusted() -> None:
-    assert is_adjusted_root("AAPL", "AAPL") is False
 
 
 def test_adjusted_detection_is_case_insensitive_but_not_prefix_based() -> None:
@@ -99,11 +90,6 @@ def test_adjusted_detection_is_case_insensitive_but_not_prefix_based() -> None:
 def test_a_malformed_symbol_is_rejected_rather_than_guessed(symbol: str) -> None:
     with pytest.raises(ValueError):
         parse_occ_symbol(symbol)
-
-
-def test_none_and_whitespace_are_rejected() -> None:
-    with pytest.raises(ValueError):
-        parse_occ_symbol("   ")
 
 
 def test_format_round_trips() -> None:

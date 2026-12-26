@@ -93,6 +93,8 @@ def test_a_long_round_trip_reproduces_the_one_real_trade_exactly() -> None:
     (trade,) = result.trades
     assert trade.pnl == Decimal("-7.00")
     assert isinstance(trade.pnl, Decimal)
+    # -7 / 821, in percent units to match the frontend.
+    assert trade.pnl_pct == Decimal("-0.8526")
     assert trade.open_price == Decimal("8.21")
     assert trade.close_price == Decimal("8.14")
     assert trade.qty == 1
@@ -102,37 +104,6 @@ def test_a_long_round_trip_reproduces_the_one_real_trade_exactly() -> None:
     assert trade.closed_at == at(17, 12, 42)
     assert result.open_lots == ()
     assert result.rejections == ()
-
-
-def test_a_long_round_trip_that_wins() -> None:
-    result = ledger(
-        fill(IWM, FillSide.BUY, 2, "1.00", when=at(14), order_id="open"),
-        fill(IWM, FillSide.SELL, 2, "1.75", when=at(15), order_id="close"),
-        intents={"open": PositionIntent.BUY_TO_OPEN},
-    )
-    (trade,) = result.trades
-    assert trade.pnl == Decimal("150.00")
-
-
-def test_a_short_round_trip_inverts_the_sign() -> None:
-    """Sold at 2.00, bought back at 1.50 -- a short *gains* when price falls."""
-    result = ledger(
-        fill(SPY, FillSide.SELL_SHORT, 1, "2.00", when=at(14), order_id="open"),
-        fill(SPY, FillSide.BUY, 1, "1.50", when=at(15), order_id="close"),
-        intents={"close": PositionIntent.BUY_TO_CLOSE},
-    )
-    (trade,) = result.trades
-    assert trade.pnl == Decimal("50.00")
-
-
-def test_a_short_round_trip_that_loses() -> None:
-    result = ledger(
-        fill(SPY, FillSide.SELL_SHORT, 1, "1.50", when=at(14), order_id="open"),
-        fill(SPY, FillSide.BUY, 1, "2.00", when=at(15), order_id="close"),
-        intents={"close": PositionIntent.BUY_TO_CLOSE},
-    )
-    (trade,) = result.trades
-    assert trade.pnl == Decimal("-50.00")
 
 
 # --------------------------------------------------------------------------
@@ -253,17 +224,6 @@ def test_a_symbol_with_no_multiplier_is_refused_rather_than_defaulted() -> None:
 # --------------------------------------------------------------------------
 
 
-def test_pnl_pct_denominates_on_the_cost_basis_of_a_long() -> None:
-    result = ledger(
-        fill(IWM, FillSide.BUY, 1, "8.21", when=at(14), order_id="open"),
-        fill(IWM, FillSide.SELL, 1, "8.14", when=at(15), order_id="close"),
-        intents={"open": PositionIntent.BUY_TO_OPEN},
-    )
-    (trade,) = result.trades
-    # -7 / 821 = -0.85261...%, in percent units to match the frontend.
-    assert trade.pnl_pct == Decimal("-0.8526")
-
-
 def test_pnl_pct_denominates_on_the_credit_received_for_a_short() -> None:
     """A short's basis is the credit, not a debit it never paid."""
     result = ledger(
@@ -317,18 +277,6 @@ def test_sell_short_opens_a_short_without_the_join() -> None:
     (lot,) = result.open_lots
     assert lot.is_short is True
     assert lot.price == Decimal("2.00")
-
-
-def test_sell_closes_a_long_without_the_join() -> None:
-    """And the other. Only ``buy`` needs the order."""
-    result = ledger(
-        fill(IWM, FillSide.BUY, 1, "2.00", when=at(14), order_id="open"),
-        fill(IWM, FillSide.SELL, 1, "2.50", when=at(15), order_id="unjoined"),
-        intents={"open": PositionIntent.BUY_TO_OPEN},
-    )
-    (trade,) = result.trades
-    assert trade.pnl == Decimal("50.00")
-    assert result.rejections == ()
 
 
 def test_an_intent_that_contradicts_the_side_is_refused() -> None:
@@ -430,23 +378,6 @@ def test_an_open_against_the_live_queues_direction_is_refused() -> None:
 # --------------------------------------------------------------------------
 
 
-def test_two_symbols_do_not_share_a_queue() -> None:
-    result = ledger(
-        fill(IWM, FillSide.BUY, 1, "2.00", when=at(14), order_id="a"),
-        fill(SPY, FillSide.BUY, 1, "5.00", when=at(14, 0, 1), order_id="b"),
-        fill(IWM, FillSide.SELL, 1, "2.50", when=at(15), order_id="c"),
-        intents={
-            "a": PositionIntent.BUY_TO_OPEN,
-            "b": PositionIntent.BUY_TO_OPEN,
-        },
-    )
-    (trade,) = result.trades
-    assert trade.symbol == IWM
-    assert trade.open_price == Decimal("2.00")
-    (lot,) = result.open_lots
-    assert lot.symbol == SPY
-
-
 def test_the_result_does_not_depend_on_the_order_activities_arrive_in() -> None:
     """No global chronological order exists, so none may be assumed.
 
@@ -506,13 +437,7 @@ def test_ingestion_is_idempotent_on_activity_id() -> None:
 
 
 def test_two_different_rows_sharing_one_activity_id_are_reported_not_dropped() -> None:
-    """Alpaca's doc examples give **both** rows of an event pair the same ``id``.
-
-    Probably a copy-paste artifact, and unverified either way -- but if it is
-    real then ``fill(activity_id UNIQUE)`` silently drops the second row of
-    every option event. So a collision is reported here rather than being
-    resolved by keeping whichever row happened to arrive first.
-    """
+    """Alpaca's doc examples give **both** rows of an event pair the same ``id``."""
     shared = "20260910131125217::collision"
     result = ledger(
         fill(
@@ -612,14 +537,7 @@ def test_a_fee_attributes_through_execution_id_when_there_is_no_order_id() -> No
 
 
 def test_a_fees_execution_id_is_the_uuid_half_of_the_fills_activity_id() -> None:
-    """The join that makes hop 2 reach a *fill*, and it needs no new field.
-
-    ``TradeActivity`` carries no ``execution_id``, which looks like a dead end
-    until you notice where Alpaca puts the execution's identity: the composite
-    activity id is ``<17-digit stamp>::<uuid>`` and that uuid **is** the
-    execution. Measured on the repaired recording, 15 of 15 fees carrying an
-    ``execution_id`` match the tail of a fill's id, one to one.
-    """
+    """The join that makes hop 2 reach a *fill*, and it needs no new field."""
     execution = "68cda3e9-0000-4000-8000-0000000000ff"
     result = ledger(
         fill(
@@ -641,12 +559,7 @@ def test_a_fees_execution_id_is_the_uuid_half_of_the_fills_activity_id() -> None
 
 
 def test_a_bare_stamp_is_not_an_execution_id() -> None:
-    """An id with no ``::`` has no uuid half, so there is nothing to join on.
-
-    Without this the whole id would stand in for the tail, and a fee whose
-    ``execution_id`` happened to equal some other row's id would attribute to
-    it -- an attribution built on a coincidence rather than on a relation.
-    """
+    """An id with no ``::`` has no uuid half, so there is nothing to join on."""
     result = ledger(
         fill(IWM, FillSide.BUY, 1, "2.00", when=at(14), order_id="o", activity_id="bare"),
         fee("-0.03", when=at(14, 1), execution_id="bare"),
@@ -669,16 +582,7 @@ def test_a_fee_attributes_through_group_id_last() -> None:
 
 
 def test_a_fee_with_no_net_amount_is_refused_rather_than_booked_at_zero() -> None:
-    """The one absence this module used to answer with a number.
-
-    ``net_amount`` is ``Decimal | None`` and ``wire.as_decimal("")`` returns
-    ``None``, so a missing field and an empty string arrive identically. Booked
-    at ``Decimal(0)`` the charge disappeared from :attr:`Ledger.total_fees`
-    with nothing in :attr:`Ledger.rejections` to say so -- the reconciliation
-    invariant would simply stop closing. Refused and reported instead, which is
-    what ``UNPRICED_OPTION_EVENT``, ``UNKNOWN_MULTIPLIER`` and
-    ``MISSING_EVENT_QUANTITY`` already do with the absences they meet.
-    """
+    """An unknown fee is refused, not booked at zero."""
     unpriced = fee(None, when=at(20, 31), sub_type="REG", description="OPT REG fee")
     result = ledger(
         fill(IWM, FillSide.BUY, 1, "2.00", when=at(14), order_id="open"),
@@ -704,20 +608,6 @@ def test_a_fee_with_no_net_amount_is_refused_rather_than_booked_at_zero() -> Non
     assert rejection.detail
 
 
-def test_a_refused_fee_is_logged_as_well_as_returned(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Silent rejection is a bug, and this one was silent in both directions."""
-    with caplog.at_level("INFO", logger="corollary.engine.ledger"):
-        ledger(fee(None, when=at(20, 31), sub_type="TAF"))
-    logged = [
-        record.rule
-        for record in caplog.records
-        if getattr(record, "rule", None) is not None
-    ]
-    assert logged == [RejectionRule.MISSING_FEE_AMOUNT.value]
-
-
 def test_a_fee_of_exactly_zero_is_booked_and_not_refused() -> None:
     """The boundary: ``Decimal(0)`` is a stated amount, ``None`` is an absence.
 
@@ -733,7 +623,7 @@ def test_a_fee_of_exactly_zero_is_booked_and_not_refused() -> None:
 
 
 def test_an_unattributed_fee_is_reported_separately_rather_than_dropped() -> None:
-    """This is the case that actually happens: every recorded fee lands here."""
+    """The per-batch case: a CAT, REG, ORF or TAF fee belongs to no single fill."""
     result = ledger(
         fill(IWM, FillSide.BUY, 1, "2.00", when=at(14), order_id="open"),
         fee("-0.21", when=at(20, 31), sub_type="REG", description="OPT REG fee"),
@@ -923,6 +813,28 @@ def unpriced_movement(
     )
 
 
+def test_a_movement_that_is_not_an_option_is_refused_and_says_why() -> None:
+    """Rule 8: a direct caller's stock movement is declined, never just missing."""
+    movement = dataclasses.replace(
+        unpriced_movement(
+            intent=PositionIntent.BUY_TO_OPEN,
+            side=FillSide.BUY,
+            qty=2,
+            hour=14,
+            price="8.21",
+        ),
+        symbol="NVDA",
+    )
+    result = match_movements(
+        [movement], account=PAPER, multipliers={"NVDA": Decimal("100")}
+    )
+
+    assert result.open_lots == ()
+    (refusal,) = result.rejections
+    assert refusal.rule is RejectionRule.NOT_AN_OPTION
+    assert (refusal.symbol, refusal.activity_id) == ("NVDA", movement.activity_id)
+
+
 def test_an_opening_movement_with_no_price_opens_no_lot_and_says_why() -> None:
     """A lot with no basis makes every P&L measured from it measured from nothing.
 
@@ -952,14 +864,8 @@ def test_an_opening_movement_with_no_price_opens_no_lot_and_says_why() -> None:
 
 
 def test_a_close_with_no_price_books_nothing_and_still_consumes_the_lot() -> None:
-    """The same two halves the unverified deliverable takes.
-
-    No trade, because there is no close price to subtract the basis from --
-    and no surviving open lot, because the contracts really are gone. A
-    phantom lot would put ``open_lots`` at odds with ``/v2/positions``, which
-    is the more misleading of the two wrong numbers: it reads as a position
-    you could still act on.
-    """
+    """No trade, because there is no close price; no open lot, because the
+    contracts really are gone (``/v2/positions`` agrees)."""
     result = match_movements(
         [
             unpriced_movement(

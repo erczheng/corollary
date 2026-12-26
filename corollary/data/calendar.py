@@ -22,9 +22,7 @@ Phase 3 step 7, units 7.2a and 7.2c-1. Five jobs, and nothing else:
    other row raises :class:`CalendarEventNotEditableError`.
 5. **Replace a vendor window** (:func:`replace_window`): upsert one
    complete fetch and withdraw the rows of that source and those kinds in
-   the fetched window that it no longer lists -- the vendor counterpart of
-   the seed import's withdrawal. Only ever after a successful, complete
-   fetch.
+   the fetched window that it no longer lists.
 
 Every function flushes and none commits: the caller owns the transaction, as
 in :mod:`corollary.data.news.ingest`. Every timestamp is passed in (``now``)
@@ -237,12 +235,7 @@ class SeedImport:
 
 
 def _utc_now(now: datetime) -> datetime:
-    """``now`` as UTC, refused if naive.
-
-    Every function here stamps rows with ``now``. Stamped as given, a caller
-    passing an Eastern ``now`` held rows reading back in Eastern until the
-    session reloaded them; converting once on the way in is the fix.
-    """
+    """``now`` as UTC, refused if naive."""
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError(f"now must be a timezone-aware datetime, got {now!r}")
     return now.astimezone(UTC)
@@ -578,20 +571,8 @@ def replace_window(
     ``vendor_id`` carries the date), and a cancelled earnings report each
     leave a row behind under plain upsert.
 
-    The steps:
-
-    1. **Refuse** (:class:`WindowReplaceError`, nothing written) an inverted
-       window, empty ``kinds``, a kind ``source`` does not produce
-       (:data:`~corollary.data.calendar_event.KIND_SOURCE`), ``source``
-       ``manual`` or ``seed``, or any event of another source, of a kind
-       outside ``kinds``, dated outside the window, for a ticker outside a
-       stated ``tickers``, or keyed twice.
-    2. **Upsert** ``events``. A previously withdrawn row that reappears is
-       **revived** -- the same row, ``deleted_at`` cleared.
-    3. **Withdraw** the live rows in scope that ``events`` does not list.
-       Each withdrawal is logged. Rows outside the window, of other sources
-       or other kinds -- manual and seed rows always among them -- or outside
-       ``tickers`` are never withdrawn.
+    Refusals write nothing; a previously withdrawn row that reappears is
+    revived (the same row, ``deleted_at`` cleared).
 
     The four upsert counts partition ``events``: ``inserted + updated +
     unchanged + revived == len(events)``; a revived row is counted as

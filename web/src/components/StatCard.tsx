@@ -58,8 +58,7 @@ export function StatCard({
   note,
   footnote,
 }: StatCardProps) {
-  // Zero is flat, not a rise: no arrow, no sign, no colour. `>= 0` printed
-  // an unchanged VIX as "↑ +0.00 pts".
+  // Zero is flat, not a rise: no arrow, no sign, no colour.
   const flat = changePct === 0
   const positive = changePct !== undefined && changePct > 0
   const toneClass =

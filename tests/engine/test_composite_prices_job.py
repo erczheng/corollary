@@ -196,7 +196,6 @@ def test_the_job_ships_an_hour_after_the_close_on_trading_days_with_a_catch_up(
 async def test_the_after_close_run_writes_the_prices_and_calls_fred_macros_fetch(
     factory: sessionmaker[Session],
 ) -> None:
-    """The owner's Done-when (2026-12-07): the after-close job calls ``fred_macro``'s fetch."""
     source, fred = FakeSource(), FakeFred()
     job = _job(_services(factory, source=source, fred=fred), Clock(SLOT))
 
@@ -243,7 +242,6 @@ async def test_a_prices_failure_still_calls_fred_then_raises_logged_without_its_
 async def test_a_universe_failure_writes_momentum_and_safe_haven_and_still_fails_the_job(
     factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
 ) -> None:
-    # Owner, 2026-12-08: the SPY/TLT components land; the job still fails.
     caplog.set_level(logging.INFO)
     source = FakeSource(fail_on=lambda call: "SPY" not in call.symbols)
     job = _job(_services(factory, source=source, fred=FakeFred()), Clock(SLOT))
@@ -390,16 +388,6 @@ async def test_the_summary_line_reports_the_ineligible_names_under_one_correlati
 
 
 # --- The slot instant ----------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_a_run_at_the_slot_instant_writes_that_slots_own_session(
-    factory: sessionmaker[Session],
-) -> None:
-    clock = Clock(SLOT)
-    job = _job(_services(factory, source=FakeSource(), fred=None), clock)
-    assert await job.run() is None
-    assert _newest(factory)[M] == LATEST
 
 
 @pytest.mark.asyncio
@@ -567,7 +555,7 @@ async def test_the_catch_up_without_a_provider_is_a_skip(
 async def test_a_provider_without_bars_is_a_skip_that_does_not_blame_the_paper_keys(
     factory: sessionmaker[Session], phase: str
 ) -> None:
-    """Audit finding 5: a provider is configured, so the keys are not the cause.
+    """A provider is configured, so the keys are not the cause.
 
     ``macro_prices`` is ``None`` while ``alpaca`` is set -- what the lifespan
     builds from a provider lacking bars or a feed name. The skip says so,

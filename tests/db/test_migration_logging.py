@@ -5,22 +5,8 @@ schema. That file asks whether the migrated database matches the models; this
 one asks what running a migration does to the rest of the process, which is a
 different question that happens to have the same trigger.
 
-The bug it pins was real and shipped: ``env.py`` called
-``fileConfig(config.config_file_name)``, and ``logging.config.fileConfig``
-defaults to ``disable_existing_loggers=True`` -- so every logger that existed
-at that moment was switched off and stayed off.
-
-It surfaced as a test-order artifact. A ``caplog`` assertion in
-``tests/engine/test_ledger.py`` passed alone and failed in a full run, because
-``test_migrations.py`` had run ``command.upgrade`` first. The assertion read as
-"the code did not log" when the code had logged into a disabled logger.
-
-**In production it would not have surfaced at all.** Decision 1 puts the engine
-and the API in one process, so the natural home for ``upgrade head`` is the
-FastAPI lifespan -- and there it would kill every ``corollary.*`` logger for the
-life of the process. Rule 8: "A rejected order records the rule that rejected
-it, the inputs, and the timestamp. Silent rejection is a bug." Nothing raises,
-nothing is misconfigured, and the rejection log is simply empty.
+See ``corollary/db/migrations/env.py`` for why ``disable_existing_loggers=False``
+is required.
 """
 
 import logging

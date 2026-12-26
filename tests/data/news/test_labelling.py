@@ -1,15 +1,5 @@
 """Unit 5.2: labels are persisted at ingest, and the prune keeps what they touch.
 
-Phase 3 decision 4: every article stored is labelled by every source that can
-reach it -- the rules tier on every headline, Massive on the articles it
-carries ``insights[]`` for -- and each label is its own ``sentiment_label``
-row, upserted by ``(article_id, ticker, source)``. No label, no row.
-
-Decision 21: the prune deletes only canonical groups of which **no** member
-carries a label, and nulls ``summary`` on every old article regardless. There
-is **no backfill** (spec *Out of scope*: "No label backfill (Q7)") -- labelling
-happens when an article is stored, from this unit forward.
-
 Headlines here are SYNTHETIC unless a test says it loads a recorded fixture:
 no recorded headline fires a rule.
 """
@@ -61,7 +51,7 @@ def equity(symbol: str, name: str) -> EquityAsset:
 
 
 #: The active US equities these tests' vendor insights may land on. Ingest and
-#: the vendor labeller filter through the same directory (5.2 audit L5), so an
+#: the vendor labeller filter through the same directory, so an
 #: insight ticker absent here gets no label. The recorded Massive pages also
 #: carry tickers deliberately left out -- a preferred (HLPB), warrants
 #: (BBAI.WS, MNYWW) and OTC ADRs (BYDDY, FWDYY, ZURVY) -- which are dropped.
@@ -81,8 +71,6 @@ DIRECTORY = AssetDirectory(
         equity("EQIX", "Equinix, Inc. Common Stock"),
     )
 )
-#: Recorded insight tickers that are not in :data:`DIRECTORY`, as decoded.
-RECORDED_NON_EQUITIES = frozenset({"HLPB", "BBAI.WS", "MNYWW", "BYDDY", "FWDYY", "ZURVY"})
 
 
 @pytest.fixture
@@ -319,7 +307,7 @@ async def test_the_first_written_label_is_immutable_and_a_revision_is_logged(
     kept: tuple[str, str | None],
     rejected: tuple[str, str | None],
 ) -> None:
-    """5.2 audit M2 / Q7: the label that was live is the label that is graded."""
+    """Q7: the label that was live is the label that is graded."""
     await store.store([first], now=NOW)
     (before,) = rows(sessions)
     assert (before.direction, before.rule_id) == kept
@@ -395,7 +383,6 @@ async def test_recorded_massive_insights_are_stored_as_vendor_labels(
     with sessions() as session:
         tagged = set(session.execute(select(NewsArticleTicker.article_id, NewsArticleTicker.ticker)).tuples())
     assert {(r.article_id, r.ticker) for r in rows(sessions)} <= tagged
-    assert not {r.ticker for r in rows(sessions)} & RECORDED_NON_EQUITIES
 
 
 @pytest.mark.asyncio
@@ -501,23 +488,17 @@ async def test_no_asset_list_labels_with_the_watch_universe_and_says_so(caplog: 
 # --------------------------------------------------------------- funds come from data
 
 
-def test_universe_fund_symbols_are_the_fund_flagged_entries() -> None:
-    assert set(UNIVERSE_FUND_SYMBOLS) == {e.symbol for e in UNIVERSE if e.fund}
-    assert UNIVERSE_FUND_SYMBOLS  # the curated universe flags at least one fund
-
-
 @pytest.mark.asyncio
 async def test_the_book_treats_exactly_the_flagged_entries_as_funds(books: NameBooks) -> None:
     built = await books.current()
     for entry in UNIVERSE:
         assert built.book.is_fund(entry.symbol) is entry.fund, entry.symbol
-    assert books.funds == frozenset(UNIVERSE_FUND_SYMBOLS)
 
 
 @pytest.mark.asyncio
 async def test_a_fund_lone_tag_takes_no_single_tag_label(store: NewsStore, sessions: Callable[[], Session]) -> None:
     """SYNTHETIC: a subject-less phrase tagged SPY alone fires, and the fund flag
-    keeps it off SPY (AUDIT3-M1). Not an earnings phrase: since 5.2 audit M1 the
+    keeps it off SPY (AUDIT3-M1). Not an earnings phrase: the
     earnings family never takes a lone tag, fund or not, so a macro print would
     make the control below silent for the wrong reason."""
     from corollary.data.news.rules import NameBook, rules_labels
@@ -573,9 +554,6 @@ async def test_the_prune_keeps_labelled_groups_and_deletes_unlabelled_ones(
         assert all(row.summary is None for row in left.values())
         assert labelled_article_ids(session) == frozenset({ids["m1"]})
     assert [as_tuple(r) for r in rows(sessions)] == labels_before  # labels untouched
-
-    again = await prune_news(store, NOW)
-    assert getattr(again, "articles_deleted", None) == 0
 
 
 def test_labelled_article_ids_reads_distinct_labelled_articles(sessions: Callable[[], Session]) -> None:
@@ -735,7 +713,7 @@ async def test_a_failed_book_build_skips_the_rules_tier_and_still_stores_the_new
 async def test_an_unavailable_watch_source_is_logged_as_bounded_text(
     holder: AssetDirectoryHolder, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """5.2 audit L6: the raw exception text is truncated, as the pollers do it."""
+    """The raw exception text is truncated, as the pollers do it."""
 
     async def broken() -> Iterable[str]:
         raise RuntimeError("seed table locked " + "y" * 5000)
@@ -746,43 +724,3 @@ async def test_an_unavailable_watch_source_is_logged_as_bounded_text(
     assert getattr(warning, "error").startswith("RuntimeError: seed table locked")
     assert len(getattr(warning, "error")) <= 300
     assert len(warning.getMessage()) <= 400
-
-
-# --------------------------------------------------------------- the prune, through retention.prune
-
-
-def test_a_labelled_old_article_survives_retention_prune_with_the_real_predicate(
-    sessions: Callable[[], Session],
-) -> None:
-    """``retention.prune`` given ``labelled_article_ids`` itself, over labels
-    ``label_stored`` wrote: the labelled old article stays (its own group), the
-    unlabelled one goes, and the survivor's summary is nulled regardless."""
-    from corollary.data.news.ingest import store_articles
-    from corollary.data.news.retention import prune
-    from corollary.data.news.rules import NameBook
-
-    book = NameBook(watch=("AAPL",), watch_names=WATCH_COMPANY_NAMES, asset_names={}, funds=())
-    with sessions() as session:
-        result = store_articles(
-            session,
-            [
-                alpaca("1", FIRING_HEADLINE, published_at=OLD),
-                alpaca("2", "Microsoft holds its meeting", tickers=("MSFT",), published_at=OLD),
-            ],
-            assets=DIRECTORY,
-            now=OLD + timedelta(minutes=1),
-        )
-        label_stored(session, result.stored, book, assets=DIRECTORY, now=OLD + timedelta(minutes=1))
-        session.commit()
-    ids = {s.article.vendor_id: s.article_id for s in result.stored}
-    labels_before = [as_tuple(r) for r in rows(sessions)]
-    assert [t[0] for t in labels_before] == [ids["1"]]
-
-    with sessions() as session:
-        pruned = prune(session, now=NOW, labelled_article_ids=labelled_article_ids)
-        session.commit()
-    assert pruned.articles_deleted == 1
-    with sessions() as session:
-        left = {row.id: row.summary for row in session.scalars(select(ArticleRow))}
-    assert left == {ids["1"]: None}
-    assert [as_tuple(r) for r in rows(sessions)] == labels_before

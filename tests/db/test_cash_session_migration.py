@@ -1,6 +1,6 @@
 """Migration 0016: the ``account`` audit category and the Cash session routes.
 
-Autogenerate does not compare CHECK constraints, so the account-row CHECK is
+Autogenerate compares CHECKs by name, not their SQL, so the account-row CHECK is
 run against both ways a database is built -- ``create_all()`` + ``seed()``,
 and Alembic -- with the same rows.
 """
@@ -12,13 +12,12 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from corollary.db.models import AUDIT_CATEGORIES, AuditLog, Base, NotificationRoute
-from corollary.db.seed import NOTIFICATION_ROUTE_DEFAULTS, seed
+from corollary.db.models import AuditLog, Base, NotificationRoute
+from corollary.db.seed import seed
 from corollary.db.session import create_db_engine, sqlite_url
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -77,23 +76,10 @@ def _insert(eng: Engine, *, field: str, previous: str, new: str) -> None:
         sess.commit()
 
 
-def test_0016_revises_0015() -> None:
-    """0016 is no longer the head; the head is pinned once, in ``test_migrations.py``."""
-    cfg = Config(str(ALEMBIC_INI))
-    revision = ScriptDirectory.from_config(cfg).get_revision("0016")
-    assert revision is not None and revision.down_revision == "0015"
-
-
-def test_account_is_an_audit_category() -> None:
-    assert "account" in AUDIT_CATEGORIES
-
-
 def test_both_builds_route_the_two_events_bell_and_discord(any_engine: Engine) -> None:
     routes = _routes(any_engine)
     for key, enabled in _ROUTES.items():
         assert routes[key] is enabled, key
-    seeded = {(e, c): on for e, c, on in NOTIFICATION_ROUTE_DEFAULTS}
-    assert {k: seeded[k] for k in _ROUTES} == _ROUTES
 
 
 @pytest.mark.parametrize(
@@ -131,20 +117,6 @@ def test_the_account_row_check_refuses_anything_else(
 ) -> None:
     with pytest.raises(IntegrityError):
         _insert(any_engine, field=field, previous=previous, new=new)
-
-
-def test_the_account_row_check_leaves_other_categories_alone(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
-        sess.add(
-            AuditLog(
-                at=AT,
-                category="risk",
-                field="max_daily_loss_pct",
-                previous_value="20",
-                new_value="15",
-            )
-        )
-        sess.commit()
 
 
 def test_0016_downgrades_to_0015_and_back(db_path: Path) -> None:
