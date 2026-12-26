@@ -3,7 +3,7 @@ import { act, render, screen, within, fireEvent, waitFor } from '@testing-librar
 import App from '../App'
 import { queryClient } from '../lib/queryClient'
 import { useUIStore } from '../lib/store'
-import { CONSENSUS_POLL_MS, SOCIAL_POLL_MS, queryKeys } from '../lib/queries'
+import { CONSENSUS_POLL_MS, queryKeys } from '../lib/queries'
 import { composite } from '../test/compositeFixtures'
 import {
   MONDAY_0810,
@@ -739,7 +739,11 @@ describe('social attention', () => {
     render(<App />)
     await socialTable()
     expect(calls.some((c) => c.method === 'GET' && c.path.endsWith('/news/social'))).toBe(true)
-    expect(SOCIAL_POLL_MS).toBe(60_000)
+    const query = queryClient.getQueryCache().find({ queryKey: queryKeys.social() })!
+    expect(query.observers.length).toBeGreaterThan(0)
+    for (const observer of query.observers) {
+      expect(observer.options.refetchInterval).toBe(60_000)
+    }
   })
 
   it('shows a skeleton while loading', () => {
