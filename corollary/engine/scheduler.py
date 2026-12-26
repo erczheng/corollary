@@ -145,6 +145,7 @@ import functools
 import logging
 import threading
 import uuid
+from calendar import day_name
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
@@ -558,6 +559,8 @@ def on_weekdays(*weekdays: int) -> DayRule:
     def rule(day: date) -> bool:
         return day.weekday() in chosen
 
+    # What a schedule's ``describe()`` prints.
+    rule.__name__ = ", ".join(day_name[weekday] for weekday in sorted(chosen))
     return rule
 
 
