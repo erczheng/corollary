@@ -47,9 +47,10 @@ from corollary.data.providers.fred import (
     FredVintageWindow,
     VintageFrequency,
 )
-from corollary.data.seeds.calendar_seeds import EconReleaseSeries, load_econ_release_seeds
+from corollary.data.seeds.calendar_seeds import load_econ_release_seeds
 from corollary.db.models import Base, EconReleaseFetch, EconReleaseValue
 from corollary.db.session import create_db_engine, sqlite_url
+from tests.data.test_econ_store import _damage, _name, _series
 from tests.data.test_econ_values import recorded
 
 ET: Final = ZoneInfo("America/New_York")
@@ -60,12 +61,6 @@ TICK: Final = timedelta(microseconds=1)
 
 def _et(day: date, hh: int, mm: int) -> datetime:
     return datetime.combine(day, time(hh, mm), tzinfo=ET).astimezone(UTC)
-
-
-def _series(release_id: int) -> EconReleaseSeries:
-    row = SEEDS.series.by_id(release_id)
-    assert row is not None
-    return row
 
 
 def _release_at(release_id: int, day: date) -> datetime:
@@ -123,15 +118,20 @@ def test_the_release_day_grid_ignores_the_nyse_calendar() -> None:
     # The jobs report is released on Good Friday, when NYSE is shut. The
     # grid comes from the release's own day, never the session: 08:40 EDT.
     good_friday = date(2026, 4, 3)
-    slots = release_day_slots(_release_at(50, good_friday))
-    assert slots[0] == datetime(2026, 4, 3, 12, 40, tzinfo=UTC)
-    assert slots[-1] == datetime(2026, 4, 3, 21, 40, tzinfo=UTC)  # 17:40 EDT
+    release_at = _release_at(50, good_friday)
+    last = datetime(2026, 4, 3, 21, 40, tzinfo=UTC)  # 17:40 EDT
+    assert next_release_day_slot(release_at, release_at) == datetime(2026, 4, 3, 12, 40, tzinfo=UTC)
+    assert next_release_day_slot(release_at, last - TICK) == last
+    assert next_release_day_slot(release_at, last) is None
+    assert latest_due(release_at, last) == last
 
 
 def test_a_half_days_13_00_close_does_not_cut_the_release_day_grid() -> None:
     half_day = date(2026, 11, 27)
-    slots = release_day_slots(_et(half_day, 8, 30))
-    assert _et(half_day, 13, 10) in slots and slots[-1] == _et(half_day, 17, 40)
+    release_at = _et(half_day, 8, 30)
+    for slot in (_et(half_day, 13, 10), _et(half_day, 17, 40)):
+        assert next_release_day_slot(release_at, slot - TICK) == slot
+        assert latest_due(release_at, slot) == slot
 
 
 # --------------------------------------------------------------------------
@@ -191,8 +191,8 @@ def test_a_restart_that_missed_the_catch_up_is_due_at_once() -> None:
 def test_the_spring_forward_day_keeps_the_grid_on_et_wall_time() -> None:
     # 2027-03-15 is the Monday after the change: 08:30 EDT is 12:30Z.
     monday = date(2027, 3, 15)
-    slots = release_day_slots(_et(monday, 8, 30))
-    assert slots[0] == datetime(2027, 3, 15, 12, 40, tzinfo=UTC)
+    release_at = _et(monday, 8, 30)
+    assert next_release_day_slot(release_at, release_at) == datetime(2027, 3, 15, 12, 40, tzinfo=UTC)
     assert latest_due(_et(date(2027, 3, 12), 8, 30), _et(monday, 10, 0)) == datetime(
         2027, 3, 15, 14, 0, tzinfo=UTC
     )
@@ -283,12 +283,6 @@ def store_rows(engine: Engine, *releases: tuple[int, date]) -> None:
             now=datetime(2026, 10, 1, 11, 0, tzinfo=UTC),
         )
         session.commit()
-
-
-def _name(release_id: int) -> str:
-    row = SEEDS.times.by_id(release_id)
-    assert row is not None
-    return row.release_name
 
 
 def sessions(engine: Engine) -> Callable[[], Session]:
@@ -457,22 +451,11 @@ async def test_a_release_with_an_unreadable_row_is_skipped_and_the_others_procee
     store_rows(engine, (10, CPI_DAY), (51, BOP_DAY))
     with Session(engine) as session:
         if table == "econ_release_value":
-            figure = Figure(
-                "CPIAUCSL", date(2026, 9, 1), Decimal("0.6485"), Decimal("0.3960"), CPI_DAY
-            )
-            store_first_print(session, 10, CPI_DAY, CPI, figure, fetched_at=CPI_AT)
+            store_first_print(session, 10, CPI_DAY, CPI, CPI_WINDOW_FIGURE, fetched_at=CPI_AT)
         else:
             record_attempt(session, 10, CPI_DAY, Attempt("not_posted", None), at=CPI_AT)
         session.commit()
-    with engine.connect() as conn:
-        conn.exec_driver_sql("PRAGMA ignore_check_constraints = ON")
-        try:
-            conn.execute(
-                text(f"UPDATE {table} SET {column} = :raw WHERE release_id = 10"), {"raw": raw}
-            )
-            conn.commit()
-        finally:
-            conn.exec_driver_sql("PRAGMA ignore_check_constraints = OFF")
+    _damage(engine, table, column, raw, 10, CPI_DAY)
 
     source = FakeVintages({"CPIAUCSL": [CPI_WINDOW], "BOPGSTB": [BOP_WINDOW]})
     # A catch-up after both releases: each would be due once.

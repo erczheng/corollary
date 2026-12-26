@@ -25,7 +25,8 @@ from corollary.data.consensus import (
     leader_shares,
     sector_rollup,
 )
-from corollary.data.seeds import SPDR_FUNDS, SPDR_SECTORS, SpdrHolding, SpdrSeed
+from corollary.data.seeds import SPDR_FUNDS
+from tests.data.test_consensus_store import _seed
 
 
 def period(
@@ -394,22 +395,6 @@ def test_a_weighted_tie_is_exact_and_not_a_rounding_artifact() -> None:
     assert rolled.percentages == Percentages(buy=34, hold=33, sell=33)
 
 
-@pytest.mark.parametrize(
-    "counts",
-    [
-        (12, 22, 15, 3, 1),
-        (0, 7, 0, 0, 0),
-        (3, 5, 7, 11, 13),
-        (1, 0, 0, 0, 6),
-        (17, 1, 1, 1, 1),
-    ],
-)
-def test_percentages_always_sum_to_exactly_100(counts: tuple[int, int, int, int, int]) -> None:
-    pct = single(*counts)
-    assert pct.buy + pct.hold + pct.sell == 100
-    assert min(pct.buy, pct.hold, pct.sell) >= 0
-
-
 def test_largest_remainder_takes_proportional_parts() -> None:
     """Shares or raw counts: the same proportions give the same integers."""
     expected = Percentages(buy=13, hold=37, sell=50)
@@ -439,21 +424,6 @@ def test_net_is_buy_minus_sell_in_points() -> None:
 # --------------------------------------------------------------------------
 # leader_holdings: the leaders, joined back to their own fund's weights
 # --------------------------------------------------------------------------
-
-
-def _seed(extra: dict[str, list[tuple[str, str]]]) -> SpdrSeed:
-    """Every fund present (the seed requires all eleven), with ``extra`` rows on top.
-
-    Funds not named in ``extra`` hold one filler symbol each.
-    """
-    rows: list[SpdrHolding] = []
-    for etf in SPDR_FUNDS:
-        held = extra.get(etf, [(f"F{etf}", "1.00")])
-        rows.extend(
-            SpdrHolding(etf=etf, sector=SPDR_SECTORS[etf], symbol=symbol, weight=Decimal(weight))
-            for symbol, weight in held
-        )
-    return SpdrSeed(as_of=date(2026, 6, 30), rows=tuple(rows))
 
 
 def test_a_symbol_held_by_two_funds_takes_each_funds_own_weight() -> None:

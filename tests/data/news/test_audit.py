@@ -882,18 +882,7 @@ def test_an_extended_hours_zero_bar_is_ignored() -> None:
 
 
 def test_a_non_finite_bar_price_is_a_fault_not_an_exception() -> None:
-    # Built by hand: the ``bar`` helper's max()/min() would itself raise on NaN.
-    nan_bar = Bar(
-        symbol="AAPL",
-        at=et(2026, 10, 6, 10, 14),
-        open=Decimal("NaN"),
-        high=Decimal("100"),
-        low=Decimal("100"),
-        close=Decimal("100"),
-        volume=1000,
-        trade_count=10,
-        vwap=None,
-    )
+    nan_bar = replace(bar("AAPL", et(2026, 10, 6, 10, 14), "100", "100"), open=Decimal("NaN"))
     bars = [nan_bar, bar("AAPL", et(2026, 10, 6, 11, 14), "100", "100")]
     bars += _two_point_bars("SPY", "500", "505")
     _, result = run([label(1, "AAPL", BULL, _TUESDAY_1015)], bars)

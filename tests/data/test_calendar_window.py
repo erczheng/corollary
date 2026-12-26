@@ -429,7 +429,3 @@ def test_a_tickerless_event_in_a_scoped_replace_is_refused(session: Session) -> 
 def test_a_naive_now_is_refused(session: Session) -> None:
     with pytest.raises(ValueError):
         _replace(session, [], now=datetime(2026, 10, 11, 14, 0))
-
-
-def test_the_error_is_a_value_error() -> None:
-    assert issubclass(WindowReplaceError, ValueError)

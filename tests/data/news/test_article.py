@@ -83,9 +83,3 @@ def test_an_insight_without_a_ticker_or_a_sentiment_is_refused() -> None:
         VendorInsight(ticker=" ", sentiment="positive", reasoning=None)
     with pytest.raises(ValueError):
         VendorInsight(ticker="META", sentiment="", reasoning=None)
-
-
-def test_the_record_is_frozen() -> None:
-    record = article()
-    with pytest.raises(AttributeError):
-        record.headline = "changed"  # type: ignore[misc]

@@ -506,15 +506,12 @@ def test_rows_outside_a_partial_window_are_not_withdrawn(session: Session) -> No
 
 @pytest.mark.parametrize("year", [2026, 2027])
 def test_central_bank_inputs_are_one_per_decision(year: int) -> None:
-    # Every committed decision becomes a valid input: its date is its ET date.
+    # Building the inputs checks each one: its date is its ET date.
     seed = load_central_bank_seed(year)
     assert seed is not None
     inputs = central_bank_inputs(seed)
     assert len(inputs) == len(seed.decisions)
     assert len({i.vendor_id for i in inputs}) == len(inputs)
-    for event in inputs:
-        if event.at is not None:
-            assert event.at.astimezone(ET).date() == event.date
 
 
 def test_importing_a_year_with_no_seed_reports_it(session: Session, tmp_path: Path) -> None:

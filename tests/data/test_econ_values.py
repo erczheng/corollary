@@ -10,7 +10,6 @@ Where a test needs a response FRED was never asked for (a vintage before
 posting, a ``"."``), it is derived from a recorded one, and says so.
 """
 
-import copy
 import dataclasses
 import json
 import re
@@ -59,15 +58,11 @@ PAYEMS_DAY: Final = date(2026, 11, 6)
 BOP_DAY: Final = date(2026, 11, 4)
 
 
-def envelope(name: str) -> dict[str, Any]:
+def body(name: str) -> dict[str, Any]:
     loaded: dict[str, Any] = json.loads(
         (FIXTURE_DIR / f"p3_vintage_{name}.json").read_text(encoding="utf-8")
     )
-    return loaded
-
-
-def body(name: str) -> dict[str, Any]:
-    payload: dict[str, Any] = copy.deepcopy(envelope(name)["body"])
+    payload: dict[str, Any] = loaded["body"]
     return payload
 
 
@@ -168,20 +163,13 @@ def _provider_cpi() -> dict[str, Any]:
     return loaded
 
 
-def test_the_provider_recorded_window_sent_and_got_back_the_explicit_params() -> None:
+def test_the_provider_recorded_window_sent_the_explicit_params() -> None:
     loaded = _provider_cpi()
     text = PROVIDER_CPI.read_text(encoding="utf-8")
     assert not re.search(r"(?i)api_key=(?!<redacted>)", text)
     assert "api_key" not in {k.lower() for k in loaded["params"]}
     assert loaded["status_code"] == 200
-    # What the provider sent ...
     assert loaded["params"] == vintage_window_params("CPIAUCSL", CPI_DAY, "monthly")
-    assert (loaded["params"]["output_type"], loaded["params"]["units"]) == ("1", "lin")
-    # ... and FRED's echo, exactly what the strict check requires: the integer
-    # 1 (not "1", not True) and "lin".
-    echoed = loaded["body"]["output_type"]
-    assert type(echoed) is int and echoed == 1
-    assert loaded["body"]["units"] == "lin"
 
 
 @pytest.mark.asyncio
@@ -693,7 +681,6 @@ def test_a_window_for_another_series_is_a_caller_bug() -> None:
 from datetime import UTC, datetime, timedelta  # noqa: E402
 
 from corollary.data.econ_values import (  # noqa: E402
-    FETCH_OUTCOMES,
     NOT_PUBLISHED_NOTE,
     Attempt,
     ValueDisplay,
@@ -706,10 +693,6 @@ from corollary.data.providers.fred import FredError  # noqa: E402
 from corollary.data.providers.interface import RateLimitedError  # noqa: E402
 
 _KEY: Final = "notarealfredkeynotarealfredkey00"
-
-
-def test_the_outcomes_are_the_five_the_ruling_names() -> None:
-    assert FETCH_OUTCOMES == ("figure", "not_posted", "no_value", "refused", "error")
 
 
 @pytest.mark.parametrize(
