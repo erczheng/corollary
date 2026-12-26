@@ -4,16 +4,6 @@ Fixtures under ``tests/fixtures/fred/`` were captured on 2026-09-24 against
 the real API. The fixture file's **own bytes** are served through an
 ``httpx.MockTransport``, so the request the provider builds is exercised and a
 value's digits are FRED's text, never a double's repr.
-
-What is pinned here:
-
-* values parse straight to ``Decimal``, and FRED's missing-observation marker
-  ``"."`` becomes *no value* -- handled before any ``Decimal`` conversion,
-  since ``Decimal(".")`` raises;
-* the request is metered against the ``api.stlouisfed.org`` bucket;
-* the key, which FRED only accepts in the query string, reaches no exception
-  message and no log record -- including an ``httpx`` transport error, whose
-  message quotes the request URL.
 """
 
 import json

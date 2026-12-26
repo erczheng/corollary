@@ -1,17 +1,4 @@
-"""Owner decision Q24a (2026-11-11): backfill a past session's verdict when none exists.
-
-Decision 25 grades an off-watch label against the newest ``ticker_tradeability``
-verdict dated on or before its reference session S. Verdicts are written only
-by the daily refresh, for its own date, so a label whose S has none waited a
-week and was then written ``off_watch_untradeable`` -- permanently, even when
-the ticker was tradeable (live run 3: up to 181 such labels).
-
-Now the audit computes the missing verdict for ``(ticker, S)`` with
-``refresh_tradeability(session_date=S)``, which judges only sessions
-**strictly before** S, stores it, and grades on it. A failed backfill never
-writes "untradeable": the label stays pending, and once no verdict can be had
-it is written ``off_watch_unverdicted``. All data here is SYNTHETIC.
-"""
+"""Owner decision Q24a, backfilling a past session's verdict when none exists (audit.py's decision 27). All data here is SYNTHETIC."""
 
 import logging
 from collections.abc import Callable, Mapping, Sequence
@@ -357,10 +344,7 @@ def test_an_unreadable_verdict_is_backfilled_never_graded_untradeable(
 ) -> None:
     """Monday's row is unreadable and Friday's, older, fails. The label reads
     neither: the newest verdict on or before its session is unknown, so it has
-    none, and the backfill stores Monday's. Its upsert, keyed (ticker,
-    session), replaces the damaged row here only because that row is dated
-    exactly Monday, the label's session; one dated earlier would stay, beside
-    the new row for Monday."""
+    none, and the backfill stores Monday's."""
     label_id = _monday_label(db_engine)
     with Session(db_engine) as session:
         _verdict(session, "XBACK", FRIDAY, False)

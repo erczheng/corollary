@@ -36,10 +36,7 @@ read as "no ungated commits".
   ``scripts/rules_lint.py --part backend`` over the whole tree, the full
   suite through ``run_tests.py``'s two lanes, ``mypy corollary`` running
   beside the parallel lane, and a collect-only check that ``-m risk`` still
-  selects tests. The full suite already runs every risk test, so running
-  ``-m risk`` again in the gate repeats ~1.5 min of work. What that second
-  run uniquely proved was that the marker selects something, and collecting
-  proves that in seconds.
+  selects tests.
 - *web* (``web/``): ``scripts/rules_lint.py --part web`` over the whole tree,
   and ``npm run typecheck`` and ``npm run test``, from ``web/``. Those two
   start first and run beside whatever else is in scope, and their output is
@@ -111,11 +108,6 @@ while another run holds the lock. Keeping a backend pass takes one process
 20 to 40 seconds, and so does the docs part, so on their own they don't take
 the lock either. If a full run over the same backend files finishes while a
 pass is being kept, the gate starts over from that run's answer.
-
-**Paths.** ``FILE`` arguments are taken relative to the current directory,
-so absolute paths work. A path outside the repo, or one neither on disk nor
-known to git, is a usage error, because a typo would pick the wrong part. A
-``web/`` file the backend suite also reads puts both parts in scope.
 
 Exit codes: 0 green, or nothing in scope; 1 a check failed (``--check``:
 not covered); 2 interrupted (Ctrl+C), no receipt; 4 usage error; 6 the tree
@@ -1100,8 +1092,6 @@ def _report(
         _describe(part, entry)
 
     if after != tree:
-        # Red or green, these results describe no single tree, so they say
-        # nothing about the one now on disk: run again, do not reject on them.
         _banner(
             f"the tree changed during the run ({tree[:12]} -> {after[:12]}): "
             f"these results describe no single tree, no receipt written -> exit {TREE_CHANGED}"

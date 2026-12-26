@@ -1,5 +1,5 @@
-"""Finnhub over REST -- the one field the Markets stock table cannot get from
-Alpaca.
+"""Finnhub over REST -- market cap, IPO dates, news, calendars and analyst
+consensus.
 
 Phase 2 design, decision 7: *"One field from ``/stock/profile2``, cached
 daily. ``FINNHUB_API_KEY`` is already in ``.env.example`` and Finnhub is
@@ -10,10 +10,12 @@ kept it.
 
 **This is the entire Finnhub surface area**, the way
 ``data/providers/alpaca.py`` and ``engine/execution/alpaca.py`` are Alpaca's.
-Everything else reaches it through
-:class:`~corollary.data.providers.fundamentals.FundamentalsProvider`, so the
-day SEC EDGAR's XBRL ``companyfacts`` replaces it -- decision 12's recorded
-vendor-free alternative -- the change is this file and a constructor.
+Market cap reaches it through
+:class:`~corollary.data.providers.fundamentals.FundamentalsProvider`, so for
+market cap alone the day SEC EDGAR's XBRL ``companyfacts`` replaces it --
+decision 12's recorded vendor-free alternative -- the change is this file and
+a constructor. News, calendars, IPO dates and consensus are wired to this
+class directly (through their own protocols or direct imports).
 
 Four things this file is deliberate about
 -----------------------------------------
@@ -39,9 +41,7 @@ multiplying by an exact ``Decimal``, not by ``1e6``.
 count, and Finnhub returns a profile with no ``marketCapitalization`` -- the
 same shape it returns for a symbol it does not cover. Both are
 :attr:`~corollary.data.providers.fundamentals.MarketCapStatus.NOT_FILED`:
-absent on purpose, never zero. CLAUDE.md: *"coerced to zero it would sort SPY
-to the top of an ascending list and state, in a column of dollars, that a
-fund is worth nothing."*
+absent on purpose, never zero (see ``fundamentals.py``).
 
 **A failure is never a fund.** Every per-symbol failure comes back as
 :attr:`~corollary.data.providers.fundamentals.MarketCapStatus.UNAVAILABLE`
@@ -56,21 +56,6 @@ does not raise, and a symbol whose coroutine somehow does is still an
 cap is a display-only column on a table of **prices**, and a display column
 that can 500 the price path is the one outcome this file is arranged to make
 impossible.
-
-**A vendor sending nonsense and our decoder being bypassed are two different
-events, and they stay two.** :func:`corollary.wire.as_decimal` raises
-``TypeError`` -- untranslated, on purpose -- when it is handed a ``float``,
-because a finite float can only reach it if :func:`corollary.wire.decode_json`
-was skipped, which is *our* bug on the money path and is meant to be loud.
-A vendor answering ``"marketCapitalization": true`` or ``[1, 2]`` is not that
-event: it is untrusted input arriving in exactly the shape the decoder exists
-to reject. So :func:`_vendor_number` refuses the untrusted shapes **before**
-they reach ``as_decimal``, as a :class:`FundamentalsError` naming the type,
-and the tripwire is left holding only the case it was written for. The one
-subtlety is that ``json.loads`` accepts the ``NaN`` and ``Infinity``
-extensions and ``parse_float`` does **not** intercept them, so a *non-finite*
-float is a vendor shape while a finite one is our bug -- the two are split on
-exactly that line.
 
 The token
 ---------
@@ -122,9 +107,6 @@ Measured against this project's key on 2026-09-24 and recorded under
   TSLA comes back under the same ``id`` and URL in both responses, so the
   store's ``(vendor, vendor_id)`` key collides across watch symbols by
   design -- the ingest must add the second symbol's tag, not skip the row.
-* **Market news ids are a different space** (~8.5 million against company
-  news's ~142 million), so they are namespaced with
-  :data:`MARKET_NEWS_ID_PREFIX` rather than trusted never to meet.
 * **``minId`` is exclusive** -- ``minId=N`` returned only ids above ``N`` --
   and the general page is ordered by time, not id, so the next cursor is the
   maximum id over the whole page.
@@ -559,13 +541,10 @@ class FinnhubProvider(FundamentalsProvider):
     def _fault(self, symbol: str, exc: BaseException) -> MarketCap:
         """:func:`_log_internal_fault`, with this provider's scrub applied.
 
-        Every residual catch reports through here rather than composing its
-        own cause text. There are three of them and they were not equal: two
-        passed the exception bare, so the function below re-derived
-        ``str(exc)`` itself and the scrub was one arm wide. ``detail`` is a
-        required argument there for that reason, and this is the only place
-        in the module that holds the token, so a fourth catch either calls
-        this or does not type-check.
+        Every residual catch reports through here because this is the only
+        place in the module that holds the token. ``detail`` is required on
+        :func:`_log_internal_fault` so any new catch either calls this or
+        fails type-checking.
         """
         return _log_internal_fault(
             symbol, exc, detail=self._scrub(f"unexpected {type(exc).__name__}: {exc}")
@@ -689,13 +668,8 @@ class FinnhubProvider(FundamentalsProvider):
         wanted = tuple(dict.fromkeys(s.strip() for s in symbols if s.strip()))
         if not wanted:
             return {}
-        #: ``return_exceptions=True`` because the alternative discards
-        #: twenty-five good answers to report one bad one: a bare ``gather``
-        #: propagates the first exception and throws the rest of the results
-        #: away. :meth:`_market_cap` already catches everything, so nothing
-        #: should arrive here as an exception -- which is precisely why the
-        #: day one does, it must not also cost the other symbols their
-        #: figures.
+        #: ``return_exceptions=True`` keeps one symbol's unexpected exception
+        #: from discarding the other symbols' results (see module docstring).
         results = await asyncio.gather(
             *(self._market_cap(symbol) for symbol in wanted),
             return_exceptions=True,
@@ -716,17 +690,11 @@ class FinnhubProvider(FundamentalsProvider):
         except FundamentalsError as exc:
             return _log_unavailable(symbol, str(exc))
         except Exception as exc:  # noqa: BLE001 - one symbol must not sink 26
-            # ``_log_internal_fault``, not ``_log_unavailable``, and the
-            # sibling catch below already did this. Every *vendor* failure
-            # from ``_get`` is a ``FundamentalsError`` or an
-            # ``httpx.HTTPError`` it already translated, so what is left here
-            # is dominated by faults in this repository: ``httpx`` raises a
-            # bare ``RuntimeError`` if a lifecycle change closes the cached
-            # provider's client while the app keeps serving, and
-            # ``ratelimit`` raises ``ValueError`` on a misedited per-host
-            # table. Reported as ``market_cap_unavailable`` those became 26
-            # WARNINGs a poll, re-fired every ``MARKET_CAP_RETRY_TTL``, with
-            # no traceback and the vendor named as the culprit.
+            # Every vendor or transport failure from ``_get`` is a
+            # ``FundamentalsError``, so anything left here is our own fault
+            # (e.g. ``httpx`` raising ``RuntimeError`` on a closed client, or
+            # ``ratelimit`` raising ``ValueError`` on a bad per-host table)
+            # and is logged as an internal fault rather than a vendor outage.
             return self._fault(symbol, exc)
         if not isinstance(payload, Mapping):
             return _log_unavailable(
@@ -931,11 +899,9 @@ class FinnhubProvider(FundamentalsProvider):
     async def _get_news(self, path: str, params: Mapping[str, Any]) -> list[Any]:
         """One news GET: a JSON list, or a :class:`NewsProviderError`.
 
-        401 and 403 are :class:`NewsAccessDenied`. On Finnhub a 403 is also
-        the premium answer -- a JSON ``{"error": "You don't have access to
-        this resource."}`` (step 0) -- so the message names both causes. Both
-        news endpoints are free-tier today; a 403 here means that changed, or
-        the key did.
+        Status handling follows :meth:`_refuse_status` with
+        :class:`NewsAccessDenied` for 401/403. Both news endpoints are
+        free-tier today; a 403 here means that changed, or the key did.
         """
         response = await self._send(path, params, error=NewsProviderError)
         self._refuse_status(path, response, error=NewsProviderError, denied=NewsAccessDenied)
@@ -1042,8 +1008,7 @@ class FinnhubProvider(FundamentalsProvider):
         fixed feed still correct to a past instant and are shifted silently.
         The poll window always carries recent rows, so the warning is the
         signal to re-measure the correction, not a complete repair. A warning
-        can also mean the correction itself is too large: it was, by an hour,
-        in EST until 2026-12-24.
+        can also mean the correction itself is too large.
 
         ``row`` has already decoded, so its ``datetime`` is a positive int.
         """
@@ -1195,12 +1160,10 @@ def correct_publisher_clock(published_at: datetime, publisher: str | None) -> da
     An ET hour-of-day histogram put the skew on Finnhub's side.
 
     **Measured in EST**, 2026-11-09 -> 2026-12-24, over stored rows: still 240
-    minutes early. This function used to read the stamp as New York wall time,
-    which adds five hours in EST. Of 405 twins of an Alpaca story, 404 sat
-    exactly 60 minutes late. Alpaca's Benzinga feed ended 2026-11-16, and after
-    it Finnhub's own ``"Yahoo"`` copies of the same headline are the check: they
-    agree, up to 2026-12-24. So the skew is a constant, not a time zone, and no
-    DST edge changes it.
+    minutes early, on 404 of 405 twins of an Alpaca story. Alpaca's Benzinga
+    feed ended 2026-11-16, and after it Finnhub's own ``"Yahoo"`` copies of the
+    same headline are the check: they agree, up to 2026-12-24. So the skew is a
+    constant, not a time zone, and no DST edge changes it.
 
     **Measured on ``/company-news`` only.** :func:`_news_article` applies this
     to the ``finnhub_company`` feed and deliberately not to ``finnhub_market``
@@ -1424,15 +1387,8 @@ def market_cap_from_profile(symbol: str, payload: Mapping[str, Any]) -> MarketCa
             symbol, f"marketCapitalization is {millions}, which is not a value"
         )
     try:
-        # Exact: ``MILLION`` is a ``Decimal``, so the product carries every
-        # digit the vendor sent. ``MarketCap.reported`` then rounds it to
-        # whole dollars -- Finnhub computes this in a double and emits up to
-        # seventeen significant digits, which the API boundary's
-        # ``money_serialization_lossy`` alarm would fire on every single
-        # response. The rounding lives on the constructor rather than here so
-        # a second fundamentals vendor cannot reintroduce the problem by
-        # forgetting; see that docstring for why it is the right answer
-        # semantically and not a way around the check.
+        # Exact: ``MILLION`` is a ``Decimal``. ``MarketCap.reported`` rounds to
+        # whole dollars; see its docstring for why.
         return MarketCap.reported(symbol, millions * MILLION)
     except ArithmeticError as exc:
         # A finite but absurd exponent -- ``1E+999999999`` is a legal JSON
@@ -1632,10 +1588,8 @@ def _log_internal_fault(
     ``detail`` is the cause text, and it is **required** rather than
     defaulting to ``str(exc)``: an exception's message is third-party text
     like any other, and rule 6 makes no exception for the path that reports
-    a bug. The default was the hole -- two of the three residual catches took
-    it, so the scrub covered the arm somebody remembered and no other. Every
-    caller now goes through :meth:`FinnhubProvider._fault`, which holds the
-    token and composes this. One honest
+    a bug. Every caller goes through :meth:`FinnhubProvider._fault`, which
+    holds the token and composes this. One honest
     residual: a formatter rendering ``exc_info`` re-derives the exception's
     own ``str``, which no call here can rewrite, so the scrub covers the
     fields this module composes and not the traceback. Withholding the

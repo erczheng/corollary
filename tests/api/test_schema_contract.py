@@ -33,8 +33,6 @@ MIRRORED: Mapping[str, type[ApiModel]] = {
     "AttachedExit": schemas.AttachedExit,
     "AuditLogEntry": schemas.AuditLogEntry,
     "CalendarEvent": schemas.CalendarEventItem,
-    # U6f: ``releaseFigures`` is gone from both sides (spec *API*: the blanket
-    # "not filled yet" reason is removed), and this pins that it stays gone.
     "CalendarNotices": schemas.CalendarNotices,
     "ChainSpec": schemas.ChainSpec,
     # Phase 3 step 9, U9: GET /api/news/consensus (SectorConsensus below).

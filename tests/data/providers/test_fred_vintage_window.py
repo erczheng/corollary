@@ -7,17 +7,7 @@ so a single-day vintage cannot say what is new, and the two-day window can
 
 The recorded U6a fixtures are replayed through an ``httpx.MockTransport``, so
 the request the provider builds is the one exercised, and every value's digits
-are FRED's text. Pinned here:
-
-* the request's exact parameters, ``output_type=1`` and ``units=lin`` sent
-  explicitly, the ``observation_start`` lookback per frequency, and that it is
-  metered against the FRED bucket;
-* the window parser refuses a body that is not the window asked for, the
-  ``output_type``/``units`` echo included;
-* ``EXHOSLUSM495S``'s recorded 400 is a typed :class:`FredRefusal` carrying
-  FRED's message, while a bad key, a plain "series does not exist", a 429, a
-  5xx and a transport error stay ordinary errors the scheduler retries;
-* the key reaches no exception message and no refusal message.
+are FRED's text.
 """
 
 import copy
@@ -341,13 +331,7 @@ async def test_the_alfred_refusal_is_matched_whatever_its_spacing_and_case(
 
 @pytest.mark.asyncio
 async def test_a_series_that_does_not_exist_at_all_is_an_error_not_a_refusal() -> None:
-    """FRED's plain "The series does not exist." is what a seed typo gets.
-
-    ``CPIAUSCL`` for ``CPIAUCSL`` is our fault, not FRED's data policy, so it
-    must not be stored as "not available from FRED": it stays a loud
-    :class:`FredError`. Only the ALFRED case -- the series exists, its
-    vintages do not -- is a refusal.
-    """
+    """FRED's plain "The series does not exist." is what a seed typo gets."""
     body = json.dumps(
         {"error_code": 400, "error_message": "Bad Request.  The series does not exist."}
     )

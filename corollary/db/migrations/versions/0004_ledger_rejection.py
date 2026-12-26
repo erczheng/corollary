@@ -21,39 +21,11 @@ restart and the *reason* silently stops surviving, which is the worst of the
 three possible outcomes. A table does not depend on an unrelated module
 staying as it is.
 
-**No money column, and that is not an oversight.** A refusal is the absence of
-a figure; if it could state one it would not be a refusal. Nothing here is
-``Money``/VARCHAR(40) and nothing here is NUMERIC — the question this table
-answers is *how many trades are missing*, which is a count.
+See ``RejectionRecord`` in ``corollary/db/models.py`` for the column design
+(no money column, ``inputs`` JSON caveat, ``source``/``rule`` enums,
+``fingerprint`` upsert, timestamps, and redaction before storage).
 
-"No money column" is true; *"no money in the row"* is not. ``inputs`` is a
-JSON blob and several rules put stringified money inside it — ``strike``,
-``net_amount``, ``paired_price``, ``multiplier``. Those are TEXT inside a
-blob, where neither ``Money``'s refusing comparator nor ``guard_money_sql``
-can see them, so a future ``WHERE json_extract(inputs, '$.strike') > …``
-gets SQLite's **lexicographic** answer with no raise. Load the row and
-compare as ``Decimal`` in Python; do not write that query.
-
-**Two enums, one ``rule`` column.** ``source`` says which vocabulary the value
-came from: ``corollary.engine.ledger.RejectionRule`` for ``ledger``,
-``corollary.engine.ingest.IngestRule`` for ``ingest``. Neither is translated
-into the other, because a refusal to *fetch* and a refusal to *book* are
-different failures with different remedies. ``rule`` deliberately carries no
-CHECK listing today's members: the Python enums are the authority, and a
-constraint here would turn adding a rule into a migration for no gain in
-safety. ``source`` does carry one — two values, both structural.
-
-**``fingerprint`` is what makes a stored refusal safe.** A persisted refusal
-can go stale in a way an in-memory one cannot: rebuild the ledger, book what
-was previously refused, and a leftover row claims a gap that no longer exists
-— a confident wrong reason on a money figure, which decision 14 rates as
-worse than an admitted gap. The writer therefore reconciles rather than
-appends, upserting on ``(account, fingerprint)`` and clearing rows whose
-subject it re-examined and no longer refuses. The UNIQUE is what stops two
-passes double-counting one gap; the digest is what keeps the key
-index-sized.
-
-What the digest covers is the refusal's **identity** — its rule, and the
+What the ``fingerprint`` digest covers is the refusal's **identity** — its rule, and the
 contract or order it concerns — and never the activity ids it happens to
 name. Those are evidence: an ingest refusal lists every held activity for its
 symbol, which is a property of how much history the pass pulled rather than of
@@ -73,23 +45,6 @@ digit-run rule can tell one from a quantity or an epoch. ``account`` here
 admits ``cash``. This table did not create that gap, but it moves the
 consequence from a log line that rotates away to a committed row that does
 not.
-
-**Three timestamps, and ``at`` is the one rule 8 means.** ``at`` is when the
-refusal was recorded and is NOT NULL; ``activity_at`` is the vendor's own
-stamp and is nullable, because an activity arriving with no usable timestamp
-is *itself* one of the things the matcher refuses. A NOT NULL column holding
-the vendor's stamp could not be written for exactly the rows that most need
-writing. ``first_seen`` is the third: ``at`` is refreshed every time a pass
-re-asserts the refusal, so on its own the table can say *still true as of* and
-cannot say *since when* — and how long a gap has persisted is exactly what
-tells a reader whether it is new or has been ignored for a month. All three
-are UTC, like every other timestamp in this schema.
-
-``detail`` and ``inputs`` hold free text, and rule 6 reaches a persistence
-boundary here for the first time: Alpaca embeds the account number in prose a
-field-name redactor cannot see inside, so the writer runs ``vendor_detail``'s
-substring pass on both *before* they reach these columns. A secret in a log is
-bad; a secret in a committed database row outlives the log.
 
 Revision ID: 0004
 Revises: 0003
@@ -130,25 +85,13 @@ def upgrade() -> None:
         sa.Column("fingerprint", sa.String(length=64), nullable=False),
         sa.Column("symbol", sa.String(length=32), nullable=True),
         sa.Column("order_id", sa.String(length=64), nullable=True),
-        # JSON, not a second table: a ledger rejection names exactly one
-        # activity and an ingest refusal may name a symbol's whole history,
-        # and nothing queries by id — the reconcile loads the account's rows
-        # and matches in Python, the way the fill upsert does.
+        # See RejectionRecord.activity_ids in corollary/db/models.py.
         sa.Column("activity_ids", sa.JSON(), nullable=False),
-        # 1280 = STORED_DETAIL_MAX (1024, the scrubber's storage bound) plus
-        # room for the truncation notice it appends on top. The log's bound is
-        # 300 and is a different number for a stated reason: a stored refusal
-        # is mostly our own prose, and its *last* clause is the one that says
-        # whether a position merely lacks terms or has ended with its P&L
-        # permanently missing.
+        # See RejectionRecord.detail in corollary/db/models.py.
         sa.Column("detail", sa.String(length=1280), nullable=False),
         sa.Column("inputs", sa.JSON(), nullable=False),
         sa.Column("at", sa.DateTime(), nullable=False),
-        # Two of the three timestamps answer different questions: `at` is
-        # refreshed on every reassertion (*still true as of*), `first_seen`
-        # never is (*since when*). Without the second the table cannot say how
-        # long a gap has persisted, and a stale row is indistinguishable from
-        # a fresh one.
+        # See RejectionRecord.first_seen in corollary/db/models.py.
         sa.Column("first_seen", sa.DateTime(), nullable=False),
         sa.Column("activity_at", sa.DateTime(), nullable=True),
         sa.Column("correlation_id", sa.String(length=64), nullable=False),

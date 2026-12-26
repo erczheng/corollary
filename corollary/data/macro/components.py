@@ -137,7 +137,7 @@ class ComponentKey(StrEnum):
 
 
 class Orientation(IntEnum):
-    """The sign that makes a higher z mean greed. U2 multiplies z by it."""
+    """The sign that makes a higher z mean greed; ``composite.py`` negates z for ``NEGATIVE``."""
 
     POSITIVE = 1
     NEGATIVE = -1
@@ -518,17 +518,10 @@ def strength_over(
       so a tie counts. **A low** is the mirror: ``low(t) <=`` the min low.
     * **raw value:** (highs - lows) / eligible, with ``members`` = eligible.
 
-    **The caller (U5) must fetch with a margin before the earliest window's
-    start.** "First bar" is the earliest bar in the series *as given*: this
-    function has no listing date, so it reads that bar as one. A request
-    starting exactly on the window's first session silently drops every
-    long-listed name that happened to have no bar that day (a halt, a vendor
-    gap), because its first bar then falls inside the window and it reads as
-    recently listed. Fetching from some sessions before the earliest window
-    start makes the first bar given precede the window for every name that
-    really was listed by then. The rule itself is C3's and is not loosened
-    here: a name whose history is cut short is left out, never counted on a
-    short year.
+    **The caller must fetch from before the earliest window start.** "First
+    bar" is the earliest bar given, so without a margin a listed name with no
+    bar on day one reads as newly listed. A name with a short history is left
+    out, never counted on a short year (see ``prices.LOOKBACK_MARGIN_SESSIONS``).
     """
     for session in sessions:
         _require_session(session)

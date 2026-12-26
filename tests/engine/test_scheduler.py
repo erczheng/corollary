@@ -361,13 +361,7 @@ def no_secrets() -> tuple[str, ...]:
 
 
 async def run_until_parked(scheduler: Scheduler, clock: FakeClock) -> None:
-    """Start ``scheduler``, drive ``clock`` until it parks, then close the scheduler.
-
-    No wall-clock budget on the run as a whole: every wait is bounded by the
-    clock's hang guard and step ceiling (see :class:`FakeClock`). The driver
-    is awaited directly, so a hang fails with the driver's own message --
-    which job, at which instant, suspended where -- rather than as a timeout.
-    """
+    """Start ``scheduler``, drive ``clock`` until it parks, then close the scheduler."""
     scheduler.start()
     # The calendar is built on a worker thread before any job asks a
     # schedule anything. The driver parks when nothing is sleeping on the
@@ -485,12 +479,7 @@ async def test_the_drivers_hang_guard_bounds_one_step_not_the_whole_run() -> Non
 @pytest.mark.risk
 @pytest.mark.asyncio
 async def test_a_job_stuck_in_a_worker_thread_fails_loudly_naming_itself_and_the_instant() -> None:
-    """A real hang is an ``AssertionError`` saying which job, at which instant, where.
-
-    Not an anonymous ``TimeoutError`` from the outer wait: the driver's own
-    guard used to raise inside its task, which nothing awaited, so the one
-    message that named the problem was never seen.
-    """
+    """A real hang is an ``AssertionError`` saying which job, at which instant, where."""
     clock = FakeClock(
         WED_1500_ET,
         stop_at=WED_1500_ET + timedelta(minutes=30),
@@ -1390,18 +1379,18 @@ _SHIPPED_NAMES = [
     "calendar_releases",
     "calendar_central_banks",
     "econ_first_prints",
-    # Step 8, U5: the composite's four price components, an hour after the close.
+    # The composite's four price components, an hour after the close.
     "composite_prices",
-    # Step 8, U6: the composite's put/call, from one SPY chain snapshot after the close.
+    # The composite's put/call, from one SPY chain snapshot after the close.
     "composite_put_call",
-    # Step 9, U4: the StockTwits social walk (tests/engine/test_social_job.py).
+    # The StockTwits social walk (tests/engine/test_social_job.py).
     "social_attention",
-    # Step 9, U8: the leaders' analyst consensus (tests/engine/test_consensus_job.py).
+    # The leaders' analyst consensus (tests/engine/test_consensus_job.py).
     "analyst_consensus",
 ]
 
 
-#: Step 7's calendar jobs (unit 7.2c-2), and the slot each runs at.
+#: Step 7's calendar jobs.
 _CALENDAR_JOBS = (
     "calendar_earnings",
     "calendar_ipo",
@@ -1438,7 +1427,7 @@ def test_the_shipped_job_set_carries_the_five_calendar_jobs_at_their_cadences() 
 
 
 def test_the_shipped_job_set_is_the_probe_fred_and_the_news_jobs() -> None:
-    """Step 2 shipped the no-op; step 3 FRED ``DGS3MO``; step 4 the news jobs; step 8 ``fred_macro``.
+    """The shipped names, schedules, catch-ups and hosts.
 
     Every job ships whether or not its vendor is configured -- without one
     its body returns ``JobSkipped`` -- so the isolation tests below always
@@ -2338,12 +2327,8 @@ async def test_the_fred_macro_bodies_run_on_the_schedulers_clock(
 def db_engine(tmp_path: Path) -> Iterator[Engine]:
     engine = create_db_engine(sqlite_url(tmp_path / "scheduler.db"))
 
-    # Test-only durability trade. The shipped news jobs commit once per poll
-    # -- the isolation run below drives ~1,000 of them across a holiday
-    # weekend -- and a WAL fsync per commit on Windows made each run several
-    # times slower. That is cost, not correctness: ``run_until_parked`` puts
-    # no budget on a run as a whole (see ``HANG_GUARD_SECONDS``). A throwaway
-    # database needs no fsync; nothing asserted here depends on one.
+    # A WAL fsync per commit on Windows made each isolation run several times
+    # slower, and a throwaway database needs none.
     @event.listens_for(engine, "connect")
     def _no_fsync(dbapi_connection: object, _record: object) -> None:
         cursor = dbapi_connection.cursor()  # type: ignore[attr-defined]
@@ -2626,10 +2611,7 @@ async def test_the_shipped_context_jobs_never_move_the_halt_state(
         finnhub, massive = FakeFinnhubNews(), FakeMassive()
         cusips = FakeResolver()
         # Step 7's calendar vendors, answering rows inside each window, so
-        # every calendar body fetches and writes. The held-positions holder
-        # here is older than HELD_POSITIONS_STALE_AFTER at this clock, so
-        # earnings and dividends take the upsert-only path; IPO, releases and
-        # central banks write through ``replace_window`` / the seed import.
+        # every calendar body fetches and writes.
         calendar_finnhub, dividends, releases = _calendar_fakes()
         vintages = _econ_vintages()
         # Step 8's daily bars (U5), on the sip feed, deterministic: the
@@ -3620,8 +3602,6 @@ async def test_without_openfigi_the_spdr_job_skips_stores_nothing_and_says_so(
 ) -> None:
     """No ISIN source is configuration, not a fact about the filing: a skip, nothing stored.
 
-    It used to fall back to ``NoIsinResolver`` and store a ``weight_band``
-    refusal for the real quarter, which suppressed the catch-up for a week.
     The prefetch fails before any CUSIP is looked up.
     """
     caplog.set_level(logging.INFO)

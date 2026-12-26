@@ -3,31 +3,9 @@
 One column, one nullability change, and the reason is the same one open
 question 4 answered for the P&L beside it.
 
-An ``OPEXC``/``OPASN`` carries no price of its own — ``net_amount`` is
-``"0"`` — so the matcher synthesises one: the contract's **intrinsic value**,
-``max(close − strike, 0)`` against the strike parsed out of the OCC symbol.
-That is right on a standard contract and it reconciles against cash. On an
-**adjusted** contract it is not, and the ledger already knows it is not: a
-modified root (``AAPL1``, ``GME1``) means the deliverable is no longer
-``multiplier`` shares of the underlying, so the strike is no longer the price
-at which those shares change hands. ``engine/ledger.py`` refuses the realized
-trade for exactly that reason — ``RejectionRule.UNVERIFIED_DELIVERABLE`` —
-and the Activity page counts the close in ``not_booked`` rather than reporting
-a P&L nobody can stand behind.
-
-The price was surviving that refusal. With the column NOT NULL the intrinsic
-was written anyway and rendered in the Activity table's Price cell, which is a
-column of prices actually *paid* — an estimate derived from the very premise
-the refusal rejects, on a row already flagged as unaccounted for. Deriving a
-ratio from ``deliverables``, ``size`` or an assumed split factor was explicitly
-forbidden because each is a guess about money; a price derived from the
-invalidated strike is the same guess one column over.
-
-So NULL becomes representable, and it means **the ledger could not establish
-this price** — never zero, which is a price and, on a long, a total loss.
-Nothing else may write it: a fill always carries what was paid, an ``OPEXP``
-closes at a real zero, and an option event with no settlement price is refused
-before it becomes a row at all.
+NULL means **the ledger could not establish this price** — never zero, which
+is a real price (e.g. ``OPEXP`` closes at zero). See ``Fill.price`` in
+``corollary/db/models.py`` for the full rationale.
 
 **Downgrade refuses rather than invents.** Restoring NOT NULL over a table
 that holds one of these rows fails, and that is the correct outcome: the only

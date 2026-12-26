@@ -359,9 +359,8 @@ def test_a_part_selects_only_its_rules(rules_lint: ModuleType, tmp_path: Path) -
 
 # ----------------------------------------------------------------- TypeScript, by the parser
 #
-# Found by review on PR #54: the hand-written lexer read `</td>` as a regex
-# and `Don't` in JSX text as a string, and blanked the rest of the line, so a
-# rule-5 storage call after either passed.
+# The parser distinguishes JSX closing tags and apostrophes in JSX text from
+# regexes and strings, so a rule-5 storage call after either is still caught.
 
 
 @pytest.mark.parametrize(
@@ -384,9 +383,8 @@ def test_jsx_text_and_comments_that_mention_storage_are_quiet(rules_lint: Module
     assert not _hits(rules_lint, tmp_path, "web/src/components/Row.tsx", text, "WEB-STORAGE")
 
 
-# Found by the second review: a comment on the same line as the token before
-# it is that token's *trailing* trivia, which a leading-only walk never asked
-# for, so it stayed in the text and tripped the rules it merely mentions.
+# A comment on the same line as the token before it is that token's trailing
+# trivia, so it must be stripped like a leading comment.
 @pytest.mark.parametrize(
     ("rule", "line"),
     [
@@ -413,7 +411,7 @@ def test_a_trailing_comment_is_a_comment(rules_lint: ModuleType, tmp_path: Path,
 def test_code_after_a_comment_holding_slashes_is_still_code(
     rules_lint: ModuleType, tmp_path: Path, rule: str, line: str
 ) -> None:
-    """Third review: the trailing walk started a `//` inside `/** … */` and blanked past its `*/`."""
+    """A `//` inside `/** … */` must not start a line comment past its `*/`."""
     assert _hits(rules_lint, tmp_path, "web/src/components/Row.tsx", line + "\n", rule)
 
 

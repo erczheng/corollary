@@ -180,14 +180,7 @@ def test_the_default_budget_is_alpacas_documented_ceiling(clock: FakeClock) -> N
 async def test_no_rolling_minute_ever_sees_more_than_the_alpaca_ceiling(
     clock: FakeClock, host: str
 ) -> None:
-    """The 2026-11-02 SPDR catch-up 429 (Fair Isaac, CUSIP lookup #233).
-
-    The old bucket started full at 200 and refilled at 200/min, so a
-    sequential burst from a cold start was admitted ~233 requests in well
-    under a minute against Alpaca's 200/min -- the "2 x capacity" hole the
-    module docstring names. Measured here from a full bucket (the worst
-    start), every window closed at both ends.
-    """
+    """Measured from a full bucket (the worst start), every window closed at both ends."""
     limiter = HostRateLimiter(clock=clock, sleep=clock.sleep)
     stamps: list[float] = []
     for _ in range(600):
@@ -486,12 +479,7 @@ def test_a_per_host_budget_for_one_shared_sec_host_is_refused(clock: FakeClock) 
 
 @pytest.mark.parametrize("ceiling", [-1, 0, 1, 2])
 def test_a_limiter_with_an_unkeepable_ceiling_is_refused_at_construction(ceiling: int) -> None:
-    """Refused where it is configured, not at the first request.
-
-    Raised lazily from ``bucket_for``, the ``ValueError`` surfaced deep inside
-    a provider's or broker's ``_get`` -- not a ``ProviderError`` or a
-    ``BrokerError``, so callers that handle a vendor failure did not handle it.
-    """
+    """Refused where it is configured, not at the first request."""
     with pytest.raises(ValueError, match="ceiling"):
         HostRateLimiter(ceiling, per_host={})
 

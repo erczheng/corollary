@@ -1,6 +1,6 @@
 """The app object, the health check, and the import path the dev server uses.
 
-``uv run uvicorn corollary.api:app`` is how this project runs, and a Vite dev
+``uv run python -m uvicorn corollary.api:app`` is how this project runs, and a Vite dev
 proxy forwards ``/api`` to it. So ``corollary.api:app`` is not merely one
 import among several -- it is the contract with the process manager, and
 moving the app into ``corollary/api/app.py`` may not break it. These tests
@@ -32,7 +32,7 @@ def test_health_answers_without_a_database(clientless_app: FastAPI) -> None:
     The dev server runs against a repo-root SQLite file that may not have been
     migrated yet. Coming up dead because ``alembic upgrade head`` has not been
     run would take the whole terminal offline for a condition that affects
-    three routes.
+    the routes that need a table.
     """
     with TestClient(clientless_app) as client:
         assert client.get("/api/health").json() == {"status": "ok"}

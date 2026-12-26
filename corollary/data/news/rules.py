@@ -17,15 +17,8 @@ re-measurement can count what silence cost.
 Provenance
 ----------
 
-:data:`RULE_PATTERNS` is step 5's v1 set: the step-0 draft
-(``scripts/probe_phase3.py`` ``DRAFT_PATTERNS``) moved into the engine, each
-pattern given a stable ``rule_id``, its family and a discovery flag, then
-hardened twice -- where the draft was plainly wrong on a test headline
-(``DRAFT-BUG`` in ``tests/data/news/test_rules.py``) and where the unit 5.1b
-audit found this module wrong (``AUDIT-<id>``, ``AUDIT2-<id>``, and ``AUDIT3-<id>``
-from the third, on a realistic corpus). The draft stays in the probe
-script unchanged: the spec states that re-running ``probe_phase3.py labels``
-reproduces step 0's measurement, which needs the draft, not these.
+The draft patterns stay in ``scripts/probe_phase3.py`` unchanged so
+re-running ``probe_phase3.py labels`` reproduces step 0's measurement.
 
 Shapes: every phrase is bound to one subject
 --------------------------------------------
@@ -52,13 +45,7 @@ sits:
 
 Every shape is written as a short contiguous span, and a phrase whose span
 names another company, or (for an offering) is followed by one, binds nobody.
-The second 5.1b audit (``AUDIT2-<id>``) showed that patching phrasings one at
-a time does not converge, so where a shape was the source of an error it was
-narrowed rather than given another veto: the earnings verb reaches its
-expectation over at most four closed filler tokens; *receives a takeover
-offer* is contiguous; an executive departure is *<Company> <title> (<name of
-up to three words>) <verb>* with a closed tail, or *<title> to <verb>* with no
-name at all; the third FDA approval shape ends its clause or names a product.
+When a shape errs, narrow it rather than adding another veto.
 
 A phrase whose subject is a coordinated list (*Apple and Nvidia Beat*), or
 whose object names more than one company, is **ambiguous** and labels
@@ -130,17 +117,9 @@ longer than :data:`MAX_HEADLINE_CHARS` afterwards is not matched at all and
 comes back with ``truncated`` set: cutting it down to label it could cut off
 the veto. Each regex is also bounded on raw input in its own right, which
 ``test_every_regex_is_bounded_on_raw_pathological_input`` checks at 50,000
-characters. Not every repeated run has a fixed upper bound. There are
-bounded lazy runs (the deal-terms ``in ... deal`` window, the FDA approval's
-80-character tail, the rater window before a name); unbounded whitespace
-(``\\s+`` / ``\\s*``) between tokens in :func:`_filler`, ``_TO_EXPECTATION``,
-the guidance, departure, M&A and rater shapes; and unbounded runs *inside* a
-single token -- digits in the money and number tokens, word characters in a
-name word, a wire prefix, the vetoes and the *upgraded at/by* shapes. Every
-such run is a single character class followed by a fixed token or a boundary,
-never nested, so none can backtrack super-linearly; the 50,000-character
-test above (including one 50k word and one 50k number) is what pins that.
-After normalisation every whitespace run is a single space.
+characters. Every unbounded run is a single character class followed by a
+fixed token or a boundary, never nested, so none can backtrack
+super-linearly. After normalisation every whitespace run is a single space.
 
 A question is not an event: any ``?`` in the headline, or a headline led by an
 auxiliary (*Did*, *Does*, *Will*, *Can*, *Is*, ...), labels nothing.
@@ -550,9 +529,6 @@ _CRL: Final = r"(?:complete\s+response\s+letter|(?-i:CRL))\b"
 
 #: Step 5's v1 patterns, in the order that picks a label's ``rule_id``.
 RULE_PATTERNS: Final[tuple[RulePattern, ...]] = (
-    # "tops" as a verb only: "Top Analyst Forecasts" is a roundup, not a beat.
-    # The verb reaches its expectation over closed filler only. A loss, or a
-    # verb of the other direction anywhere in the headline, means silence.
     RulePattern(
         rule_id="earnings_beat",
         family=RuleFamily.EARNINGS,
@@ -1005,11 +981,9 @@ WORD_TICKERS: Final[frozenset[str]] = frozenset(
 #: still attribute. Closed and incomplete by nature -- there is no dictionary
 #: here to tell *Fastly* from *Toast* -- so add one when a headline shows it.
 #:
-#: Sources: the draft's eight; the 5.1b audit's five (Nasdaq, Dow, News, Box,
-#: Sea); the two common words among the recorded asset fixtures' single-word
-#: names (Carnival, Flex); and listed companies whose normalised name is a
-#: common word or collides with a better-known company (Vertex, Inc. against
-#: Vertex Pharmaceuticals; Bullish, the exchange, against "bullish on").
+#: Includes companies whose normalised name is a common word or collides
+#: with a better-known name (Vertex, Inc. against Vertex Pharmaceuticals;
+#: Bullish, the exchange, against "bullish on").
 WORD_NAMES: Final[frozenset[str]] = frozenset({
     "Target", "People", "Block", "Gap", "Southern", "Progressive", "Match", "Snap",
     "Nasdaq", "Dow", "News", "Box", "Sea",
@@ -1025,12 +999,7 @@ SINGLE_TAG_FEEDS: Final[frozenset[NewsFeed]] = frozenset(
 )
 
 #: Families a phrase with no named subject never attributes by the single-tag
-#: rule (5.2 audit M1). Macro data releases are written in earnings language --
-#: *Jobless Claims Below Expectations*, *Retail Sales Top Estimates* -- and
-#: carry a lone index or ETF tag. ``funds`` covers only the curated universe,
-#: while the asset list carries every listed ETF (DIA, VOO, TLT, XLF, USO...),
-#: so the fund exemption cannot be what stops it: an earnings phrase must name
-#: its company, or it attributes to nobody.
+#: rule (see the module docstring's *Tags* section).
 NO_SINGLE_TAG_FAMILIES: Final[frozenset[RuleFamily]] = frozenset({RuleFamily.EARNINGS})
 
 #: Explicit symbol mentions. ``px`` is a bracketed symbol's exchange prefix.
@@ -1102,9 +1071,8 @@ class _TokenIndex:
     letter-and-digit run at the match's start *is* the name's first such run;
     a bare symbol likewise, over letters alone. So a pattern none of whose
     forms' first tokens is in the headline cannot match it, and is skipped.
-    Every other pattern runs unchanged, in the order it was built -- so the
-    mentions, and the order they are found in, are the unindexed book's. The
-    headline is tokenised once, instead of one scan per ticker.
+    Every other pattern runs unchanged; the headline is tokenised once
+    instead of scanned per ticker.
     """
 
     __slots__ = ("_by_key", "_always")
@@ -1158,14 +1126,9 @@ class NameBook:
     tokenised once rather than scanned once per ticker (:class:`_TokenIndex`).
     ``watch_names`` is the hand-kept table for watch tickers (normally
     :data:`WATCH_COMPANY_NAMES`); ``asset_names`` maps every active US equity
-    symbol to its broker ``name``; ``funds`` is the tickers the single-tag
-    rule never lands on. The engine passes exactly the curated universe's
-    ``fund`` flag (``UNIVERSE_FUND_SYMBOLS``: SPY, QQQ, IWM, XLE, ARKK) --
-    not every ETF in the asset list, which is why the earnings family does not
-    take the single-tag rule at all (:data:`NO_SINGLE_TAG_FAMILIES`). It is
-    required, not defaulted: an empty default would quietly reopen AUDIT3-M1
-    for a caller that forgot it. Order of any input does not matter.
-    Read-only after construction.
+    symbol to its broker ``name``. ``funds`` is required (never defaulted) so
+    a caller cannot forget it; see the module docstring's *Tags* section.
+    Order of any input does not matter. Read-only after construction.
     """
 
     __slots__ = ("_symbols", "_funds", "_by_name", "_word_named", "_own_names", "_index", "_word_index")
@@ -1266,9 +1229,6 @@ class NameBook:
                 suppressed.append((hit.start(), SuppressedName((symbol,), hit.group(0), why)))
                 continue
             found.append(_Mention((symbol,), hit.start(), hit.end(), hit.group(0)))
-        # Only the tickers one of whose forms starts with a token the headline
-        # holds can match it at all (see _TokenIndex); each is then run exactly
-        # as before, in ticker order.
         tokens = _HeadlineTokens(headline)
         for position in self._index.candidates(tokens):
             ticker, pattern = self._by_name[position]
@@ -1514,18 +1474,9 @@ def _single_tag(
 ) -> str | None:
     """The article's one equity tag, if the single-tag rule may use it here.
 
-    Never a fund or a market tag (AUDIT3-M1): a vendor tags a macro release
-    -- CPI, payrolls, jobless claims -- with SPY or QQQ alone, and the phrase
-    that fires on it (*Below Expectations*) is about the economy, often in the
-    opposite direction to the fund. Which tags are funds is the book's input.
-    (The earnings family is kept off every lone tag by the caller,
-    :func:`_bind_all`, through :data:`NO_SINGLE_TAG_FAMILIES`.)
-
-    Never when the headline names that company in any way at all -- as a
-    mention, as a name set aside for any reason (a rater, an ordinary word,
-    covered by a longer name, an exchange prefix), or by the first word of its
-    own name -- and never when a capitalised word follows *by*, *from*, *at* or
-    *for*: that is a name in some other role, and it may be the tag's.
+    Never a fund or a market tag, never when the headline names the company
+    in any way, and never with a name in another role (module docstring,
+    *Tags*).
     """
     if feed not in SINGLE_TAG_FEEDS:
         return None
@@ -1551,13 +1502,7 @@ def normalise_headline(headline: str) -> tuple[str, bool]:
 def label_headline(
     headline: str, feed: NewsFeed, tickers: Sequence[str], book: NameBook
 ) -> RulesLabelling:
-    """The rules tier on one headline, given the article's feed and its tags.
-
-    The headline is normalised first (:func:`normalise_headline`), and every
-    phrase is taken from the normalised text. One longer than
-    :data:`MAX_HEADLINE_CHARS` is not matched at all: it returns empty, with
-    ``truncated`` set.
-    """
+    """The rules tier on one headline, given the article's feed and its tags."""
     headline, too_long = normalise_headline(headline)
     if too_long:
         return RulesLabelling(labels=(), matches=(), conflicting=(), unattributed=(), truncated=True)

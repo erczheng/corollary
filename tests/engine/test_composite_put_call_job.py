@@ -543,7 +543,7 @@ async def test_a_start_up_at_midnight_et_is_past_the_window_and_reads_nothing(
     assert record.last_missed == NOV_30.isoformat()
 
 
-# --- Only a transient failure retries; a data-shaped outcome is final (U6 review) ----------
+# --- Only a transient failure retries; a data-shaped outcome is final ----------------------
 
 
 def _loud(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
@@ -664,7 +664,7 @@ async def test_a_snapshot_back_after_midnight_is_one_gap_and_the_closing_slot_is
     assert _rows(factory) == []
 
 
-# --- No contract dated on the session retries; a late failure is a gap (U6 round 3) ------
+# --- No contract dated on the session retries; a late failure is a gap ---------------------
 
 
 def _no_contracts_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:

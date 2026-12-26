@@ -8,12 +8,12 @@ N-PORT, which names a holding by CUSIP and never by ticker. Alpaca's
 **Only a 404 means "unresolvable".** Every other failure raises, so an outage,
 a refused key or a rate limit is never recorded as "this CUSIP has no ticker".
 
-SYNTHETIC: no ``/v2/assets/{cusip}`` response is recorded yet (the SEC
-recorder's live run is pending). The 200 bodies below are **recorded rows
-from** ``p4_assets_active_sample.json`` (a ``/v2/assets`` list element, the
-same asset object the single-asset endpoint returns) served as a single-asset
-body; every other body is synthesised here and says so. The CUSIPs are real
-issuers' public identifiers, not credentials.
+The 200 bodies below are **recorded rows from** ``p4_assets_active_sample.json``
+(a ``/v2/assets`` list element, the same asset object the single-asset endpoint
+returns) served as a single-asset body; single-asset ``/v2/assets/{cusip}``
+recordings live in ``tests/fixtures/sec/``. Every other body is synthesised
+here and says so. The CUSIPs are real issuers' public identifiers, not
+credentials.
 """
 
 import json
@@ -112,13 +112,9 @@ async def test_a_404_is_the_one_answer_that_means_unresolvable(make_provider):
         {"code": 40410000},  # no message
         [{"code": 40410000, "message": "asset not found"}],  # not an object
         "null",
-        # Nested past the recursion limit: `json.loads` raised RecursionError,
-        # which escaped this yes/no check untyped instead of answering no.
         pytest.param("[" * 100_000 + "]" * 100_000, id="nested-100000-deep"),
         # Past the 4,300-digit int limit.
         pytest.param('{"code": ' + "9" * 5_000 + "}", id="5000-digit-code"),
-        # `decode_json` reads a float as a Decimal, never an int, so a code
-        # spelled as a float is still not a code -- the answer did not change.
         '{"code": 40410000.0, "message": "asset not found"}',
         '{"code": 1e999999999999, "message": "asset not found"}',
     ],

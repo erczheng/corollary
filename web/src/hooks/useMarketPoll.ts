@@ -55,13 +55,7 @@ import { useUIStore } from '../lib/store'
  *
  * `refetchOnWindowFocus` is a separate question and is left at its default:
  * it only refetches a *stale* query, which after a focus round-trip is the
- * right answer and is deduped against whatever this poll has in flight.
- *
- * Siblings, not parameters on each other: `useLiveTick` and `useNewsPoll`
- * stand for different mechanisms with different budgets — the websockets are
- * capped per asset class on the Basic plan (30 equity symbols, 200 option
- * quotes) and are spent on open positions, while a page of chains does not
- * fit and is covered by snapshot requests under a 200/min budget instead. */
+ * right answer and is deduped against whatever this poll has in flight. */
 
 /** The foreground interval, in milliseconds.
  *
@@ -158,16 +152,9 @@ function sync(): void {
 
 /** Register a subscriber and bring the interval in line with it.
  *
- * **The clamp is the rate limit made structural.** `MARKETS_FOREGROUND_POLL_MS`
- * is a floor *derived from a ceiling*: 400ms is 150/min of Alpaca's hard
- * 200/min `data.` bucket, 300ms is exactly 200/min with nothing left for an
- * on-demand chain, and 200ms is 300/min — over it. Without this line a third
- * call site written as `useMarketPoll(200)` would simply win the registry and
- * nothing would fail, because `ratelimit.py`'s bucket *waits* rather than
- * refusing: the overspend surfaces as latency creep that looks like it
- * worked. The constant test pins the constant; this pins "no subscriber may
- * ask for less than it". Opting out is still `intervalMs <= 0`, and a
- * non-finite interval is refused the same way; neither reaches here. */
+ * Clamps every requested interval up to {@link MARKETS_FOREGROUND_POLL_MS}
+ * (see its docstring for the budget math). Non-positive and non-finite
+ * intervals opt out before reaching here. */
 function subscribe(requested: Subscriber): () => void {
   const sub: Subscriber = {
     intervalMs: Math.max(requested.intervalMs, MARKETS_FOREGROUND_POLL_MS),
@@ -206,16 +193,8 @@ function subscribe(requested: Subscriber): () => void {
 function pollOnce(client: QueryClient): Promise<void> {
   return refetchStocks(client).then((rows) => {
     if (rows === null) return
-    // `request<StockQuote[]>` casts rather than validates, so a 200 whose
-    // body is not an array at all arrives here as a `StockQuote[]` that is
-    // not one, and the `.map` below would throw inside a 400ms timer --
-    // an unhandled rejection two or three times a second in the one
-    // console that matters. **That is the whole of what this checks.** A
-    // JSON array of non-rows passes it and is merged; the claim is
-    // narrowed to the throw deliberately, because a guard credited with
-    // validating the shape is one the next reader trusts for more than it
-    // does. Our own FastAPI serves this through a Pydantic
-    // `response_model`, so a malformed body needs a proxy or a mock.
+    // `request<StockQuote[]>` casts rather than validates. This only prevents
+    // `.map` from throwing inside the timer; it validates no row shape.
     if (!Array.isArray(rows)) return
     const store = useUIStore.getState()
     store.applyPolledQuotes(rows.map(liveFromStockQuote))
@@ -225,28 +204,15 @@ function pollOnce(client: QueryClient): Promise<void> {
 
 /** Mount the market snapshot poll at `intervalMs`.
  *
- * Mounted twice by design: once app-wide at
- * {@link MARKETS_BACKGROUND_POLL_MS}, and again by `Markets.tsx` at
- * {@link MARKETS_FOREGROUND_POLL_MS} while that page is open. An interval of
- * zero or less mounts nothing, which is how a caller opts out, and so does
- * one that is not a finite number at all; anything
- * faster than {@link MARKETS_FOREGROUND_POLL_MS} is clamped up to it, which
- * is how the vendor bucket stays a property of this module rather than of
- * every call site remembering. */
+ * Mounted app-wide at {@link MARKETS_BACKGROUND_POLL_MS} and by `Markets.tsx`
+ * at {@link MARKETS_FOREGROUND_POLL_MS}. Non-positive and non-finite values
+ * mount nothing; faster values clamp up to the foreground floor. */
 export function useMarketPoll(intervalMs: number): void {
   const client = useQueryClient()
 
   useEffect(() => {
-    // `Number.isFinite` first, because the clamp below cannot catch what it
-    // cannot compare. `NaN <= 0` is false and `Math.max(NaN, 400)` is NaN,
-    // and `setInterval(fn, NaN)` runs at 0 — an unthrottled poll against a
-    // bucket that waits rather than refusing. `Infinity` is the same hazard
-    // from the other end: a delay past 2^31-1 ms overflows and fires almost
-    // at once. Neither is reachable while both call sites pass module
-    // constants; this is for the day an interval comes from config. Opting
-    // out rather than clamping to the floor: a value nobody meant is not a
-    // request to poll as fast as the budget allows, and a quote that stops
-    // moving is already said on the page by the stale pill.
+    // Reject NaN/Infinity before clamping: neither trips `<= 0` or `Math.max`,
+    // and both would make `setInterval` fire unthrottled.
     if (!Number.isFinite(intervalMs) || intervalMs <= 0) return
     return subscribe({ intervalMs, poll: () => void pollOnce(client) })
   }, [client, intervalMs])

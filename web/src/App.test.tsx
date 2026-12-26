@@ -82,7 +82,6 @@ describe('App shell', () => {
       render(<App />)
 
       const account = screen.getByRole('link', { name: 'Account' })
-      // The name now carries the unread count, so match the prefix.
       const bell = screen.getByRole('button', { name: /^Notifications/ })
       const settings = screen.getByRole('link', { name: 'Settings' })
 
@@ -91,10 +90,7 @@ describe('App shell', () => {
       expect(bell.compareDocumentPosition(settings)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     })
 
-    /** This is the test the placeholder bell asked to have changed: there is
-     * a feed behind it now, so a badge is a number the panel can account for
-     * rather than a decoration that lies. The count is also in the accessible
-     * name — a red dot says nothing to a screen reader. */
+    /** The count is also in the accessible name — a red dot says nothing to a screen reader. */
     it('carries an unread badge that matches the feed behind it', async () => {
       serveNotifications()
       render(<App />)
@@ -165,10 +161,6 @@ describe('App shell', () => {
 })
 
 
-/** Without a catch-all, an unknown URL rendered the header over an empty
- * `<main>` — every control present, nothing beneath them. On a terminal
- * that otherwise always shows numbers, that reads as a crash rather than a
- * wrong address. */
 describe('unknown routes', () => {
   function renderAt(path: string) {
     window.history.pushState({}, '', path)

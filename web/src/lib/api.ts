@@ -407,10 +407,7 @@ function ytdPeriod(now: Date): string {
  *
  * The two intraday rows are **regular hours only** — the server filters
  * extended hours out — so a session is 78 five-minute bars or 26
- * fifteen-minute ones, and 1W is five of the latter. Size a new button
- * against those figures and not against a 6.5-hour day stretched over 24:
- * an all-hours 1D at 5Min would be 288, and these counts read as though
- * they were once computed that way.
+ * fifteen-minute ones, and 1W is five of the latter.
  *
  * Every row sits inside the 2,000-point-per-symbol ceiling with room to
  * spare. Finer is permitted where it fits — 1M at 15Min is ~572 points —
@@ -468,16 +465,9 @@ export interface ChartSeries {
    * reporting a skew as a quiet Sunday is a confident answer to a question
    * nobody answered.
    *
-   * **Set whether or not the other field was populated**, which is the
-   * whole point of the flag and the part that was missing. It used to be
-   * computed only on the both-empty return path, so the shape that
-   * actually occurs — `history: [...]` with no `intraday` key, a server
-   * predating the split — came back as an ordinary
-   * `{ resolution: 'daily', points }`. The only remaining detector was
-   * requested-against-served resolution, and that mismatches only when the
-   * request was intraday: `1D` and `1W`. On `1M`/`3M`/`YTD`/`1Y`/`All` a
-   * stale server's default 400 closes drew cleanly under an `over 3M`
-   * label measuring a year, with nothing on screen saying so.
+   * Set whether or not the other field was populated: `history` with no
+   * `intraday` key is the skew that happens, and requested-against-served
+   * resolution is blind to it on the five daily ranges.
    *
    * **It states a fact about the response, not what to render.** Which of
    * the two states it is comes from combining it with `points`:
@@ -513,15 +503,9 @@ export function quoteSeries(quote: UnderlyingQuote): ChartSeries {
   const intraday = Array.isArray(quote.intraday) ? quote.intraday : null
   const history = Array.isArray(quote.history) ? quote.history : null
 
-  // `||`, not `&&`, and computed **before** the returns rather than on the
-  // empty one. Both fields are non-optional lists in the schema, so a
-  // *missing* one is skew whichever it is and whether or not the other one
-  // came back full — there is no shape in which the server means "no
-  // session" by omitting a key. It was `&&` on the both-empty path only,
-  // which missed the shape that actually occurs: `history` populated, no
-  // `intraday` key. That returned a clean daily series and left the whole
-  // detection to requested-against-served resolution, which is blind on
-  // the five daily ranges. See `ChartSeries#missingField`.
+  // `||`, not `&&`, computed before the returns: `history` with no
+  // `intraday` key is the skew that happens, and the resolution check is
+  // blind to it on the five daily ranges. See `ChartSeries#missingField`.
   const missingField = intraday === null || history === null
 
   if (intraday !== null && intraday.length > 0) {
@@ -539,10 +523,6 @@ export function quoteSeries(quote: UnderlyingQuote): ChartSeries {
     }
   }
   // Empty either way, but for two different reasons — see `missingField`.
-  // A stale server answering `history: []` with no `intraday` key for a
-  // symbol it has no daily bars for (a recent listing, a halted name) read
-  // as a quiet Sunday: the chart told the user to try a longer range, at a
-  // server that ignores `period` and answers every range the same.
   return { resolution: null, points: [], missingField }
 }
 
@@ -584,8 +564,7 @@ export function formatSeriesKey(
   // worse version of the same reason: this runs inside Recharts'
   // `tickFormatter` and `labelFormatter`, so a key `Intl` cannot parse
   // raises RangeError *during render* and takes the chart and the Markets
-  // tree down for an axis label. The caption was guarded and this was not,
-  // which only moved the crash from the caption to the axis.
+  // tree down for an axis label.
   //
   // The key itself is the fallback: it is what the server said, it is
   // never empty, and an axis reading `2026-13-45` is a legible fault where
@@ -663,14 +642,6 @@ export interface OrdinalPoint extends SeriesPoint {
 
 /** Place an intraday series by **index rather than by instant**.
  *
- * **This is not what makes the sessions concatenate.** They already did.
- * The axis this replaced was a bare `dataKey="key"` with no `type` and no
- * `scale`, which Recharts reads as `type: 'category'` on a point scale:
- * one evenly spaced slot per bar, the overnight hole already closed. No
- * build of this chart ever drew a week as five thin bands with the nights
- * to scale, and a comment claiming one did sends the next reader hunting a
- * defect that was never there.
- *
  * What the explicit index buys is **the seams and the ticks**, neither of
  * which a category axis can do. A `ReferenceLine` on a category axis lands
  * *on top of* a bar, and a session seam has to sit in the half-step
@@ -710,14 +681,8 @@ export function ordinalSeries(points: readonly SeriesPoint[]): OrdinalPoint[] {
  * single-session window returns `[]` and draws no separator at all — a rule
  * with nothing to separate.
  *
- * **Intraday only, and now stated in the signature rather than implied.**
- * The resolution is a parameter and a daily series returns `[]`: its keys
- * are calendar dates, one per session, so every point after the first is a
- * boundary and the honest answer for that shape is a rule on every bar —
- * which is not a thing anybody wants drawn. Its sibling `seriesSpansDays`
- * documents the same constraint in prose; this one takes it as an
- * argument, because the wrong answer here is 250 hairlines rather than one
- * over-dated tick.
+ * **Intraday only.** Daily returns `[]` because its keys are calendar
+ * dates, one per session, so every point after the first would be a seam.
  *
  * The comparison is the **ET market date** of each instant, via
  * `marketToday`, never a bare `new Date()` and never the UTC date: a 16:00
@@ -774,13 +739,7 @@ export function sessionBoundaries(
  * the part of the window anybody is looking at, while the oldest keeps its
  * label. The spread is mildly irregular when `max` does not divide the
  * candidates (eight opens label days 1, 2, 4, 5, 7 and 8); an unevenly
- * spaced label is cosmetic and a missing last day is wrong.
- *
- * No live window reaches that case — `1D` has no seams at all and `1W` has
- * at most four — so this is a property kept against the next range button
- * rather than a fix to something on screen. It is here because
- * `api.test.ts` claimed it and the code did not hold it, and of the two the
- * claim was the better behaviour. */
+ * spaced label is cosmetic and a missing last day is wrong. */
 export function ordinalTicks(
   count: number,
   boundaries: readonly number[] = [],
@@ -892,8 +851,7 @@ export interface SeriesChange {
  * be an instant rather than a day: indices arrive in whichever order the
  * drag happened, a drag that never left its start is not a window, and a
  * zero starting value makes the percentage meaningless rather than merely
- * large. Fold the two together when `chart.ts` is next in scope — this
- * change does not own that file.
+ * large.
  *
  * Display-only, like every other figure computed in the browser. */
 export function seriesChange(
@@ -1066,11 +1024,7 @@ export function fetchStocks(
 /** Quoted underlyings with their series, at the resolution asked for.
  *
  * `window` is whatever a range control resolved to — see `windowForRange`.
- * Omit it and the server's own defaults apply (`400D` at `1D`).
- *
- * **`history_days` is not sent and is not accepted here any more.** It is a
- * deprecated alias for `period`, and sending both is a 422; one spelling on
- * this side is what makes that unreachable. */
+ * Omit it and the server's own defaults apply (`400D` at `1D`). */
 export function fetchUnderlyings(
   symbols?: readonly string[],
   window?: SeriesWindow,
@@ -1257,10 +1211,7 @@ export function wireMoney(value: number): string {
 }
 
 /** The five ceilings. `value` may be `null`, which means **no ceiling is
- * configured** — say so, never substitute a number. Two order tickets once
- * did this lookup themselves with different fallbacks, `?? 7` and `?? 0`, so
- * one invented a ceiling nobody had set and the other reported every trade
- * as over-limit. */
+ * configured** — say so, never substitute a number. */
 export function fetchRiskLimits(options: RequestOptions = {}): Promise<RiskLimit[]> {
   return request<RiskLimit[]>('/settings/limits', options)
 }

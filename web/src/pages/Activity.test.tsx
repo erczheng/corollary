@@ -17,11 +17,7 @@ import type {
 /** Activity reads five endpoints and holds no server state of its own.
  * These payloads are the shapes the live paper account actually returned on
  * 2026-09-12 — including `rejectionReason: null`, which is what the wire
- * sends and what the type had to be widened to accept.
- *
- * Nothing here comes from `mockData.ts`. The page is a data-source swap, so
- * a fixture imported from the Phase 1 file would prove the old rendering
- * against the old data and nothing about the new path. */
+ * sends. */
 
 const PAGE_SIZE = 15
 
@@ -481,9 +477,7 @@ describe('Closings the lifetime figures are missing', () => {
     expect(within(gap).getByText(/GME1261016C00003000, GME1261016C00005000/)).toBeInTheDocument()
   })
 
-  /** The cause is not stored by any Phase 2 table (decision 14 — it lands
-   * at step 8). A confident wrong reason on a money figure is worse than an
-   * admitted gap, so the panel says the count and stops. */
+  /** `/stats` carries a count, not a cause, so the panel must not name one. */
   it('does not assert a reason it cannot evidence', async () => {
     stubFetch({ stats: STATS_GAP })
     await renderActivity()

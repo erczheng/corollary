@@ -74,10 +74,7 @@ const CHAIN_SECTION_ID = 'options-chains'
 const TH = 'whitespace-nowrap px-3 py-1 text-label-sm uppercase text-on-surface-variant'
 const TD = 'px-3 py-1 align-middle'
 const TD_NUM = `${TD} whitespace-nowrap text-right text-data-md text-on-surface`
-/** Trade and Chart — this page's two row actions. 24px inside a 32px row,
- * and `flex w-fit` rather than inline because a lone inline-level control
- * in a cell rides the cell's text baseline and brings a descender's worth
- * of strut with it. `ml-auto` right-aligns it without a wrapper. */
+/** Trade and Chart — this page's two row actions (24px inside a 32px row). */
 const ROW_BUTTON =
   'ml-auto flex h-6 w-fit items-center rounded border border-outline px-2 text-label-sm text-on-surface-variant transition-colors duration-base ease-standard hover:bg-surface-container'
 
@@ -296,13 +293,8 @@ function volumeNote(basis: VolumeBasis, volumeDate: string | null): string {
 }
 
 function volumeTitle(basis: VolumeBasis, volumeDate: string | null): string {
-  // `== null`, not `=== null`. The field is nullable by contract, but it is
-  // also *absent* whenever the running server predates the commit that added
-  // it -- and a page served by a stale API is exactly when this renders. A
-  // strict check lets `undefined` through to `formatExpiry`, which throws
-  // `RangeError: Invalid time value` and unmounts the whole stocks table.
-  // That happened: version skew blanked the page with no message at all,
-  // which is a worse answer than naming the session we cannot name.
+  // `== null`, not `=== null`: an older server omits the key, which would
+  // throw `RangeError` in `formatExpiry`.
   const day = volumeDate == null ? 'an unnamed session' : formatExpiry(volumeDate)
   switch (basis) {
     case 'partial':
@@ -472,9 +464,6 @@ function OptionsChains({
                         }`}
                       >
                         <td className={`${TD} text-body-sm text-on-surface`}>{c.symbol}</td>
-                        {/* An expiry is a date, not an instant — formatExpiry
-                            parses it as UTC. Rendered in ET it would show
-                            the day before. */}
                         <td className={`${TD} whitespace-nowrap text-body-sm text-on-surface-variant`}>
                           {formatExpiry(c.expiration)}
                         </td>
@@ -491,12 +480,6 @@ function OptionsChains({
                         <NumCell value={c.bid} format={formatUsd} reason="no active bid" />
                         <NumCell value={c.ask} format={formatUsd} reason="no active offer" />
                         <NumCell value={c.volume} format={formatInteger} reason="no print this session" />
-                        {/* Decision 15: open interest has no permissible
-                            free source on the Basic plan, so it arrives
-                            only where the vendor happened to carry it. A
-                            real 0 means nobody holds the contract and is
-                            printed as 0; an absence is printed as an
-                            absence. The two are different facts. */}
                         <NumCell
                           value={c.openInterest}
                           format={formatInteger}
@@ -536,11 +519,6 @@ function OptionsChains({
                             <button
                               type="button"
                               aria-expanded={open}
-                              /* The expiry is part of the name because a
-                                 strike and a right are not unique — the same
-                                 $410 call is listed on three expirations, and
-                                 without it a screen reader hears the same
-                                 button three times. */
                               aria-label={`${open ? 'Close' : 'Trade'} ${c.symbol} ${c.strike} ${c.type} ${formatExpiry(c.expiration)}`}
                               onClick={() => setExpanded(open ? null : key)}
                               className={ROW_BUTTON}
@@ -591,36 +569,15 @@ function OptionsChains({
  * equity symbols this page is actually looking at, so the ~22 stream slots
  * left over after the position book are spent on them.
  *
- * Two things are on screen, not one: the stock table's visible rows, and —
- * when a chain is open — **the underlying its whole ladder is priced
- * from**. The chain leads the list, because the chain section renders
- * above the table and order decides who survives the caps;
- * `marketsVisiblePayload` in `markets.ts` states that reasoning and is
- * tested without a viewport.
+ * Returns the ref for the stock table's `tbody`. Payload ordering and diffing
+ * live in `marketsVisiblePayload` / `marketsVisibleDiffers` in `markets.ts`;
+ * the socket lives in `liveSocket.ts`.
  *
- * Returns the ref for the stock table's `tbody`. Only the *observer wiring
- * and the debounce timer* live here; what may be sent and whether it is
- * news are `marketsVisiblePayload` / `marketsVisibleDiffers` in
- * `markets.ts`, and the socket itself is `liveSocket.ts`, which observes
- * nothing and diffs nothing by design.
- *
- * Three things this deliberately does **not** do, each of them rule 4
- * applied to a stream budget — a client that could evict a held contract
- * from the stream could make a position mark stale by scrolling:
- *
- * - **No retry, no escalation, no widening on a refusal.** A refused hint
- *   is one refused message on a live socket. The page is polled at
- *   {@link MARKETS_FOREGROUND_POLL_MS} regardless, so what a lost slot
- *   costs is freshness, never a price.
- * - **No reconnect replay.** `LiveSocket` already re-sends the last hint on
- *   `onopen`, because the server drops it when the connection that sent it
- *   closes. A second replay here would be a double send.
- * - **Nothing on screen depends on a hinted row being streamed.** Every row
- *   still falls back to the polled query row, so a refused hint costs a
- *   little freshness and freezes nothing. If freshness here were ever
- *   load-bearing, a refusal would freeze a row — the exact failure rule 4
- *   exists to prevent.
- */
+ * Three things this does **not** do (rule 4 — a client that could evict a
+ * held contract from the stream could make a position mark stale by scrolling):
+ * - No retry, no escalation, no widening on a refusal.
+ * - No reconnect replay (`LiveSocket` already re-sends on `onopen`).
+ * - Nothing on screen depends on a hinted row being streamed. */
 function useViewportHint(
   pageItems: readonly LiveStockRow[],
   /** The open chain's underlying, or null for no open chain. Lifted state
@@ -693,16 +650,7 @@ function useViewportHint(
 
   const settle = useCallback(() => {
     timer.current = null
-    // A fresh observer has not said what is on screen yet, so there is
-    // nothing to report — see {@link awaitingObserver}. Its first callback
-    // schedules another settle, so this drops no message; it only declines
-    // to invent an empty one. The unmount send calls `flush` directly and
-    // is deliberately not gated: leaving the page *is* an empty viewport.
     if (awaitingObserver.current) return
-    // An open chain gets no bypass around the gate above and no second
-    // gate of its own. A chain opened while a fresh observer still owes
-    // its first answer goes out one debounce later, on that answer — a
-    // late message rather than a dropped one.
     flush(
       marketsVisiblePayload(
         chain.current,
@@ -725,10 +673,6 @@ function useViewportHint(
   const pageKey = pageItems.map((s) => s.symbol).join(' ')
   useEffect(() => {
     order.current = pageKey === '' ? [] : pageKey.split(' ')
-    // The previous page's rows are not on screen any more, whatever the
-    // observer last said about them. Until the new observer reports, the
-    // *correct* reading of this empty set is "unknown", which is what
-    // `awaitingObserver` below encodes.
     visible.current = new Set()
     awaitingObserver.current = false
     // Scheduled unconditionally, because the rows may have gone away
@@ -752,8 +696,6 @@ function useViewportHint(
       schedule()
     })
     const rows = tbody.querySelectorAll<HTMLElement>('tr[data-symbol]')
-    // Only rows that are actually being watched put an answer in flight.
-    // Watching nothing is not "unknown", it is "nothing".
     awaitingObserver.current = rows.length > 0
     for (const row of rows) observer.observe(row)
     // Disconnect only. **Not** a send: this cleanup also runs on an ordinary
@@ -788,9 +730,7 @@ function useViewportHint(
   }, [chainUnderlying, schedule])
 
   // Leaving the page. An empty list is the correct way to say nothing is on
-  // screen, and it is only news if something was in force. Unchanged by
-  // the chain: `flush([])` names no symbols at all, and a chain that is
-  // still open leaves the page with everything else.
+  // screen, and it is only news if something was in force.
   useEffect(
     () => () => {
       if (timer.current !== null) clearTimeout(timer.current)
@@ -800,30 +740,9 @@ function useViewportHint(
     [flush],
   )
 
-  // **Finding F5 from (a)'s audit, made exact by WEB-5.** A refusal means
-  // the hint did not apply and *the previous one still stands*
-  // server-side — so believing the refused hint is in force can leave the
-  // tier silently empty for a session. Reverting to the last delivered
-  // value models the server exactly: what it holds after refusing is what
-  // it held before the refused message arrived.
-  //
-  // **Why not `null`,** which is what this recorded until WEB-5. `null`
-  // means *nothing is believed to be in force*, which is one state too
-  // few. On the next ordinary settle it is merely imprecise — a duplicate
-  // the server answers UNCHANGED, no re-plan, no cost. On **unmount** it
-  // is a dropped message: `flush([])` diffs the empty list away against a
-  // `null` record and says nothing at all, so the engine keeps
-  // `MARKETS_VISIBLE` units for rows on nobody's screen until the socket
-  // closes. Reverting is what keeps that `[]` news.
-  //
-  // Reverting when there was no previous value *is* reverting to `null`,
-  // and that is correct: a refused first hint leaves the server holding
-  // nothing.
-  //
-  // **Still not a retry.** Nothing is sent from here; the next genuine
-  // settle sends. And if what that settle computes equals what the server
-  // already holds, the diff correctly stays silent — that silence is the
-  // precision being bought, not a suppressed message.
+  // Revert to the last delivered hint, not `null`: from `null` the unmount
+  // `[]` is diffed away and the engine keeps the slots until the socket
+  // closes. No send happens here.
   //
   // A refusal that arrives *after* a later send reverts one step too far.
   // That is the same safe direction `null` was, and the only direction
@@ -832,9 +751,9 @@ function useViewportHint(
   // can leave the client believing *more* than the server holds, which is
   // the belief that could strand a slot.
   //
-  // **This is unambiguous only while the client sends one kind of message.**
-  // The error frame is `{code, message}` and cannot say which message was
-  // refused, so a second kind needs a discriminator from the server.
+  // Safe only while `markets_visible` is the one frame this client sends:
+  // the error frame is `{code, message}` and cannot name the refused message,
+  // so a second kind needs a discriminator from the server.
   const streamError = useUIStore((s) => s.lastStreamError)
   useEffect(() => {
     if (streamError?.code !== 'subscription_refused') return
@@ -857,13 +776,7 @@ function StocksAndEtfs({
   stocks: LiveStockRow[]
   /** No snapshot **yet** — the first read is still in flight. */
   loading: boolean
-  /** No snapshot **ever**: a cold failure, with nothing to put on screen.
-   *
-   * A poll that failed *on top of* a good snapshot must not arrive here.
-   * That is staleness, not a failure, and the header reports it — replacing
-   * 180 live rows, their pagination, the search and any expanded chart with
-   * a red panel for 400ms tells an operator the market-data feed is down
-   * while it is not. See `pollFailed` in `Markets`. */
+  /** No snapshot **ever**: a cold failure. See `pollFailed` in `Markets`. */
   error: unknown
   onViewChain: (symbol: string) => void
   /** The open chain's underlying, for the viewport hint — **not** for
@@ -984,25 +897,11 @@ function StocksAndEtfs({
                         <span className="block truncate">{s.name}</span>
                       </td>
                       <td className={TD_NUM}>{formatUsd(s.price)}</td>
-                      {/* Derived, not served: `s` is a `LiveStockRow`, so
-                          both of these were computed from the price in the
-                          cell above and the previous close behind it
-                          (`changeOf` / `changePctOf`). Reading them off the
-                          response instead is how a row reports +1.2% beside
-                          a price that is down. */}
                       <SignedCell value={s.change} reason={NO_PREVIOUS_CLOSE} />
                       <SignedCell value={s.changePct} percent reason={NO_PREVIOUS_CLOSE} />
                       {/* Compact, unlike the chain's volume: nine digits of
                           share count would set the column's width for the
-                          sake of precision nobody reads off a screener.
-
-                          The session is named beside the number, per row.
-                          "Traded so far today" and "all of last Monday" are
-                          different measurements, and a column that means
-                          either one silently makes a busy stock read as
-                          quiet. A completed session that is not the latest
-                          one on the table shows its date instead, so a
-                          symbol that stopped printing is visibly stale. */}
+                          sake of precision nobody reads off a screener. */}
                       <td className={`${TD_NUM}`} title={volumeTitle(basis, s.volumeDate)}>
                         {s.volume === null ? (
                           <Unavailable reason="no daily bar in the window; this is not a zero" />
@@ -1129,12 +1028,7 @@ function StocksAndEtfs({
 export function Markets() {
   const accountMode = useUIStore((s) => s.accountMode)
 
-  // Decision 18's foreground state, and *this* is where the "which page is
-  // open" term comes from: the component that consumes the data is the
-  // component that mounts the hook, so there is no navigation flag to keep
-  // in sync and nothing survives a crash, a modal, or a route somebody
-  // forgot. Mounting supersedes the app-level background interval; the
-  // app-level one resumes when this page unmounts.
+  // Mounting supersedes the app-level background poll (`useMarketPoll`).
   useMarketPoll(MARKETS_FOREGROUND_POLL_MS)
 
   const stocksQuery = useStocks()
@@ -1157,19 +1051,8 @@ export function Markets() {
   const symbols = underlyingSymbols(stocks)
 
   // **A failed poll is staleness; only a cold failure is a failure.**
-  // TanStack marks a query `error` on *any* failed fetch and leaves the last
-  // good `data` in place, so on a 400ms cadence one 503 — an Alpaca blip, an
-  // API restart — would otherwise throw the whole table away and put it back
-  // a tick later, strobing between prices and a red panel two or three times
-  // a second. Worse, a *background* poll that failed on a page the user was
-  // not even looking at would greet them with a failure panel on arrival at
-  // Markets, which inverts the reason the background leg exists.
-  //
-  // So the two conditions are split the way the loading branch already
-  // splits them (`isPending` is "no data yet"): the panel is for "no data at
-  // all", and a failure over a good snapshot is reported in the header. The
-  // `Read …` stamp freezes on its own — `dataUpdatedAt` only advances on
-  // success — and the pill beside it says why it stopped.
+  // See `refetchStocks` in `queries.ts`; the `Read …` stamp freezes and the
+  // header pill says why.
   const haveSnapshot = stocksQuery.data !== undefined
   const pollFailed = stocksQuery.isError && haveSnapshot
 
@@ -1265,13 +1148,7 @@ export function Markets() {
       <StocksAndEtfs
         stocks={stocks}
         loading={stocksQuery.isPending}
-        // For the viewport hint only. The chain section renders above this
-        // table, so the underlying leads the hint — see
-        // `marketsVisiblePayload`.
         chainUnderlying={underlying}
-        // The cold failure only, and the sibling of `isPending`: that is
-        // "no data yet", this is "no data at all". A poll that failed over
-        // a good snapshot goes to the header pill, never here.
         error={haveSnapshot ? null : stocksQuery.error}
         onViewChain={(symbol) => {
           setUnderlying(symbol)

@@ -1,10 +1,8 @@
 """Rule 9, with a producer attached. The switch was proven; now it is armed.
 
 ``tests/engine/test_runtime.py`` proves the dead-man's switch by recording
-activity **by hand**. Until step 8d part 2 nothing else called those
-recorders, so the switch was a well-tested switch wired to nothing. These
-tests close that gap: a real :class:`EngineRuntime` is handed to a real
-``AlpacaQuoteStream`` as its activity recorder, and the halt is observed
+activity **by hand**. These tests attach a real :class:`EngineRuntime` to a
+real ``AlpacaQuoteStream`` as its activity recorder, and observe the halt
 through the database row a human would have to clear.
 
 Every test here carries ``@pytest.mark.risk``, on the line
@@ -311,8 +309,7 @@ async def test_a_reconnect_does_not_clear_a_halt(
     already holds.
 
     **There is no ``check_watchdog`` between the close and the reconnect, and
-    that absence is the test.** This used to place one there, which supplied
-    by hand the one step production does not take: the supervisor ticks every
+    that absence is the test.** The supervisor ticks every
     ``WATCHDOG_INTERVAL_SECONDS`` and the reconnect takes ``reconnect_delay(1)``
     -- one second -- so in the shipped app the reconnect has *already
     happened* by the time anything evaluates the close. A test that ticks in
@@ -359,13 +356,9 @@ async def test_a_close_and_a_reconnect_between_two_ticks_still_halts(
     """The window the supervisor would otherwise never see into.
 
     A 1006 at 10:00:02 that reconnects at 10:00:03.2, between ticks at
-    10:00:00 and 10:00:05. The close was recorded and the reopen used to
-    *erase* it, so the tick at 10:00:05 found nothing wrong: no halt, no
-    notification, no human resume -- for a connection demonstrably lost, with
-    no replay on either socket, so every quote in the gap is simply gone.
-    That is the common case rather than a rare one, which is what made it the
-    finding that defeated the step: the switch this file exists to arm was
-    firing only when a reconnect took longer than the supervisor period.
+    10:00:00 and 10:00:05. The close outlives the reopen until a tick
+    observes it, because neither socket replays and every quote in the gap is
+    simply gone.
 
     Nothing here forces an evaluation. The socket is given no new power --
     ``StreamActivityRecorder`` still exposes three recorders and no way to
@@ -449,10 +442,8 @@ async def test_a_reconnect_after_a_repaired_halt_still_leaves_it_halted(
 # Two sockets, two liveness clocks, one halt
 # --------------------------------------------------------------------------
 #
-# Everything above drives one socket, which is what let the shared clock hide:
-# with a single producer "is any socket alive" and "is every socket alive" give
-# the same answer. These two attach a real `AlpacaTradeUpdateStream` as well,
-# because the socket whose death used to be invisible is the order one.
+# These three attach a real `AlpacaTradeUpdateStream` as well, to check
+# per-socket liveness when the order socket goes quiet while quotes flow.
 
 AUTHORIZED = {
     "stream": "authorization",
@@ -486,15 +477,12 @@ def order_client(
 async def test_a_silent_order_socket_halts_while_quotes_keep_flowing(
     runtime: EngineRuntime, db_engine: Engine, clock: Clock, notifier: SpyNotifier
 ) -> None:
-    """The measured defect, end to end, through the database row.
+    """A silent order socket halts even while quotes keep flowing.
 
     ``trade_updates`` authorizes and then says nothing -- an escaped
-    ``OverflowError``, an undocumented close code, a vendor that stops
-    answering. The option stream quotes throughout. Under one shared liveness
-    clock the watchdog answered ``None`` for as long as the quotes lasted, so
-    the book stopped receiving fills with rule 9 believing the feed healthy:
-    *"reconnecting into an unverified position state"* with no reconnect even
-    attempted.
+    ``OverflowError``, an undocumented close code, or a vendor that stops
+    answering. The option stream quotes throughout, so a silent order socket
+    must still halt rule 9 on its own liveness clock.
     """
     orders, order_socket = order_client(
         [AUTHORIZED, LISTENING], runtime=runtime, clock=clock
@@ -502,7 +490,7 @@ async def test_a_silent_order_socket_halts_while_quotes_keep_flowing(
     order_socket.push(lambda: orders.begin_close())
     await orders.run_session()
     # Our own close, so nothing is recorded: the socket is simply quiet from
-    # here, which is the state that used to be invisible.
+    # here.
     assert runtime.check_watchdog() is None
 
     # Quotes keep arriving, well past the ninety seconds.
@@ -535,11 +523,11 @@ async def test_a_silent_order_socket_halts_while_quotes_keep_flowing(
 async def test_a_reopen_on_the_quote_socket_does_not_report_the_order_socket_back(
     runtime: EngineRuntime, db_engine: Engine, clock: Clock
 ) -> None:
-    """``_close_reopened`` attributed one socket's reopen to another's close.
+    """A reopen on the quote socket does not mark the order socket reconnected.
 
     The order socket drops; the quote socket authenticates a fraction of a
-    second later. The alert said *"has since reconnected"* -- about a feed that
-    was still down and would stay down.
+    second later. The alert must not say *"has since reconnected"* about the
+    feed that is still down.
     """
     orders, _ = order_client(
         [AUTHORIZED, LISTENING, SocketClosed("1006 abnormal closure")],

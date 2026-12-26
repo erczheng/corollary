@@ -84,20 +84,12 @@ one is more than two sessions old (a long downtime). The Saturday sentiment
 audit runs a missed slot once, when ``audit_run`` holds no run since it, and
 defers to the calendar's close if the start is in session
 (``_sentiment_audit_catch_up``). Until that catch-up has settled, the
-tradeability job's verdict backfill does not try the audit's run lock
-(:attr:`ScheduledJob.catch_up_settled`, owner decision Q25): its first grid
-slot can fall seconds after start, or on the close the catch-up deferred
-to, and holding the lock then would refuse the missed week's run. The slots themselves are
+tradeability job's verdict backfill stands aside (see :class:`CatchUpGate`).
+The slots themselves are
 **anchored to the session open** (``open + k * interval``), not to the instant
 the process started: anchored to the start, every save would push the first
 run a full interval out, and a developer saving more often than the interval
 would starve the job for the whole session.
-
-A job asleep toward its next slot can be told its schedule changed
-(:attr:`ScheduledJob.replan`). It asks the schedule again and moves only to
-an **earlier** slot, never a later one, and runs nothing at that moment: a
-planned slot is never delayed or skipped. Only ``econ_first_prints`` has one
--- the dates refresh adding a release to its plan (handoff item D).
 
 A run that fetched nothing is *skipped*, not a success
 ------------------------------------------------------
@@ -762,11 +754,7 @@ class AfterCloseUntil:
     every`` for ``k = 0, 1, 2, ...``, each strictly before ``until(session)``
     -- a grid anchored at the session's own first slot, so a restart lands
     back on it -- and then one **closing slot at ``until(session)``
-    exactly**, whether or not it falls on the grid. The put/call job's
-    retries (C4, U6): 17:00 ET then every 15 minutes to 23:45 ET, then
-    midnight ET, the read window's end; a half-day from 14:00 ET. The
-    closing slot is the instant the window shuts: the put/call body reads
-    nothing there and logs the session a gap if it has no row.
+    exactly**, whether or not it falls on the grid.
     A session whose ``until`` is not after its first slot has none.
 
     ``until`` is clamped to a day after the close, which keeps every slot of
@@ -1228,9 +1216,9 @@ class ScheduledJob:
     #: Run once when the scheduler starts, before the first slot, with the
     #: same failure handling as :attr:`run`. It must decide from the rows it
     #: finds whether anything is missing, and do nothing when not -- see the
-    #: module docstring's *Clocks*. The one exception is the watch tier's,
-    #: which always makes one request: its cadence cannot be known until it
-    #: has (see ``_news_watch_tier_catch_up``).
+    #: module docstring's *Clocks*. Two exceptions always run at every start:
+    #: the watch tier's (see ``_news_watch_tier_catch_up``) and
+    #: ``calendar_central_banks``.
     catch_up: JobBody | None = None
     #: What the job's **own task** runs when woken early through a
     #: :class:`JobWake`, between slots. ``None`` -- every job but the two
@@ -1239,15 +1227,9 @@ class ScheduledJob:
     #: about the Cash-only tickers), because it runs outside the slot its full
     #: body is budgeted for. See :meth:`Scheduler.waker`.
     woken: JobBody | None = None
-    #: An event another job waits on until this job's :attr:`catch_up` has
-    #: settled -- the sentiment audit's, which the tradeability job's verdict
-    #: backfill waits on (owner decision Q25, re-audit finding 1). The
-    #: scheduler **clears** it in :meth:`Scheduler.start`, before any job's
-    #: task exists, and the catch-up body sets it when it returns, raises or
-    #: is cancelled. So it reads "pending" only while a started scheduler
-    #: holds this job: a job set built but never started, or a scheduler
-    #: without this job, leaves it as created -- set -- and blocks nobody.
-    #: ``None`` for every other job.
+    #: Set when this job's :attr:`catch_up` has settled, so the tradeability
+    #: backfill stops standing aside; see :class:`CatchUpGate`. ``None`` for
+    #: every other job.
     catch_up_settled: CatchUpGate | None = None
     #: Seconds :meth:`Scheduler.aclose` waits for this job's task after its
     #: first cancel before cancelling it again (:func:`await_cancelled_audit`).
@@ -1319,11 +1301,8 @@ class JobStatus:
     #: **failure** is a failure, recorded above and logged ``phase="woken"``.
     woken_runs: int = 0
     #: When the latest woken run **that did not skip** started, UTC -- the
-    #: clock :data:`WOKEN_RUN_MIN_INTERVAL` is measured from. A success or a
-    #: failure sets it; a :class:`JobSkipped` does not, because every woken
-    #: body skips before its first request, and charging the cap for no
-    #: request would refuse the next legitimate wake for an hour (unit 2b
-    #: audit). ``None`` while every woken run so far has skipped.
+    #: clock :data:`WOKEN_RUN_MIN_INTERVAL` is measured from (not charged by a
+    #: skip; see there). ``None`` while every woken run so far has skipped.
     last_woken: datetime | None = None
     #: The phase of the run behind :attr:`last_failure`: ``"scheduled"``,
     #: ``"catch_up"`` or ``"woken"``; ``None`` before any failure. A woken
@@ -1452,11 +1431,6 @@ async def await_cancelled_audit(
     sent -- the owner's ruling on the Q26 audit (L1). Never raises the
     task's own outcome. A cancellation of this coroutine cancels the task
     too, as ``asyncio.gather`` would, and propagates.
-
-    Used for the ``sentiment_audit`` job (:meth:`Scheduler.aclose`, through
-    :attr:`ScheduledJob.shutdown_grace`) and for the lifespan's manual run.
-    It is **not** for any other job: the owner chose (iii), bounding only
-    these two, over (ii), bounding every job.
     """
     bound = AUDIT_SHUTDOWN_GRACE if grace is None else grace
     loop = asyncio.get_running_loop()
@@ -1597,12 +1571,9 @@ class Scheduler:
         logged it at the moment it died. A cancellation of ``aclose`` itself
         still propagates.
 
-        Every task is cancelled once and awaited with no bound, **except** a
-        job with a :attr:`ScheduledJob.shutdown_grace` -- only the
-        ``sentiment_audit`` job (owner decision Q26, option iii). Its task
-        is cancelled a second time if it is still running that long after
-        the first (:func:`await_cancelled_audit`), so its worker thread's
-        step cannot hold the rest of shutdown.
+        A job with :attr:`ScheduledJob.shutdown_grace` gets a second cancel
+        through :func:`await_cancelled_audit`; every other task is cancelled
+        once and awaited.
         """
         # start() made one task per job, in job order.
         jobs = dict(zip(self._tasks, self._jobs))
@@ -1820,8 +1791,8 @@ class Scheduler:
         Same failure handling as a scheduled run (:meth:`_record_failure`,
         ``phase="woken"``); a success or a skip is logged and counted in
         :attr:`JobStatus.woken_runs` only -- see there for why. The cap's
-        clock, :attr:`JobStatus.last_woken`, is charged by a success or a
-        failure and **not** by a skip, which made no request.
+        clock, :attr:`JobStatus.last_woken`, is not charged by a skip; see
+        :data:`WOKEN_RUN_MIN_INTERVAL`.
         """
         wake.clear()
         body = job.woken
@@ -2268,8 +2239,7 @@ class PositionUnderlyings:
     instant it was last replaced; it holds no broker, no registry, no
     callable. It lives here rather than in ``corollary.api`` so that the
     object the context jobs are handed a view of is one whose module the
-    jobs' import scan may walk (unit 4B2 audit: the jobs used to hold a
-    callable that closed over the whole service registry).
+    jobs' import scan may walk.
 
     Two readers, one writer. ``GET /api/news/watch`` reads it; the jobs read
     it through :class:`HeldPositionUnderlyings`; the lifespan's
@@ -2518,8 +2488,8 @@ class ContextSessions:
 SPDR_SEED_AMENDED: Final = "spdr_seed_amended"
 
 #: How many undelivered notices :class:`ContextNotices` holds before it drops
-#: (and logs) the oldest. The only producer today is a weekly job; the bound
-#: exists so an app whose deliverer never started cannot grow without limit.
+#: (and logs) the oldest. The bound exists so an app whose deliverer never
+#: started cannot grow without limit.
 CONTEXT_NOTICE_BACKLOG: Final = 64
 
 
@@ -2638,15 +2608,8 @@ class ContextServices:
     **No engine runtime, no watchdog, no socket supervisor, no broker.** Rule
     9's switch is fed by the three vendor sockets and nothing else, and a job
     cannot call what it was never given. Adding the runtime here is the change
-    the isolation test exists to refuse. The positions the watch universe
-    needs arrive as :data:`PositionUnderlyingsSource` -- in production a
-    :class:`HeldPositionUnderlyings`, an in-memory read of a holder -- never as
-    a broker object, and never as a callable that *could* reach one: the
-    lifespan's refresher reads the paper account and writes the holder, and
-    is not in here. ``tests/engine/test_scheduler.py`` walks every object
-    reachable from the services the real lifespan builds (fields, partials,
-    bound methods, closure cells, instance attributes) and fails on a broker,
-    the service registry, the runtime or a socket supervisor.
+    the isolation test exists to refuse. See :class:`HeldPositionUnderlyings`
+    for how positions arrive without a broker.
 
     Every vendor is ``None`` when it is not configured; its jobs then return
     :class:`JobSkipped` with the reason, and the app boots regardless.
@@ -2693,19 +2656,16 @@ class ContextServices:
     funds: tuple[str, ...] = field(kw_only=True)
     position_underlyings: PositionUnderlyingsSource = _no_position_underlyings
     #: The Cash book's underlyings, **for the earnings and dividends calendar
-    #: scope only** (cash-session unit 2) -- or ``None``, and the calendar
-    #: scopes to the watch universe alone. In production a
-    #: :class:`HeldCashUnderlyings`: a holder read gated on the confirmed Cash
-    #: session (rule 5), never the Cash broker. Deliberately **not** a member
-    #: of the watch universe, so news polling, the name books and the
-    #: sentiment audit never see it; see the calendar section's comment.
+    #: scope only** (cash-session unit 2); ``None`` scopes to the watch
+    #: universe alone. Cash never joins the watch universe; see
+    #: :class:`HeldCashUnderlyings` and the calendar section's comment.
     cash_underlyings: HeldCashUnderlyings | None = None
     #: The SPDR seed, for the sector leaders. The lifespan passes
     #: ``app.state.spdr_seed_loader`` so the jobs and the watch routes agree.
     #: ``None`` means the accepted N-PORT snapshot in *this* services'
     #: database (:func:`~corollary.data.seeds.nport.load_spdr_seed_from_db`
     #: over :attr:`session_factory`), filled in by ``__post_init__`` -- never
-    #: a file in the source tree (unit 4SEC-B2 retired the SSGA CSV).
+    #: a file in the source tree.
     seed_loader: Callable[[], SpdrSeed | None] | None = None
     #: SEC EDGAR, for the ``spdr_holdings`` job -- or ``None`` when
     #: ``SEC_USER_AGENT`` is unset (SEC requires a declared User-Agent and
@@ -2744,15 +2704,8 @@ class ContextServices:
     #: production the same ``FredProvider`` as :attr:`fred`, so its one
     #: ``api.stlouisfed.org`` limiter meters every FRED request.
     fred_vintages: VintageSource | None = None
-    #: Owner decision Q25, re-audit finding 1: whether the sentiment audit's
-    #: start-up catch-up has **settled** -- ran, skipped, deferred to the
-    #: close and then ran or skipped, failed, or was cancelled. The
-    #: tradeability job's verdict backfill stands aside until it is set, so
-    #: it can never take the audit's run lock ahead of the catch-up's run.
-    #: Created set: only a started scheduler holding the ``sentiment_audit``
-    #: job clears it (:attr:`ScheduledJob.catch_up_settled`), so services
-    #: with no audit job wired -- a test's, a script's -- never block the
-    #: backfill. A :class:`CatchUpGate`; read with ``is_set()`` only.
+    #: Owner decision Q25: cleared until the sentiment audit's start-up
+    #: catch-up has settled; see :class:`CatchUpGate`.
     audit_catch_up_settled: CatchUpGate = field(default_factory=CatchUpGate)
     #: StockTwits (step 9, S13): the keyless symbol stream the
     #: ``social_attention`` job walks, or ``None`` when the app was built
@@ -2906,8 +2859,8 @@ TRADEABILITY_BACKFILL_BOUND: Final = MAX_TICKERS_PER_RUN
 #: The backfill stands aside when a scheduled sentiment-audit slot is this
 #: close, before or after (inclusive). It holds the audit's run lock while it
 #: works (audit finding L3), and a scheduled run that finds the lock held by
-#: it waits, up to ``SENTIMENT_AUDIT_LOCK_WAIT``, then skips for the week
-#: (2026-11-20; before that it skipped at once). One job interval either side
+#: it waits, up to ``SENTIMENT_AUDIT_LOCK_WAIT``, then skips for the week.
+#: One job interval either side
 #: means no backfill starts at the slot itself, or close enough before it to
 #: still be holding the lock when the slot fires -- so the wait is for the
 #: rare backfill that started before this window and is still running.
@@ -3473,10 +3426,9 @@ async def _spdr_holdings(
     over :attr:`ContextServices.openfigi` (spec Q17), checked against the
     shared day's asset directory -- the same directory the builder is given.
 
-    **A missing precondition is a skip, never a stored refusal** (2026-10-07).
-    A stored refusal is a fact about the filing and suppresses the start-up
-    catch-up for :data:`SPDR_HOLDINGS_CATCH_UP_AFTER`; "the directory had not
-    loaded yet" is not one. So before the directory's first fetch the job
+    **A missing precondition is a skip, never a stored refusal** (see
+    :data:`SPDR_HOLDINGS_CATCH_UP_AFTER`). So before the directory's first
+    fetch the job
     skips without asking SEC anything, and with no OpenFIGI provider (said at
     INFO) the seam is :class:`UnavailableIsinResolver`: a quarter with
     ISIN-only lines aborts under
@@ -3522,9 +3474,6 @@ async def _spdr_holdings(
         rule = outcome.rule if outcome.rule is not None else SnapshotRule.SEC_UNAVAILABLE
         reason = outcome.reason or ""
         if rule is SnapshotRule.ISIN_SOURCE_UNAVAILABLE:
-            # Configuration, not a vendor failing: a skip, as an unset
-            # SEC_USER_AGENT is. The directory was checked above, so in the
-            # job this is "no OpenFIGI provider". Nothing was stored.
             return JobSkipped(
                 f"the N-PORT lines identified by ISIN alone cannot be resolved "
                 f"({reason}); OpenFIGI is the ISIN source (spec Q17). Nothing is "
@@ -3590,10 +3539,8 @@ async def _await_asset_directory(
 ) -> bool:
     """Wait, bounded, until ``holder`` holds a directory. True once it does.
 
-    Polls, because the holder has no event and growing one is a change to the
-    news side for one caller. The bound is counted in polls slept rather than
-    read off a clock, so a test's sleeper makes it exact and a real
-    ``asyncio.sleep`` can only make it longer, never shorter.
+    Polls, because the holder has no event; see :data:`SPDR_DIRECTORY_WAIT`
+    and :data:`SPDR_DIRECTORY_POLL`.
     """
     waited = timedelta(0)
     while holder.current() is None:
@@ -3610,9 +3557,8 @@ async def _spdr_holdings_catch_up(
     """At start: build only when nothing was ever recorded, or the last record is old.
 
     The seven-day gate is asked first -- a database read -- so a suppressed
-    catch-up never waits. Then, because every catch-up starts at once, it
-    waits up to :data:`SPDR_DIRECTORY_WAIT` for the ``asset_directory``
-    catch-up to fill the shared holder. If it does not, this skips and stores
+    catch-up never waits. Then it waits up to :data:`SPDR_DIRECTORY_WAIT` for
+    the ``asset_directory`` catch-up. If it does not, this skips and stores
     nothing, so the next start tries again.
     """
     unavailable = _spdr_unavailable(services)
@@ -3867,10 +3813,9 @@ async def run_sentiment_audit_now(
 
 
 #: How long the Saturday slot's run waits for the daily tradeability job's
-#: verdict backfill to release the run lock before it skips (2026-11-20).
-#: Owner decision Q25 made that backfill hold the lock; a slot that met it
-#: used to skip for the week, leaving the audit to the next start's catch-up
-#: (typically Monday 08:30). ``TRADEABILITY_BACKFILL_AUDIT_CLEARANCE`` keeps a
+#: verdict backfill to release the run lock before it skips. Owner decision
+#: Q25 made that backfill hold the lock, and a skip leaves the audit to the
+#: next start's catch-up. ``TRADEABILITY_BACKFILL_AUDIT_CLEARANCE`` keeps a
 #: backfill from *starting* near the slot, but one that started before the
 #: clearance window can still hold the lock when the slot fires. The backfill
 #: is bounded at ``TRADEABILITY_BACKFILL_BOUND`` pairs a run (one standard-root
@@ -3878,13 +3823,12 @@ async def run_sentiment_audit_now(
 #: thirty is generous for that and still well inside the two hours
 #: ``scripts/weekly_audit.py`` waits for the run (its ``RUN_DEADLINE``). A
 #: backfill still holding the lock after this is a problem of its own, and
-#: the slot skips as it used to, saying how long it waited.
+#: the slot skips, saying how long it waited.
 #:
 #: Only the backfill is waited for. Another audit run holding the lock grades
-#: the same labels, so the slot skips at once, as before. The start-up
-#: catch-up does not wait at all: the backfill stands aside until the
-#: catch-up has settled (``ContextServices.audit_catch_up_settled``), so the
-#: catch-up's run cannot meet the backfill's lock.
+#: the same labels, so the slot skips at once. The start-up catch-up does not
+#: wait at all: the backfill stands aside until it settles (see
+#: :class:`CatchUpGate`).
 SENTIMENT_AUDIT_LOCK_WAIT: Final = timedelta(minutes=30)
 #: How often that wait tries the lock again. The lock is a non-blocking
 #: ``threading.Lock`` with no event to await, so the wait polls. Counted in
@@ -3952,7 +3896,7 @@ async def _sentiment_audit_slot(
 ) -> JobSkipped | None:
     """The Saturday slot: :func:`_sentiment_audit`, unless a run already covers it.
 
-    ``Scheduler._run_job`` asks for the first slot from the instant before
+    ``Scheduler._run_job_loop`` asks for the first slot from the instant before
     the start-up catch-up, so a catch-up audit still running at 10:00 ET is
     followed by this slot as soon as it ends. Without this check that was a
     second full audit: a second ``audit_run`` row and the whole bar fetch
@@ -4263,11 +4207,8 @@ async def _sentiment_audit_catch_up(
 ) -> JobSkipped | None:
     """The start-up catch-up (:func:`_sentiment_audit_catch_up_body`), then the gate set.
 
-    :attr:`ContextServices.audit_catch_up_settled` is set in a ``finally``:
-    whether the catch-up ran, skipped, deferred to the close, raised or was
-    cancelled, the tradeability job's verdict backfill stops standing aside
-    for it (owner decision Q25, re-audit finding 1). Until then that
-    backfill never tries the run lock, so it cannot refuse this run.
+    :attr:`ContextServices.audit_catch_up_settled` is set in a ``finally``;
+    see :class:`CatchUpGate`.
     """
     try:
         return await _sentiment_audit_catch_up_body(services, clock, sleep)
@@ -4368,7 +4309,7 @@ async def _sentiment_audit_catch_up_body(
     _log_audit_catch_up("run_now", slot=slot, runs=runs, at=_require_utc(clock()))
     # No lock wait here: the backfill stands aside until this catch-up has
     # settled (``audit_catch_up_settled``), so it cannot be what refuses this
-    # run; any refusal skips at once, as it always has (2026-11-20).
+    # run; any refusal skips at once.
     outcome = await _sentiment_audit(services, clock, sleep, lock_wait=timedelta(0))
     if outcome is None:
         _log_audit_catch_up("ran", slot=slot, runs=runs, at=_require_utc(clock()))
@@ -4441,13 +4382,9 @@ def _sentiment_audit_job(
 #
 # **The Cash book joins the earnings and dividends scope -- and nothing else.**
 # A stock held only in Cash needs its earnings and, above all, its ex-dividend
-# date: a short call before its ex-date is an early-assignment risk. So the
-# two ticker-scoped jobs fetch, and replace over, the watch universe **union**
-# the Cash underlyings (:func:`_calendar_scope`), read through
-# :class:`HeldCashUnderlyings`: the lifespan's ``CashPositionsRefresher``
-# reads the Cash book only while a confirmed Cash session is active (rule 5,
-# ``corollary.engine.cash_session``), and the view re-checks the session on
-# every read, so an ended session drops out of the very next run.
+# date: a short call before its ex-date is an early-assignment risk. See
+# :func:`_calendar_scope` and :class:`HeldCashUnderlyings` for the union and
+# session-checked read.
 #
 # The **watch universe** is unchanged: news polling, the name books and the
 # sentiment audit still read the paper positions alone. Those are standing
@@ -4469,25 +4406,13 @@ def _sentiment_audit_job(
 # run whose Cash read was not current.
 #
 # **A session confirmed after the 07:00-07:10 slots is not left to the next
-# morning** (cash-session unit 2b). The lifespan's Cash positions refresher
-# notices the new session within seconds, reads the Cash book at once, and
-# after the first read under that session that found an underlying, wakes
-# these two jobs through a :class:`JobWake` bound to
-# :data:`CASH_SESSION_WAKE_JOBS` -- never the :class:`Scheduler`. Each job's
-# own task then runs its ``woken`` body once between slots, at most once per
-# :data:`WOKEN_RUN_MIN_INTERVAL`, and goes back to the slot it was sleeping
-# toward. The woken body asks about **the Cash-only tickers** -- the Cash
-# underlyings the watch universe does not already hold -- and replaces
-# nothing else's window, so a midday run never rewrites the watch universe's
-# rows outside the slot that is budgeted for them. With none (no session any
-# more, a stale read, or Cash holding only watched names) it requests nothing
-# and skips: a wake that lands after the session ended is harmless, because
-# the woken body reads the same session-checked view.
+# morning** (cash-session unit 2b): the refresher wakes these two jobs through
+# :class:`JobWake` (see ``corollary/api/deps.py``, :attr:`ScheduledJob.woken`,
+# :data:`WOKEN_RUN_MIN_INTERVAL` and :func:`_cash_only_scope`).
 #
-# The FRED "actual about ten minutes after each release" job is **not** here:
-# prior and actual are blocked on an owner question (unit 7.2b-R's
-# ``actual_for``). Nothing in this section is a rule 9 input; every database
-# write runs on a worker thread.
+# FRED actuals are fetched by ``econ_first_prints`` (below);
+# ``calendar_releases.actual_for`` returns ``None`` by design. Nothing in this
+# section is a rule 9 input; every database write runs on a worker thread.
 
 #: *Feeds and budgets*: earnings daily at 07:00 ET. The IPO calendar and the
 #: dividends read take the next two five-minute slots, so the two Finnhub
@@ -5042,11 +4967,9 @@ async def _calendar_releases(
     release -- is a skip and withdraws nothing. The times table is read on a
     worker thread, so the fetcher does not read the file on the loop.
 
-    Once the rows are stored, their release instants go to ``plan``, the one
-    ``econ_first_prints`` schedules from, so a release stored after that
-    job's last run is woken for on its own release day (handoff item D;
-    :class:`ReleaseAttemptPlan`). Only after the write: an instant for a row
-    that was never stored would wake the job for nothing.
+    Once the rows are stored, their release instants are added to ``plan``
+    (:class:`ReleaseAttemptPlan`) -- only after the write, so an instant for
+    a row that was never stored cannot wake the job for nothing.
     """
     now = _require_utc(clock())
     today = _et_date(now)
@@ -5201,9 +5124,8 @@ async def _calendar_catch_up(
     step 9 spec, *Not verified* 9). The launcher starts the app at the same
     wall time every day, and a sweep stamps its rows seconds after that
     day's check, so under a one-day age the next morning's check found them
-    23 h 59 m old and skipped. When the job's slot had already passed (the
-    07:00 launch and earnings' 07:00 slot; the dividends skip on 2026-12-17
-    under the 08:30 launch), nothing fetched that day. The latest slot at
+    23 h 59 m old and skipped. When the job's slot had already passed, nothing
+    fetched that day. The latest slot at
     or before now (:meth:`AtTime.last_run`) is the run that should have
     happened most recently: a row written since was written by it or later,
     and a row written before it, however recent, cannot vouch for it. A
@@ -5219,10 +5141,8 @@ async def _calendar_catch_up(
     for earnings one sweep, a request per day of its window), pinned by
     ``test_a_quiet_feed_and_an_empty_feed_each_cost_one_request_per_restart``.
     Most sweeps are quiet: from 2026-12-16 to 12-22 the earnings and IPO
-    windows were empty and FRED's release dates unchanged on every run, so
-    those jobs fetched at every start under the one-day rule as well. That
-    rule saved a fetch only on a restart within a day of a change. One start
-    a day (the launchers) is well within the feeds table's budget; a
+    windows were empty and FRED's release dates unchanged on every run. One
+    start a day (the launchers) is well within the feeds table's budget; a
     ``dev_app --reload`` session pays it on every save. The proper fix is a
     persisted per-job fetch record, read here instead of the rows' stamps;
     it is **deferred** (a new table, unit 7.2c-2 review), not forgotten.
@@ -5488,12 +5408,7 @@ async def _econ_first_prints(
 def _econ_first_prints_job(
     services: ContextServices, clock: UtcClock, plan: ReleaseAttemptPlan | None = None
 ) -> ScheduledJob:
-    """``econ_first_prints``: its schedule and body share one :class:`ReleaseAttemptPlan`.
-
-    So does ``calendar_releases``, when :func:`context_jobs` hands both the
-    same plan; its :attr:`~ReleaseAttemptPlan.changed` is this job's
-    :attr:`~ScheduledJob.replan`, so a release stored mid-sleep re-plans it.
-    """
+    """``econ_first_prints``; shares a :class:`ReleaseAttemptPlan` with ``calendar_releases``."""
     plan = ReleaseAttemptPlan() if plan is None else plan
     body: JobBody = functools.partial(_econ_first_prints, services, clock, plan)
     return ScheduledJob(
@@ -5832,23 +5747,12 @@ COMPOSITE_PUT_CALL_JOB: Final = "composite_put_call"
 #: this is the earliest slot holding the whole session. At the slot instant
 #: ``expected_as_of`` is the slot's own session.
 COMPOSITE_PUT_CALL_AFTER_CLOSE: Final = AS_OF_DELAY
-#: The retries after that slot, on the same evening only, and **only after a
-#: transient failure** -- a read that raised (network, a failed page, a
-#: 429/5xx, ``database is locked``) -- or no contract dated on the session,
-#: which can be "not yet" (U0 item 1): every 15 minutes, the last strictly
-#: before midnight ET ending the session's date (``put_call.read_window_end``,
-#: the window U0 measured as sound), then one closing slot at midnight ET that
-#: reads nothing and logs a session still without a row as a gap (a read that
-#: raises at or after midnight, once the written-once check has found no row,
-#: logs it itself, since the scheduler then skips
-#: the closing slot as past). An empty chain or U1's other ``NoValue`` (zero
-#: call volume) is final for the session (:class:`_PutCallEvening`):
-#: logged once, and the later slots read nothing. So do the slots once the row
-#: is written: a DB read and a DEBUG line each. How many retries an evening
-#: gets is the process's uptime, not a constant: up all evening, at most 28
-#: chain reads (40 on a half-day) on ``data.``'s bucket; under the unattended
-#: weekday session, which stops at 18:05 ET, five on a full day (17:00 to
-#: 18:00 ET) and 17 on a half-day (14:00 to 18:00 ET).
+#: Retry step after that slot; see :data:`COMPOSITE_PUT_CALL_RULE` and
+#: :func:`_composite_put_call` for what retries and what is final. How many
+#: retries an evening gets is the process's uptime, not a constant: up all
+#: evening, at most 28 chain reads (40 on a half-day) on ``data.``'s bucket;
+#: under the unattended weekday session, which stops at 18:05 ET, five on a
+#: full day (17:00 to 18:00 ET) and 17 on a half-day (14:00 to 18:00 ET).
 COMPOSITE_PUT_CALL_RETRY_EVERY: Final = timedelta(minutes=15)
 COMPOSITE_PUT_CALL_RULE: Final = (
     "the Fear & Greed composite's put_call raw (C4): SPY's put over call "
@@ -6307,10 +6211,6 @@ def context_jobs(
     so a catch-up judges "stale" on the same clock the slots run on, and
     ``sleep`` is too, so the SPDR catch-up's bounded wait for the asset
     directory never sleeps on the wall clock under a test.
-
-    ``calendar_releases`` and ``econ_first_prints`` share one
-    :class:`ReleaseAttemptPlan`: the dates refresh adds what it stores, and
-    the first-prints job, asleep, re-plans (handoff item D).
     """
     release_plan = ReleaseAttemptPlan()
     return [

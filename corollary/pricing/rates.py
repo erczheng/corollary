@@ -82,12 +82,7 @@ _PERCENT = Decimal(100)
 #: whatever precision the caller's thread happened to have.
 _RATE_CONTEXT = Context(prec=40, rounding=ROUND_HALF_EVEN)
 
-#: The term of the bill ``DGS3MO`` quotes, in years: **91/365**. The 3-month
-#: constant-maturity point is built from the 13-week (91-day) bill, and a
-#: bond-equivalent yield annualises on a 365-day year. Neither FRED's series
-#: notes nor the Treasury's yield-curve methodology states another day count,
-#: so this is the owner's choice (decision Q16), not a measured one. A
-#: ``Decimal`` quotient under ``_RATE_CONTEXT``.
+#: The bill's term in years: 91/365, the owner's choice (Q16, module docstring).
 DGS3MO_TERM_YEARS = _RATE_CONTEXT.divide(Decimal(91), Decimal(365))
 
 #: Every converted rate is rounded to this. ``1E-10`` is a millionth of a
@@ -166,12 +161,8 @@ def continuous_rate_from_bill_yield(bill_yield: Decimal) -> Decimal:
     return continuous.quantize(RATE_QUANTUM, context=ctx)
 
 
-#: The fallback's quoted yield, in percent: the old ``0.0425`` placeholder.
-#: It stood in for **the same quantity FRED publishes** -- the 3-month bill's
-#: quoted yield; ``blackscholes.py`` named ``DGS3MO`` as its replacement -- so
-#: it is read as a quoted yield and converted exactly as an observation is.
-#: That keeps a FRED observation of 4.25% and the fallback pricing
-#: identically: one convention matters more than the 2bp the conversion moves.
+#: The fallback placeholder's quoted yield in percent, converted exactly as an
+#: observation is, so FRED at 4.25% and the fallback price identically.
 FALLBACK_DGS3MO_PERCENT = Decimal("4.25")
 
 #: The fallback 3-month bill rate, used only while no FRED ``DGS3MO``
@@ -191,10 +182,7 @@ FALLBACK_RISK_FREE_RATE = RiskFreeRate(
 def rate_from_dgs3mo(percent: Decimal, observation_date: date) -> RiskFreeRate:
     """One ``DGS3MO`` observation as the continuous rate pricing uses.
 
-    ``percent`` is FRED's quoted value as stored (``4.16``). It becomes a
-    fraction and is converted by :func:`continuous_rate_from_bill_yield`, so
-    4.16% becomes ``0.0413857528``. This is the one place a quoted yield
-    becomes a pricing rate.
+    ``percent`` is FRED's quoted value as stored (``4.16``).
     """
     if not isinstance(percent, Decimal):
         raise TypeError(f"DGS3MO arrives as a Decimal, got {type(percent).__name__}")

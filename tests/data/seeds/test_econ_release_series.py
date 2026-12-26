@@ -10,7 +10,7 @@ seeds.
 Every refusal test below starts from :data:`_BASE_TIMES` / :data:`_BASE_SERIES`,
 a pair that :func:`test_baseline_pair_parses` proves valid on its own, and
 changes exactly one thing. A rejection test whose baseline is already invalid
-proves nothing -- an earlier round shipped those.
+proves nothing.
 """
 
 from __future__ import annotations
@@ -72,8 +72,8 @@ def _parse(times: str = _BASE_TIMES, series: str = _BASE_SERIES) -> None:
     parse_econ_release_seeds(times, series, times_source="times.csv", series_source="series.csv")
 
 
-#: Spec R7's table, verbatim, plus the ``frequency`` column (U6c-fix F8, a
-#: deliberate extension of R7's columns). The shipped seed must be exactly this.
+#: Spec R7's table plus the ``frequency`` column. The shipped seed must be
+#: exactly this.
 _SPEC_TABLE: tuple[EconReleaseSeries, ...] = (
     EconReleaseSeries(10, "CPIAUCSL", "pct_change", Decimal("1"), "% m/m", 1, "monthly"),
     EconReleaseSeries(50, "PAYEMS", "change", Decimal("1"), "K", 0, "monthly"),

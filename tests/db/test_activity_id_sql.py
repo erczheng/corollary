@@ -1,35 +1,4 @@
-"""``activity_id`` in SQL — the operations that would silently skip rows.
-
-Design decision 13. ``fill.activity_id`` is composite: a 17-digit timestamp,
-``::``, then a UUID. The shape is uniform across every activity type, which is
-exactly what makes it look orderable::
-
-    FILL   20260910131125217::a9d576c2-…     real time, 13:11:25.217
-    FEE    20260910000000000::a2a0c406-…     zeroed
-    JNLC   20260805000000000::4b47d1d0-…     zeroed
-
-**Non-trade rows carry a date-only id with the time zeroed out** — every
-``FEE``, every journal, and every ``OPEXP``, ``OPEXC`` and ``OPASN``. So within
-one day all of them sort *below* every fill of that day.
-
-Take the ingestion cursor as ``MAX(activity_id)`` and it lands on the day's
-last **fill**, with that same day's expiry and assignment rows sitting under
-it. The next pull asks for everything newer and never sees them again — not
-late, not duplicated, gone. Missing rows become missing realized trades become
-a wrong lifetime P&L, with nothing anywhere saying so. The first symptom is a
-terminal that believes you never win.
-
-``test_max_activity_id_really_does_hide_the_days_option_events`` measures that
-in raw SQL, deliberately outside every guard, so the danger stays documented in
-executable form. ``test_ordering_by_activity_id_really_does_invert_a_vertical``
-measures the second, independent reason: the id does not sort chronologically
-even ignoring the zeroed halves, because stamps repeat and the UUID then breaks
-the tie arbitrarily. Every other test here proves the ORM refuses to ask.
-
-The resume cursor is the vendor's own ``since_id`` page token, which
-``corollary.engine.ingest`` already takes. Sequencing is ``Fill.at``, per
-contract symbol — ``ix_fill_account_at`` and ``ix_fill_symbol``.
-"""
+"""``activity_id`` in SQL — see ``corollary.db.types`` for why comparisons and ordering are blocked."""
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -267,15 +236,6 @@ def test_between_raises() -> None:
 
 
 def test_equality_raises_even_though_an_id_has_one_spelling() -> None:
-    """Not the ``Money`` reason, and the docstring says which reason it is.
-
-    ``'7'`` and ``'7.0'`` spell one number two ways, which is why ``Money``
-    blocks ``==``. An activity id has exactly one spelling, so a point lookup
-    would answer correctly. It is blocked anyway: ``==`` and ``>=`` differ by
-    one character on the same column, and the guard that permits the first
-    teaches that the column is ordinarily comparable. Idempotency does not
-    need it — ``uq_fill_activity_id`` is DDL and the match is a Python dict.
-    """
     with pytest.raises(ActivityIdComparisonError):
         Fill.activity_id == FILL_ID
 

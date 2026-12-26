@@ -1,4 +1,1 @@
-"""The engine: scheduler, scanner, LLM layer, strategy runtime, risk, execution.
-
-Long-running process. Not implemented yet — Phase 1 is UI shell only.
-"""
+"""The engine. Its runtime and scheduler run inside the API's lifespan; scanner, llm, strategy and risk are stubs."""

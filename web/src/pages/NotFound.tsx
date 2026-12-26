@@ -32,8 +32,6 @@ export function NotFound() {
         </code>
       </p>
 
-      {/* The reassurance is the point of the page, so it gets its own block
-          rather than a clause at the end of a paragraph. */}
       <p className="mt-3 max-w-prose text-body-md text-on-surface-variant">
         This is a navigation miss, not an engine fault. Nothing has changed about your positions,
         your working orders, or whether the engine is halted.

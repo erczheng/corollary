@@ -368,10 +368,6 @@ def test_six_days_is_fresh_and_seven_is_due() -> None:
     assert [(d.symbol, d.reason) for d in seven.due] == [("AAPL", DueReason.STALE)]
 
 
-# Owner, 2026-12-21 (S9, S10): a leader whose newest answer is no coverage is
-# re-asked on every later New York day, not after 7 days -- and not again on
-# the day it was asked, so the 08:45 slot leaves the 07:00 catch-up's alone.
-
 NONE_ = ConsensusOutcome.NO_COVERAGE
 
 
@@ -615,8 +611,6 @@ def test_a_seed_change_fetches_only_the_new_leader(factory: sessionmaker[Session
 def test_no_coverage_is_reasked_the_next_new_york_day_and_not_the_same_day(
     factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Owner, 2026-12-21: re-asked each trading day, so a returning rating
-    is served from the next morning; the 08:45 slot leaves 07:00's answer be."""
     caplog.set_level(logging.INFO, logger=LOGGER)
     failures = ConsensusFailures()
     _run(factory, FakeSource({"TSLA": _none("TSLA")}), MON_0700, failures=failures)

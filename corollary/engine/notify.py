@@ -204,15 +204,12 @@ class DbNotifier:
 
     The row is written for **every** notification, routed or not: the Discord
     sink's delivery rows name it, and "raised and sent nowhere" is a fact
-    worth keeping. The Discord rows do not *depend* on it: ``notification_id``
-    is a soft reference with no foreign key, so when this write fails --
-    lock contention during a halt is the likely cause -- Discord's outcome
-    still lands, and a delivery row whose notification is missing is the
-    durable record that this write failed. Whether the *bell* shows it is the ``bell`` delivery row,
-    written only when ``bell`` is in :attr:`Notification.channels` -- the
-    routing decision made at emit time. The bell's route reads that row and
-    never the current routing, so unchecking a route cannot retroactively
-    erase a notification already received.
+    worth keeping. ``notification_id`` is a soft reference (see
+    ``NotificationDelivery`` in ``db/models.py``), so Discord's outcome lands
+    even if this write fails. Whether the *bell* shows it is the ``bell``
+    delivery row, written only when ``bell`` is in
+    :attr:`Notification.channels`; the bell route reads that row, never current
+    routing (see ``api/routes/notifications.py``).
 
     Both rows commit together: a bell entry with no notification, or the
     reverse, cannot exist.
@@ -337,9 +334,8 @@ def _webhook_config_error(url: str) -> str | None:
     An empty URL is not an error here -- :meth:`DiscordNotifier._unavailable`
     reports it as "not set". Anything else must parse (``urlsplit`` and
     httpx's own parser both), name a host, carry a valid port if it names
-    one, and be ``https``: a plain ``http`` POST sends the token in the clear,
-    and Discord serves webhooks over TLS only. No caller or test posts to a
-    plain-``http`` webhook, so there is no loopback exception.
+    one, and must be ``https``: a plain ``http`` POST sends the token in the
+    clear, and Discord serves webhooks over TLS only.
 
     Never raises. The reasons name the variable and **never the value**
     (rule 6), and never the parser's message either, which quotes the input.
@@ -383,9 +379,9 @@ class DiscordNotifier:
     **Never raises from ``emit``.** Every path that cannot deliver records a
     ``dropped`` row saying why: no webhook configured, a webhook configured
     but malformed or not ``https``, a sink built disabled, ``emit`` before :meth:`start` or after :meth:`aclose`, a :meth:`start`
-    that raised, a delivery task that has died, a full queue. A delivery
-    cancelled mid-POST by shutdown is ``failed``, not ``dropped`` -- the
-    request may already have gone out.
+    that raised, a delivery task that has died, a full queue. Cancelled
+    mid-POST is ``failed``, not ``dropped``: the request may already have gone
+    out.
 
     ``disabled_reason`` builds a sink that delivers nothing and records that
     reason for every notification routed to it -- how ``dev_app`` keeps an
@@ -457,8 +453,7 @@ class DiscordNotifier:
         runs before any of this sink's state is assigned. A ``start()`` that
         raises therefore leaves no queue for :meth:`emit` to feed, and every
         alert routed here is recorded ``dropped`` at emit time rather than
-        parked where nothing will ever send it. :meth:`emit` also checks the
-        task itself, which covers a task that started and later died.
+        parked where nothing will ever send it.
         """
         if self._task is not None and not self._task.done():
             return
@@ -734,17 +729,9 @@ class DiscordNotifier:
 def _error_body(response: httpx.Response) -> object:
     """A Discord error response's body, decoded, or ``None`` if it will not be.
 
-    The one place both readers decode it, because the two copies of this
-    ``try`` shared the same gap: each caught ``JSONDecodeError``,
-    ``UnicodeDecodeError`` and ``ValueError`` (the 4,300-digit integer limit)
-    but not ``RecursionError``, which ``response.json()`` raises for nesting
-    past the recursion limit. That escaped ``_post``, so ``_run`` recorded
-    "delivery raised RecursionError" and the retry a 429 or a 5xx earns was
-    never made -- on the sink rule 9's critical alert rides.
-
-    A body that will not decode is a body with nothing to read, so it reads
-    exactly as a proxy's HTML page does: no vendor message, no ``retry_after``.
-    The send, the record and the retry decision are the status's alone.
+    ``JSONDecodeError``, ``UnicodeDecodeError``, ``ValueError`` (the
+    4,300-digit integer limit) and ``RecursionError`` (deep nesting) all
+    return ``None`` so the status alone governs retries.
     """
     try:
         return response.json()
@@ -771,9 +758,8 @@ def _retry_after(response: httpx.Response) -> float | None:
         try:
             seconds = float(candidate)
         except (ValueError, OverflowError):
-            # OverflowError: a JSON integer decodes at up to 4,300 digits, and
-            # one past 1.8e308 has no float. It raised out of here, skipping
-            # the retry, where it is only a ``retry_after`` with no use.
+            # OverflowError: a JSON integer past 1.8e308 (up to 4,300 digits)
+            # has no float.
             continue
         if seconds != seconds or seconds == float("inf"):
             continue
@@ -781,9 +767,6 @@ def _retry_after(response: httpx.Response) -> float | None:
     return None
 
 
-#: The logger httpx writes every request line to. Named here because it is
-#: the one log line in the process this module does not author and that
-#: *does* carry the webhook URL -- see :class:`_RedactWebhook`.
 _HTTPX_LOGGER: Final = "httpx"
 
 
@@ -793,8 +776,7 @@ class _RedactWebhook(logging.Filter):
     httpx logs ``HTTP Request: POST <full URL> "HTTP/1.1 204 No Content"`` at
     INFO for every request, with the URL as a formatting argument -- so any
     handler at INFO or below, uvicorn's included, would write the token into
-    the log. ``tests/engine/test_notify.py`` found this; it is not
-    hypothetical. A filter on the ``httpx`` logger runs before any handler,
+    the log. A filter on the ``httpx`` logger runs before any handler,
     wherever the record propagates to, so the record itself is rewritten:
     the message is rendered, scrubbed, and the arguments dropped.
 

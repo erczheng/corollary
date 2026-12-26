@@ -418,13 +418,7 @@ def test_the_recorded_earnings_round_trip_through_the_store(session: Session) ->
     assert {e.ticker: e.estimate for e in stored}["AA"] == Decimal("1.563")
 
 
-# --- the row cap: one request per day (fix 1 of the calendar risks) --------------
-#
-# Measured 2026-10-22 (tests/fixtures/finnhub/p7_earnings_truncation_counts.json):
-# the job's 22-day window in one request answered exactly 1500 rows of 3780
-# distinct reports, keeping the *latest* dates and dropping 2026-10-22 ..
-# 2026-11-04 entirely. Replaced, that response would withdraw every near-term
-# earnings row in peak season.
+# --- the row cap: one request per day (see calendar_finnhub.py) ------------------
 
 _TRUNCATION = json.loads(
     (FIXTURE_DIR / "p7_earnings_truncation_counts.json").read_text(encoding="utf-8")
@@ -727,7 +721,7 @@ def test_a_share_count_past_sqlite_integer_skips_only_that_row(session: Session)
     session.commit()
 
 
-# --- skip-reason wording (PR #77's owner follow-ups) ------------------------
+# --- skip-reason wording ----------------------------------------------------
 
 
 def test_an_eps_string_past_the_exponent_bound_skips_its_row_naming_the_bound() -> None:

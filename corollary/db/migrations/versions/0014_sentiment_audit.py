@@ -9,24 +9,12 @@ and 14, and the design's *Database* section):
   ``running | succeeded | failed``, with ``finished_at`` NULL exactly while
   ``running``. ``detail`` is a JSON object or NULL -- it carries the count of
   labels and tickers the discovery cap skipped. ``uq_audit_run_one_running``
-  is a partial unique index on ``status`` where ``status = 'running'``: at
-  most one run at a time, because the manual trigger's hourly limit governs
-  manual runs only, and a POST at Saturday 10:01 ET would otherwise overlap
-  the 10:00 scheduled run. **A stale ``running`` row -- a run that died --
-  blocks the next run loudly** (its insert fails the index). Unit 6.4's
-  scheduler must close it first, marking it ``failed`` with ``finished_at``,
-  and only then insert the new run.
+  allows at most one ``running`` row at a time; see ``models.AuditRun``.
 * ``label_outcome(label_id, window, ...)``, primary key ``(label_id,
   window)`` -- the spec's UNIQUE. ``window`` in ``1h | 1d``; ``skip_reason``
-  in ``off_watch_untradeable | discovery_cap | price_unavailable`` or NULL
-  when graded. **``price_unavailable`` extends the spec's two-member set** --
-  an orchestrator decision from the unit 6.1 audit, which the owner is told:
-  a matured label with no SIP bar at the reference or outcome instant (a
-  renamed symbol, a vendor gap) otherwise has only wrong outcomes -- fail the
-  run forever, stay silently ungraded (decision 12 forbids it), or be given
-  an invented price. When the grader gives up and writes it is unit 6.2's
-  policy (e.g. only once the window ended over a week before the run, so a
-  transient outage is retried); see ``models.LABEL_SKIP_REASONS``.
+  in ``off_watch_untradeable | discovery_cap | price_unavailable |
+  duplicate_copy`` or NULL when graded; see ``models.LABEL_SKIP_REASONS`` for
+  ``price_unavailable`` and ``duplicate_copy``.
   ``ck_label_outcome_shape``: a skipped row -- any reason -- carries no
   prices, no returns and no ``correct``; a graded row carries both instants,
   both prices, ``benchmark_return`` **and** ``excess_return``. A ``MARKET``
@@ -37,26 +25,10 @@ and 14, and the design's *Database* section):
   ``models.LabelOutcome`` for why the returns are ``Money`` too, and why the
   grader must quantize them to fit 40 characters.
 
-  **Amended in place for unit 6.3: ``label_outcome.scope``** (``watch |
-  discovery``), an orchestrator decision extending the spec's column list.
-  ``sentiment_accuracy``'s watch/discovery splits are recomputed every run
-  from past outcome rows, so each row keeps the classification the run that
-  graded it made; recomputing it from today's watch universe would let
-  membership drift rewrite history. ``ck_label_outcome_scope``: NULL exactly
-  when ``skip_reason`` is ``off_watch_untradeable`` or ``discovery_cap``, NOT
-  NULL otherwise -- graded and ``price_unavailable`` rows both. Amended
-  rather than added as 0015 because this revision is provisional (Q22) and
-  unmerged, and step 6 should carry one migration to renumber at merge; a
-  database already at an unamended 0014 must be downgraded to 0013 and
-  upgraded again (it holds no graded rows yet -- the runner is unit 6.4).
-
-  **Amended in place again for unit 6.4a's audit fix: ``duplicate_copy``**,
-  a fourth ``skip_reason`` and a third membership skip (scope NULL, no
-  prices) -- an orchestrator decision extending the spec. One story stored
-  as two copies linked by decision 3 is labelled once per copy; the audit
-  grades the copy ``signals.group_labels`` picks and records each other copy
-  as ``duplicate_copy``, so one event is never counted twice. Amended in
-  place for the same reason as ``scope``.
+  ``label_outcome.scope`` (``watch | discovery``) records the classification
+  the grading run made; NULL for membership skips, NOT NULL otherwise (see
+  ``models.LabelOutcome``). ``duplicate_copy`` is a fourth ``skip_reason``
+  for non-primary copies of one story (see ``models.LABEL_SKIP_REASONS``).
 * ``sentiment_accuracy(audit_run_id, source, window, basis, scope, graded,
   correct, neutral)``, primary key on the first five -- the spec's UNIQUE.
   Counts only, whole and non-negative, ``correct <= graded``.
@@ -68,27 +40,8 @@ and 14, and the design's *Database* section):
   is not a change -- so "since when" reads "never audited". Insert-if-missing,
   as ``seed.py`` writes the same rows.
 
-  **No history table.** The row holds the latest transition and its
-  ``reason``. A past transition is recovered from its ``audit_log`` row
-  (category ``sentiment``, ``field`` = source, previous/new = the statuses),
-  joined to the one ``audit_run`` whose half-open span ``started_at <
-  audit_log.at <= finished_at`` contains it, then to that run's
-  ``sentiment_accuracy`` row -- "the figure a transition acted on" --
-  selected by ``source`` = ``field`` (which also separates two sources'
-  transitions in one run), ``scope = 'all'`` (decision 12: "Transitions act
-  on ``all``"), and ``basis`` from ``previous_value``: ``since_demotion``
-  for ``demoted``, ``trailing_28d`` for ``unaudited`` / ``active``. A source
-  transitions at most once per run. Each run starts no earlier than the
-  previous one finished -- the one-running index plus closing a stale run
-  before inserting the next -- and the half-open interval keeps the spans
-  disjoint even when the two instants are equal. ``audit_log`` has
-  no reason column; those accuracy rows are the history's reason.
-  **Unit 6.4 (the runner) commits its ``audit_log`` rows and status updates
-  in the same transaction that sets the run's terminal ``status`` and
-  ``finished_at``**; otherwise a crash after committing a transition leaves
-  it under a run with no ``finished_at``, and the join finds zero runs. Its
-  ``audit_log.at`` is strictly after ``started_at`` -- the closing reading,
-  not a ``changed_at`` equal to ``started_at``. See
+  **No history table.** Past transitions are recovered by joining
+  ``audit_log`` to ``audit_run`` and ``sentiment_accuracy``; see
   ``models.SentimentSourceStatus``.
 * ``audit_log.category`` admits ``sentiment``, and ``audit_log`` gains
   ``ck_audit_log_sentiment_row``: a ``sentiment`` row has ``field`` in the
@@ -102,9 +55,7 @@ and 14, and the design's *Database* section):
   ``sentiment_repromoted``, **bell on, Discord on** for both (decision 14),
   insert-if-missing exactly as 0006/0008/0011 -- a human's edit stands. It
   also gains ``sentiment_audit_requested`` (a manual audit run started:
-  decision 20's operator-action defaults, **bell off, Discord on**), folded
-  in here rather than shipped as 0015 because this revision is provisional
-  (Q22) and step 6 carries one migration to renumber at merge.
+  decision 20's operator-action defaults, **bell off, Discord on**).
   ``notification_route.event`` carries no CHECK (0005/0006), so the routes are
   rows, not a constraint change. ``watchlist`` and ``watchlist_changed``
   already exist (0008).
@@ -112,14 +63,10 @@ and 14, and the design's *Database* section):
 No FK here has an ``ON DELETE`` action: labels, outcomes and audit runs are
 kept indefinitely (decision 21).
 
-**Provisional number (Q22).** Step 7 also holds a provisional ``0013``;
-migrations are numbered at merge, and whichever merges second renumbers its
-migration and re-points ``down_revision``. No merge revision.
-
 **Downgrade refuses rather than deletes** if any ``sentiment`` audit row
 exists, before anything moves -- the reasoning is 0008's: the old CHECK cannot
 hold the row, and destroying an audit record to make a downgrade fit is not a
-migration's call. Otherwise it is the real reverse: the two route pairs are
+migration's call. Otherwise it is the real reverse: the three route pairs are
 deleted, ``ck_audit_log_sentiment_row`` dropped and the category CHECK
 narrowed (one rebuild, rows kept), and the four tables dropped, discarding
 every grade, run and status. Nothing rebuilds them -- there is no backfill

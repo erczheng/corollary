@@ -1,29 +1,4 @@
-"""The account routes: balances, the equity curve, and cash movements.
-
-Three things here are worth more than the rest of the file put together,
-because each one is a number that would look right and be wrong.
-
-**``position_market_value`` is gross, not net.** PRD §8.6 defines total equity
-as *"cash + the market value of open positions"*, and the design spec names
-``position_market_value`` as the broker's own version of that second term.
-Measured against this account it is not: ``96886.08 + 20824`` is
-``117710.08`` and the broker says equity is ``99728.08``. The term that
-reconciles is ``long_market_value + short_market_value`` -- ``11833 + (-8991)
-= 2842`` -- and ``96886.08 + 2842`` is ``99728.08`` exactly.
-``position_market_value`` is ``|11833| + |8991| = 20824``, the *gross*
-exposure. Using it as the equity term overstates equity by twice the short
-market value, and on a book with no shorts the error is zero, so nothing would
-have surfaced it until the first credit spread.
-
-**The margin note is read from ``multiplier``, never asserted.** PRD §8.6 said
-*"Paper is a margin account at 2× cash"*; this account reports ``4``. Wrong in
-the direction that overstates capacity, which is the direction that matters.
-
-**A ``description`` is vendor free text with an account number in it.** Rule
-6's protection is written about field *names* and cannot see inside prose, so
-the rule here is structural: no ``description`` reaches the wire, and nothing
-logs one without :func:`corollary.wire.vendor_detail` first.
-"""
+"""The account routes: balances, the equity curve, and cash movements."""
 
 import json
 import logging
@@ -293,8 +268,8 @@ def test_the_margin_note_says_what_it_found_rather_than_2x(
 ) -> None:
     """PRD §8.6 asserted 2×. The account says 4, and the page must say 4.
 
-    The failure this pins is the one that overstates capacity: a sentence
-    quoting 2× beside a 4× account understates the leverage in use by half.
+    Quoting 2× beside a 4× account states half the leverage the account really
+    has.
     """
     margin = account_client.get("/api/account").json()["margin"]
 

@@ -58,23 +58,6 @@ never sees it.
 
 **Budget.** One FRED request per attempt, through the provider's own
 ``api.stlouisfed.org`` limiter (120/min). No other request is made.
-
-**A row stored after this job's last run is woken for on its own release day**
-(handoff item D, closing what was U6e audit L2). The release-day wakes come
-from the scheduler's ``ReleaseAttemptPlan``: this job's own runs replace it
-with :attr:`FirstPrintsRun.pending`, and ``calendar_releases`` adds the
-release instants it stores. An addition sets the plan's ``changed`` event,
-which this job's task races against its sleep (``ScheduledJob.replan``) and
-answers by asking its schedule again, taking the new slot only if it is
-earlier. The two cases that used to wait for the next 10:00 catch-up now do
-not: a first boot, where both start-up catch-ups run at once and this one
-reads the table before the refresh has written it (a boot at 07:00 on a CPI
-day now asks at 08:40); and a reschedule that the 10:00 refresh writes just
-after this job's 10:00 run read the table.
-``test_asleep_the_job_replans_when_the_refresh_stores_a_release`` pins it
-through the real loop. Nothing was ever lost -- the due rule is evaluated
-against the stored attempts at every run -- only the early release-day
-attempts before that catch-up, which this restores.
 """
 
 from __future__ import annotations
@@ -487,13 +470,7 @@ async def fill_first_prints(
     """Attempt every stored economic release that is due at ``clock()``, one at a time.
 
     Each attempt is its own transaction and its own failure; see the module
-    docstring. Raises only for what is not one release's. A damaged
-    ``econ_release_value`` or ``econ_release_fetch`` row is one release's:
-    the read logs it, and that release is skipped -- no request is made for
-    it, because ``store_first_print`` and ``record_attempt`` both read the
-    damaged row first and would fail on it every run -- while every other
-    release proceeds. An economic calendar row that cannot be joined to a
-    release is left out by the read itself, and logged there.
+    docstring. Raises only for what is not one release's.
     """
     now = _utc(clock(), "clock()")
     # The run's read and what it skips share one id; each attempt mints its own.

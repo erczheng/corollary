@@ -119,10 +119,7 @@ function WriteRefused({ error, what }: { error: unknown; what: string }) {
  * No Paper/Cash switch here, per PRD.md §2: this page *displays* account
  * context (the header badge) without scoping its contents to it. The one place
  * the account matters is the dollar figure in a risk-limit confirm, which
- * follows whichever book is live — and which now comes from `GET /api/account`
- * rather than from a fixture. It used to be sized against $100,000 of mock
- * money, so the confirm quoted a consequence against a balance this account
- * has never had.
+ * follows whichever book is live.
  */
 export function Settings() {
   const accountMode = useUIStore((s) => s.accountMode)
@@ -534,11 +531,6 @@ export function Settings() {
 
           <WriteRefused error={updateFeeds.error} what="a data feed" />
 
-          {/* Two websocket budgets, not one: the equity cap and the option
-              cap are rationed separately, and "unlimited" is an equities-only
-              sentinel — options keep a ceiling on every plan. Each figure is
-              named for the stream it governs, which is the correction in
-              56e7041. */}
           <p className="mt-4 max-w-prose text-caption text-on-surface-variant">
             This plan allows{' '}
             {plan.streamSymbols === null

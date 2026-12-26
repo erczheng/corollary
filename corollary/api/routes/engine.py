@@ -1,14 +1,6 @@
 """Engine state: read it, halt it, and resume it -- explicitly, or not at all.
 
-CLAUDE.md rule 9, in full, because every line of this module is downstream of
-it:
-
-    If the engine loses its Alpaca connection, or the risk manager stops
-    heartbeating for 90 seconds, the engine calls ``halt()`` on itself and
-    fires a critical notification. Recovery requires an explicit human resume.
-
-    **Never auto-resume on reconnect.** Reconnecting into an unverified
-    position state is how a bot doubles a position it already holds.
+Everything in this module is downstream of CLAUDE.md rule 9.
 
 So ``POST /api/engine/resume`` is the **only** thing in this codebase that
 clears a halt. Not a reconnect handler, not a startup path, not a retry. The
@@ -30,12 +22,8 @@ closes everything and then halts. They are different consequences and they
 stay different controls. There is also no execution path this phase, so a
 flatten would have nothing to close and everything to imply.
 
-The watchdog that *calls* halt, the ``notification`` row it writes, and
-``EngineRuntime`` are step 8. This module is the statement of state and the
-two human controls, nothing more. The singleton's persistence rules --
-create-if-missing and write-``t0``-once -- live in ``corollary/engine/state.py``,
-below both this module and the runtime, so each imports them rather than
-restating them.
+The automatic halt and watchdog live in ``corollary/engine/runtime.py``; the
+singleton's persistence rules live in ``corollary/engine/state.py``.
 """
 
 import logging
@@ -115,10 +103,6 @@ def _clear_halt(
     Returns what it found, so the resume route can say which halt ended. The
     notification that says so is a record, sent after the commit; nothing it
     does can end a halt.
-
-    The reason it found is returned **scrubbed** (:func:`_scrubbed_stored_reason`),
-    since the row may predate the entry scrub or come from the runtime's own
-    halt; the log line below and the resume notice both read that one copy.
     """
     ended = _EndedHalt(
         was_halted=state.halted,
@@ -241,10 +225,6 @@ def halt(
     correlation_id = str(uuid.uuid4())
     reason = _scrubbed_reason(request, body.reason)
     state = engine_state(session)
-    # The stored reason this halt replaces, scrubbed once where it is read
-    # (it may predate the entry scrub, or be the runtime's). Both log lines
-    # and the notice take this copy; the raw ``state.halted_reason`` is not
-    # echoed anywhere below, and it is overwritten, not scrubbed in place.
     previous_reason = _scrubbed_stored_reason(request, state.halted_reason)
 
     if state.halted and previous_reason is not None:

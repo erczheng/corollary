@@ -1,19 +1,6 @@
 """Phase 3 step 6's self-audit schema (migration 0014, unit 6.1).
 
-Design, *Database*, and decisions 12-14:
-
-* ``label_outcome(label_id, window, reference_at, reference_price,
-  outcome_at, outcome_price, benchmark_return, excess_return, correct,
-  skip_reason, audit_run_id)``, UNIQUE ``(label_id, window)``. A skipped row
-  carries no prices. Plus ``scope`` (``watch | discovery``), an orchestrator
-  addition for unit 6.3: NULL exactly on the two membership skips.
-* ``audit_run(id, started_at, finished_at, trigger, status, detail)``.
-* ``sentiment_accuracy(audit_run_id, source, window, basis, scope, graded,
-  correct, neutral)``, UNIQUE on everything but the counts. Counts only.
-* ``sentiment_source_status(source, status, changed_at, reason,
-  audit_run_id)``, one row per source, seeded ``unaudited``.
-* ``audit_log.category`` admits ``sentiment``; ``notification_route`` gains
-  ``sentiment_demoted`` and ``sentiment_repromoted``, bell on, Discord on.
+Design, *Database*, and decisions 12-14.
 
 The CHECKs run against ``create_all()`` only. Alembic's autogenerate does not
 compare CHECK text, so ``test_create_all_and_upgrade_head_write_the_same_0014_ddl``
@@ -739,9 +726,7 @@ _SENTIMENT_AUDIT_REFUSED: list[tuple[str, str, str]] = [
     ("Rules", "active", "demoted"),
     ("rules", "", "active"),
     ("rules", "running", "active"),  # a run status, not a source status
-    # ``active -> unaudited`` is no longer here: R4's void restores it, and
-    # migration 0018 admits exactly that shape
-    # (``test_audit_void_migration.test_the_restore_row_shape_is_admitted_and_nothing_wider``).
+    # active -> unaudited is valid: a void restores it (test_audit_void_migration.py).
     ("rules", "active", "Demoted"),
     ("rules", "active", "active"),  # decision 13: unchanged writes no row
     ("massive", "demoted", "demoted"),

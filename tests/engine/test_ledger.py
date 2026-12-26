@@ -437,13 +437,7 @@ def test_ingestion_is_idempotent_on_activity_id() -> None:
 
 
 def test_two_different_rows_sharing_one_activity_id_are_reported_not_dropped() -> None:
-    """Alpaca's doc examples give **both** rows of an event pair the same ``id``.
-
-    Probably a copy-paste artifact, and unverified either way -- but if it is
-    real then ``fill(activity_id UNIQUE)`` silently drops the second row of
-    every option event. So a collision is reported here rather than being
-    resolved by keeping whichever row happened to arrive first.
-    """
+    """Alpaca's doc examples give **both** rows of an event pair the same ``id``."""
     shared = "20260910131125217::collision"
     result = ledger(
         fill(
@@ -543,14 +537,7 @@ def test_a_fee_attributes_through_execution_id_when_there_is_no_order_id() -> No
 
 
 def test_a_fees_execution_id_is_the_uuid_half_of_the_fills_activity_id() -> None:
-    """The join that makes hop 2 reach a *fill*, and it needs no new field.
-
-    ``TradeActivity`` carries no ``execution_id``, which looks like a dead end
-    until you notice where Alpaca puts the execution's identity: the composite
-    activity id is ``<17-digit stamp>::<uuid>`` and that uuid **is** the
-    execution. Measured on the repaired recording, 15 of 15 fees carrying an
-    ``execution_id`` match the tail of a fill's id, one to one.
-    """
+    """The join that makes hop 2 reach a *fill*, and it needs no new field."""
     execution = "68cda3e9-0000-4000-8000-0000000000ff"
     result = ledger(
         fill(
@@ -572,12 +559,7 @@ def test_a_fees_execution_id_is_the_uuid_half_of_the_fills_activity_id() -> None
 
 
 def test_a_bare_stamp_is_not_an_execution_id() -> None:
-    """An id with no ``::`` has no uuid half, so there is nothing to join on.
-
-    Without this the whole id would stand in for the tail, and a fee whose
-    ``execution_id`` happened to equal some other row's id would attribute to
-    it -- an attribution built on a coincidence rather than on a relation.
-    """
+    """An id with no ``::`` has no uuid half, so there is nothing to join on."""
     result = ledger(
         fill(IWM, FillSide.BUY, 1, "2.00", when=at(14), order_id="o", activity_id="bare"),
         fee("-0.03", when=at(14, 1), execution_id="bare"),
@@ -600,16 +582,7 @@ def test_a_fee_attributes_through_group_id_last() -> None:
 
 
 def test_a_fee_with_no_net_amount_is_refused_rather_than_booked_at_zero() -> None:
-    """The one absence this module used to answer with a number.
-
-    ``net_amount`` is ``Decimal | None`` and ``wire.as_decimal("")`` returns
-    ``None``, so a missing field and an empty string arrive identically. Booked
-    at ``Decimal(0)`` the charge disappeared from :attr:`Ledger.total_fees`
-    with nothing in :attr:`Ledger.rejections` to say so -- the reconciliation
-    invariant would simply stop closing. Refused and reported instead, which is
-    what ``UNPRICED_OPTION_EVENT``, ``UNKNOWN_MULTIPLIER`` and
-    ``MISSING_EVENT_QUANTITY`` already do with the absences they meet.
-    """
+    """An unknown fee is refused, not booked at zero."""
     unpriced = fee(None, when=at(20, 31), sub_type="REG", description="OPT REG fee")
     result = ledger(
         fill(IWM, FillSide.BUY, 1, "2.00", when=at(14), order_id="open"),
@@ -650,7 +623,7 @@ def test_a_fee_of_exactly_zero_is_booked_and_not_refused() -> None:
 
 
 def test_an_unattributed_fee_is_reported_separately_rather_than_dropped() -> None:
-    """This is the case that actually happens: every recorded fee lands here."""
+    """The per-batch case: a CAT, REG, ORF or TAF fee belongs to no single fill."""
     result = ledger(
         fill(IWM, FillSide.BUY, 1, "2.00", when=at(14), order_id="open"),
         fee("-0.21", when=at(20, 31), sub_type="REG", description="OPT REG fee"),
@@ -891,14 +864,8 @@ def test_an_opening_movement_with_no_price_opens_no_lot_and_says_why() -> None:
 
 
 def test_a_close_with_no_price_books_nothing_and_still_consumes_the_lot() -> None:
-    """The same two halves the unverified deliverable takes.
-
-    No trade, because there is no close price to subtract the basis from --
-    and no surviving open lot, because the contracts really are gone. A
-    phantom lot would put ``open_lots`` at odds with ``/v2/positions``, which
-    is the more misleading of the two wrong numbers: it reads as a position
-    you could still act on.
-    """
+    """No trade, because there is no close price; no open lot, because the
+    contracts really are gone (``/v2/positions`` agrees)."""
     result = match_movements(
         [
             unpriced_movement(

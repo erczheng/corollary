@@ -1,17 +1,4 @@
-"""The five Phase-2 config/state tables.
-
-Two of these tests matter more than the rest:
-
-* ``test_risk_limit_value_round_trips_as_decimal`` — CLAUDE.md's money rule
-  says SQLAlchemy columns are ``Numeric``, never ``Float``, "or the rule
-  leaks at the database boundary". On SQLite that boundary is exactly where
-  it leaks: SQLAlchemy's own ``Numeric`` warns that the dialect "does *not*
-  support Decimal objects natively, and SQLAlchemy must convert from
-  floating point". So the assertion here is on the **type**, not only the
-  value — a float that happens to compare equal is still the bug.
-* ``test_engine_state_rejects_a_second_row`` — the singleton is enforced by
-  the database, not by callers remembering to pass ``id=1``.
-"""
+"""The five Phase-2 config/state tables."""
 
 from datetime import datetime, timedelta
 from decimal import Decimal

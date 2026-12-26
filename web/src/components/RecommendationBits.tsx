@@ -5,22 +5,7 @@ import { recommendationTitle } from '../lib/mockData'
 import { type Recommendation } from '../lib/types'
 import type { Disposition } from '../lib/research'
 
-/** The parts of a recommendation row that both the Dashboard panel and
- * Research's full table render.
- *
- * **Deliberately atoms rather than one table with two layouts**, which is how
- * `ExecutionsTable` handles the same problem. The difference is that the two
- * executions views are both tables differing only in column set, whereas these
- * two are different shapes: the Dashboard shows a compact two-line card list
- * sized for a half-width panel, and Research shows a wide table with setup,
- * reason, origin and disposition columns. Forcing one component to be both
- * would need a prop for every structural difference, which is a worse outcome
- * than sharing the pieces that can actually drift.
- *
- * What can drift is exactly this: the confidence slot has three branches that
- * are easy to get subtly wrong, and the action set has to agree about what a
- * halted engine permits.
- */
+/** The pieces Research's recommendation table renders. */
 
 /** The confidence slot, and all three of its states.
  *
@@ -101,10 +86,6 @@ export function DispositionBadge({ disposition }: { disposition: Disposition }) 
 }
 
 /** Execute / Dismiss.
- *
- * Two actions, not three. `Queue` sat between them — staged for the engine's
- * next run, nothing sent to a broker — and was removed deliberately, so
- * accepting a candidate now means submitting it and nothing else.
  *
  * `onExecute` opens the caller's confirm rather than placing anything itself —
  * neither view submits an order from a click, and in Phase 6 that path runs

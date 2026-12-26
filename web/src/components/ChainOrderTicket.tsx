@@ -100,15 +100,9 @@ export function ChainOrderTicket({
   onDone,
 }: ChainOrderTicketProps) {
   const submitOpenOrder = useUIStore((s) => s.submitOpenOrder)
-  /* The engine's halt, not the store's fixture flag (parent decision 16, spec
-     decision C12). Nothing in production sets the fixture flag, so reading
-     it let this ticket open a position on a halted engine. Closed while the
-     engine has not answered. */
+  /* The engine's halt; closed while unknown. */
   const gate = useEntryGate()
-  /* From the server, not the store. Settings writes the ceiling to the
-     server now, so a store slice would agree at rest and diverge the moment
-     a limit is edited — Settings and the audit log showing the new number
-     while this ticket quoted the old one. */
+  /* From the server, not the store. */
   const riskLimitsQuery = useRiskLimits()
   const maxRiskPct = riskLimitFor(riskLimitsQuery.data ?? [], 'max_risk_per_trade_pct')
 
@@ -155,10 +149,7 @@ export function ChainOrderTicket({
   const name = `${contract.symbol} ${contractLabel(contract)}`
   const crossing = openCrossingPrice(quote, side)
 
-  // No configured ceiling means nothing to be over, and no readable balance
-  // means nothing to measure against one. Warning against a fabricated
-  // default would be claiming a limit that was never set — the failure the
-  // two tickets' `?? 7` and `?? 0` once produced between them.
+  // No configured ceiling or no readable balance means nothing to compare.
   const overLimit =
     risk.kind === 'defined' && equity !== null && maxRiskPct !== null && risk.pct > maxRiskPct
   const money = contractMoneyness(spot ?? contract.strike, contract.strike, contract.type)

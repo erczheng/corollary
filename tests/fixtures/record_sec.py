@@ -10,7 +10,7 @@ Owner decision (Phase 3 step 4): the eleven SPDR sector funds' holdings come
 from the trust's quarterly **NPORT-P** filings on EDGAR, with each holding's
 CUSIP resolved to a ticker through Alpaca's ``GET /v2/assets/{cusip}``. That
 replaces the hand-downloaded SSGA spreadsheets. This script is the probe and
-the recorder for that source; the provider that consumes it is a later unit.
+the recorder for that source.
 
 What it records, all from the latest quarter the trust has filed:
 
@@ -39,12 +39,8 @@ secrets here, enforced rather than intended:
   and nothing that was sent.
 * **Every body is redacted, then every file is proven clean.**
   :func:`redact` replaces each secret (and its URL- and XML-escaped forms) with
-  ``[redacted]``; :func:`write_fixtures` then scans the text *as it will be
-  written* and refuses the whole batch if any form survives. Nothing is on
-  disk until every file has passed, and then the recording is written into a
-  staging directory beside ``sec/`` and renamed into place: a disk error
-  part-way leaves ``sec/`` as it was, and ``--overwrite`` replaces the whole
-  directory rather than merging two recordings.
+  ``[redacted]``; :func:`write_fixtures` then refuses the batch if any form
+  survives.
 * **Alpaca answers 200 or 404, or the run stops.** A 401/403/429/5xx is not
   "no ticker for this CUSIP" and is never recorded as one.
 * **Everything printed goes through** :func:`Recorder.say`, which redacts.

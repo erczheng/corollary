@@ -92,8 +92,7 @@ kinder average. Any older bar the caller has is welcome and counts.
 **The residual ambiguity, and how Q12 closed it.** Bars alone cannot tell
 a recent IPO from a long-listed name with no bar anywhere in the lookback --
 silent for more than 252 sessions (a year), then resumed inside the window.
-Alpaca's asset record carries no listing date, so Q10 left that case judged
-as a recent listing, an open owner question. Owner decision Q12 answered it:
+Alpaca's asset record carries no listing date. Under owner decision Q12,
 a partial window is a recent listing only when Finnhub's ``/stock/profile2``
 ``ipo`` date falls on or after the window's first session. The one-year
 lookback stays, because it keeps the question rare -- any name with a bar in
@@ -206,8 +205,7 @@ ADV_SESSIONS: Final = 20
 #: **established name with missing bars** (a bar before the window) -- Q10.
 #: 252 -- one year of sessions -- so that only a name silent for more than a
 #: year and then resumed can read as a recent listing (see the module
-#: docstring; raised from 40 in the Q10 fix round, when an audit showed a
-#: two-month suspension passing as a five-session IPO). The request spans 272
+#: docstring). The request spans 272
 #: sessions: at the refresh's 100-ticker bound that is 27,200 points, three
 #: 10,000-point pages -- two extra requests on the data bucket per refresh run;
 #: at the provider's 200-symbol ceiling, 54,400 points, six pages.
@@ -257,10 +255,7 @@ class TradeabilityFailure(StrEnum):
     NO_STANDARD_CONTRACT = "no_standard_contract"
     STANDARD_ROOT_UNCHECKED = "standard_root_unchecked"
     #: No completed session to judge on: no bar before ``session_date`` at
-    #: all, or none on or before the window's last session. Replaced
-    #: ``insufficient_history`` (fewer than 20 sessions) on 2026-09-26 (Q10):
-    #: a new token for a new meaning, so a stored row never reads under the
-    #: wrong one.
+    #: all, or none on or before the window's last session.
     NO_COMPLETED_SESSION = "no_completed_session"
     #: A partial ADV window with no usable IPO date (owner decision Q12,
     #: 2026-09-26): none was looked up or on file, the vendor's answer had
@@ -291,8 +286,6 @@ class TradeabilityResult:
     bar's date on (or from its IPO date, if earlier -- Q12), gaps included.
     0 exactly when nothing could be averaged: no completed session, or a
     partial window with no usable IPO date.
-    (Before Q10, 2026-09-26, it counted the window sessions carrying a bar;
-    rows are per session date, so rows under that meaning age out.)
     """
 
     ticker: str
@@ -515,15 +508,7 @@ def assess_tradeability(
     last_close = completed[newest].close if newest is not None else None
     stale = newest is not None and newest != window[-1]
 
-    # The sessions the average is taken over (Q10, Q12). Established -- a bar
-    # before the window -- or a first bar on the window's first session is
-    # all 20, exactly the pre-Q10 rule. A first bar *after* the window's first
-    # session is a partial window, and only the IPO date settles it: none
-    # usable, nothing is averaged and the ticker fails closed; one before the
-    # window, it is an established name missing bars, judged over all 20; one
-    # inside the window and not after the first bar, a recent listing,
-    # averaged from the earlier of the two -- a listed session with no bar
-    # counts zero, as it does for any listed name.
+    # The averaging window rules (Q10, Q12): see the module docstring.
     ipo_unavailable = False
     if oldest is None or oldest > window[-1]:
         adv_sessions: tuple[date, ...] = ()
@@ -595,8 +580,7 @@ def assess_tradeability(
 # once per ticker per session date, and a *failure* is cached for the session
 # like a pass, so a failing ticker is not re-checked every cycle.
 #
-# Five rules the code below implements rather than works around (the fifth
-# is owner decision Q12's):
+# Four rules the code below implements rather than works around:
 #
 # * **Unchecked is not failed.** A provider error on a ticker's bars or its
 #   root check caches nothing: the ticker stays unchecked, is reported, and is
@@ -615,12 +599,6 @@ def assess_tradeability(
 #   Always ``adv_daily_bars`` -- the historical feed -- never a snapshot.
 # * **No sleeps.** The provider's shared host limiter paces every request;
 #   the work per run is bounded by :data:`MAX_TICKERS_PER_RUN` instead.
-# * **An IPO date is asked for at most once per ticker, ever.** Only for a
-#   partial window that passes on its kindest reading; a parsed date is
-#   stored in ``ticker_ipo_date`` for good; "no date" fails the ticker closed
-#   for the session and is asked again next session; a failed request stores
-#   nothing and is retried next cycle; :data:`MAX_IPO_LOOKUPS_PER_RUN` bounds
-#   the requests per run.
 
 #: Most tickers one :func:`refresh_tradeability` run checks. Each can cost a
 #: standard-root request on the trading host, whose 200/min bucket is shared
@@ -639,11 +617,7 @@ MAX_IPO_LOOKUPS_PER_RUN: Final = 20
 
 #: Symbols per ADV bars request. The provider's own ceiling
 #: (``ADV_MAX_SYMBOLS``), restated here because this module must not import the
-#: vendor file; a test pins the two equal. Since Q10 a request spans 272
-#: sessions (window plus the one-year lookback), so a full 200-symbol batch is
-#: 54,400 points -- six 10,000-point pages. A run checks at most
-#: :data:`MAX_TICKERS_PER_RUN` (100) tickers, 27,200 points, so in practice
-#: every run is one batch of three pages on the data bucket.
+#: vendor file; a test pins the two equal.
 ADV_BATCH_SIZE: Final = 200
 
 _NO_ASSET_DIRECTORY: Final = (
@@ -678,18 +652,9 @@ class TradeabilityInputs(Protocol):
     ) -> Mapping[str, Sequence[Bar]]:
         """Each symbol's daily bars on the historical feed, before ``session_date``.
 
-        **Contract: the bars must start at or before**
-        ``adv_request_start(session_date)`` -- the ADV window *and* the
-        :data:`ADV_LOOKBACK_SESSIONS` sessions before it. Nothing here can
-        check that a name's older bars were merely not asked for, so a short
-        request is not refused: it is silently wrong. A name whose pre-window
-        bars were left out has its first bar inside the window, so it reads as
-        a partial window: an IPO lookup is spent on it (Q12), and only its
-        IPO date then keeps it from being averaged over the sessions since
-        that bar -- a smaller divisor that can lift an established name with
-        gaps over the volume floor. Any older bar is
-        welcome and counts. Bars for ``session_date`` or later may be
-        included; they are dropped.
+        **Contract: start at or before** ``adv_request_start(session_date)``
+        (see the module docstring). Bars for ``session_date`` or later are
+        dropped.
         """
         ...
 

@@ -12,10 +12,7 @@ const SPIN_MS = 600
  * the same reason: "Refresh recommendations" is a lie on the Activity
  * page, and a wrong `aria-label` is worse than a generic one.
  *
- * The wheel spins for a fixed beat because Phase 1 refreshes mock data
- * synchronously and there is nothing to wait on. In Phase 2 this should
- * be driven by the query's own `isFetching` instead of a timer, so the
- * spin reflects real work rather than standing in for it. */
+ * The wheel spins for a fixed beat and does not track the request. */
 export function RefreshButton({
   onRefresh,
   label: idleLabel = 'Refresh recommendations',

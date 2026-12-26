@@ -307,15 +307,9 @@ def test_the_ws_module_does_not_reach_for_engine_state() -> None:
     rule a reviewer has to *notice* is a rule that gets lost in a
     plausible-looking diff.
 
-    **Read from the parse tree, not from the text.** The first version of
-    this test asserted ``f"import {forbidden}" not in source``, which catches
-    only the single-line form -- and ``ws.py`` already imports its schemas in
-    the parenthesized multi-name form, so adding ``NotificationResponse`` to
-    that block would have defeated a guard whose docstring claimed otherwise.
-    A guard that reads stronger than it is gets trusted. Identifiers come
-    from the tree too, so the prose in this module's own docstring (which has
-    to be able to say *why* notifications are absent) is not a false
-    positive.
+    **Read from the parse tree, not from the text.** A text search misses the
+    parenthesized multi-name import form and trips on prose in the module
+    docstring explaining why notifications are absent.
     """
     import ast
     from pathlib import Path
@@ -352,11 +346,7 @@ def test_the_ws_module_does_not_reach_for_engine_state() -> None:
 def test_nothing_under_the_api_package_arms_the_dead_mans_switch() -> None:
     """Rule 9's producers are the **vendor** sockets, and only those.
 
-    Part 1 deliberately wired no watchdog recorder to this endpoint, and step
-    8d part 2 -- which armed the switch for real, from
-    ``data/providers/alpaca.py`` and ``engine/execution/alpaca.py`` -- is
-    exactly when that restraint could have been lost by being helpful. A
-    browser tab opening or closing says nothing about whether Alpaca is
+    A browser tab opening or closing says nothing about whether Alpaca is
     connected: wiring ``record_message`` here would arm the switch to the
     wrong signal, and the two failures are a halt fired by a closed laptop
     lid and a dead feed masked by a healthy browser.
@@ -436,9 +426,8 @@ def test_malformed_json_is_refused_and_the_socket_survives(
 @pytest.mark.parametrize(
     "text, cause",
     [
-        # Each is JSON the parser refuses with something other than a
-        # JSONDecodeError, which is all `_handle` caught: the exception left
-        # the read loop and ended the connection with no refusal sent.
+        # Each is JSON the parser refuses with an exception other than
+        # JSONDecodeError; it must still send a refusal and keep the loop alive.
         pytest.param("[" * 100_000 + "]" * 100_000, "RecursionError", id="nested"),
         pytest.param('{"type": ' + "9" * 5_000 + "}", "ValueError", id="5000-digits"),
     ],
@@ -498,8 +487,7 @@ def test_a_refusal_never_quotes_a_credential(
     before it reached the redactor matches nothing and keeps its prefix. The
     sixteen-character case fits under any per-value bound and passes either
     way; the forty-character one is the real shape of an Alpaca secret and
-    only passes when redaction runs first. This test shipped with the short
-    case alone, which is why the wrong order survived review.
+    only passes when redaction runs first.
     """
     # Lower case on purpose: a real key is mixed-case alphanumerics and the
     # symbol shape check refuses it, which is the path that echoes it back.
@@ -533,18 +521,12 @@ def test_a_refusal_never_quotes_a_credential(
 def test_a_refusals_log_record_carries_no_client_value(
     ws_client: TestClient, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Rule 6 on the ``extra``, which is the half no scrubber used to reach.
+    """Rule 6 on the ``extra``: ``inputs`` carries no client-derived value.
 
-    ``_refuse`` scrubs ``message`` and spreads ``inputs`` into the record
-    untouched, so a client value routed through ``inputs`` bypassed the
-    scrubber entirely -- and the log record, not the frame, is the surface
-    that persists. The value here is a correctly shaped paper account number,
-    which ``wire.py``'s ``_ACCOUNT_NUMBER`` matches by shape: the frame
-    redacted it and the record beside it did not.
-
-    The enforced rule now: ``inputs`` carries counts and server-side
-    constants only. Nothing client-derived goes in it, so there is nothing
-    there to scrub.
+    The value here is a correctly shaped paper account number, which
+    ``wire.py``'s ``_ACCOUNT_NUMBER`` matches by shape. ``inputs`` carries
+    counts and server-side constants only, so nothing client-derived enters
+    the record.
     """
     caplog.set_level(logging.WARNING)
     account = "PA3Q8ZV71LKD"
@@ -707,16 +689,13 @@ def test_an_occ_symbol_on_the_viewport_hint_is_refused(
 def test_a_hint_the_engine_refuses_is_stated_to_the_client(
     ws_app: FastAPI, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The gap between the two validators, which the client was never told about.
+    """The gap between the two validators reaches the client as a refusal.
 
     ``_SYMBOL`` admits 32 characters so that an OCC contract reaches the
     refusal that names it as one; the engine's ``_EQUITY_TICKER`` admits 16,
-    because a viewport row is a ticker. Seventeen characters passes here and is refused
-    there, and the engine's answer used to be indistinguishable from *"the
-    set did not differ"* -- so this frame was never sent, the transport
-    logged the hint at INFO as applied, and only the engine's own record
-    said otherwise. A subscription that is silently ignored looks exactly
-    like a feed that has nothing to say.
+    because a viewport row is a ticker. Seventeen characters passes here and
+    is refused there, so it must send a refusal instead of being silently
+    ignored.
     """
     caplog.set_level(logging.INFO)
     gap_band = "ABCDEFGHIJKLMNOPQ"
@@ -910,9 +889,7 @@ def test_the_socket_states_only_its_own_error_codes() -> None:
     }
 
     # The type only binds where the frame is built, so the frame is built in
-    # exactly one place. ``_state_its_failure`` constructed its own inline at
-    # first, and ``ApiErrorBody.code`` is a free ``str``: mypy accepted
-    # ``code="engine_halted"`` there and this test passed anyway.
+    # exactly one place (``ApiErrorBody.code`` is a free ``str``).
     tree = ast.parse(Path(ws_module.__file__).read_text(encoding="utf-8"))
     built = [
         node

@@ -9,23 +9,6 @@ Design spec decision 3, in full, because every test here is downstream of it:
 
     API key presence, feed status and options level must be server-backed
     regardless: only the server can see the environment.
-
-Four things in this file are load-bearing rather than thorough.
-
-**An unset ceiling is ``null``.** Not 7, not 0, not an omitted row. Two order
-tickets once did this lookup themselves with different invented fallbacks --
-``?? 7`` in one and ``?? 0`` in the other -- so one reported a ceiling nobody
-had set and the other reported every trade as over-limit. The server must not
-be a third guesser.
-
-**Every limit proves it rejects, and proves it permits at the boundary.**
-CLAUDE.md's testing table asks for both, and only the second one catches a
-validator that rejects everything.
-
-**No ``Money`` column is ever ordered, compared or aggregated in SQL.** The
-guard raises, so a test that passes is a test that never wrote that query.
-
-**A rejection leaves a record.** Rule 8: the rule, the inputs, the timestamp.
 """
 
 import json
@@ -1049,9 +1032,8 @@ def test_a_halted_engine_is_not_reported_as_connected(
     """Rule 9's halt is real state in this phase, so the panel may as well say so.
 
     ``connected`` here means credentials are configured *and* the engine is
-    not halted. There is no live connection probe until the watchdog lands,
-    and inventing one on a settings page would cost a vendor request per
-    render.
+    not halted. There is no live connection probe: it would cost a vendor
+    request per render.
     """
     settings_client.post("/api/engine/halt", json={"reason": "alpaca stream closed"})
 
@@ -1086,40 +1068,6 @@ def test_sources_are_deterministic(settings_client: TestClient) -> None:
 
 # --------------------------------------------------------------------------
 # Structural: config is not an order
-#
-# ``test_the_settings_module_never_imports_the_vendor_sdk`` used to sit here
-# as one regex. It is now two guards, in two files, and neither contains the
-# other -- which is the correction, because the note that replaced it once
-# claimed containment that does not hold.
-#
-# The parsed half is tree-wide: ``tests/test_hard_rules.py`` takes the
-# top-level package off every ``ast.Import`` and ``ast.ImportFrom`` in the
-# package, so it catches statement shapes no line-anchored regex sees --
-# ``import os, alpaca`` and ``x = 1; import alpaca``. What it does *not* add
-# is indentation or aliasing: the two deleted regexes each opened with a
-# leading-whitespace match, which already caught the indented import, and
-# the first closed on a word boundary, which already caught the aliased
-# form ``import alpaca as a``.
-#
-# The textual half is ``test_the_settings_module_never_writes_the_vendor
-# _import`` below, and it stays *here* for the reason the order-path guard
-# beside it stays here. Parsing gives up **text**: a line
-# reading ``import alpaca`` inside a docstring or behind a ``#`` fires no
-# ``ast.Import`` node and the tree-wide guard is silent, while it is one diff
-# away from being an import. That is the same argument, applied to the same
-# module, and declining to apply it to the vendor SDK while applying it to
-# ``submit_order`` was an asymmetry with no reason behind it.
-#
-# The containment claim is also why ``tests/api/test_account_mode.py``'s
-# sibling deletion went wrong -- see the note there. Check the helper, in
-# both directions, before deleting anything else on these grounds.
-#
-# The guard below stays, and stays *here*, because it asserts something the
-# general one deliberately cannot. Every tree-wide rule-1 guard reads
-# identifiers and ignores text, since the names it forbids appear correctly
-# in prose elsewhere. This module is the one place with no such prose and no
-# reason to grow any, so it can afford the stricter test: not in the code,
-# and not in a comment a later diff could uncomment either.
 # --------------------------------------------------------------------------
 
 

@@ -35,9 +35,7 @@ environment only, supplied by the launcher -- the same way they reach
 
     uv run --env-file <path-to>/.env python tests/fixtures/record_alpaca.py
 
-It used to call ``load_dotenv`` itself, which read the real file on the
-script's own authority; ``tests/data/news/test_recorders_read_no_env_file.py``
-pins its absence now.
+Pinned by ``tests/data/news/test_recorders_read_no_env_file.py``.
 """
 
 import asyncio
@@ -92,20 +90,10 @@ REDACTED = "00000000-0000-0000-0000-000000000000"
 #: reading ``"CAT fee for proceed of 15 trades on 2026-09-10 by <redacted>"``
 #: still says what happened, where the UUID-shaped :data:`REDACTED` in that
 #: position would read as data.
-#:
-#: This exists because the field-level rule above is **not sufficient**, which
-#: was found the hard way rather than reasoned about: the first trading
-#: recording wrote the account number into ``activities_non_trade.json`` eight
-#: times, in the ``description`` of every ``FEE`` row, while
-#: ``account_number`` itself was dutifully redacted one object away.
 REDACTED_SUBSTRING = "<redacted>"
 
 #: Pseudonymised **stably and injectively** rather than redacted, because
-#: something now reads them.
-#:
-#: This whole set used to collapse onto :data:`REDACTED`, on the stated
-#: grounds that "nothing in this codebase reads them". Step 4 made that false
-#: in three places at once:
+#: three things read them:
 #:
 #: * The multi-leg join is *two-hop*. A fill's ``order_id`` is the **leg's**
 #:   id; the parent ``mleg`` id appears nowhere on it, so the only route to
@@ -138,18 +126,9 @@ _PSEUDONYM_KEYS = frozenset(
         "group_id",
         "replaced_by",
         "replaces",
-        # Added 2026-09-11, and it is the same bug as ``group_id`` one field
-        # over. A ``FEE`` row's ``execution_id`` is the **UUID half of the
-        # paired fill's composite activity id** -- measured, 15 of 15 on this
-        # account. Pseudonymising ``id`` while leaving ``execution_id`` raw
-        # broke the relation in exactly one direction: the fee kept a real id,
-        # the fill got a ``uuid5`` one, and nothing could ever join them again.
-        #
-        # It cost a real conclusion before it was caught. Step 5 measured "all
-        # 19 fees unattributed" off these fixtures and reported the fee chain's
-        # second hop as unreachable on this account. That was an artifact of
-        # this set, not a fact about Alpaca -- the same ``uuid5`` applied to
-        # both sides restores all 15 matches.
+        # A ``FEE`` row's ``execution_id`` is the **UUID half of the paired
+        # fill's composite activity id** (measured, 15 of 15 on this account),
+        # so both sides need the same ``uuid5`` to stay joinable.
         "execution_id",
     }
 )
@@ -240,16 +219,9 @@ def _tag_decimal(value: Any) -> str:
 def dumps_exact(payload: Any) -> str:
     """Serialise without any number ever having been a ``float``.
 
-    The recorder used to do ``json.dumps(json.loads(response.text))``, so every
-    price in every fixture was Python's shortest round-trip repr of an IEEE
-    double rather than Alpaca's own digits. The *values* survive that for
-    anything under about 17 significant figures, which is most of them -- but
-    IV and greeks arrive with sixteen or seventeen, and the whole reason this
-    module's provider owns its JSON decoder is that a double is not where a
-    price should live even for one statement.
-
-    So: parsed with ``parse_float=Decimal``, emitted from the Decimal's own
-    string. A fixture now carries the digits Alpaca sent.
+    A double cannot hold the 16-17 significant digits IV and greeks carry, so
+    values are parsed with ``parse_float=Decimal`` and emitted from the
+    Decimal's own string.
     """
     return _SENTINEL_PATTERN.sub(
         r"\1", json.dumps(payload, indent=2, sort_keys=True, default=_tag_decimal)
@@ -373,12 +345,7 @@ def _account_identifiers(page: Any) -> tuple[str, ...]:
     ``account_number`` is redacted as a *field* already. It also arrives in
     the middle of free text, which a field-name rule cannot see: a live
     ``FEE`` row's ``description`` read *"CAT fee for proceed of 15 trades on
-    2026-09-10 by PA0EXAMPLE00"*, so the one genuinely sensitive value on any
-    of these responses was written into a fixture eight times, in prose, while
-    the field one object away was correctly blanked. The number in that quote
-    is a placeholder: a docstring explaining a redaction is not exempt from it,
-    and this one carried the real value for a while, where none of the three
-    guards below could see it.
+    2026-09-10 by PA0EXAMPLE00"*, where the number quoted is a placeholder.
 
     The account UUID is included for the same reason rather than because it
     was observed leaking -- it is the sibling identifier, and the cost of
@@ -618,17 +585,6 @@ async def record_trading(
 
 
 async def main() -> None:
-    # Feeds come from the environment, through the same code path the engine
-    # uses, and a missing one stops the run.
-    #
-    # This used to build a `FeedConfig` by hand with `or "indicative"` /
-    # `or "sip"` / `or "iex"` fallbacks, on the reasoning that a hand-run
-    # recorder is not the engine. True, and still the wrong shape: this was
-    # the only place in the repository outside the provider where a feed
-    # literal sat next to the name of the variable it was meant to make
-    # unnecessary, and three lines are exactly what somebody copies when
-    # `from_env` raises on them somewhere it matters. A recorder that cannot
-    # find its configuration should say so, not invent it.
     try:
         feeds = FeedConfig.from_env()
     except FeedConfigError as exc:

@@ -42,11 +42,6 @@ __all__ = [
 #: The ceilings from CLAUDE.md rule 4. ``Decimal`` from a string literal, not
 #: from an int or a float — the column is exact and the constant should read
 #: as exact too.
-#:
-#: What "risk" means is stated in CLAUDE.md and is not re-derived per call
-#: site: defined-risk structures use maximum loss at expiry, long options use
-#: premium paid, undefined-risk structures use a stress loss at ±2σ of the
-#: underlying's 20-day realized volatility.
 RISK_LIMIT_DEFAULTS: Mapping[str, Decimal] = {
     "max_risk_per_trade_pct": Decimal("7"),
     "max_daily_loss_pct": Decimal("20"),
@@ -210,20 +205,10 @@ def risk_limits(session: Session) -> dict[str, Decimal]:
 
     This is the **supported way to compare a computed risk against the
     limits**, and it is a bulk read rather than a filter for a reason:
-    ``Money`` is TEXT on SQLite, so
-
-        select(RiskLimit).where(RiskLimit.value < computed_risk)
-
-    is a lexicographic comparison. Against the seeded ceilings it approves a
-    35%-of-account trade over the 40% net-directional limit and reports the 7%
-    per-trade limit as unbreached, because ``'7' > '10'`` is true as text.
-    That query now raises ``MoneyComparisonError`` instead of answering; see
-    ``corollary.db.types``. Read the rows here and compare as ``Decimal``.
+    ``Money`` refuses SQL comparison; see ``corollary.db.types``. Read the rows
+    here and compare as ``Decimal``.
 
     The table holds five rows. There is no version of this app where loading
     all of them is the expensive choice.
-
-    A key that is absent is absent — this returns what exists and invents
-    nothing.
     """
     return {row.key: row.value for row in session.scalars(select(RiskLimit)).all()}

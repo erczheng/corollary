@@ -171,13 +171,7 @@ def kinds_of(frames: list[WsServerFrame]) -> list[str]:
 def test_a_backlog_evicts_a_quote_rather_than_a_fill(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The money finding: eviction used to be kind-blind.
-
-    A connection at its frame bound during an opening burst holds a
-    ``trade_update`` for a fill as its oldest queued frame; one more quote
-    used to evict it. There is no replay, and a ``trade_updates`` event is
-    what *triggers* the REST refetch -- so the trigger was what was lost and
-    the position row sat pre-fill until the 15s poll.
+    """Eviction drops a quote before a fill.
 
     A quote is superseded by the next quote for the same symbol. A fill is
     superseded by nothing.
@@ -205,7 +199,7 @@ def test_a_backlog_evicts_a_quote_rather_than_a_fill(
 
 
 def test_a_backlog_evicts_a_quote_rather_than_a_refusal() -> None:
-    """The same mechanism used to eat a refusal.
+    """Eviction drops a quote before a refusal.
 
     A client whose viewport hint was refused and whose refusal was then
     evicted believes the engine holds a hint it does not hold.
@@ -247,7 +241,7 @@ def test_with_no_quote_queued_the_oldest_frame_is_evicted(
     """The fallback. Something has to go, and it is still never the newest.
 
     A queue holding only fills is a client that has stopped reading during a
-    burst of executions. Preserved from the kind-blind version: the oldest
+    burst of executions. The oldest
     goes, the newest stays, and the record says which kind was lost.
     """
     caplog.set_level(logging.WARNING)

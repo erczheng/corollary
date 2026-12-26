@@ -91,8 +91,7 @@ afterEach(() => {
 })
 
 /** Spec decision C12 and parent decision 16. Review reads the **engine's**
- * halt. It used to read the store's fixture halt, which nothing in production
- * sets, so a halted engine never disabled it. */
+ * halt. */
 describe('ChainOrderTicket and the engine halt', () => {
   it('offers Review once the engine reports running', async () => {
     stubEngine(RUNNING)
@@ -105,8 +104,8 @@ describe('ChainOrderTicket and the engine halt', () => {
   /** The gate is only as fresh as the engine-state cache, and the halt the
    * dead-man's switch takes reaches an open page by this poll alone: the
    * halt stays off the websocket because rule 9 halts *because* the socket
-   * died. Until 2026-11-17 the query was not polled at all. Its cadence is
-   * the contract, pinned the way `NotificationBell.test.tsx` pins the bell's. */
+   * died. Its cadence is the contract, pinned the way `NotificationBell.test.tsx`
+   * pins the bell's. */
   it('reads an engine state that is re-read every 15 seconds, focused or not', async () => {
     stubEngine(RUNNING)
     renderTicket()

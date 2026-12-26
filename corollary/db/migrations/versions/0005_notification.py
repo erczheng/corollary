@@ -5,32 +5,11 @@ notification*, and until this revision that notification was a log line: the
 ``notification`` table Phase 2's Database section described never landed, and
 the bell rendered fixtures. Two tables.
 
-``notification`` is one row per notification the engine raised, whichever
-channels it reached -- the Discord sink's attempts need something to
-reference, and "raised and sent nowhere" is itself worth keeping. ``account``
-is NULL for engine and audit events, which belong to no book and show in both.
-``id`` is a uuid4 hex generated when the notification is raised, so every sink
-records against the same id without waiting on another.
-
-``notification_delivery`` is one row per **attempt** on one channel --
-``delivered``, ``failed``, or ``dropped`` when no attempt could be made --
-because an alert that silently did not arrive is the rule 9 failure the
-routing confirm exists to prevent. A retry is a second row. The bell's own
-row is a delivery too: whether the bell shows a notification is decided by
-the routing **at emit time** and recorded here, never re-read from
-``notification_route``, so unchecking a route cannot erase what already
-arrived. ``detail`` never carries the webhook URL (rule 6).
-
-``notification_delivery.notification_id`` is an indexed **soft reference**,
-not a foreign key. Foreign keys are enforced on every connection, so one here
-would reject every Discord outcome for an alert whose ``notification`` row
-failed to write -- most likely from lock contention during a halt, exactly
-when the record matters. Without it the outcome always lands, and an orphan
-delivery row is the evidence that the bell write failed.
-
-``event`` carries no CHECK, following ``notification_route.event``: the seeded
-routes and the engine's constants are the authority, and Phase 3 step 6 adds
-two events.
+``notification``: one row per notification raised (see
+``NotificationRecord`` in ``corollary/db/models.py``).
+``notification_delivery``: one row per channel delivery attempt (see
+``NotificationDelivery`` in ``corollary/db/models.py``). ``event`` carries no
+CHECK; the seeded routes and engine constants are the authority.
 
 Revision ID: 0005
 Revises: 0004
@@ -105,9 +84,8 @@ def upgrade() -> None:
             _in_list("status", _NOTIFICATION_DELIVERY_STATUSES),
             name="ck_notification_delivery_status",
         ),
-        # No foreign key on notification_id, deliberately -- see the module
-        # docstring. A Discord outcome must land even when its notification
-        # row did not.
+        # No foreign key on notification_id -- see NotificationDelivery in
+        # corollary/db/models.py.
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index(

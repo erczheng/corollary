@@ -7,7 +7,7 @@ import { SOCKET_OPEN, type SocketLike } from '../lib/liveSocket'
  * no layout, so it ships no observer at all and never could. jsdom *does*
  * implement `WebSocket`, and implements it properly — so this stub
  * **suppresses a real connection** rather than standing in for a missing API.
- * Left alone, every suite that renders `<App />` (twelve of them) would open
+ * Left alone, every suite that renders `<App />` would open
  * `ws://localhost/api/ws` for real against a server that is not running, take
  * the close, and schedule a 500ms reconnect inside the test run.
  *
@@ -19,22 +19,6 @@ import { SOCKET_OPEN, type SocketLike } from '../lib/liveSocket'
  * `readyState` stays `CONNECTING` until a test says otherwise. The `drive*`
  * methods are the only way anything moves, and they are named so that a grep
  * separates what a test caused from what the client did.
- *
- * **What that costs, and where it is paid — finding WEB-11.** Because
- * `readyState` starts at `CONNECTING`, `LiveSocket.send` returns `false` in
- * every suite that does not call {@link RecordingWebSocket.driveOpen}, and
- * the frame never reaches this stub at all. The composition that would meet
- * it — the Markets viewport hint travelling over a real `LiveSocket` — is
- * **tested only in parts today**, deliberately: `Markets.test.tsx` mocks
- * `sendMarketsVisible` at the module boundary, because what step 15 (b) owns
- * is *which* symbols are named and *how often*, while `liveSocket.test.ts`
- * and `useLiveSocket.test.tsx` own the frame and the connection over a
- * socket they drive themselves. Covered by parts is not covered by
- * composition, so the day those two meet, the failure has to be legible:
- * {@link RecordingWebSocket.sent} throws on a socket nobody opened, and
- * {@link RecordingWebSocket.send} throws on a frame the browser would have
- * refused. Neither invents an open socket — a `send` that reported success
- * from `CONNECTING` would make the vacuous pass worse, not better.
  *
  * Typed `implements SocketLike` rather than `implements WebSocket`:
  * `SocketLike` is the entire surface `LiveSocket` uses, so the compiler checks

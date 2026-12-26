@@ -16,44 +16,12 @@ dependency tree to keep it so.
   ``to``, a malformed or impossible date, or a range wider than
   :data:`CALENDAR_MAX_SPAN_DAYS` dates is a 422 (rule 4: the bound is the
   server's, never the client's).
-* **Grouped by ``date``, never by ``at``'s UTC day**
-  (:func:`~corollary.data.calendar.group_by_date`): a release at 20:30 ET on
-  11 Aug is ``00:30Z`` on the 12th and is served under the 11th.
-* **Decimal figures are exact strings** (:data:`~corollary.api.schemas.DecimalString`),
-  never JSON numbers.
-* **Consensus is stated, not null.** Every ``economic`` row carries
-  ``consensus: "unavailable"`` (Q3); every other kind carries ``null``.
-* **An economic row's figures are its stored first print** (U6f; spec R6,
-  R7, R8), joined by :func:`~corollary.data.econ_store.economic_releases_of`
-  against the same rows the range read returned. ``prior``/``actual`` are
-  never ``calendar_event``'s own -- the daily release-dates refresh nulls
-  those -- and are rounded here, in ``Decimal``, to the seed's ``decimals``
-  with ``ROUND_HALF_UP`` (:func:`display_figure`). ``unit`` is the seed's
-  ``unit_label``. ``valueState``/``valueNote`` are R8's display state,
-  derived at the request's ``now`` (:func:`request_now`) and never stored.
-  Every other kind carries both as ``null``.
-* **One damaged first-print row costs its own release, never the range.**
-  A stored ``econ_release_value`` or ``econ_release_fetch`` row that cannot
-  be read back serves that release ``unavailable``, its note naming the
-  table and the error (``could not be read from the database: ...``), and is
-  logged with the rule, the inputs and the time (rule 8). Every other row is
-  served as usual, and the stored row is left exactly as it is. An economic
-  ``calendar_event`` row that cannot be joined to a release at all (a
-  malformed ``vendor_id``, one naming another date, no release instant) is
-  served the same way, its note naming ``calendar_event``.
-* **Notices** say aloud what the rows cannot: central-bank seed gaps for each
-  year the range touches (decision 8 -- no file, unpublished, partial, or a
-  seed file that fails validation); and each calendar job's last success,
-  failure and skip with its reason, a Finnhub premium refusal
-  (``CalendarAccessDenied``, Q15) distinguished from an outage, and a
-  start-up catch-up that found the rows fresh (``fresh_at_start``) kept
-  apart from a real skip. Every instant in a notice's ``message``
-  is in ``America/New_York`` and every span is in words.
-* **"None in this range" is said only of dates a fetch asked about.** Each
-  job fetches a window from the Eastern date it ran on (:data:`CALENDAR_JOBS`,
-  built from the fetchers' own horizon constants), and a range may reach
-  past it. ``coveredThrough`` is that window's last date; the part of the
-  range after it is stated as *not covered*, never as empty.
+
+Response details -- Eastern-date grouping, exact decimal strings, consensus,
+first-print joins, damaged rows, notices and coverage -- are documented on
+:class:`~corollary.api.schemas.CalendarRange`,
+:func:`~corollary.data.calendar.read_range` and
+:mod:`corollary.data.econ_store`.
 
 The manual routes
 -----------------

@@ -8,14 +8,6 @@ exists -- one *logical* position per structure -- by calling
 :func:`corollary.engine.grouping.group_positions`, which is where the rule
 lives. Nothing here re-implements it.
 
-**Why grouping is rule 4 rather than tidiness.** A short leg rendered alone
-reports as an *undefined-risk naked short*, so a defined-risk credit spread
-would state the wrong risk class and the risk manager would size against the
-wrong maximum loss. That is the exact failure rule 4 exists to prevent, which
-is why a heuristic on same-underlying/same-expiry/offsetting-sides was
-rejected: it is wrong on iron condors, on ratio spreads, and on this very
-account, which holds three unrelated NVDA singles sharing one expiry.
-
 Two rules decide everything else in here
 ----------------------------------------
 
@@ -428,11 +420,6 @@ class _Marks:
             self._missing(symbol, "quote", correlation_id)
             return position.current_price
         if _is_crossed(quote):
-            # Both sides quoted and no mid means exactly one thing: `Quote.mid`
-            # returns None on a crossed market. Nothing below can make the
-            # invariant true of a quote whose bid is already above its ask, so
-            # neither side is used at all -- `_resolve_bid` and `_resolve_ask`
-            # take the same branch.
             self._crossed(symbol, quote, correlation_id)
             return position.current_price
         return self._inside_the_quoted_side(
@@ -446,14 +433,7 @@ class _Marks:
         quote: Quote,
         correlation_id: str,
     ) -> Decimal | None:
-        """The broker's mark, held inside whichever side the feed did quote.
-
-        At most one side is set by the time this is reached -- two would have
-        produced a mid, or been crossed and handled above -- so at most one
-        bound can bind. Both are checked anyway rather than inferred from
-        that: the reasoning lives in the caller, and a future caller is not
-        bound by it.
-        """
+        """The broker's mark, held inside whichever side the feed did quote."""
         if mark is None:
             return None
         if quote.ask is not None and mark > quote.ask:
@@ -518,11 +498,7 @@ class _Marks:
 async def _option_quotes(
     provider: MarketDataProvider, symbols: Sequence[str], *, correlation_id: str
 ) -> dict[str, Quote]:
-    """Latest option quotes, or an empty book and a log line.
-
-    A quote outage degrades the spread column. It does not get to remove the
-    positions, which came from the broker and are still held.
-    """
+    """Latest option quotes, or an empty book and a log line."""
     if not symbols:
         return {}
     try:
@@ -549,12 +525,7 @@ async def _option_quotes(
 async def _underlying_prices(
     provider: MarketDataProvider, underlyings: Sequence[str], *, correlation_id: str
 ) -> dict[str, Decimal]:
-    """Spot per underlying, or a stated failure naming what is missing.
-
-    The one place this module refuses to degrade. ``Position.underlying`` is
-    what the payoff curve is drawn against, and a zero there draws a
-    catastrophe that nothing on the page marks as unknown.
-    """
+    """Spot per underlying, or a stated failure naming what is missing."""
     if not underlyings:
         return {}
     snapshots = await provider.stock_snapshots(underlyings)
@@ -609,15 +580,9 @@ async def _contract_terms(
 ) -> dict[str, OptionContract]:
     """Reference data per held contract, queried by underlying and expiry.
 
-    ``/v2/positions`` returns **no multiplier field at all**, so this endpoint
-    is not an optimisation -- it is the only place a per-contract multiplier
-    exists. ``include_adjusted=True`` because a held adjusted contract must
-    come back *with* its terms; excluding it would leave the one contract
-    whose deliverable is not 100 shares as the one contract with no terms.
-
-    An outage is degraded rather than fatal: grouping still works without
-    terms, and the consequence -- no value series -- is stated in the log and
-    visible as an empty chart.
+    ``include_adjusted=True`` because a held adjusted contract must come back
+    *with* its terms; excluding it would leave the one contract whose
+    deliverable is not 100 shares as the one contract with no terms.
     """
     terms: dict[str, OptionContract] = {}
     if not held:
@@ -727,11 +692,9 @@ def _entry_times(
 
 
 def _session_date(at: datetime) -> CalendarDate:
-    """The Eastern session a bar belongs to.
+    """The New York date of a bar or a fill.
 
-    Market data is Eastern and a daily bar is stamped at the session open in
-    UTC. Reading ``.date()`` off the UTC instant is right today and wrong the
-    day a vendor stamps a bar at 00:00 UTC.
+    Alpaca stamps a daily bar at midnight New York.
     """
     return at.astimezone(NYSE_TZ).date()
 
@@ -748,11 +711,8 @@ def _value_history(
     Every leg must price on a day for that day to have a value: a partial sum
     over a spread is not a position's value, it is one leg's.
 
-    Refuses -- with a log line, never a default -- if any leg's multiplier is
-    unknown. ``/v2/positions`` carries no multiplier and an adjusted contract
-    does not deliver 100 shares, so assuming 100 would state a number that is
-    wrong by the deliverable on exactly the contracts where being wrong costs
-    the most.
+    Refuses, with a log line and never a default, if any leg's multiplier is
+    unknown.
     """
     starts = [entries[leg.symbol] for leg in logical.legs if leg.symbol in entries]
     if len(starts) != len(logical.legs):
@@ -1080,11 +1040,6 @@ async def read_working_orders(
     broker: BrokerDep,
 ) -> list[WorkingOrder]:
     """Orders resting at the broker. **No cancel, and no modify.**
-
-    Decision 2: the Cancel control renders disabled with a reason naming
-    Phase 6, and the reason there is no cancel *endpoint* is that a cancel
-    would be the first broker write in the codebase, landing before the risk
-    manager exists.
 
     Reads no market data. A resting order has no mark, no spread and no
     chart; asking for one would spend both rate-limit buckets to display

@@ -1,29 +1,11 @@
 """Money in SQL — the operations that must never return a plausible wrong number.
 
-``Money`` stores an exact decimal as TEXT on SQLite, because SQLite has no
-exact decimal storage class and a NUMERIC-affinity column would convert
-``'7.5'`` to an IEEE double on the way in. That keeps the *value* exact and
-breaks every *comparison*: SQLite compares TEXT lexicographically, so against
-the five seeded ceilings (7, 20, 8, 25, 40) the database will happily answer
-
-    MAX(value)                  -> '8'          (the true answer is 40)
-    MIN(value)                  -> '20'         (the true answer is 7)
-    WHERE value > '10'          -> all five     (including 7 and 8)
-    WHERE value <= '8'          -> all five     (including 20, 25 and 40)
-    ORDER BY value ASC          -> 20, 25, 40, 7, 8
+See ``corollary.db.types`` for why ``Money`` is stored as TEXT and why SQL
+comparisons produce wrong answers.
 
 ``test_the_storage_layer_really_is_lexicographic`` pins those five answers as
 raw SQL, so the danger stays documented in executable form. Every other test
 here proves the ORM refuses to ask the question at all.
-
-The concrete failure this prevents is Phase 6's::
-
-    select(RiskLimit).where(RiskLimit.value < computed_risk)
-
-which approves a 35%-of-account trade against a 40% ceiling and reports the
-7% per-trade limit as unbreached, because ``'7' > '10'`` is true as text.
-Every line of it reads as correct code, which is exactly why it has to raise
-rather than be discouraged in a comment.
 """
 
 # Tagged ``risk``, nearly all of it. Every refusal below stops SQLite

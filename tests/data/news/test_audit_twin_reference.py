@@ -1,18 +1,7 @@
 """Owner decision Q24b (2026-11-11): a twin group is graded from its earliest stamp.
 
-A label's reference publication time is the **earliest** ``published_at``
-among every article in its duplicate group -- the canonical row and every
-member -- not the stamp of whichever copy the label happens to sit on. A
-label on an ungrouped article is unchanged.
-
-Why: Finnhub stamps its Yahoo copy of a Motley Fool story exactly 20 minutes
-late, and in 66 of the 92 pairs relinked on 2026-11-10 the late copy is the
-canonical one (stored first after downtime), so its 1h window measured
-minutes 20 to 80 after the story.
-
-The rule is applied where the runner builds :class:`AuditLabel`, so the
-windows, the stored ``reference_at``, decision 25's verdict session and R3's
-``label_session`` all follow from one place. All data here is SYNTHETIC.
+See ``audit.py``'s decision 26; applied in ``audit_runner._load_labels``. All
+data here is SYNTHETIC.
 """
 
 from datetime import datetime, time, timedelta

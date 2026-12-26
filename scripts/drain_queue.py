@@ -7,47 +7,10 @@ From the repo root (or any directory inside the worktree)::
 ``.claude/commit-queue/README.md`` is the contract between the orchestrator,
 which writes one JSON entry per approved unit, and this script, which decides
 only whether each approval is **still true** and then commits it. It never
-decides *what* to commit. It used to be prose that an agent followed by hand;
-it is code now so a small model can run it and relay the result, and so every
-load-bearing detail of that prose is a tested line rather than a sentence.
+decides *what* to commit.
 
-**Per run.**
-
-1. Take the drain lock, ``<git-dir>/corollary-drain.lock``, by ``mkdir``. A
-   lock older than 30 minutes is taken as left by a drain that died. It is
-   refreshed before each entry, and only while it is still a directory, so a
-   lock taken from under us is never re-created as a file. It is released in
-   a ``finally`` on every exit path.
-2. List ``.claude/commit-queue/*.json`` in filename (timestamp) order,
-   **skipping** ``*.rejected.json``: a rejected entry is evidence, never a
-   retry.
-3. Refuse to start on ``master`` or a detached HEAD.
-4. Per entry, any failure stops that entry:
-
-   - the fields are well formed, and the subject and body pass the message
-     rules (checked first, because they cost nothing and the gate costs
-     minutes);
-   - ``branch`` is the current branch;
-   - every path in ``files`` is pending per
-     ``git status --porcelain -z -uall``. The ``-uall`` is load-bearing:
-     without it an untracked directory collapses to one line;
-   - stage **only** those paths, then the index must hold exactly them;
-   - no staged ``.env*`` (``.env.example`` aside), ``*.pem`` or ``*.key``,
-     and no credential-shaped text on an added line of the staged diff;
-   - ``scripts/gate.py <files>`` exits 0 (a receipt answers in a second);
-   - the index still holds exactly those paths; commit; ``gate.py
-     --record-commit``; delete the entry.
-
-5. If anything committed: push the feature branch to ``origin``, never
-   forced, never ``master``; then open the PR an entry asked for, unless one
-   is already open.
-
-**Outcomes per entry.** A *rejection* renames the entry
-``<name>.rejected.json`` beside a ``<name>.rejected.txt`` holding the exact
-failing output, unstages its paths, and moves on to the next entry. A *stop*
-(``TREE BUSY``, ``GATE BUSY``, ``NO VERDICT``) unstages the entry's paths, leaves the entry
-exactly as it was for the next interval, and ends the drain. Paths staged by
-someone else are never unstaged here.
+See ``.claude/commit-queue/README.md`` ("What the drain does") for the per-run
+steps, outcomes and rejection rules.
 
 **Final status lines**, one per event, fixed so they can be relayed verbatim::
 
@@ -67,15 +30,6 @@ someone else are never unstaged here.
     STRANDED <name>.json.tmp -- <reason>
     NO VERDICT -- <reason>
 
-``MORE QUEUED`` is not a failure. The caller's shell call times out at ten
-minutes, and a kill there skips the ``finally`` that releases the lock, so
-a run stops starting entries once another gate without a receipt (~4 min)
-might not fit. What it committed is still pushed.
-
-``STRANDED`` is not a failure either: a writer died before renaming its
-``.json.tmp``, and the approval in it waits for a human to finish or delete
-it.
-
 **Exit codes.** When several outcomes happen in one run, the highest in this
 list wins: 7, 6, 8, 9, 5, 3, then 0.
 
@@ -88,15 +42,6 @@ list wins: 7, 6, 8, 9, 5, 3, then 0.
     7  NO VERDICT: the drain stopped without a verdict (see its line)
     8  PUSH FAILED: committed, but the push was refused
     9  PR FAILED: pushed, but opening the requested PR failed
-
-**A hit in the secret scan always rejects.** Each hit prints its path, line
-and the line's text with every match masked, plus the match's sha256, and no
-secret is ever printed. There is no allow list: an agent that could mark a
-hit "not a secret" is an agent that could commit one. A false positive is
-fixed in the code instead, the way ``tests/fixtures/test_record_alpaca.py``
-already requires for its own sweep: build a fake key from parts at runtime
-(``"sk-" + "..."``), abbreviate a full SHA, or read the value from the
-environment. An entry that still carries ``secret_scan_allow`` is refused.
 
 Nothing here force-pushes, pushes ``master``, merges, closes or edits a PR,
 resets, checks out, cleans, rebases, amends, or stashes.
@@ -196,7 +141,7 @@ _SHAPES = tuple(p for p in CREDENTIAL_SHAPES if not p.fullmatch("a_long_snake_ca
 #:    ``sk-ant-api03-filler`` are not one.
 #:
 #: Each is a chance event in a random key. Measured over 200,000 random keys
-#: per shape (PR #54's third review), a real key is read as invented about 1
+#: per shape, a real key is read as invented about 1
 #: in 7,000 to 1 in 70,000 times depending on its shape. The worst was a
 #: 32-hex FRED key at 1 in 3,000, which is why hex repeats are counted at 6
 #: characters rather than 5. Not an allow list: nothing in a queue entry
@@ -540,21 +485,12 @@ def _age(path: Path) -> float | None:
 def load_entry(path: Path) -> dict[str, Any]:
     """The entry at ``path``, or :class:`Stop` while it may still be being written.
 
-    **A half-written approval is not a rejected one.** The orchestrator writes
-    ``<name>.json.tmp`` and renames it, which :func:`entries` never sees half
-    done; but a writer that skips the rename, or a read that meets a Windows
-    sharing lock, would otherwise turn a valid approval into
-    ``*.rejected.json``. So a file that cannot be opened, or that is not valid
-    JSON and changed within :data:`ENTRY_SETTLE_SECONDS` either side of now,
-    stops the drain with the entry left in place. It *stops* rather than
-    skipping it, so a later entry never commits ahead of it. Invalid JSON
-    further out than that is broken, not busy, and is rejected. Invalid
-    covers bytes that are not UTF-8 too: a write cut mid-character, or a
-    file saved as cp1252.
-
-    A file that cannot be opened at all stops the drain on every run until a
-    human fixes it, because a sharing lock looks the same as a permanent
-    fault, and renaming it would fail the same way. The line says so.
+    A file that cannot be opened, or invalid UTF-8 JSON changed within
+    :data:`ENTRY_SETTLE_SECONDS` either side of now, stops the drain with the
+    entry left in place so a later entry never commits ahead of it. Settled
+    invalid JSON is rejected. An unopenable file is not renamed because a
+    sharing lock looks the same as a permanent fault, and renaming it would
+    fail the same way.
     """
     try:
         raw = path.read_bytes()
@@ -952,7 +888,6 @@ def _drain_locked(
     world: World, root: Path, lock: Path, report: Report, elapsed: Callable[[], float], budget: float
 ) -> None:
     for tmp in sorted((root / QUEUE_DIR).glob("*.json.tmp")):
-        # A writer that died before its rename leaves an approval no run reads.
         age = _age(tmp)
         if age is not None and age >= ENTRY_SETTLE_SECONDS:
             report.status(

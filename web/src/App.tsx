@@ -23,19 +23,10 @@ function AppShell() {
   useThemeSync()
   useCommandPaletteShortcut()
   useFocusModality()
-  // The background leg of decision 18's three states: 5s while the tab is
-  // visible and Markets is closed, nothing at all while it is hidden. The
-  // Markets page mounts the same hook at the foreground interval and
-  // supersedes this one — one interval exists at a time, never two.
+  // Markets mounts the poll again at its faster interval; the other two are
+  // mounted here and nowhere else. Each hook's own comment says why.
   useMarketPoll(MARKETS_BACKGROUND_POLL_MS)
-  // The app's one connection to `/api/ws`, opened here and nowhere else:
-  // one browser, one socket, for the app's whole life. Two mounts would be
-  // two connections and two viewport hints overwriting each other. The hook
-  // holds the StrictMode reasoning and the reason it registers no cleanup.
   useLiveSocket()
-  // Rule 5, at boot and standing: a Cash session the engine kept across a
-  // reload is ended, never resumed, and a Cash tab whose session the engine
-  // dropped falls back to Paper. One mount, here.
   useCashSessionReconcile()
 
   return (

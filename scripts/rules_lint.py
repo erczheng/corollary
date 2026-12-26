@@ -11,10 +11,9 @@ From the repo root::
 web`` in its web part, over the whole tree, so the result lands in the
 tree's receipt with everything else.
 
-**What is here, and what is not.** ``corollary-rules-auditor`` used to read
-every diff for these by eye. Each one is a *shape* in the source that is
-wrong wherever it appears, so a machine finds it every time and a reader
-finds it when they happen to look. What stays with the auditor is the
+**What is here, and what is not.** Each rule is a *shape* in the source that
+is wrong wherever it appears, so a machine finds it every time. What stays
+with the auditor is the
 judgment half: whether a route trusts a client value, whether a rejection
 log carries its inputs, whether a reconnect resumes. Checks that already
 exist elsewhere are **not** repeated here. The rules auditor's file lists
@@ -140,9 +139,7 @@ def _is_web_test(rel: str) -> bool:
 
 #: ``(path, rule, snippet)``: a hit on ``path`` under ``rule`` whose source
 #: line contains ``snippet`` is not reported. Each entry carries its reason.
-#: Empty: the one pre-existing hit (the pricer's 16:00 default close) was
-#: removed on 2026-12-09 rather than excused. Adding an entry is the owner's
-#: call.
+#: Empty. Adding an entry is the owner's call.
 ALLOWLIST: tuple[tuple[str, str, str, str], ...] = ()
 
 

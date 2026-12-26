@@ -1,22 +1,12 @@
 """Waking a job's own task early: :meth:`Scheduler.waker` and :class:`JobWake`.
 
-Cash-session unit 2b. A Cash session confirmed after the calendar's morning
+A Cash session confirmed after the calendar's morning
 slots would otherwise join the calendar only the next morning. The Cash
 positions refresher wakes the two ticker-scoped calendar jobs once it has read
 the Cash book -- through a :class:`JobWake`, a capability bound to named jobs
 that holds their wake events and nothing else, never the :class:`Scheduler`.
 
-What is pinned here, with plain job bodies (the calendar bodies are pinned in
-``test_calendar_cash_scope.py``):
-
-* a wake runs the job's ``woken`` body on the job's **own** task -- never a
-  second, concurrent run -- and then the schedule resumes: the woken run does
-  not consume the next slot, even when it overruns it;
-* at most one woken run per job per :data:`WOKEN_RUN_MIN_INTERVAL`;
-* a wake pending when a slot arrives is served by that scheduled run;
-* a woken run's success never stands in for a scheduled one in the status
-  (it asked about a subset), while its failure is a failure;
-* shutdown during a woken run cancels it like any run.
+The calendar bodies are pinned in ``test_calendar_cash_scope.py``.
 """
 
 import asyncio
@@ -176,7 +166,7 @@ async def test_a_second_wake_within_the_hour_runs_nothing_and_says_so(
 @pytest.mark.risk
 @pytest.mark.asyncio
 async def test_a_woken_skip_does_not_cap_the_next_wake() -> None:
-    """Unit 2b audit, finding 2. A skip made no request (every woken skip
+    """A skip made no request (every woken skip
     returns before its first one), so it must not charge the hourly cap: a
     wake that found nothing Cash-only, or landed after the session ended,
     would otherwise refuse the next, legitimate wake for an hour."""

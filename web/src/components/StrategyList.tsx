@@ -143,8 +143,6 @@ function StrategyRow({
 
       {expanded ? (
         <div className="border-t border-outline-variant bg-surface-container-low px-4 py-4">
-          {/* Two columns, separately headed. The whole point is that you
-              cannot mistake one for the other. */}
           <div className="grid gap-4 sm:grid-cols-2">
             <StatBlock
               title="Backtest"
@@ -234,10 +232,6 @@ function StrategyRow({
               </button>
             ))}
 
-            {/* Retire the running strategy before deleting it. Deleting it
-                outright would leave the positions it opened with nothing
-                managing them and the Dashboard reading a strategy that is
-                gone. */}
             <button
               type="button"
               onClick={onDelete}

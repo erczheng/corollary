@@ -39,10 +39,7 @@ import {
   type SeriesPoint,
   type SeriesResolution,
 } from '../lib/api'
-/* A pure predicate, not a fixture — `account.ts` reads it from here too, and
-   it is the one thing this page still imports from `mockData`. It belongs in
-   `types.ts` beside `ActivityAction`; that file is owned by another dispatch
-   this round, so the move is reported rather than made. */
+/* A pure predicate, not a fixture. */
 import { isOrderAction } from '../lib/mockData'
 import { ACCOUNT_LABEL } from '../lib/types'
 import type { ActivityItem, ActivityStats, ChartRange, EquityCurvePoint } from '../lib/types'
@@ -72,14 +69,7 @@ const EXECUTIONS_SHOWN = 10
  * links to the ledger for the rest. */
 const EXECUTIONS_FETCHED = 30
 
-/** Where the performance chart opens.
- *
- * There is no fixed window any more. This page used to ask for `1A` at `1D`
- * once and let the chart slice it, which made `1D` a single point and `1W`
- * about five — the control offered a resolution the request had never asked
- * for. The selected range now resolves to a `period` and a `timeframe`
- * through `windowForRange`, both are in the query key, and the day comes
- * back at five-minute bars. */
+/** Where the performance chart opens. */
 const DEFAULT_RANGE: ChartRange = '3M'
 
 /** Spec decision 2 — every write control is inert in this phase, disabled
@@ -212,12 +202,9 @@ function CashNotConfigured({ reason, missing }: { reason: string; missing: reado
  * (spec decision 6); the executions are a window of `GET /api/activity`; the
  * halt is `GET /api/engine/state`.
  *
- * **This page is polled, not streamed.** It was "live" through
- * `store.tick()`, which was the Phase 1 mock broker — it invented prices and
- * filled its own orders. Real streaming is the WS fan-out at step 8, so until
- * then the page states when it was read and offers a refresh, the same as
- * Account and Activity. A "Live" pill over refetched data claims more than is
- * true.
+ * Apart from engine state, figures are read on mount, focus and refresh
+ * rather than streamed, so a "Live" pill would claim more than is true; the
+ * page states when it was read and offers a refresh.
  */
 export function Dashboard() {
   const activeStrategyId = useUIStore((s) => s.activeStrategyId)
@@ -244,10 +231,7 @@ export function Dashboard() {
     pageSize: EXECUTIONS_FETCHED,
     status: activityFilter === 'all' ? undefined : activityFilter,
   })
-  // Paper answers on every account, and its response carries the reason Cash
-  // is unreadable plus the names of the variables that are missing. While
-  // Paper is selected this is the same query key as `accountQuery` — one
-  // request, not two.
+  // Same query key as `accountQuery` while Paper is selected: one request.
   const paperQuery = useAccount('paper')
 
   const halt = useHaltEngine()
@@ -336,9 +320,6 @@ export function Dashboard() {
     </>
   )
 
-  // Not an error: the server declined to serve one book under the other's
-  // name, and said why. Rendered as the page, because there is no card on it
-  // that could honestly be filled in.
   if (isAccountUnavailable(accountQuery.error) || isAccountUnavailable(historyQuery.error)) {
     const stated = isApiError(accountQuery.error)
       ? accountQuery.error.message
@@ -360,10 +341,8 @@ export function Dashboard() {
     <div className="mx-auto max-w-[1425px] px-4 py-12 lg:px-12">
       {header}
 
-      {/* What these figures are: a set of reads at a moment, not a stream.
-          There was a "Live" pill here and it was true only of the mock broker
-          that used to drive it. The time quoted is the *oldest* of the reads,
-          so it is a floor rather than a flattering figure. */}
+      {/* The time quoted is the *oldest* of the reads, so it is a floor
+          rather than a flattering figure. */}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <span className="whitespace-nowrap text-caption text-on-surface-variant">
           {readAt === null ? (
@@ -666,19 +645,10 @@ function WinRateCard({
   )
 }
 
-/** The Performance panel's body: skeleton, error, a designed empty state, or
- * the chart.
- *
- * The chart is handed a series, not a response — it is the same component
- * that drew the fixture curve, and the shaping happens here so the chart
- * stays a chart. */
 /** Query state → the chart's props, and nothing else.
  *
- * Every branch that used to live here — pending, failed, too short to draw —
- * moved *inside* `PerformanceChart`, because each of them used to replace
- * the range control along with the chart. A window the server refuses, or an
- * account with no session inside it, would then have left no way back to a
- * range that works. */
+ * `PerformanceChart` owns the pending, error and empty states so the range
+ * control always stays reachable. */
 function EquityCurve({
   isPending,
   isError,

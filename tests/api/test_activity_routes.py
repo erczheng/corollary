@@ -1,26 +1,4 @@
-"""The ledger surface: the realized-trade table, and the header cards above it.
-
-Two rules decide this module, and both are about arithmetic that SQL is not
-allowed to do.
-
-**Decision 11.** ``pnl`` is a ``Money`` column, which is TEXT on SQLite, so
-``SUM``, ``AVG``, ``MIN``, ``MAX`` and ``ORDER BY`` over it raise
-``MoneyComparisonError`` rather than answering lexicographically. Lifetime
-realized P&L, average win, average loss and the win counts are therefore
-Python folds over **every** loaded ``realized_trade`` row. A capped window
-would make four figures labelled "lifetime" mean something narrower than the
-word, so the *table* is what pages.
-
-**Open question 4, resolved.** An adjusted root reaching an ``OPEXC``/
-``OPASN`` branch is refused and produces no ``realized_trade`` row. The
-figures above are then *known-incomplete*, and the API has to say so -- hence
-``ActivityStats.notBooked``. A number that is quietly missing a trade is the
-failure this whole module exists to avoid.
-
-The router is mounted here rather than assumed: ``api/app.py`` belongs to a
-different dispatch, and a test that only passes once somebody else edits a
-file is a test that cannot fail for its own reason.
-"""
+"""The ledger surface: the realized-trade table, and the header cards above it."""
 
 import logging
 from collections.abc import Callable
@@ -459,20 +437,7 @@ def test_has_more_is_false_on_the_last_page(
 
 
 def test_the_table_is_paged_on_a_total_order() -> None:
-    """The tie-break is asserted on the statement, not on the rows.
-
-    ``at`` alone is not a total order: the composite activity id does not
-    sort chronologically -- stamps repeat and the UUID half breaks ties
-    arbitrarily -- and ``transaction_time`` does not either at microsecond
-    resolution. Page on an order that is only nearly total and one row lands
-    on two pages while another lands on none.
-
-    Asserted here rather than by paging tied rows because **that test has no
-    teeth**: SQLite answers a fully-tied ``ORDER BY`` in rowid order, so
-    dropping the tie-break leaves every behavioural assertion green while
-    removing the only thing that guarantees it. Written and watched to fail
-    both ways before it was kept.
-    """
+    """The tie-break is asserted on the statement, not on the rows."""
     from corollary.api.deps import AccountMode
     from corollary.api.routes.activity import fills_query
 

@@ -724,7 +724,7 @@ def _span_holds(run: AuditRun, at: datetime) -> bool:
 def test_a_run_opening_mid_void_waits_for_the_void(
     db_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The auditor's interleaving (M1): a run opens between the void's reads
+    """A run opens between the void's reads
     and its writes. Without the write lock, the run's ``running`` row commits
     beside the void and the "any run is running" refusal never fires. With
     it, the run waits for the void's commit and only then reads its clock, so
@@ -773,7 +773,7 @@ def test_a_run_opening_mid_void_waits_for_the_void(
 
 
 def test_a_void_arriving_mid_open_waits_and_then_sees_the_run(db_engine: Engine) -> None:
-    """The reverse order (M1): a void lands between a run's clock reading and
+    """A void lands between a run's clock reading and
     its ``running`` row. Without the write lock the void commits first, its
     ``voided_at`` is later than the run's reading, and that Saturday's run
     refuses to start ("clock reads earlier"). With it, the void waits for the
@@ -850,7 +850,7 @@ def test_the_success_line_is_logged_by_the_caller_not_the_void(
 
 
 def test_read_back_rebuilds_exactly_the_result_the_void_returned(db_engine: Engine) -> None:
-    """F1: a caller whose void raised reads it back. Each kind of restoration
+    """A caller whose void raised reads it back. Each kind of restoration
     -- to a run's earlier status, and to ``unaudited`` -- comes back as the
     void planned it."""
     run1, run2 = _history(
@@ -888,11 +888,11 @@ def test_read_back_finds_no_void_that_is_not_this_one(db_engine: Engine) -> None
 
 
 def test_a_refusal_is_logged_after_the_write_lock_is_released(db_engine: Engine) -> None:
-    """F2: the refusal's log line used to be written inside ``BEGIN
-    IMMEDIATE``, so a stderr that blocks (a conhost QuickEdit selection, an
-    unread pipe) held every other writer -- the watchdog's on the event loop
-    among them -- past ``SQLITE_BUSY_TIMEOUT_MS``. A second connection must
-    take the lock **during** the log call."""
+    """The refusal's log line is written outside ``BEGIN IMMEDIATE``, so a
+    stderr that blocks (a conhost QuickEdit selection, an unread pipe) cannot
+    hold every other writer -- the watchdog's on the event loop among them --
+    past ``SQLITE_BUSY_TIMEOUT_MS``. A second connection must take the lock
+    **during** the log call."""
     _history(db_engine, (("massive", "active", "demoted"),))
     database = db_engine.url.database
     assert database is not None
@@ -922,11 +922,10 @@ def test_a_refusal_is_logged_after_the_write_lock_is_released(db_engine: Engine)
 def test_a_refusal_is_logged_even_when_releasing_the_lock_raises(
     db_engine: Engine, caplog: pytest.LogCaptureFixture, step: str
 ) -> None:
-    """E3: F2 moved the refusal's log line after the release, so a rollback
-    or close that raised skipped it, and rule 8's record of the refusal was
-    lost. It is logged in a ``finally`` now. The release's own error still
-    propagates: it is a database fault, and dressing it as a clean refusal
-    would hide it. Nothing is written either way."""
+    """The refusal is logged in a ``finally`` after releasing the lock, so a
+    rollback or close that raises cannot swallow rule 8's record. The
+    release's own error still propagates: it is a database fault, and dressing
+    it as a clean refusal would hide it. Nothing is written either way."""
     _history(db_engine, (("massive", "active", "demoted"),))
     before = _snapshot(db_engine)
 

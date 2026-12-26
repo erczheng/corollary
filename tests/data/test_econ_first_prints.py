@@ -451,9 +451,8 @@ async def test_a_release_with_an_unreadable_row_is_skipped_and_the_others_procee
 ) -> None:
     """One damaged row is one release's: no request for it, nothing written over it.
 
-    Before, the read raised out of the whole run and no release was
-    fetched at all. Fetching the damaged one would only fail every run:
-    ``store_first_print`` and ``record_attempt`` both read the row first.
+    Fetching the damaged one would only fail every run: ``store_first_print``
+    and ``record_attempt`` both read the row first.
     """
     store_rows(engine, (10, CPI_DAY), (51, BOP_DAY))
     with Session(engine) as session:
@@ -500,7 +499,6 @@ async def test_a_release_with_an_unreadable_row_is_skipped_and_the_others_procee
 async def test_a_calendar_row_that_cannot_be_joined_no_longer_fails_the_run(
     engine: Engine,
 ) -> None:
-    """It used to raise out of the read and fail the run for every release."""
     store_rows(engine, (10, CPI_DAY), (51, BOP_DAY))
     with engine.connect() as conn:
         conn.exec_driver_sql("PRAGMA ignore_check_constraints = ON")

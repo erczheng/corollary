@@ -347,14 +347,7 @@ async def test_a_credential_never_reaches_a_log_record(
 async def test_an_unreadable_update_is_logged_through_the_redactor(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Rule 6: the message is scrubbed as well as ``extra["detail"]``.
-
-    Same defect as the quote path's, on the socket that carries fills: the
-    raw exception went into the format args while the scrubbed copy went into
-    ``extra``. ``VendorStream._detail`` is the stated single door for
-    vendor-derived text in a stream client, and both halves of this record
-    now go through it.
-    """
+    """Rule 6: the message is scrubbed as well as ``extra["detail"]``."""
     client, _, _, _ = build(
         [AUTHORIZED, LISTENING, fill_event(qty=f"1.5 {KEY} {SECRET}")]
     )
@@ -377,14 +370,7 @@ async def test_an_unreadable_update_is_logged_through_the_redactor(
 async def test_a_sink_that_raises_costs_one_update_and_not_the_socket(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A fill the browser cannot be told about must not end the order feed.
-
-    The sink was called outside the ``try``, so a ``KeyError`` from
-    ``wire_action`` -- a ``dict`` lookup with no exhaustiveness checking --
-    would have killed the ``trade_updates`` socket with no
-    ``record_stream_closed`` and no reconnect: the engine blind to its own
-    fills while believing the feed healthy.
-    """
+    """A fill the browser cannot be told about must not end the order feed."""
     delivered: list[TradeUpdate] = []
 
     def sink(update: TradeUpdate) -> None:
@@ -420,15 +406,7 @@ async def test_a_sink_that_raises_costs_one_update_and_not_the_socket(
 async def test_an_arithmetic_error_in_the_translation_costs_one_update(
     error: ArithmeticError, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The order socket's half of fix A's defence in depth.
-
-    ``(BrokerError, KeyError, TypeError, ValueError)`` contained
-    ``int(Decimal('NaN'))`` and not ``int(Decimal('Infinity'))`` -- one family,
-    two members, and only one of them caught. An escape here is worse than on
-    a quote socket: the book stops receiving fills while quotes keep flowing,
-    which is rule 9's "unverified position state" with nothing recorded and no
-    reconnect attempted. The family is what the catch names now.
-    """
+    """An ``ArithmeticError`` in translation costs one update, not the socket."""
     calls: list[int] = []
     real = alpaca_broker._trade_update
 
@@ -477,15 +455,7 @@ async def test_a_listen_acknowledgement_for_the_stream_confirms_it() -> None:
 async def test_an_acknowledgement_that_omits_the_stream_confirms_nothing(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """``{"streams": []}`` is the server saying it will send nothing.
-
-    It was read as confirmation, because the frame's *name* was the only
-    thing checked -- so the one piece of evidence that could detect a
-    non-functioning order socket said "listening" about a socket listening to
-    nothing. The quote streams reconcile what was acknowledged against what
-    was requested; this one now does too, and rule 8 applies: a dropped
-    subscription is a rejection whoever dropped it.
-    """
+    """``{"streams": []}`` is the server saying it will send nothing."""
     client, _, _, _ = build([AUTHORIZED, {"stream": "listening", "data": {"streams": []}}])
     with caplog.at_level(logging.WARNING):
         with pytest.raises(SocketClosed):
@@ -545,14 +515,8 @@ async def test_a_new_connection_confirms_nothing_until_it_says_so() -> None:
 # Binary frames: the paper host sends its JSON replies in binary frames
 # --------------------------------------------------------------------------
 #
-# Every test above feeds the double *text* frames, because ``FakeSocket``
-# encodes each scripted frame with the socket's codec and ``JSON_CODEC``
-# encodes to text. That is how this shipped: the paper trading host sends its
-# ``authorization`` and ``listening`` replies as JSON in **binary** websocket
-# frames, the decoder handed those bytes to msgpack, the frames were dropped
-# as undecodable, ``listening`` never went True, and rule 9's handshake
-# condition halted the engine ~90s after every start and every resume.
-# ``RawFrame`` puts the vendor's exact bytes on the wire.
+# The tests above send text frames; the paper host sends JSON in binary
+# frames. ``RawFrame`` sends the exact bytes.
 
 BINARY_AUTHORIZED = RawFrame(
     b'{"stream":"authorization",'

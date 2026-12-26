@@ -1,19 +1,7 @@
 """Notification delivery: the bell's table, the Discord webhook, and the fan-out.
 
-Phase 3 decision 14. Rule 9 says a dead-man's-switch halt *fires a critical
-notification*; until this module the notification was a log line. What is
-pinned here is the part that can hide a real failure:
-
-* ``emit`` is synchronous and **returns without awaiting Discord** -- a
-  webhook is an HTTP call that can hang, and the halt path must not hang with
-  it;
-* a failed delivery is **recorded** in ``notification_delivery``, never
-  silent -- an alert that silently did not arrive is the rule 9 failure the
-  routing confirm exists to prevent;
-* the webhook URL, which embeds its token, reaches **no log line, no stored
-  detail and no error text** (rule 6);
-* routing is read **at emit time**, and one sink failing never stops another
-  or the halt.
+Phase 3 decision 14. See ``corollary/engine/notify.py`` for the delivery
+guarantees; this file also pins routing read at emit time and sink isolation.
 
 All marked ``risk``: they guard the dead-man's switch's only voice. No test
 here opens a socket -- every Discord request goes to an ``httpx.MockTransport``.
@@ -767,10 +755,7 @@ async def test_a_db_sink_failure_does_not_stop_discord_or_the_halt(
         await discord.aclose()
     assert _halted(db_engine)
     assert len(recorder.requests) == 1
-    # The bell write failed, so there is no notification row -- and Discord's
-    # outcome still landed. ``notification_id`` is a soft reference, not a
-    # foreign key, precisely so this row can exist: the orphan is the record
-    # that the bell write failed while Discord delivered.
+    # ``notification_id`` is a soft reference so Discord's outcome lands even when the bell write fails.
     assert _records(db_engine) == []
     [row] = _deliveries(db_engine, "discord")
     assert row.status == "delivered"
@@ -807,11 +792,9 @@ def test_an_account_scoped_notification_names_its_book() -> None:
     assert "paper" in json.dumps(payload["embeds"][0]["fields"])
 
 
-#: Nested past the recursion limit. `response.json()` raised RecursionError on
-#: it, which neither `_vendor_message` nor `_retry_after` caught.
+#: Nested past the recursion limit (too deep to decode).
 _NESTED_BODY = b"[" * 100_000 + b"]" * 100_000
-#: Decodes, but its `retry_after` is an int no float can hold: `float()` of it
-#: raised OverflowError, which `_retry_after` did not catch.
+#: Its ``retry_after`` is an int no float can hold.
 _HUGE_RETRY_AFTER_BODY = b'{"retry_after": 1' + b"0" * 400 + b"}"
 _HTML_BODY = b"<html><body>bad gateway</body></html>"
 
@@ -854,12 +837,7 @@ async def _outcome(
 async def test_an_error_body_json_cannot_hold_ends_as_a_non_json_body_does(
     db_engine: Engine, status: int, headers: dict[str, str], bad_body: bytes
 ) -> None:
-    """Rule 9's alerts ride this sink, and a bad *error* body is not a bad
-    delivery decision. Before, the RecursionError escaped `_post`, so `_run`
-    recorded "delivery raised RecursionError" (or, for a 429 whose
-    `retry_after` no float holds, OverflowError) once, with no retry. Now each
-    reads as a body with nothing usable in it, exactly as an HTML page does:
-    the same recorded rows, the same sleep, the same retry."""
+    """An unusable error body produces the same rows, sleep and retry as HTML."""
     actual = await _outcome(db_engine, status, bad_body, headers)
     html = await _outcome(db_engine, status, _HTML_BODY, headers)
     assert actual == html

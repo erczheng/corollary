@@ -1,8 +1,6 @@
 """social_bucket, social_cursor, social_coverage: step 9's social counting
 
-**Revises 0021** (step 8's ``composite_component_value``). Spec
-``2026-12-20-phase-3-step-9-social-consensus.md``, *Database* and unit U3;
-numbered at merge per Q22's rule, so the number may move when it lands.
+Spec ``2026-12-20-phase-3-step-9-social-consensus.md``, *Database* and unit U3.
 
 * ``social_bucket`` -- primary key ``(ticker, bucket_start)``: one symbol's
   raw StockTwits counts for one 30-minute UTC bucket (S3). ``mentions`` is a

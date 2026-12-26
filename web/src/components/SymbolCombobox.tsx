@@ -124,7 +124,7 @@ export function SymbolCombobox({
              pixels and showed a bar implying more below. The cap is still
              here — Phase 2's asset list is hundreds of symbols — it just
              sits above the list that actually exists. overflow-y rather
-             than overflow, so a 40px-wide list can never grow a horizontal
+             than overflow, so a 160px-wide list can never grow a horizontal
              bar too. */
           className="absolute right-0 z-20 mt-1 max-h-96 w-40 overflow-y-auto rounded border border-outline-warm bg-surface-container-lowest py-1"
         >

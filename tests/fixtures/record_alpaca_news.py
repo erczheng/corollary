@@ -263,19 +263,11 @@ async def record_roots(rec: Recorder, trading: str) -> None:
     # mistake and kept as evidence: ``expiration_date_lte`` defaults to the
     # next weekend, so XRX (no weeklies) and GME1 answered empty there.
     #
-    # The query comes from the provider's own ``standard_root_params``, so a
-    # fixture recorded from now on is exactly the provider's request. The
-    # committed ``p4_contracts_root_{aapl,gme,gme1,xrx,adjusted_only}``
-    # fixtures predate that: they were captured with this script's older
-    # params -- ``expiration_date_gte=<today>``, no ``status``, and a horizon
-    # of 31 Dec of year+4 -- where the provider sends ``status=active``, no
-    # ``gte`` and today + 1,464 days. Not re-recorded, because the
-    # conclusions they carry do not depend on the difference: each answer is
-    # one contract (``limit=1``) whose root and underlying are what
-    # ``has_standard_contract`` decides on, ``gte=today`` and
-    # ``status=active`` both select live contracts, and both horizons reach
-    # past every listed LEAPS. Each envelope's ``request`` records what was
-    # actually sent.
+    # The query comes from ``standard_root_params``. Committed
+    # ``p4_contracts_root_{aapl,gme,gme1,xrx,adjusted_only}`` fixtures predate
+    # those params (each envelope's ``request`` records what was sent), and
+    # the difference does not affect which root ``has_standard_contract``
+    # reads.
     print("\nstandard-root checks (underlying_symbols + root_symbol, limit=1, horizon):")
     for name, underlying, root in (
         ("p4_contracts_root_aapl", "AAPL", "AAPL"),

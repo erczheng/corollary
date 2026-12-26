@@ -47,7 +47,7 @@ describe('severityFor', () => {
 })
 
 /** The owner's rule: "any action i do should be put into the discord". The
- * engine emits these five under exactly these names, so a rename on either
+ * engine emits these events under exactly these names, so a rename on either
  * side is a silent miss — the matrix would show a row nothing ever fires. */
 describe('operator events', () => {
   const OPERATOR_EVENTS = [

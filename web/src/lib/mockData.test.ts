@@ -99,8 +99,7 @@ describe('fixtures cover the states the Dashboard can render', () => {
 
 /** CLAUDE.md: "Cover every state a component can render, including the ugly
  * ones — a tier or empty state absent from the fixtures is one nobody can
- * see." `pending` was exactly that until the Activity page existed:
- * ACTIVITY_STATUS_CLASS had a caution branch no fixture ever reached. */
+ * see." */
 describe('the activity feed reaches every state the table renders', () => {
   const statuses = Object.keys(ACTIVITY_STATUS_LABEL) as ActivityStatus[]
 

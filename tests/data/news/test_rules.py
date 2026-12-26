@@ -907,13 +907,6 @@ def test_asset_names_are_normalised_by_stripping_legal_and_class_suffixes(raw: s
     assert normalise_company_name(raw) == normalised
 
 
-# ------------------------------------------------------------- the 5.1b re-audit (round 2)
-#
-# AUDIT2-<id> are headlines the second adversarial audit found the round-1
-# module labelling wrongly. Each pins the outcome of the narrowed shape that
-# replaced the one at fault.
-
-
 @pytest.mark.parametrize(
     "headline",
     [
@@ -1185,13 +1178,6 @@ def test_audit2_an_offering_naming_a_company_after_it_records_why() -> None:
     assert "after the phrase" in match.attribution
 
 
-# ------------------------------------------------------------- the 5.1b re-audit (round 3)
-#
-# AUDIT3-<id> are headlines the third audit, on a realistic corpus, found the
-# round-2 module labelling wrongly. As before, each fix narrows the shape at
-# fault rather than adding a veto.
-
-
 #: AUDIT3-H1: a bank's or a rating agency's own forecast, of the economy or of
 #: somebody else. Every one is a guidance phrase with a named subject -- the
 #: forecaster -- and none is that company's guidance.
@@ -1308,9 +1294,6 @@ _MACRO_RELEASES = (
 def test_5_2_m1_a_subjectless_earnings_phrase_never_lands_on_a_lone_tag(
     headline: str, tag: str, feed: NewsFeed
 ) -> None:
-    """Macro releases speak beat/miss/estimates and carry a lone index or ETF
-    tag, which the fund list cannot be relied on to cover: the earnings family
-    never takes the single-tag rule, so the phrase attributes to nobody."""
     assert _ETF_BOOK.is_equity(tag) and not _ETF_BOOK.is_fund(tag)
     result = result_of(headline, feed, (tag,), _ETF_BOOK)
     assert result.labels == ()

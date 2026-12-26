@@ -466,8 +466,7 @@ def test_a_watchlist_audit_row_is_accepted(engine: Engine) -> None:
 
 def test_an_unknown_audit_category_is_refused(engine: Engine) -> None:
     with Session(engine) as sess:
-        # ``sentiment`` was the stand-in here until 0014 made it a category;
-        # a typo of it is the case the CHECK exists for.
+        # A typo of ``sentiment`` is the case the CHECK exists for.
         sess.add(AuditLog(at=T0, category="sentimnet", field="x",
                           previous_value="", new_value=""))
         with pytest.raises(IntegrityError, match="ck_audit_log_category"):

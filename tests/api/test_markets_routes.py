@@ -5,10 +5,8 @@ Nothing here makes a live call. Every figure asserted on is read out of
 captured on 2026-09-10 and the property under test is usually *exactness*
 rather than the number itself.
 
-Decision 10, as amended, is what most of the chain tests are about. The first
-probe sampled two contracts off an endpoint that returns them ordered by
-strike, so it sampled the deep-ITM tail and generalised two conclusions that
-were both wrong. The recorded page proves the amended reading:
+Decision 10 is ``_analytics`` in ``corollary/api/routes/markets.py``.
+The recorded page proves:
 
 * ``impliedVolatility`` and ``greeks`` arrive on **16 of the 100** contracts in
   ``option_chain_nvda_page1``. Partial, not absent -- so vendor analytics pass
@@ -166,13 +164,8 @@ def test_the_previous_close_is_yesterdays_settle_not_a_point_of_the_series(
 ) -> None:
     """Yesterday's settle, never the first point of a series.
 
-    This was ``test_the_change_is_measured_from_the_previous_close``, which
-    asserted the ``change`` the row used to carry. Decision 18 took that
-    field off the wire -- two writers storing a price and a change
-    independently is how a row reports +1.2% beside a price that moved the
-    other way -- so the subtraction now happens in ``quotes.ts``'s
-    ``changeOf``, pinned there. **The basis is still the server's to get
-    right, and that is what this asserts.**
+    Decision 18 leaves the subtraction to ``quotes.ts``'s ``changeOf``; **the
+    basis is still the server's to get right.**
 
     NVDA is *down* 5.95 on this recording, and the reason the guard is worth
     keeping is that every wrong basis here yields a plausible-looking
@@ -249,13 +242,8 @@ def test_session_volume_and_its_average_are_measured_on_one_feed(
 ) -> None:
     """Relative volume is a ratio, so both halves have to be the same quantity.
 
-    The numerator used to be the snapshot's ``dailyBar`` and the denominator
-    daily bars: the snapshot endpoint is *latest*, which is IEX-only on Basic,
-    and bars are historical, which is SIP. IEX is ~2.5% of US equity volume,
-    so NVDA printed 2,162,109 over an average of 119,238,467 -- a relative
-    volume of **0.018**, and every name on the screen read as near-dead.
-
-    Both numbers now come out of ``/v2/stocks/bars``, which carries one feed.
+    See ``_fetch_session_volumes`` in ``corollary/api/routes/markets.py``.
+    Both numbers come out of ``/v2/stocks/bars``, which carries one feed.
     The assertions are the two halves of that: the served volume is today's
     *bar*, not the snapshot's, and every bars request that fed the ratio
     carried the same ``feed`` -- one that the snapshot request demonstrably
@@ -281,14 +269,11 @@ def test_session_volume_and_its_average_are_measured_on_one_feed(
 def test_a_symbol_with_no_bar_at_all_has_no_volume_rather_than_zero(
     make_market_client: MarketClient,
 ) -> None:
-    """Null is now narrower, and it is still null.
+    """Null means no bar anywhere in the window.
 
-    Since a closed market falls back to the last completed session, the two
-    states that used to produce a null -- before the session's first print,
-    and inside the historical feed's 15-minute embargo -- now produce
-    yesterday's figure, labelled as yesterday's. What survives is the case
-    with no bar anywhere in the window: ``stock_bars_daily`` carries NVDA and
-    SPY and not AAPL, and a zero there would claim a symbol did not trade.
+    A closed market falls back to the last completed session, so what produces
+    a null is no bar anywhere in the window: ``stock_bars_daily`` carries NVDA
+    and SPY and not AAPL, and a zero there would claim a symbol did not trade.
 
     The label goes null with the number. A session state beside an absent
     volume would be a claim about a measurement that was never made.
@@ -359,10 +344,10 @@ def test_the_closed_market_fallback_costs_no_extra_request(
 ) -> None:
     """The last session comes out of the series already fetched for the average.
 
-    Two bars windows before this change and two after: the 90-day series and
-    today's. The fallback reads the last entry of the series it already has,
-    which is also what makes the numerator and the denominator provably one
-    measurement -- in this case one *response*.
+    The 90-day series and today's stay two bars windows: the fallback reads
+    the last entry of the series it already has, which is also what makes the
+    numerator and the denominator provably one measurement -- in this case one
+    *response*.
     """
     client, transport = make_market_client(market_data_routes(), now=AUGUST_15)
 
@@ -376,22 +361,18 @@ def test_the_daily_series_is_fetched_once_per_trading_date(
 ) -> None:
     """The rate budget, made structural.
 
-    The Markets page polls this route every 2 seconds -- 30 requests a minute
+    The Markets page polls this route every 400 ms -- 150 requests a minute
     against ``data.alpaca.markets``'s 200. Re-downloading 90 days of bars for
     every symbol on every poll would multiply that by the number of pages and
     turn a comfortable budget into a rationed one. An average daily volume
     moves once a session; the cache key is the session.
 
-    **Two bars windows, not one**, since relative volume's numerator moved off
-    the snapshot: 90 days for the average and today for the session so far.
-    Two polls still cost one request each -- the count is 2 rather than 4 --
-    and today's is what the second window's shorter life is for.
+    **Two bars windows, not one**, for relative volume: 90 days for the
+    average and today for the session so far. Two polls still cost one request
+    each -- the count is 2 rather than 4 -- and today's is what the second
+    window's shorter life is for.
 
-    **The clock advances past the coalescing TTL between the two polls**, or
-    the second one never reaches these caches at all: decision 18's cache on
-    the snapshot would answer it whole and this test would pass without
-    testing anything. See :data:`~corollary.api.routes.markets.
-    STOCK_SNAPSHOT_TTL`.
+    The clock advances so the snapshot count below is 2.
     """
     client, transport = make_market_client(market_data_routes())
     clock = [MARKET_DATA_RECORDED_AT]
@@ -542,16 +523,7 @@ async def test_a_figure_read_after_its_session_finished_outlives_the_ttl() -> No
 
 
 # --------------------------------------------------------------------------
-# The coalescing cache -- decision 18
-# --------------------------------------------------------------------------
-#
-# The browser drives the Markets poll and this API forwards it to Alpaca, so
-# two tabs, a reload loop or a hot-reloading dev server multiply the vendor
-# rate by the number of clients. `ratelimit.py`'s bucket *waits* rather than
-# refusing, so the symptom is not an error -- it is every Markets request
-# getting slower until the page looks broken for a reason nothing logs. These
-# tests are the property that stops it: the vendor rate is bounded by the
-# wall clock, not by the client count.
+# The coalescing cache -- decision 18 (see CoalescingCache in markets.py)
 
 
 class _ParkedFetch:
@@ -778,15 +750,7 @@ class _ConcurrencyProbe:
 async def test_a_sweep_does_not_drop_a_lock_another_caller_is_waiting_on() -> None:
     """A waiting caller keeps its key's lock, so the coalescing survives.
 
-    ``asyncio.Lock.locked()`` is not a liveness test. ``release()`` clears the
-    flag and schedules the first waiter; the waiter sets it again only when it
-    *resumes*, so in between there is a window where the lock reads unlocked
-    while a caller is queued on it. A sweep that trusted ``locked()`` deleted
-    the lock in that window, the waiter woke holding an orphan, and the next
-    caller built a **second** lock for the same key -- two concurrent Alpaca
-    snapshot requests for one symbol set, which is the whole thing this cache
-    exists to prevent, and silent, because ``ratelimit.py``'s bucket waits
-    rather than refusing.
+    See ``_forget_expired`` in ``corollary/api/routes/markets.py``.
 
     The interleaving below is ordinary, not contrived: ``a`` is a fetch slower
     than the 400ms TTL, so the entry it stores (``read_at`` is taken *before*
@@ -914,7 +878,7 @@ def test_the_cache_ttl_is_the_foreground_poll_interval() -> None:
     """Equal by construction, so the two halves cannot drift apart.
 
     The client half is the Markets page's foreground interval -- decision
-    18's cadence table, landing in ``web/src/hooks/`` in step 14 -- and this
+    18's cadence table, in ``web/src/hooks/useMarketPoll.ts`` -- and this
     is the server half. The cache exists so that N clients polling at that
     interval cost one Alpaca request per interval rather than N, which is a
     claim only true while the two numbers are the same number. Grep
@@ -1136,7 +1100,7 @@ def test_an_answer_is_fetched_once_a_day_rather_than_once_a_poll(
 ) -> None:
     """The daily cache, which is what keeps 26 symbols inside 60 req/min.
 
-    A two-second poll re-asking every symbol would be 780 requests a minute
+    A 400 ms poll re-asking every symbol would be 3,900 requests a minute
     against a ceiling of sixty.
     """
     fundamentals = FakeFundamentals(
@@ -1335,7 +1299,7 @@ def test_the_name_column_comes_from_the_curated_universe(
 def test_the_whole_universe_is_served_when_no_symbols_are_named(
     make_market_client: MarketClient,
 ) -> None:
-    """One snapshot request covers every symbol, which is what keeps the 2s
+    """One snapshot request covers every symbol, which is what keeps the 400 ms
     poll at one request rather than one per name."""
     client, transport = make_market_client(market_data_routes())
 
@@ -1660,9 +1624,7 @@ def test_a_null_open_interest_survives_as_null(
 ) -> None:
     """Never coerced, and never ranked on.
 
-    Zero says nobody holds the contract, which is a claim about the market. A
-    null says nobody told us, which is a claim about the data. These two
-    contracts are newly listed and have no settled interest yet.
+    These two contracts are newly listed and have no settled interest yet.
     """
     client, _ = make_market_client(nvda_chain())
 
@@ -1675,12 +1637,7 @@ def test_a_null_open_interest_survives_as_null(
 def test_a_one_sided_market_serves_a_null_bid_rather_than_zero(
     make_market_client: MarketClient,
 ) -> None:
-    """``bp: 0`` is "no active bid", not "the bid is zero dollars".
-
-    49 of this page's 100 contracts are bid-less. Rendering them at $0.00
-    invents a price on half the chain, and a mid taken from an invented bid is
-    half the ask -- which would then be the input to a derived IV.
-    """
+    """``bp: 0`` is "no active bid", not "the bid is zero dollars"."""
     client, _ = make_market_client(nvda_chain())
 
     row = by_symbol(rows(client, "/api/markets/chain/NVDA"))["NVDA260911C00245000"]
@@ -1737,14 +1694,8 @@ def test_the_chain_is_deterministic_and_ordered(
 def test_the_chain_window_is_bounded_before_the_request_leaves(
     make_market_client: MarketClient,
 ) -> None:
-    """Filters, not a ``limit``.
-
-    Decision 10's error had one shape: both endpoints return contracts ordered
-    by strike, so a small ``limit`` returns the deep-ITM tail and nothing about
-    it generalises. The bound is therefore a window -- 60 DTE and the strikes
-    within 15% of spot -- pushed to the server so the pagination loop is short
-    rather than truncated.
-    """
+    """Filters, not a ``limit``: the vendor returns contracts ordered by strike,
+    so a small ``limit`` would keep only the deep in-the-money end."""
     client, transport = make_market_client(nvda_chain())
 
     rows(client, "/api/markets/chain/NVDA")
@@ -1845,10 +1796,8 @@ def test_a_malformed_snapshot_body_is_a_502_not_a_500(
 ) -> None:
     """A 200 the parser cannot walk is the vendor's fault: ``provider_unavailable``.
 
-    It used to escape the parser as a bare ``KeyError``/``AttributeError`` and
-    answer 500, which says the terminal broke. The parser raises
-    ``ProviderError`` now, so the route answers what it answers for any other
-    unreadable vendor response.
+    The parser raises ``ProviderError``, so the route answers what it answers
+    for any other unreadable vendor response.
     """
     client, _ = make_market_client(market_data_routes(snapshots=lambda _r: (200, body)))
 
@@ -2035,10 +1984,6 @@ def test_no_route_here_can_reach_an_order() -> None:
 # --------------------------------------------------------------------------
 # The series window: a period, a timeframe, and a ceiling on the two together
 # --------------------------------------------------------------------------
-#
-# The defect these cover: `/underlyings` served daily closes and nothing else,
-# so `UnderlyingChart`'s `1D` range drew a single point and `1W` drew about
-# five. The control implied a resolution the data could not supply.
 
 
 #: 09:30 ET on the recorded trading date, in UTC. The synthetic intraday bars
@@ -2249,13 +2194,8 @@ def test_a_period_and_timeframe_too_fine_to_draw_are_refused_naming_a_coarser_on
     the wire, and roughly twenty points per pixel on a chart that can draw
     about nine hundred. The refusal has to name what to ask for instead.
 
-    **It names ``1D``, and deliberately not ``1H``.** A year of hourly bars
-    fits the ceiling once the series is scoped to regular hours -- 251 x 7 =
-    1,757 estimated, where the extended-session estimate put it at 4,016 and
-    refused it -- and it is still the wrong thing to steer a caller onto,
-    because an hourly grid cannot begin a bar at 09:30 and every session in
-    it would arrive without its opening half hour. A year of intraday bars
-    is not something a ~900px chart can draw either way.
+    **It names ``1D``, and deliberately not ``1H``.** See
+    ``_finest_timeframe_to_suggest`` in ``corollary/api/routes/markets.py``.
     """
     client, transport = make_market_client(market_data_routes())
 
@@ -2415,17 +2355,8 @@ def test_history_days_and_period_together_are_refused_rather_than_ranked(
 
 
 # --------------------------------------------------------------------------
-# Regular trading hours: the extended-hours bars are not the chart
-# --------------------------------------------------------------------------
-#
-# Measured, not assumed. Alpaca's bars feed runs roughly 04:00--20:00 ET, so
-# one full session of NVDA at `5Min` comes back **192 bars, not 78**. The 1D
-# chart therefore drew mostly thin pre- and post-market prints, and the change
-# figure beside it measured a window nobody asked for.
-#
-# The bounds come from the market calendar per bar, for that bar's own session
-# date -- never a hardcoded 09:30--16:00, because a half-day closes at 13:00
-# and those are real.
+# Regular trading hours: see _in_regular_session() in
+# corollary/api/routes/markets.py.
 
 
 #: 04:00 ET on the recorded trading date: the first bar the extended feed
@@ -2525,12 +2456,7 @@ def test_the_session_bounds_are_half_open_so_the_close_bar_is_post_market(
 ) -> None:
     """09:30 in, 09:25 out; 15:55 in, 16:00 out.
 
-    ``IntradayPoint.at`` is stamped at the interval's **open**, which is the
-    vendor's convention and the one the no-look-ahead rule depends on. So a
-    bar stamped 15:55 is the session's last regular bar -- it covers
-    15:55--16:00 -- and one stamped 16:00 covers 16:00--16:05, which is
-    post-market. A closed interval would append one post-market bar to every
-    session in the window.
+    See ``_in_regular_session`` in ``corollary/api/routes/markets.py``.
     """
     inside = [SEP_10_REGULAR_OPEN, SEP_10_LAST_REGULAR_BAR]
     outside = [
@@ -2633,11 +2559,7 @@ def test_the_live_point_is_omitted_once_the_session_has_closed(
 ) -> None:
     """A chart of the last session must not grow a point at the wall clock.
 
-    Bars stop fifteen minutes short of now and the quote closes that gap
-    during the session. After the close the same append would draw a
-    post-market tick on a chart that has just been scoped to regular hours --
-    and stamping it at 16:00 instead would be worse, since the price is a
-    post-market print and that would report it as the close.
+    See the live-point append comment in ``corollary/api/routes/markets.py``.
     """
     quote = intraday_quote(
         make_market_client,
@@ -2655,9 +2577,8 @@ def test_the_live_point_is_stamped_with_the_quote_s_observation_not_the_clock(
 ) -> None:
     """One price, one time: the series' last point and the quote's ``at`` agree.
 
-    It used to be stamped with the server clock, which is newer than the
-    observation by construction, so a single payload carried the same price
-    at two different instants and the chart drew it later than it was seen.
+    The live point uses the quote's observation instant, not the server clock,
+    so one payload does not carry the same price at two different times.
     """
     quote = intraday_quote(
         make_market_client,
@@ -2691,17 +2612,7 @@ def test_a_live_point_older_than_the_last_bar_is_not_appended(
 
 
 # --------------------------------------------------------------------------
-# 1H: the one grid that cannot begin a bar at the open
-# --------------------------------------------------------------------------
-#
-# Alpaca's hourly bars are aligned to the *Eastern hour*, so the bar covering
-# 09:30--10:00 is stamped 09:00 -- before the open -- and the regular-session
-# filter drops it along with the half hour of pre-market it also carries. An
-# hourly series therefore begins at 10:00 ET and runs six points on a full
-# session, three on a half-day. There is no exact alternative: the bar
-# straddles the boundary, so keeping it imports pre-market into a figure
-# labelled "the move over the window" and dropping it loses the opening half
-# hour.
+# 1H alignment: see _in_regular_session in corollary/api/routes/markets.py.
 #
 # `stock_bars_hourly.json` is a *recorded* response and not a synthetic one,
 # because everything here rests on the vendor's alignment and a fixture

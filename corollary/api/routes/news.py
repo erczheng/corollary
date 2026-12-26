@@ -1,14 +1,16 @@
-"""News: the canonical-row feed and the manual watch list (Phase 3 step 4).
+"""News: the canonical-row feed, movers, watch list, composite, social, and consensus.
 
-Four routes, and none of them depends on a broker or a provider. The spec's
+Eight routes; none of them depends on a broker or a provider. The spec's
 *API* section: *"All read routes are plain ``GET``s depending on no broker"*,
 and of the watch routes, *"They depend on no broker: the asset list they
 validate against is the cached one."* Everything a route here needs from a
 vendor is read off ``app.state`` -- the daily asset list
 (:class:`~corollary.data.news.assets.AssetDirectoryHolder`) and the last-known
 position underlyings (:class:`~corollary.api.deps.PositionUnderlyings`) --
-which the scheduler fills. ``tests/api/test_news_routes.py`` walks each
-route's dependency tree to keep it so.
+which the scheduler fills. ``tests/api/test_news_routes.py`` walks the
+original routes' dependency trees; ``/composite``, ``/social`` and
+``/consensus`` live in :mod:`corollary.api.composite`,
+:mod:`corollary.api.social` and :mod:`corollary.api.consensus`.
 
 ``GET /api/news``
 -----------------
@@ -21,112 +23,24 @@ story tagged to TSLA on any copy is a TSLA story. ``MARKET`` means *no tag*,
 so a group with any real tag is not also served under ``MARKET``: the same
 rule the ingest applies within one row.
 
-**One item per (canonical article, ticker)**, shaped as ``types.ts``'s
-``NewsItem`` plus ``url`` and the spec's *"the tier and source that produced
-it, and whether that source is demoted"*. The tickers are the group's tags
-**union its label tickers**: the rules tier labels any company a headline
-names, tagged or not, and such an item carries ``attributedBy: "headline"``
-(a tagged one ``"tag"``). The ``ticker``, ``sentiment`` and scope filters and
-``total`` all include them. A label ticker is not a tag, so a story tagged
-only ``MARKET`` keeps its ``MARKET`` item beside the headline one.
+``GET /api/news`` serves :class:`~corollary.api.schemas.NewsFeed` /
+:class:`~corollary.api.schemas.NewsItem`. The ``ticker``, ``sentiment`` and
+scope filters and ``total`` all include headline-attributed items; the
+``sentiment`` filter runs on the displayed label in SQL, so ``total`` and the
+pages agree with it.
 
-**Labels (step 5, decision 4): rules, then vendor.** A group's labels for a
-ticker are read across every member of the group -- the same union the tags
-use -- one per source: the canonical row's when it carries one, else the
-lowest member id's (:func:`corollary.data.news.signals.group_labels`, the one
-selector Movers and the tradeability refresh also read). The displayed label is the rules one if any, else
-Massive's, else ``unclassified`` with no tier, no source and no status
-(decision 17). The other label, when both sources labelled, is served as
-``otherLabel``. The ``sentiment`` filter applies to the *displayed* label, in
-SQL, so ``total`` and the pages agree with it. Each source's status is its
-``sentiment_source_status`` row (decision 13), read once per request by
-:func:`read_source_statuses` -- the same reader Movers uses, so the two
-routes cannot state different statuses for one source.
+``GET /api/news/movers`` serves :class:`~corollary.api.schemas.NewsMovers` /
+:class:`~corollary.api.schemas.DiscoveryFeedFreshness`.
 
-``GET /api/news/movers``
-------------------------
+Watch routes (``GET``/``POST``/``DELETE /api/news/watch``) serve
+:class:`~corollary.api.schemas.WatchList`; validation lives in
+``corollary/data/news/watchlist.py`` and refusal codes in
+:data:`_REFUSAL_STATUS`.
 
-Decision 21's discovery candidates, computed by the pure
-:func:`corollary.data.news.discovery.discover` from what is stored: every
-picked directional label in the lookback
-(:func:`corollary.data.news.signals.stored_signals`), mapped to its group's
-canonical article; the watch universe at read time; and, per signalled
-ticker, the **latest** ``ticker_tradeability`` row on or before today's ET
-date. The cache is filled per session date, by the tradeability refresh,
-for exactly the off-watch tickers this route would call signalled -- the
-same read and the same ``qualifies`` -- over the longest bounded lookback
-(``2w``), tagged or not, newest qualifying label first under the per-run cap;
-so yesterday's verdict is the newest answer until today's check runs, and its
-session date is served beside it. **No vendor is called**: a ticker the cache
-has not judged is counted under ``awaitingCheck``, never fetched here. Under
-``all`` a signal older than two weeks that was never judged stays there.
-
-The response separates the spec's two empty states server-side (see
-:class:`~corollary.api.schemas.NewsMovers`): the three discovery feeds'
-freshness, from the scheduler's job records and the newest stored row per
-feed -- stale on a failure or skip, a stopped job, or
-:data:`STALE_AFTER_SLOTS` of the job's own slots passing with no delivery --
-and the tradeability cache's last evaluation.
-
-**Sector** from the SPDR seed (decision 6); ``Other`` outside it; ``MARKET``
-under ``Macro``. Before the owner builds the seed every ticker is ``Other``
-and the response says so (``sectorsAvailable: false``, ``seedAsOf: null``),
-so the UI can caption it rather than imply the market is all "Other".
-
-**Lookbacks** are ``web/src/lib/news.ts``'s: *today* is since the start of
-today's **ET** calendar date, ``3d`` since the start of the ET date two days
-before, and so on -- calendar days, not sessions, never a trailing 24 hours,
-and never a hardcoded offset (EST and EDT differ by the hour that would
-misfile every winter headline). ``all`` is everything retained.
-
-**Scope** ``watch`` (the default, decision 21) is the watch universe plus
-``MARKET``; ``all`` is everything.
-
-**Pagination is offset/limit**, ``limit`` at most 200. See
-:class:`~corollary.api.schemas.NewsFeed` for why not a cursor.
-
-The watch routes
-----------------
-
-Decision 21, verbatim: *"Only manual watches are removable: seed, Markets and
-position members are not. The ticker must be an active US equity in the asset
-list. ... One past the ceiling is refused with a 409 that names it.
-Audit-logged, under a new
-``watchlist`` category ... It notifies ``watchlist_changed`` ... Removal keeps
-everything already stored."*
-
-* **Rule 4: the ticker is validated here**, never trusted from the client --
-  normalised, shape-checked and membership-checked by ``watchlist.py``'s
-  :func:`can_add_manual` / :func:`can_remove_manual`, and on add looked up in
-  the cached asset list. **No asset list yet is a 503**, not an accepted
-  ticker: an unvalidated watch is a symbol the watch tier would poll and the
-  self-audit would grade on nobody's say-so.
-* **The cap is on manual watches only** (owner decision Q13, which replaced
-  decision 21's "at most 100 symbols before position underlyings"): at most
-  ``MANUAL_WATCH_CAP`` = 34 active manual watches *(parent-session
-  assumption)*, independent of the seed, the Markets list and positions.
-  Removing a watch frees a slot; nothing is ever removed automatically.
-* **Status codes.** Cap: 409 naming the ticker and the 34. Not an active
-  US equity: 422. Malformed symbol: 422. Already watched (manually, or by
-  another membership, or ``MARKET``): 409. Removing a non-manual member: 409
-  naming its memberships. Removing a non-member: 404.
-* **One change, one ``audit_log`` row, one notice.** The row is written in the
-  same transaction as the ``watch_symbol`` change, committed, and only then is
-  one ``watchlist_changed`` notice scheduled after the response -- built from
-  that audit row's values (decision 20), through ``operator.py``'s one path.
-  A refused request writes nothing and emits nothing.
-* **Removal keeps everything already stored**: the ``watch_symbol`` row gets a
-  ``removed_at`` and is never deleted, and no article is touched. A re-add is
-  a new row.
-* **Check and write under one lock.** The routes are synchronous and run in
-  the threadpool, so two adds racing could both pass the cap check; the
-  partial unique index stops a duplicate *ticker*, not a 35th watch. One
-  process, one writer (the design spec), so an in-process lock is sufficient.
-
-Seed missing: the leaders are absent from the universe, so ``symbols`` is
-smaller than it will be once the seed is built, and ``seedMissing`` says so.
-The cap does not move with it: it counts manual watches only, so the seed's
-arrival can never push the count past the cap or take a slot back.
+``GET /api/news/composite``, ``/social``, and ``/consensus`` serve
+:class:`~corollary.api.schemas.Composite`,
+:class:`~corollary.api.schemas.SocialAttention`, and
+:class:`~corollary.api.schemas.SectorConsensus`.
 """
 
 import logging
@@ -335,7 +249,10 @@ _AUDIT_CATEGORY: Final = "watchlist"
 DEFAULT_LIMIT: Final = 50
 MAX_LIMIT: Final = 200
 
-#: See the module docstring: the ceiling check and the write are one step.
+#: The ceiling check and the write are one step: synchronous routes run in the
+#: threadpool, so two adds racing could both pass the cap check, and the
+#: partial unique index stops a duplicate ticker, not a 35th watch. One
+#: process, one writer, so an in-process lock is enough.
 _WATCH_WRITE_LOCK: Final = threading.Lock()
 
 
@@ -866,8 +783,6 @@ def read_composite_route(session: SessionDep, now: NowDep) -> Composite:
 
     C15: each component's **latest** raw value is served for display; there
     is no history, no series and no export of the composite or of FRED.
-    ``/api/markets/pulse`` embeds this response's head through the same
-    function (C10).
     """
     return composite_response(read_stored_composite(session, now=now))
 
@@ -886,14 +801,6 @@ def read_social_route(
     """Step 9, U5: the stored walks, derived on read (S5-S7, S13, *API*).
 
     Read-only and account-independent: no broker, no runtime (rule 9).
-    Missing data is never a refusal (rule 8): an empty store answers 200
-    with ``asOf`` null and a row per symbol. Every row is pinned to the
-    panel's ``asOf`` session and its one overnight, whatever its status;
-    the windows come first, then each row's figures for them, and no row
-    ever carries a window of its own (S7). ``stale`` is from the rows and
-    the calendar, never the scheduler (S13); ``refusedUntil`` and
-    ``unknownSymbol`` are what the job publishes (``corollary.api.social``).
-
     Counts, shares and velocities only: no message text, and no history.
     """
     return social_response(
@@ -921,10 +828,6 @@ def read_consensus_route(
     """Step 9, U9: stored Finnhub recommendations rolled up per sector (S9-S14, *API*).
 
     Read-only and account-independent: no broker, no runtime (rule 9).
-    Missing data is never a refusal (rule 8): no seed, unset key, not yet
-    fetched, partial and refused states all answer 200 with
-    ``unavailableReason``. ``stale`` is derived from the fetch timestamps and
-    the clock, never ``Scheduler.status()`` (S13).
     """
     return consensus_response(
         read_consensus(

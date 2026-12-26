@@ -10,11 +10,7 @@ Fixtures:
 
 * ``p9_stock_recommendation_{brk_dot_b,goog,tsm,spy}_20261221`` and
   ``p9_stock_recommendation_no_coverage`` (ZZZZQ) -- **recorded** by U0 item 1
-  on 2026-12-21. They answered its two questions: ``BRK.B`` is accepted with
-  the dot, and no coverage is ``[]`` with a 200. They also showed that Finnhub
-  labels some answers with the company's other share class (``BRK.B`` ->
-  ``BRK.A``, ``GOOG`` -> ``GOOGL``); the owner accepted exactly those two on
-  2026-12-22 (:data:`RECOMMENDATION_ECHO_ALIASES`).
+  on 2026-12-21.
 """
 
 import json

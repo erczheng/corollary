@@ -204,13 +204,8 @@ export type CashSessionCheckResult =
 /** Read the engine's Cash session and make this tab agree with it — **only
  * ever in the safe direction**.
  *
- * - Paper here, active there: `DELETE`. A session kept across a reload or
- *   left by another tab is ended, never adopted.
- * - Cash here, inactive there — or active under a `confirmedAt` that is not
- *   the one this tab confirmed: **drop to Paper now** and state why. That is
- *   the engine restarting under an open tab, or another tab ending it.
- * - Never Paper → Cash. Nothing in this function calls
- *   `setAccountMode('cash')`, and `cashSession.test.ts` pins it.
+ * See the file header for the three direction rules (a Cash tab matches
+ * `confirmedAt` to tell its own session from another).
  *
  * Holds `cashSessionReconciling` across the `GET` and the `DELETE`, under a
  * 10s timeout that aborts the request and discards its result. `unreadable`

@@ -37,12 +37,8 @@ const NO_SERIES: ChartSeries = { resolution: null, points: [] }
 
 /** A stock's price over a window you choose.
  *
- * **The range control drives the request, not a slice.** It used to ask for
- * one 400-session daily series and cut it up, which meant `1D` drew a single
- * point and `1W` drew about five — the buttons offered a resolution the data
- * never had. Each range now resolves to a `period` and a `timeframe`
- * (`windowForRange`), both go in the query key, and the day comes back at
- * five-minute bars.
+ * Each range resolves to a `period` and a `timeframe` (`windowForRange`),
+ * both go in the query key, and the day comes back at five-minute bars.
  *
  * **Which resolution answered is read off the response**, never inferred
  * from what was asked: `quoteSeries` reports `intraday` or `daily` by which
@@ -51,63 +47,18 @@ const NO_SERIES: ChartSeries = { resolution: null, points: [] }
  * Sunday. That is a designed state here, not an empty chart and not a flat
  * line.
  *
- * What *is* compared against the request is whether the answer answers it,
- * and there are **two separate ways it can fail to**, because one detector
- * only sees two of the seven buttons:
- *
- * - **The served resolution is not the requested one** — daily closes to a
- *   `1D`/`5Min` request. Only ever a mismatch when the request was
- *   intraday, so it is blind on `1M`/`3M`/`YTD`/`1Y`/`All`, which all ask
- *   for `1D` bars and would accept a daily answer from any server.
- * - **The response omitted a series field** (`quoteSeries`' `missingField`)
- *   — the live skew, and the one the five daily ranges need: a server
- *   predating the split answers `history` with no `intraday` key and its
- *   own default 400 closes, which under `3M` draws cleanly and measures a
- *   year.
- *
- * Either way the series that *did* arrive is still drawn, and only the two
- * readouts that describe the **window** are withheld — the change figure
- * and the session day — with an alert naming which of the two causes it
- * was. Withheld, not caveated: a figure labelled `over 3M` measuring 400
- * calendar days is worse than no figure. The served resolution still
- * decides how every key reads; that is a different operation.
+ * See `resolutionSkew` and `shapeSkew` below for the two ways a response
+ * can fail to match the request; either way the series is drawn and the
+ * window readouts are withheld, not caveated.
  *
  * The range control stays mounted through every one of those states. A
  * refused window that replaced the whole panel with an error would leave no
  * way back to a range that works.
  *
- * **The intraday axis is a numeric ordinal; the daily one is a category.**
- * The server serves regular trading hours only, so Friday 16:00 sits
- * directly beside Monday 09:30 with the overnight hole closed — and it
- * always did. The axis this replaced was `dataKey="key"` with no `type`,
- * which Recharts reads as a category on a point scale: one evenly spaced
- * slot per bar, sessions already concatenated. The concatenation is not
- * what changed and there was never any overnight dead space to remove.
+ * For the ordinal intraday axis, seams and tick positions, see
+ * `api.ts#ordinalSeries`.
  *
- * What `type="number"` over the index buys is **the seams and the tick
- * control**. A category axis can place a `ReferenceLine` only on top of a
- * bar, never in the half-step between two, and a seam drawn on a bar
- * strikes through one of the two sessions it is separating; and a category
- * axis takes no explicit `ticks` array, so the session opens could not be
- * made the tick positions. The daily path keeps its category axis because
- * one point per session wants neither of those — a decision about the
- * **axis**, not a property of the data.
- *
- * Placing points by position costs the axis its meaning as elapsed time —
- * a cost the old axis was already paying — and two things pay it back. The
- * tooltip carries the **full date and clock time** (`seriesPointLabel`):
- * once x is a position, the crosshair is the only thing that can answer
- * "when was that spike", and the change readout exists to make exactly
- * that window legible. And every seam gets a **hairline in `outline`**
- * (`sessionBoundaries`), because sessions butting together with nothing
- * between them read as one continuous session, which is its own lie.
- *
- * It carries no strike and no contract. It sat in the option ticket first
- * and that was the wrong home — a chart is a thing you *browse*, and the
- * place you browse stocks is the stock table. What the ticket actually
- * needed from it was one sentence about where spot sits against the strike,
- * which is now stated there directly.
- */
+ * It carries no strike and no contract. */
 export function UnderlyingChart({ symbol }: { symbol: string }) {
   const [range, setRange] = useState<ChartRange>('3M')
   const seriesWindow = useMemo(() => windowForRange(range), [range])
@@ -132,9 +83,7 @@ export function UnderlyingChart({ symbol }: { symbol: string }) {
   // answer is an answer to *this* request. A server that ignores `period`
   // and `timeframe` returns its default daily series to a `1D`/`5Min`
   // request: 400 dated bars under a button that says intraday, with a
-  // change figure labelled "over 1D" measuring a year. Before the crash
-  // fix that payload threw and the page blanked, which was at least
-  // unmistakable; drawn, it looks fine and is wrong.
+  // change figure labelled "over 1D" measuring a year.
   //
   // `/api/markets/underlyings` echoes no `timeframe` the way
   // `/api/account/history` does, so requested-against-served is the only
@@ -195,11 +144,7 @@ export function UnderlyingChart({ symbol }: { symbol: string }) {
   const tickLabel = (key: string) =>
     formatSeriesKey(resolution ?? 'daily', key, { compact: compactTicks })
 
-  // The tooltip is not a longer tick. An intraday axis is ordinal — the
-  // sessions are concatenated, so a point's x position says where it sits
-  // in the series and no longer says when it was — and this is the only
-  // surface left that can answer that. Full date, weekday and clock time,
-  // however terse the ticks below it read. `api.ts#seriesPointLabel`.
+  // Full date, weekday and clock time — see `api.ts#seriesPointLabel`.
   const pointLabel = (key: string) => seriesPointLabel(resolution ?? 'daily', key)
 
   return (
@@ -383,21 +328,8 @@ function ChartBody({
   // **ordinally** and a daily one is not.
   const { points, resolution } = series
 
-  // A series field was missing **and nothing drawable arrived** — which is
-  // a different thing from both fields being empty, and so gets different
-  // words. Both empty is the server saying the window held no session.
-  // Neither present is this page and the API disagreeing about the shape
-  // of a quote, and captioning that "no session" would report a quiet
-  // Sunday for a version skew. `error` rather than `bearish`: a response
-  // this client cannot read is a fault, not a loss.
-  //
-  // `points.length === 0` is load-bearing. `missingField` is now also true
-  // when one field was absent and the *other* came back full — 400 daily
-  // closes and no `intraday` key — and this paragraph would be flatly
-  // false over a drawable series, claiming no price series above a drawn
-  // one. That case takes the withholding path instead: the caller draws
-  // the bars, drops the window figure and the session lead, and says why
-  // in the skew alert above.
+  // A series field was missing and nothing drawable arrived (distinct from
+  // both empty — see `api.ts#quoteSeries`); `error`, not `bearish`.
   if (series.missingField === true && points.length === 0) {
     return (
       <p role="alert" className="max-w-prose text-caption text-error">
@@ -409,7 +341,7 @@ function ChartBody({
     )
   }
 
-  // Neither series field came back. The market did not open inside this
+  // Both series fields came back empty. The market did not open inside this
   // window — `1D` on a Sunday, or a holiday Monday — and the honest answer
   // is to say so. A flat line at the last price would claim a session that
   // did not happen.
@@ -431,17 +363,8 @@ function ChartBody({
     )
   }
 
-  // The intraday axis is **ordinal**: a point's x is its index, so Friday
-  // 16:00 butts directly against Monday 09:30. The category axis in the
-  // other branch already did that much — a point scale places by position
-  // too, and no build of this chart drew the nights to scale. The numeric
-  // index is what makes those positions *addressable*, which is what the
-  // seams (at `index - 0.5`) and the explicit ticks need. Daily keeps the
-  // category axis, which wants neither. `api.ts#ordinalSeries`.
-  //
-  // `sessionBoundaries` takes the resolution rather than being guarded
-  // here: a daily series has a boundary at every point, so the answer for
-  // that shape belongs in the function and not in a caller's ternary.
+  // Intraday uses an ordinal index axis; daily keeps its category axis.
+  // See `api.ts#ordinalSeries` and `api.ts#sessionBoundaries`.
   const ordinal = resolution === 'intraday'
   const rows = ordinal ? ordinalSeries(points) : points
   const seams = sessionBoundaries(resolution, points)
@@ -456,16 +379,11 @@ function ChartBody({
           <CartesianGrid stroke="var(--outline-warm)" strokeOpacity={0.4} vertical={false} />
           {ordinal ? (
             <XAxis
-              // Position, not instant. `type="number"` over the index is
-              // what makes the spacing uniform *and* leaves room between
-              // two points for a seam at `index - 0.5`; a category axis
-              // could place a rule only on top of a bar.
+              // Numeric index axis; see `api.ts#ordinalSeries`.
               type="number"
               dataKey="index"
               domain={[0, points.length - 1]}
-              // Stated, not left to Recharts, which would pick round
-              // numbers like 19.25 — a tick at a fraction of a *position*
-              // labels whichever bar happens to sit near it.
+              // Explicit integer positions; see `api.ts#ordinalTicks`.
               ticks={ordinalTicks(points.length, seams)}
               tickFormatter={(index: number) => tickLabel(points[index]?.key ?? '')}
               tick={AXIS_TICK}
@@ -476,9 +394,7 @@ function ChartBody({
             />
           ) : (
             <XAxis
-              // The raw key, daily or intraday — formatted for display but
-              // never used as the category itself. Two five-minute bars an
-              // hour apart share a display label and would collapse onto one x.
+              // The raw date is the category; only its label is formatted.
               dataKey="key"
               tickFormatter={tickLabel}
               tick={AXIS_TICK}
@@ -569,10 +485,3 @@ function ChartBody({
     </div>
   )
 }
-
-/* A note for whoever adds the next chart: the intraday/daily split is read
-   from the response and nothing here guesses it. `resolution === null` means
-   the server stated no resolution, which only happens when both series
-   fields came back with nothing in them — empty, absent, or one of each.
-   Whether a field was *absent* is the separate `missingField`, and it is
-   set on a populated response too. */

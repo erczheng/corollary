@@ -37,9 +37,8 @@ start -- makes no progress rather than skipping; at 1,000 rows a page that
 is 3,000 articles in one second. So does a capped call on which every row
 failed to decode, since the cursor never moves below where it started.)
 
-Two things a ``.gt`` cursor still cannot see, stated rather than hidden --
-the poller that owns the cursor decides what to do about them (see the
-report for unit 4P):
+Two things a ``.gt`` cursor cannot see; ``MassiveNewsPoller``'s overlap
+covers them:
 
 * **Late ties.** An article stamped with a complete call's cursor second
   that arrives *after* that call is skipped by ``.gt``.
@@ -182,8 +181,7 @@ class MassiveNews:
     #: that second on the unread page are not lost to ``.gt``.
     cursor: datetime
     #: ``False`` when the page cap stopped the call with a ``next_url``
-    #: still pending -- the next call resumes from ``cursor``, re-reading the
-    #: newest second it already holds.
+    #: still pending; resume from ``cursor``.
     complete: bool
     pages: int
     #: Rows refused as malformed, each logged as ``massive_news_row_skipped``.
@@ -274,10 +272,7 @@ class MassiveProvider:
     def _follow(self, next_url: object) -> httpx.URL:
         """The ``next_url`` to request, keyless, or a refusal.
 
-        Refused unless it is on the configured origin exactly -- scheme,
-        host and port, with no userinfo -- because the bearer header goes
-        wherever this URL points. Same host on another port is another
-        server, and userinfo would re-author the request's credentials.
+        Refused unless it matches the configured origin (see module docstring).
         ``httpx`` normalises a scheme's default port to ``None``, so an
         explicit ``:443`` on https compares equal to the configured base.
         """
@@ -363,8 +358,7 @@ class MassiveProvider:
         arrivals.
 
         The returned :attr:`MassiveNews.cursor` is the next call's argument;
-        see its field comment for why an incomplete call's cursor sits one
-        second below the newest article read.
+        see its field comment.
 
         Raises :class:`NewsProviderError` on any failed page, including a
         later one -- a partial read is not returned as if it were whole.
@@ -404,10 +398,7 @@ class MassiveProvider:
         complete = not pending
         newest = max((a.published_at for a in articles.values()), default=start)
         if not complete:
-            # A tie at the newest second may continue on the unread page;
-            # ``.gt=newest`` would never return it. Back off one whole second
-            # (the request is sent to the second) and re-read -- idempotent
-            # downstream. Never below ``start``: that would move backwards.
+            # Back off one whole second before re-reading (see module docstring).
             newest = newest.replace(microsecond=0) - timedelta(seconds=1)
         return MassiveNews(
             articles=_newest_first(articles.values()),

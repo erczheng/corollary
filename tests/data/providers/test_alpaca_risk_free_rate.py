@@ -1,8 +1,6 @@
 """The chain's derived greeks state which risk-free rate they used (decision 19).
 
-Done-when for Phase 3 step 3: *the chain's derived greeks state which rate
-they used, and use FRED's when it is reachable.* Replayed from the recorded
-NVDA chain; no live calls.
+Replayed from the recorded NVDA chain; no live calls.
 """
 
 from datetime import date

@@ -16,17 +16,7 @@ spdr_seed_amended      off   on
 an ``info`` event (``watchlist_changed``, ``risk_limits_changed``, ...) is
 bell off, Discord on, and the owner's decision said to use it.
 
-**No schema change, and no CHECK to widen.** The owner's decision assumed the
-event was CHECK-constrained; it is not. ``notification.event`` and
-``notification_route.event`` carry no CHECK by design (``0005``/``0006``),
-and ``notification.severity`` already admits ``info`` -- so only the two
-route rows need a migration.
-
-**Insert-if-missing, not a bare bulk insert.** ``seed.py`` carries the same
-rows and runs on every startup, so a database served before this revision was
-applied may already hold them -- and a plain insert would fail on the primary
-key. An existing row is left exactly as it is: re-seeding must never undo a
-change a human made.
+**No schema change.** Insert-if-missing, for ``0006``'s reason.
 
 The downgrade deletes the two rows, which discards any edit made to them since.
 

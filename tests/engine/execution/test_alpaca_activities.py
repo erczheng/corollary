@@ -516,15 +516,8 @@ UNKNOWN_FIELD_ROW = """[
   }
 ]"""
 
-#: Shaped from Alpaca's documented ``OPEXC`` example. Hand-authored on
-#: purpose and marked as such: no real option event exists to record *yet*.
-#: The three near-dated NVDA contracts expired 2026-09-11 and cover all three
-#: branches, but as of 19:45 ET that day no ``OPEXP``, ``OPEXC`` or ``OPASN``
-#: row had posted to ``/v2/account/activities`` -- expiry processing runs
-#: overnight and the rows are expected 2026-09-14. Re-record this from the
-#: live account then; the option-event path belongs to step 5 anyway, and
-#: this row is here only to pin the *signed quantity* convention, which is a
-#: fact about the non-trade schema rather than about option events.
+#: Shaped from Alpaca's documented ``OPEXC`` example, hand-written; it pins
+#: only the *signed quantity* convention.
 SIGNED_QTY_ROW = """[
   {
     "activity_type": "OPEXC",

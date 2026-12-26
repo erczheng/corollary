@@ -1,10 +1,7 @@
 """A broken ``DISCORD_WEBHOOK_URL`` degrades one channel, never the engine.
 
-Discord is an optional channel. A value ``urllib.parse.urlsplit`` raises on --
-an unbalanced IPv6 bracket -- used to raise out of ``DiscordNotifier``'s
-constructor, which the lifespan ran before its guarded start, so one optional
-setting took the whole app down: no ``/api/health``, no halt, no bell. Rule 9's
-voice must not depend on its least essential sink.
+Discord is optional, so a value ``urllib.parse.urlsplit`` raises on -- an
+unbalanced IPv6 bracket -- must not stop the app, the halt or the bell.
 
 What these pin, end to end through the real lifespan:
 

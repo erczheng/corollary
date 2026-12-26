@@ -1,17 +1,4 @@
-"""Session and engine construction.
-
-The spec chose one writer process specifically so WAL stays simple. WAL is
-still set explicitly rather than assumed: journal mode is a property of the
-database file, so a database created by some other tool would otherwise be
-in rollback-journal mode and nothing would say so.
-
-``busy_timeout`` is pinned three ways here, and the three are not
-interchangeable: two assert that the pragma and the constant agree (so they
-cannot drift), and one asserts the constant clears a floor read from the
-sqlite3 driver itself (so the *value* is pinned, not merely the agreement).
-Only the third catches a deleted pragma statement or a shortened wait, and
-only the third is tagged ``risk``.
-"""
+"""Session and engine construction."""
 
 import sqlite3
 import threading
@@ -99,14 +86,7 @@ def test_session_scope_rolls_back_on_error(engine: Engine) -> None:
 
 
 def test_busy_timeout_is_set(engine: Engine) -> None:
-    """The pragma and the constant agree.
-
-    Asserted against the constant rather than a repeated literal so the two
-    cannot drift apart. That is *all* this asserts: because the constant is
-    set equal to the driver's own default, it would still pass with the
-    pragma statement deleted. The floor test below is the one that catches
-    that.
-    """
+    """The pragma and the constant agree."""
     with engine.connect() as conn:
         timeout = conn.execute(text("PRAGMA busy_timeout")).scalar_one()
     assert timeout == SQLITE_BUSY_TIMEOUT_MS

@@ -288,8 +288,6 @@ async def test_a_capped_call_is_incomplete_and_cursors_at_the_newest_second(make
 
 
 async def test_a_one_second_advance_is_progress(make_provider):
-    # The old one-second back-off turned this into a cursor at ``start`` --
-    # no progress -- although the rows had moved on a full second.
     tied = [row(id=i, updated_at="2026-09-23T13:30:00Z") for i in range(1, 4)]
     later = [row(id=9, updated_at="2026-09-23T13:30:01Z")]
     provider, transport = make_provider(sequence(page(tied + later, "more")))

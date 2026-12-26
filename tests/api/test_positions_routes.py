@@ -8,11 +8,6 @@ ungrouped because no order explains them -- three of which share one NVDA
 expiry with mixed sides and different strikes, which is exactly the shape a
 same-underlying/same-expiry heuristic would fuse into a spread nobody opened.
 
-Why it is rule 4 rather than tidiness: a short leg rendered alone reports as
-an **undefined-risk naked short**, so the AMD 470 put -- half of a defined-risk
-credit spread -- would state the wrong risk class, and the risk manager would
-then size against the wrong maximum loss.
-
 Nothing here opens a socket. The broker replays ``tests/fixtures/alpaca/``
 through the real ``AlpacaBroker`` parsers (``conftest.RecordedBroker``); the
 market-data provider is a local stub, because a stub is the only way to make a
@@ -96,8 +91,7 @@ UNDERLYING_PRICE: dict[str, Decimal] = {
     "TSLA": Decimal("331.05"),
 }
 
-#: The broker's own marks, read off ``positions.json`` so the two halves of
-#: every assertion cannot drift.
+#: The broker's own marks, copied by hand from ``positions.json``.
 MARK: dict[str, Decimal] = {
     "AAPL261218C00340000": Decimal("15.95"),
     "AMD270115P00460000": Decimal("33.4"),
@@ -252,7 +246,7 @@ class StubProvider(MarketDataProvider):
 
 
 def default_quotes() -> dict[str, Quote]:
-    """A two-sided quote a penny either side of the broker's mark."""
+    """A two-sided quote five cents either side of the broker's mark."""
     return {
         symbol: Quote(
             symbol=symbol,
@@ -360,11 +354,7 @@ def by_id(rows: Sequence[dict[str, Any]], identifier: str) -> dict[str, Any]:
 
 
 def test_the_router_exposes_exactly_two_read_routes() -> None:
-    """Two GETs and nothing else. Decision 2: every write control is inert.
-
-    A cancel was considered and rejected -- a cancel is not an order, but it
-    puts the first broker write before the risk manager exists.
-    """
+    """Two GETs and nothing else. Decision 2: every write control is inert."""
     exposed = {
         (getattr(route, "path", ""), method)
         for route in positions_router.routes
@@ -593,16 +583,7 @@ def one_sided(symbol: str, *, bid: Decimal | None, ask: Decimal | None) -> StubP
 def test_a_stale_mark_above_a_one_sided_ask_is_held_to_the_ask(
     paper_broker: RecordedBroker, db_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """``bid <= last <= ask`` has to be true, not nearly true.
-
-    The two prices come from two sources read at two instants: the broker's
-    ``current_price`` and a 15-minute-delayed indicative quote. With no bid
-    quoted the mark stands in for the bid *and* becomes the last, and nothing
-    used to hold the last itself inside the one side that **was** measured --
-    so a mark of 26.27 against a quoted ask of 26.00 printed a row whose last
-    price was above its own ask. That is the number a reader stops trusting
-    the rest of the row over, which is what the mid exists to prevent.
-    """
+    """``bid <= last <= ask`` has to be true, not nearly true."""
     symbol = "QQQ270115C00740000"
     ask = Decimal("26.00")
     provider = one_sided(symbol, bid=None, ask=ask)
@@ -679,15 +660,7 @@ def test_a_mark_already_inside_the_quoted_side_is_left_alone(
 def test_a_crossed_quote_is_not_a_market_and_the_mark_stands_on_both_sides(
     paper_broker: RecordedBroker, db_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A bid above an ask is a data error wearing a price.
-
-    ``Quote.mid`` already refuses to average one, which is what lands it here
-    with both sides present. Passing the two crossed sides through to the row
-    would make ``bid <= last <= ask`` unsatisfiable by arithmetic, and picking
-    one side would launder the vendor's error into a plausible spread. The
-    same rule the absent quote takes applies: the mark stands on both sides
-    and the substitution is recorded.
-    """
+    """A bid above an ask is a data error wearing a price."""
     symbol = "QQQ270115C00740000"
     provider = one_sided(symbol, bid=Decimal("26.50"), ask=Decimal("26.00"))
     with TestClient(
@@ -726,9 +699,7 @@ def test_a_quote_outage_does_not_blank_the_book(
 def test_a_missing_underlying_price_is_stated_not_invented(
     paper_broker: RecordedBroker, db_engine: Engine
 ) -> None:
-    """``underlying`` is what the payoff curve is drawn against. A zero there
-    draws a catastrophe; there is no honest substitute, so the request fails
-    with a stated reason naming the symbol."""
+    """A missing underlying price fails with a stated reason, never zero."""
     prices = dict(UNDERLYING_PRICE)
     del prices["TSLA"]
     provider = StubProvider(prices=prices)
@@ -884,9 +855,7 @@ def test_value_history_starts_at_the_opening_fill_not_the_position(
 def test_a_re_entered_symbol_measures_from_the_latest_entry(
     paper_broker: RecordedBroker, db_engine: Engine, stub_provider: StubProvider
 ) -> None:
-    """A symbol bought, closed and bought again is a *new* position. Starting
-    the series at the first purchase ever would chart a position that no
-    longer existed by the middle of it."""
+    """A symbol bought, closed and bought again is a *new* position."""
     seed_fill(db_engine, "AAPL261218C00340000", at=AT - timedelta(days=30))
     seed_fill(
         db_engine, "AAPL261218C00340000", at=AT - timedelta(days=29), side="sell"
@@ -979,9 +948,7 @@ def test_the_fill_lookup_is_scoped_to_the_book(
 
 
 def test_corollary_native_fields_are_null(positions_client: TestClient) -> None:
-    """Nothing Corollary opened exists, so every position is *detached* rather
-    than missing a strategy. Inventing an id that resolves to nothing is worse
-    than an admitted absence."""
+    """Nothing Corollary opened exists, so every native field is null."""
     for row in positions_of(positions_client):
         assert row["strategyId"] is None
         assert row["openedByStrategyId"] is None
@@ -1326,9 +1293,7 @@ def test_a_market_order_is_not_a_working_order(
 def test_an_order_with_no_stated_intent_is_refused_not_guessed(
     stub_provider: StubProvider, db_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """``buy`` is both buy-to-open and buy-to-close. Guessing is how a ledger
-    books every close as a new lot; the same guess here would label an exit as
-    an entry on the screen you check before intervening."""
+    """An order with no stated intent is refused, never guessed."""
     order = working_order("w-6", "NVDA261218C00250000")
     blind = Order(
         **{
@@ -1442,9 +1407,7 @@ def test_working_orders_do_not_touch_market_data(
 def test_a_working_order_carries_an_activity_handle(
     stub_provider: StubProvider, db_engine: Engine
 ) -> None:
-    """Alpaca writes an activity row on a **fill**, so an unfilled order has
-    none. The order's own id is the handle the pending row would key on -- a
-    real id for the same event, not an invented one."""
+    """An unfilled working order uses its own id as ``activityId``."""
     rows = working_of(
         [working_order("w-12", "NVDA261218C00250000")], stub_provider, db_engine
     )
@@ -1479,10 +1442,7 @@ def test_a_contract_terms_outage_still_serves_the_book(
 def test_a_costless_structure_reads_direction_from_the_signed_basis(
     stub_provider: StubProvider, db_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """``group_positions`` answers ``None`` for a net price of exactly zero --
-    a costless structure is neither a debit nor a credit. The wire type has no
-    third value, so the fallback is the broker's own signed cost basis, and it
-    is logged where it is used rather than assumed."""
+    """A costless structure reads direction from the signed cost basis."""
     broker = BrokerWithExtraOrders(
         extra=[
             mleg_order(
@@ -1512,9 +1472,7 @@ def test_a_costless_structure_reads_direction_from_the_signed_basis(
 def test_an_mleg_working_order_reads_its_action_from_legs_and_price(
     stub_provider: StubProvider, db_engine: Engine
 ) -> None:
-    """An ``mleg`` parent carries no intent of its own -- it is the structure,
-    the legs are the instruments -- so the action is the legs' intents plus
-    the **sign of the limit price**: negative is a credit."""
+    """An ``mleg`` working order reads its action from leg intents and price sign."""
     rows = working_of(
         [
             mleg_order(

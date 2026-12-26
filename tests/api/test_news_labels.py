@@ -1,15 +1,4 @@
-"""``GET /api/news`` labels (Phase 3 step 5): decision 4's display precedence, Q22's status.
-
-* the displayed label is **rules, then vendor**, for that ticker;
-* ``tier``, ``source`` and ``sourceStatus`` are null **exactly** when the
-  item is ``unclassified`` (decision 17);
-* a Massive ``neutral`` is a label and displays ``neutral``, not unclassified;
-* ``sourceStatus`` is ``unaudited`` for both sources (Q22), never ``demoted:
-  false``;
-* the non-displayed label is served as ``otherLabel`` when both labelled;
-* labels on any copy of a duplicate group reach the canonical item;
-* the ``sentiment`` filter works on the **displayed** label.
-"""
+"""``GET /api/news`` labels (Phase 3 step 5): decision 4's display precedence, Q22's status."""
 
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone

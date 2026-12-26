@@ -1,9 +1,6 @@
 """Phase 3 step 5's ``sentiment_label`` table (migration 0013).
 
-Design, *Database*: ``sentiment_label(id, article_id, ticker, source, tier,
-direction, reasoning, rule_id, labeled_at)``, UNIQUE ``(article_id, ticker,
-source)``. ``direction`` in ``bullish | bearish | neutral``; ``tier`` in
-``rules | vendor``, CHECK-constrained. No ``confidence`` column.
+No ``confidence`` column.
 
 Every CHECK runs against **both** ``create_all()`` and ``alembic upgrade
 head``: autogenerate does not compare CHECK text, so the model/migration

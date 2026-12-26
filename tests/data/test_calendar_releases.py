@@ -97,8 +97,8 @@ def test_estimate_prior_and_actual_are_all_none() -> None:
     assert events
     for event in events:
         assert event.estimate is None  # Q3: consensus is unavailable
-        assert event.prior is None  # blocked on an owner decision; see prior_for
-        assert event.actual is None  # blocked on an owner decision; see actual_for
+        assert event.prior is None  # null by design (R6); figures live in econ_release_value
+        assert event.actual is None  # null by design (R6); figures live in econ_release_value
 
 
 def test_recorded_times_hold_across_the_end_of_daylight_time() -> None:

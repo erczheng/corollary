@@ -67,18 +67,14 @@ body one of them then interpolates verbatim.
 
 It lives here rather than in either vendor file for the reason the coercions
 do: the market-data provider and the broker need identical treatment, and the
-alternative was one of them importing the other's privates. It was in
-``engine/execution/alpaca.py`` first, where the provider could not reach it --
-and the provider's ``_get`` correspondingly had no redaction and no bound at
-all.
+alternative was one of them importing the other's privates.
 
 **One honest wrinkle in the "vendor-neutral" claim.** ``_ACCOUNT_NUMBER``
 matches the shape of an *Alpaca paper* account number. Truncating and stripping
 a caller-supplied secret are facts about logging; ``PA`` plus ten characters is
 a fact about one vendor. It sits here anyway because both vendor files need
 exactly it, and a third module holding one regex is worse than one stated
-exception. A second provider widens ``_ACCOUNT_NUMBER`` -- today a single
-``re.compile`` at the foot of this module, not a tuple -- into an alternation,
+exception. A second provider widens ``_ACCOUNT_NUMBER`` into an alternation
 rather than forking the function.
 """
 
@@ -257,10 +253,7 @@ def vendor_detail(
     Whitespace collapses first, so one response stays one log record and a cap
     counted in characters counts content rather than indentation. Redaction
     runs **before** truncation: the other order can cut an identifier in half
-    and keep the half, which is worth no less to whoever reads the log. That
-    ordering is why ``limit`` is a parameter rather than a second function --
-    a longer cut is a *different* cut, and two redactors would be two places
-    for a pattern to go missing from.
+    and keep the half, which is worth no less to whoever reads the log.
 
     ``limit`` defaults to :data:`ERROR_BODY_MAX`, which is the log's bound.
     The one other destination is a stored row, which passes
@@ -279,8 +272,7 @@ def vendor_detail(
     ``patterns`` are further shapes to blank out, applied after the literal
     secrets and the account number and -- like them -- before truncation.
     Vendor callers pass none; :func:`operator_text` passes
-    :data:`CREDENTIAL_SHAPES`. A parameter rather than a second redactor for
-    the reason ``limit`` is one: the ordering lives in exactly one place.
+    :data:`CREDENTIAL_SHAPES`.
     """
     detail = " ".join(text.split())
     for secret in secrets:
@@ -433,11 +425,6 @@ def secret_literals(secrets: Sequence[str]) -> tuple[str, ...]:
     for secret in secrets:
         if not secret:
             continue
-        # The literal value is redacted whatever happens next. Neither helper
-        # below can raise -- both absorb urlsplit's ValueError on a malformed
-        # value (``https://[bad``) -- because the caller is the halt route,
-        # and a halt that 500s and records nothing over a scrubbing detail is
-        # worse than any line this protects.
         expanded.add(secret)
         if _is_http_url(secret):
             expanded.update(url_secrets(secret))
@@ -519,8 +506,7 @@ def decode_json(text: str) -> Any:
     * ``decimal.InvalidOperation``, an ``ArithmeticError``, for an exponent
       past what a ``Decimal`` can hold (every JSON float is parsed as one).
 
-    All four are the sender's malformed body. Before they were converted here,
-    the last three escaped every caller untyped (PR #66 review). Their message
+    All four are the sender's malformed body. Their message
     names only the exception class, never its text, because the message
     reaches logs and rule 6 lets no part of a body through unbounded. The
     original stays chained as ``__cause__``.
@@ -832,12 +818,6 @@ def as_int(value: Any) -> int | None:
     if isinstance(value, int):
         return value
     if isinstance(value, Decimal):
-        # Neither a non-finite Decimal (see `_decimalise`) nor one too large
-        # to convert (see `MAX_ADJUSTED_EXPONENT`) can arrive from a decode
-        # any more. `decimal_to_int` refuses both anyway -- the second line
-        # of defence -- so a caller holding a Decimal from anywhere gets the
-        # refusal rather than the raw arithmetic error or a conversion that
-        # hangs.
         return decimal_to_int(value)
     if isinstance(value, str):
         stripped = value.strip()
@@ -888,10 +868,7 @@ def as_datetime(value: Any) -> datetime:
     **Two shapes, and only two.** JSON carries a stamp as an RFC-3339 string.
     The **option stream** is msgpack, and it carries ``t`` as the msgpack
     Timestamp extension (type -1), which :func:`decode_msgpack` hands back as
-    a ``msgpack.Timestamp``. That second shape went unhandled until
-    2026-09-29, when every live option quote was refused with *"expected an
-    RFC-3339 timestamp, got Timestamp(...)"*: the test frames had packed
-    ``t`` as a string, so nothing had ever shown the decoder the real shape.
+    a ``msgpack.Timestamp``.
 
     Accepting the ext here is scoped to msgpack **structurally**, not by a
     flag: nothing but ``msgpack.unpackb`` constructs a ``Timestamp``, and

@@ -334,7 +334,7 @@ def test_each_scope_carries_its_own_stored_session_count(
         (SourceStatus.UNAUDITED, DEMOTION_FLOOR - 1, MIN_ELIGIBLE_SESSIONS, False),
         (SourceStatus.UNAUDITED, DEMOTION_FLOOR, MIN_ELIGIBLE_SESSIONS - 1, False),
         (SourceStatus.UNAUDITED, DEMOTION_FLOOR + 50, None, False),
-        # U3 B2: the re-promotion permit at its boundary, served by the route
+        # The re-promotion permit at its boundary, served by the route
         # -- exactly the label floor over exactly the session floor since the
         # demotion -- and the reject one short of each.
         (SourceStatus.DEMOTED, REPROMOTION_FLOOR, MIN_ELIGIBLE_SESSIONS, True),
@@ -351,10 +351,7 @@ def test_settings_never_calls_a_source_eligible_that_the_engine_would_judge_inel
     sessions: int | None,
     expected: bool,
 ) -> None:
-    """The gap this closes: Settings once called a source eligible that the
-    engine would not move.
-
-    ``eligible`` means "meets both floors", which a transition needs but
+    """``eligible`` means "meets both floors", which a transition needs but
     which does not make one: an eligible source at 61% stays where it is. So
     the accuracy is pinned at the extreme that moves an eligible source --
     every label wrong for an unaudited one (it demotes), every label right
@@ -623,7 +620,7 @@ def test_a_voided_run_with_no_stored_reason_is_left_out_and_logged(
 def test_a_missing_status_row_says_so_rather_than_reading_as_never_audited(
     sentiment_client: TestClient, db_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fix L6: a damaged database is not a clean slate. The display fallback
+    """A damaged database is not a clean slate. The display fallback
     stays ``unaudited``, and ``statusMissing`` states that it is a fallback."""
     with Session(db_engine) as session:
         row = session.get(SentimentSourceStatus, "massive")
@@ -883,7 +880,7 @@ def test_a_row_landing_after_the_routes_check_is_a_409_not_a_202(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Fix L1: the universe read returned, but another process's ``running``
+    """The universe read returned, but another process's ``running``
     row landed before this run's insert, so the runner refused at step a. The
     run never opened a row: no 202, and no "started" notice."""
     delivered = _notices(monkeypatch)
@@ -906,7 +903,7 @@ def test_a_row_landing_after_the_routes_check_is_a_409_not_a_202(
     assert delivered == []
     assert [r.trigger for r in _runs(db_engine)] == ["scheduled"]  # the rival's only
     _assert_logged(caplog, 409)
-    # Fix L3: already logged as a refusal, so never an ERROR "did not succeed".
+    # Already logged as a refusal, so never an ERROR "did not succeed".
     assert not [
         r for r in caplog.records
         if r.__dict__.get("event") == "sentiment_audit_manual_failed"
@@ -971,7 +968,7 @@ def test_a_voided_manual_run_still_holds_the_hourly_limit(
     db_engine: Engine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The orchestrator's ruling: the limit is on how often a run *starts*,
+    """The limit is on how often a run *starts*,
     not on whether it stands. Voiding a manual run does not hand back its
     hour -- otherwise void-and-rerun would be a way round the limit. The
     run is gone from ``lastRun`` and still behind ``manualAvailableAt``."""
@@ -1767,7 +1764,6 @@ _MUST_CATCH = [
     "def audit_now(body):\n"
     "    if body.void_run_id is not None:\n"
     "        return void_audit_run(sessions, run_id=body.void_run_id, reason=body.reason)\n",
-    # E1: every form below passed the scan before it was widened.
     # Core's column-keyed dict, by the model and by the table.
     "session.execute(update(t).values({t.c.voided_at: now}))",
     # Raw SQL assembled rather than written out.
@@ -1786,8 +1782,6 @@ _MUST_CATCH = [
     "import corollary.data.news\n"
     "corollary.data.news.audit_void._write_void(session, n, (), now, reason)",
     "news = importlib.import_module('corollary.data.news')\nnews.audit_void.void_audit_run",
-    # U4d: forms the column enumeration still let through. The rule is now
-    # the table, so none of these depends on which column it sets.
     "session.execute(update(AuditRun).where(AuditRun.id == n), body.model_dump())",
     "session.bulk_update_mappings(AuditRun, [body.model_dump()])",
     "for k, v in body.model_dump().items():\n    setattr(run, k, v)",
@@ -1976,7 +1970,7 @@ def test_the_runners_lock_held_by_the_daily_backfill_is_a_409_that_names_it(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Q25 re-audit 2: the same code and shape, but the message says who holds the lock."""
+    """The same code and shape, but the message says who holds the lock."""
     _arm(app, monkeypatch, _deps(db_engine))
     with audit_runner.try_run_lock("tradeability_cache") as taken:
         assert taken
@@ -2001,7 +1995,7 @@ def test_a_manual_run_cancelled_at_shutdown_logs_what_became_of_its_row(
     caplog: pytest.LogCaptureFixture,
     abandoned: bool,
 ) -> None:
-    """Audit L2(c): the route's last line on a manual run shutdown cancelled.
+    """The route's last line on a manual run shutdown cancelled.
 
     Abandoned -- still held in a step when ``AUDIT_SHUTDOWN_GRACE`` ran out
     (owner decision Q26) -- its row is as that step leaves it, here
@@ -2043,7 +2037,7 @@ def test_a_manual_run_cancelled_at_shutdown_logs_what_became_of_its_row(
     ]
     assert line.__dict__["correlation_id"] == "route-cid"
     assert line.__dict__["abandoned"] is abandoned
-    # Rule 8: the line carries its own UTC timestamp (Q26 re-audit LOW-2).
+    # Rule 8: the line carries its own UTC timestamp.
     assert datetime.fromisoformat(line.__dict__["at"]).utcoffset() == timedelta(0)
     (status,) = [run.status for run in _runs(db_engine)]
     if abandoned:

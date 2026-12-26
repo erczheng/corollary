@@ -7,7 +7,8 @@ the rows :class:`~corollary.data.providers.finnhub.FinnhubProvider` returns
 into :class:`~corollary.data.calendar_event.CalendarEventInput` records for
 :func:`corollary.data.calendar.upsert_events`. It knows Finnhub's field
 names, and nothing else in ``corollary/data/`` does; it writes nothing and
-schedules nothing -- the job that runs it daily at 07:00 ET is a later unit.
+schedules nothing; ``scheduler._calendar_earnings`` runs daily at 07:00 ET
+and ``scheduler._calendar_ipos`` at 07:05 ET.
 
 Decisions this module takes
 ---------------------------
@@ -240,13 +241,6 @@ def _whole(row: Mapping[str, object], field: str) -> int | None:
 
 def _number(row: Mapping[str, object], field: str) -> Decimal | None:
     """A money-path number as an exact ``Decimal``, or ``None``.
-
-    The vendor shapes (bool, NaN, Infinity, a list, text that is not a
-    number, text spelling a number past
-    :data:`~corollary.wire.MAX_ADJUSTED_EXPONENT`) are row errors. A *finite*
-    float passes through to :func:`corollary.wire.as_decimal`, which raises
-    ``TypeError``: that is a bypassed decoder, our bug, and is meant to be
-    loud.
 
     The reason quotes the vendor's value at most once, and bounded: the
     ``as_decimal`` refusal already carries it, cut by

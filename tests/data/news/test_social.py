@@ -1,21 +1,5 @@
 """Social counting, pure (``corollary.data.news.social``; step 9 U2, S3 and S6-S8).
 
-Every boundary the spec's *Testing* section lists for U2 is pinned here, by
-hand computation against the real ``calendars.py`` schedule:
-
-* buckets: the 09:30, 16:00 and half-day 13:00 edges, the UTC grid in EST and
-  EDT, and both clock-change days (50 and 46 buckets);
-* windows: 13 and 7 session buckets; 35, 131, 133, 137 and 179 overnight
-  buckets; every instant in exactly one window;
-* coverage: complete, counting, started_late, gap; an empty bucket is a zero
-  only inside coverage;
-* baselines: 29/30 complete, 15/16 lost in 45, incomplete excluded and
-  counted, a zero session a real zero, the overnight compared per hour;
-* the provisional overnight at 89%/90% elapsed and 31/30 minutes behind;
-* velocity a ``Decimal`` quantized to 0.01, a half-day compared per minute;
-* the bull share withheld at 19 labels and shown at 20;
-* determinism: the same rows in any order give the same output.
-
 All dates are in the past relative to the schedule's end, so the tests do not
 rot as the published calendar moves forward.
 """

@@ -301,9 +301,8 @@ def test_a_story_published_past_the_schedule_is_unschedulable_not_raised() -> No
         label(3, "MSFT", BEAR, far, far),
     ]
     plan, result = run(labels, bars)
-    # Graded from publication (owner, 2026-10-22): label 2's corrupt
-    # labeled_at no longer matters, and only label 3 -- published past the
-    # schedule as well -- is unschedulable.
+    # Label 2's corrupt labeled_at does not move the reference; only label 3
+    # is published past the schedule.
     assert plan.unschedulable_label_ids == (3,)
     assert {item.label.label_id for item in plan.to_grade} == {1, 2}
     assert {r.label_id for r in result.records} == {1, 2}
@@ -1227,8 +1226,7 @@ def test_naive_instants_are_refused() -> None:
         run([label(1, "AAPL", BULL, datetime(2026, 10, 6, 14, 15))], [])
     with pytest.raises(ValueError, match="timezone-aware"):
         run([], [], run_at=datetime(2026, 10, 10, 14, 0))
-    # A naive published_at beside an aware labeled_at is refused too, even
-    # though published_at rarely moves the reference.
+    # A naive published_at beside an aware labeled_at is refused too.
     with pytest.raises(ValueError, match="published_at must be timezone-aware"):
         run([label(1, "AAPL", BULL, datetime(2026, 10, 6, 14, 15), _TUESDAY_1015)], [])
 

@@ -306,16 +306,9 @@ async def test_the_saturday_apps_catch_up_runs_the_body_at_start(
 async def test_a_catch_up_overrunning_the_slot_never_runs_beside_it(
     engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """No overlapping runs (pr-reviewer, part a): the scheduler serialises them.
-
-    Started at 08:44:30, the catch-up's requests run past 08:45. The job has
-    one task: ``Scheduler._run_job_loop`` awaits ``_run_catch_up`` before it
-    asks the schedule for the first slot, and awaits each ``job.run()``
-    before it asks for the next; ``woken`` is ``None``, so nothing else
-    enters the body. The slot due during the catch-up runs straight after
-    it, finds every leader fresh, and asks for none -- so no leader is
-    requested twice, and never two requests in flight.
-    """
+    """No overlapping runs: the catch-up starts at 08:44:30 and runs past
+    08:45; the slot follows straight after and requests nothing. See
+    ``scheduler._consensus_job``."""
     start = et(2026, 12, 15, 8, 44, 30)
     clock = FakeClock(start, stop_at=et(2026, 12, 15, 9, 0), wait_for_threads=True)
     source = TimedSource(clock, takes=1.0)

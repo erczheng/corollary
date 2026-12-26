@@ -62,7 +62,7 @@ A symbol whose last poll made no progress is deferred until every other
 eligible symbol has been polled since. A stalled walk is polled at most once
 an hour, is never "behind", and is not waited for at the close.
 
-**A fresh walk's stall is held here, in memory** (PR #69's Deep review). Its
+**A fresh walk's stall is held here, in memory.** Its
 plain request sends no ``since``, and the store records no poll that sent
 none, so the same three failures are counted on the :class:`_Walk` instead,
 toward the same :data:`STALL_AFTER`. The fifth logs ``social_walk_stalled``
@@ -258,7 +258,7 @@ async def social_members(
     two cannot disagree on normalisation or on which deliverable is skipped.
     A skipped position is logged **once per symbol per process**: ``logged``
     is the caller's set of raw symbols already said, one per job, so a slot
-    every 20 seconds does not repeat it (rules audit, tree 9fb3cade).
+    every 20 seconds does not repeat it.
     """
     universe = watch_universe(markets=markets, leaders=(), positions=await positions(), manual=())
     for skipped in universe.skipped_positions:
@@ -495,8 +495,7 @@ class SocialWalker:
         # passed to every store call that answers it (U3's ``requested_since``):
         # if the cursor moves again while the request is in flight, the store
         # refuses the answer whole. ``None`` only for a fresh start's plain
-        # request, which is not a poll of a walk and never recorded as one:
-        # its no-progress answers are counted in memory (``_fresh_no_progress``).
+        # request (module docstring).
         since = None if walk.fresh else await asyncio.to_thread(self._read_since, walk)
         try:
             page = await self._source.stream(walk.ticker, since=since)
@@ -508,9 +507,6 @@ class SocialWalker:
             self._unknown_symbol(walk.ticker, exc, period)
             return
         except TransportFailed:
-            # S5: counts as no progress only if some symbol's request was
-            # answered since this symbol's previous poll; otherwise the whole
-            # network is down and nothing is this symbol's fault.
             counted = self._answers > walk.answers_seen
             walk.answers_seen = self._answers
             walk.no_progress_last = True
@@ -590,12 +586,9 @@ class SocialWalker:
     def _fresh_no_progress(self, walk: _Walk, kind: NoProgressKind, period: _Period) -> None:
         """A fresh walk's no-progress plain request, counted in memory (S5).
 
-        :func:`record_no_progress` cannot hold it: a request that sent no
-        ``since`` is not a poll of a stored walk, and case 3 has no row at
-        all. The :data:`STALL_AFTER`-th declares the stall at its own time,
-        once, as the store does; later ones keep it. A walk the store already
-        holds stalled (case 1 restarting fresh with no anchor) is not stalled a
-        second time. Nothing is written: a restart starts the count again.
+        A walk the store already holds stalled (case 1 restarting fresh with
+        no anchor) is not stalled a second time. Nothing is written: a restart
+        starts the count again.
         """
         at = self._now()
         walk.fresh_no_progress += 1
@@ -684,11 +677,7 @@ class SocialWalker:
                 return outcome.result, outcome.since_mismatch, outcome.cursor
 
         result, mismatch, cursor = await asyncio.to_thread(write)
-        # OUTDATED: another writer moved the cursor after this fetch (U3 logs
-        # ``social_since_outdated``). Nothing was written or counted and it is
-        # no fault of the symbol's, so it is not sent to the back; ``_reload``
-        # above re-read the cursor its next poll asks from. STALE -- the
-        # current cursor, overlapped -- is a no-progress poll like the others.
+        # OUTDATED is not a no-progress poll (see PageResult.OUTDATED).
         walk.no_progress_last = result not in (
             PageResult.COUNTED,
             PageResult.EMPTY,
@@ -799,14 +788,11 @@ class SocialWalker:
         return False
 
     def _fresh_start_refused(self, walk: _Walk, at: datetime) -> None:
-        """A fresh walk the store will not open (rules audit, tree 9fb3cade).
+        """A fresh walk the store will not open.
 
-        With no front it would sort first on every slot and starve every
-        other symbol. So, as an empty plain answer is: back of the queue, and
-        not "behind", so it holds neither the 20-second pace nor the close.
         It is asked again once per cycle, so a repaired row resumes without a
-        restart. Logged once per symbol per day, with rule and inputs (rule 8);
-        the store logs each refusal itself.
+        restart. Logged once per symbol per day (rule 8); the store logs each
+        refusal itself.
         """
         walk.more = False
         walk.no_progress_last = True

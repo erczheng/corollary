@@ -14,8 +14,8 @@ which reads ``/fred/releases/dates`` forward with
 and :meth:`FredProvider.vintage_window` (spec R7's first prints, U6c), which
 reads one series as it stood across the day before and the day of a release.
 
-Four things this file is deliberate about
------------------------------------------
+Things this file is deliberate about
+------------------------------------
 
 **The key travels in the query string, so every URL carries it.** FRED has no
 header form for its key. Every request URL therefore contains the credential,
@@ -39,8 +39,7 @@ those must be refused (:class:`FredError`), not silently read as a gap.
 **httpx's own request log line carries the URL, key included.** httpx logs
 ``HTTP Request: GET <full URL> ...`` at INFO on its ``httpx`` logger for every
 request, so any handler at INFO -- uvicorn's included -- would write the key
-into the log. ``tests/data/providers/test_fred_provider.py`` found this on its
-first run. :class:`_RedactQueryKey` is installed on that logger for the life
+into the log. :class:`_RedactQueryKey` is installed on that logger for the life
 of the provider and rewrites any record carrying the key, the same move
 ``engine/notify.py`` makes for the Discord webhook URL.
 
@@ -438,11 +437,6 @@ def vintage_window_params(
     value is new. Across two days a value valid on both is one row spanning
     them, and a value new or revised on ``D`` starts on ``D`` (a revised one
     leaving its old value in a row ending ``D-1``).
-
-    ``output_type`` and ``units`` are sent explicitly
-    (:data:`VINTAGE_OUTPUT_TYPE`, :data:`VINTAGE_UNITS`), and
-    :func:`parse_vintage_window` refuses a body whose echo differs: that split
-    depends on observations by real-time period, in levels.
     """
     return {
         "series_id": series_id,
@@ -497,8 +491,7 @@ class FredRefusal:
     Distinct from :class:`FredError` on purpose. A 429, a 5xx or a dropped
     connection is transient and the scheduler retries it; this is FRED saying
     the series is not available this way at all. ``vendor_message`` is FRED's
-    ``error_message``, key-scrubbed and whitespace-collapsed, so a later unit
-    can show *why*. How a refusal is stored is not decided here.
+    ``error_message``, key-scrubbed and whitespace-collapsed.
     """
 
     series_id: str
@@ -528,11 +521,7 @@ def parse_vintage_window(
     lie inside ``D-1 .. D`` and not end before it starts, no date may have two
     values valid on the same day, and ``count`` must be
     the rows returned -- a truncated vintage would be a partial answer read as
-    a whole one. The body's ``observation_start`` echo is not checked: a
-    deeper start changes how many rows come back, never what any row says.
-    It can change which revised rows are in view, so x(t)'s selection is
-    guarded in ``econ_values`` (x(t) must be the newest date in the D vintage),
-    not here.
+    a whole one.
     """
     day_before = release_day - timedelta(days=1)
     if not isinstance(payload, Mapping):
@@ -703,13 +692,7 @@ class FredProvider:
     # ---------------------------------------------------------------- HTTP
 
     def _scrub(self, text: str) -> str:
-        """Third-party text, bounded and de-identified, for a message.
-
-        The key is in every request URL, so this is not the exotic case it is
-        for a header-authenticated vendor: an ``httpx`` transport error names
-        the URL it failed on, key and all. **Every** quotation of text this
-        module did not compose goes through here.
-        """
+        """Third-party text, bounded and de-identified, for a message."""
         return vendor_detail(text, secrets=self.secrets, patterns=(_API_KEY_PARAM,))
 
     async def _get(self, path: str, params: Mapping[str, Any]) -> Any:

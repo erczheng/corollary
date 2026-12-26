@@ -1,20 +1,4 @@
-"""``AlpacaBroker.orders()`` -- and the two-hop join the read surface exists for.
-
-A fill carries its **leg's** order id. For a simple order the leg id and the
-parent id coincide, which is what makes the mistake invisible; for an ``mleg``
-order each leg is a full order object with its own ``id`` and the parent id
-appears nowhere on the fill. Reaching the parent therefore needs
-``?nested=true`` and a leg-id to parent-id map built from ``legs[]``.
-
-A one-hop join groups nothing, silently: eight of the fifteen recorded fills,
-the ones that carry the spreads, reach a parent only through ``legs[]``.
-
-Intent comes from the order, never from ``side``. On the activities endpoint
-``side`` takes three values (``buy`` 9, ``sell_short`` 5, ``sell`` 1 in this
-recording), and ``buy`` is *both* buy-to-open and buy-to-close. Two of the
-four actions are indistinguishable without the join, which is what makes the
-join mandatory rather than convenient.
-"""
+"""``AlpacaBroker.orders()`` -- and the two-hop join the read surface exists for."""
 
 from decimal import Decimal
 

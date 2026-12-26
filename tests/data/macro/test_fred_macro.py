@@ -273,9 +273,6 @@ async def test_a_first_run_loads_both_histories_and_writes_the_whole_window(
     assert stored[(JUNK_SERIES, THANKSGIVING)] == Decimal("3.77")
 
     rows = _components(sessions)
-    # WINDOW_SESSIONS + 1 = 253, not the Done-when's 252: load_start(L) is the
-    # first session of ``previous``'s window (C9), so the composite's previous
-    # reading is complete on the first day. A deliberate departure.
     window = list(nyse_sessions_between(load_start(L), L))
     assert len(window) == WINDOW_SESSIONS + 1
     for component in (ComponentKey.VOLATILITY, ComponentKey.JUNK_BOND):
@@ -721,8 +718,7 @@ def _after_close(day: date) -> datetime:
         # *more* than ten, so ten observations still serve.
         (FRED_MACRO_RECENT_LIMIT - RECHECK_SESSIONS, FRED_MACRO_RECENT_LIMIT),
         (FRED_MACRO_RECENT_LIMIT - RECHECK_SESSIONS + 1, FRED_MACRO_HISTORY_LIMIT),
-        # Past ten missed sessions, ``limit=10`` could not even reach them all:
-        # the old rule left permanent holes here.
+        # Past ten missed sessions, ten observations cannot reach them all.
         (12, FRED_MACRO_HISTORY_LIMIT),
     ],
 )

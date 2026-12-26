@@ -2,11 +2,9 @@
 
 No network: every response is served by an ``httpx.MockTransport``.
 
-SYNTHETIC: every input here is synthetic -- the files under
-``tests/fixtures/sec_synthetic/`` (see its README) and the bodies built in
-the tests. The live recording (``tests/fixtures/record_sec.py``) has not run
-yet, so these prove the provider against the recorder's *assumptions* about
-SEC's shapes, not against SEC.
+Synthetic files under ``tests/fixtures/sec_synthetic/`` (and bodies built in
+the tests) cover the refusals and odd shapes; the last section reads the real
+recording under ``tests/fixtures/sec/``.
 """
 
 import json

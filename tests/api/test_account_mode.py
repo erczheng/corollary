@@ -6,16 +6,15 @@ missing ``?account=`` is Paper rather than "whatever was selected last". Rule
 that routes depend on ``BrokerAccount`` -- the read half -- so ``submit_order``
 is not in a type a route can name.
 
-No route in sub-step A consumes a broker yet; the account, positions, activity
-and markets routes are separate dispatches. The dependency is exercised
-through a probe route, which resolves exactly as those routes will.
+The dependency is exercised through a probe route, which resolves exactly as
+the account, positions and activity routes do.
 """
 
-# ``uv run python -m pytest -m risk`` is the gate CLAUDE.md makes mandatory
-# before an engine change, and this file belongs under it: rules 1 and 5 both
-# land here. Tagged means *breaking this could cost money* -- whose money a
-# route is answering about, and whether a route can reach ``submit_order`` at
-# all.
+# ``uv run python scripts/run_tests.py -m risk`` is the gate CLAUDE.md makes
+# mandatory before an engine change, and this file belongs under it: rules 1
+# and 5 both land here. Tagged means *breaking this could cost money* -- whose
+# money a route is answering about, and whether a route can reach
+# ``submit_order`` at all.
 #
 # Left bare, because breaking them costs clarity rather than money and the
 # behaviour each one dresses is tagged directly:
@@ -228,21 +227,8 @@ def test_the_broker_is_built_once_and_cached(db_engine: Engine) -> None:
 # --------------------------------------------------------------------------
 # Rule 1, kept structural
 #
-# The tree-wide half of rule 1 lives in ``tests/test_hard_rules.py``, which
-# reads every module under ``corollary/`` rather than only this package --
-# ``test_no_api_module_names_an_order_verb`` and
-# ``test_no_api_module_imports_the_vendor_sdk`` were that same assertion
-# scoped to ``corollary/api/``, so the general guards contain them.
-#
-# **Containment is a claim about a specific helper, and it was briefly
-# false.** The ``_identifiers`` function deleted from here walked
-# ``ast.alias`` and collected both ``alias.name`` and ``alias.asname``;
-# ``_referenced_names``, which replaced it, did not. For one revision
-# ``from corollary.engine.risk import submit_order as _submit`` in a route
-# passed the whole gate, having been caught here before the move. The alias
-# branch is back in ``_referenced_names`` and its docstring says it is
-# load-bearing *because of this deletion*. Before deleting anything else on
-# grounds of containment, read the helper that is supposed to contain it.
+# The tree-wide half of rule 1 lives in ``tests/test_hard_rules.py``
+# (see ``_referenced_names``'s docstring there).
 #
 # What stays here is the thing a tree-wide guard cannot express: *this*
 # dependency's return annotation. ``broker_for_account`` handing back the read

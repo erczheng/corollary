@@ -24,13 +24,7 @@ a. **Open.** Close any ``running`` row older than
    younger one raises :class:`AuditAlreadyRunning` -- then insert this run's
    ``running`` row, both on the one start reading -- so the next run's
    ``started_at`` is never before the closed row's ``finished_at``
-   (``models.AuditRun``). A cancellation that arrives while this commits
-   closes the row it committed ``failed`` (``detail.stage = "open"``)
-   before re-raising, so on a single cancellation it does not block the
-   next run for :data:`ABANDONED_RUN_AFTER`. A second cancellation during
-   that wait -- shutdown's, sent once ``AUDIT_SHUTDOWN_GRACE`` has passed
-   since its first (owner decision Q26) -- leaves the row to that bound
-   (:func:`_open`).
+   (``models.AuditRun``). Cancellation handling is in :func:`_open`.
 b. **Plan.** The labels with an unwritten window, the keys already written,
    the duplicate groups already claimed, step 0's watch universe, and each
    off-watch ticker's cached tradeability verdict history
@@ -77,23 +71,13 @@ only, logs it, and re-raises -- the scheduler's job contract. Every status
 write is ``UPDATE ... WHERE id = ? AND status = 'running'`` with its rowcount
 checked, so no two writers can turn one terminal state into the other; and a
 cancelled run waits for its in-flight worker thread (:func:`_on_worker`)
-before the lock is released. **Except at shutdown** (owner decision Q26):
-``Scheduler.aclose`` (the ``sentiment_audit`` job) and the lifespan (a manual
-run) wait ``AUDIT_SHUTDOWN_GRACE`` (``engine/scheduler.py``) after the first
-cancellation, then cancel again. On that second one the run stops waiting,
-logs ``sentiment_audit_run_abandoned``, writes nothing more and releases
-the lock while the thread runs on; its row stays ``running`` until a later
-run closes it past :data:`ABANDONED_RUN_AFTER` -- unless the abandoned step
-was the close and still commits ``succeeded``, its notices never queued
-(:func:`_log_abandoned`). A second cancel that lands in the failure write,
-because the step ended just before the grace, is honoured as a first: the
-row is closed ``failed`` and shutdown waits for that write
-(:func:`_record_failure`). Nothing here
-reads or writes ``engine_state``: a context job is never a rule-9 producer
-(decision 1).
+before the lock is released, except on shutdown's second cancellation (Q26;
+:func:`_on_worker`, :func:`_log_abandoned`, :func:`_record_failure`). Nothing
+here reads or writes ``engine_state``: a context job is never a rule-9
+producer (decision 1).
 
-Decisions this module takes (flagged in the unit's report)
-----------------------------------------------------------
+Decisions this module takes
+---------------------------
 
 1. **One run per process, by a lock; across processes, by the row's age.**
    While :data:`_RUN_LOCK` is held no other run is live *in this process*,
@@ -106,7 +90,7 @@ Decisions this module takes (flagged in the unit's report)
    (:func:`_open_run`) begins with SQLite's write lock and reads the run's
    ``started_at`` from the clock only after it, so a void
    (``audit_void.void_audit_run``, which locks the same way) and a run's
-   open serialize instead of interleaving (R4, U4a-fix finding M1).
+   open serialize instead of interleaving (R4).
 2. **Accuracy rows are written in the closing transaction**, with the
    transitions, not in a transaction of their own: a failed run then leaves
    no ``sentiment_accuracy`` rows naming it, so "the latest run's figures"
@@ -130,8 +114,7 @@ Decisions this module takes (flagged in the unit's report)
    fault**: a :class:`~corollary.wire.WireFormatError` (bare, or as the
    provider error's cause) or a bare ``KeyError`` (a bar without its ``t``
    stamp): the vendor's row itself is bad, retrying gets the same row, and
-   decision 16's quarantine applies at once as the audit module's note for
-   this unit says. ``FeedAccessError`` (a 403) *is* distinguishable and is
+   decision 16's quarantine applies at once. ``FeedAccessError`` (a 403) *is* distinguishable and is
    deliberately left transient-and-bounded: it is an entitlement or a
    misconfigured feed, which a person fixes, not a fact about the bar --
    classed as data it would write every week-old window ``price_unavailable``
@@ -142,11 +125,8 @@ Decisions this module takes (flagged in the unit's report)
    the clock has not moved (a test's frozen clock) -- otherwise the
    half-open span would be empty and the history join would find no run. A
    clock that went *backwards* raises instead of being masked.
-5. **The verdict a discovery label is graded on is the ticker's newest
-   cached verdict on or before the run's Eastern date** -- the same one
-   Movers would show that day -- not the verdict on the label's own day.
-   (Superseded by fix A: each label reads the verdict of its own session;
-   see ``audit.py``'s decision 25 and :func:`_load_verdicts`.)
+5. **Each discovery label is graded on the verdict of its own session**
+   (see ``audit.py``'s decision 25 and :func:`_load_verdicts`).
 6. **One request per session over at most** :data:`BAR_BATCH_MAX_SYMBOLS`
    **symbols** -- the spec's page budget (<= 190 pages a week) assumes
    multi-symbol requests; one per (symbol, session) is roughly ten times it.
@@ -157,8 +137,8 @@ Decisions this module takes (flagged in the unit's report)
    (batches and retries alike; a success or a data fault resets the count)
    the stage stops: everything not yet requested is held back as transient
    -- and, never having been tried, is **not** subject to decision 3's
-   bound: a window only an unrequested pair explains is held at any age
-   (follow-up F2), since releasing it would write ``price_unavailable``
+   bound: a window only an unrequested pair explains is held at any age,
+   since releasing it would write ``price_unavailable``
    without one attempt. The pairs of a batch that failed just before the
    stop count as unrequested too: no per-symbol retry ever attributed a
    fault to them. ``detail.fetch_aborted``
@@ -293,19 +273,19 @@ _HOLDER: Final = _RunLockHolder()
 AUDIT_RUN_HOLDER: Final = "sentiment_audit"
 
 #: Symbols per minute-bar request: one request per session over at most this
-#: many symbols (decision 6 below). The house ceiling for a multi-symbol bars
+#: many symbols (decision 6 above). The house ceiling for a multi-symbol bars
 #: request, ``ADV_MAX_SYMBOLS`` in the vendor file -- restated, because this
 #: module must not import the vendor surface.
 BAR_BATCH_MAX_SYMBOLS: Final = 200
 
 #: After this many **consecutive** requests fail transiently, the fetch stage
 #: stops and every (symbol, session) not yet requested is held back as
-#: transient (decision 6 below). Bounds what an outage costs a run.
+#: transient (decision 6 above). Bounds what an outage costs a run.
 FETCH_ABORT_AFTER: Final = 5
 
 #: A ``running`` row whose ``started_at`` is more than this before the new
 #: run's start is abandoned; a younger one is another process's live run
-#: (decision 1 below). Generous against a run's real length -- minutes even
+#: (decision 1 above). Generous against a run's real length -- minutes even
 #: at the spec's request budget -- so a slow run is never closed under itself.
 ABANDONED_RUN_AFTER: Final = timedelta(hours=2)
 
@@ -446,9 +426,7 @@ class AuditRunResult:
 @dataclass(frozen=True, slots=True)
 class _FetchFault:
     fault: BarFault
-    #: A vendor-data fault -- a ``WireFormatError`` (bare, or as the provider
-    #: error's cause) or a bare ``KeyError`` (:func:`_is_data_fault`) --
-    #: rather than a transient one.
+    #: Whether :func:`_is_data_fault` says so.
     data_fault: bool
 
 
@@ -464,7 +442,7 @@ def _aware_utc(moment: datetime, what: str) -> datetime:
 
 
 def _is_data_fault(exc: BaseException) -> bool:
-    """A malformed vendor row: retrying gets the same row (decision 3 below).
+    """A malformed vendor row: retrying gets the same row (decision 3 above).
 
     A :class:`~corollary.wire.WireFormatError`, bare or as the provider
     error's cause, or a bare ``KeyError`` -- the provider decodes a bar's
@@ -508,9 +486,7 @@ class WorkerAbandoned(asyncio.CancelledError):
     the task ends cancelled. But the step may still be running on its
     thread, holding SQLite's write lock or about to commit, so nothing more
     is written for the run (:func:`_run_locked`, :func:`_open`). Its row is
-    left as that step leaves it: ``running`` for a later run to close past
-    :data:`ABANDONED_RUN_AFTER` -- or, if the step was ``_close_run`` and it
-    commits, ``succeeded`` (owner decision Q26; :func:`_log_abandoned`).
+    left as that step leaves it (:func:`_log_abandoned`).
     ``cancel_message`` is the second cancellation's message: shutdown's
     carries its correlation id. The handler that catches this names the run
     (:meth:`name_run`) for the line :func:`_abandoned_worker_finished` logs.
@@ -635,7 +611,7 @@ def _open_run(
     (:func:`~corollary.db.session.take_write_lock`) and before
     every check, so a void that committed first is in the past of this run.
     A void that comes later waits for this commit and then sees the
-    ``running`` row and is refused (R4, finding M1). Reading the clock before
+    ``running`` row and is refused (R4). Reading the clock before
     the lock let a void commit in between with a later ``voided_at``, and
     that Saturday's run refused to start.
 
@@ -780,19 +756,9 @@ def _load_labels(
     ``duplicate_copy`` -- usually a fully written one, which is not loaded
     (``audit.py``'s decision 24).
 
-    **Each label's ``published_at`` is its group's earliest** (owner decision
-    Q24b, 2026-11-11; ``audit.py``'s decision 26): the minimum over the
-    canonical row and every member, not the stamp of the copy the label sits
-    on. Finnhub stamps its Yahoo copy of a Motley Fool story 20 minutes late,
-    and the late copy is often the canonical one (stored first after
-    downtime), so grading from it measured the 1h window from minute 20.
-    Applied here, where :class:`AuditLabel` is built, so everything derived
-    from the reference instant follows from this one value: both windows,
-    the stored ``reference_at``, decision 25's verdict session and R3's
-    ``label_session``. :func:`~audit.reference_instant`'s future-stamp guard
-    then applies to this earliest stamp. An ungrouped article's group is
-    itself, so its label is unchanged. Linking and ``canonical_id`` are not
-    touched: this is grading, not linking.
+    **Each label's ``published_at`` is its group's earliest** (Q24b;
+    ``audit.py``'s decision 26), applied here so everything derived from the
+    reference instant follows from one value. Linking is untouched.
     """
     windows = len(WINDOW_SESSION_MINUTES)
     picked = group_labels()
@@ -971,12 +937,8 @@ def load_verdicts_needed(
 def try_run_lock(holder: str) -> Iterator[bool]:
     """Take this process's run lock **without blocking**; yields whether it was taken.
 
-    ``holder`` names the taker -- the daily job passes its job name,
-    ``tradeability_cache`` -- and is recorded while the lock is held, so a run
-    refused meanwhile carries it (:attr:`AuditAlreadyRunning.holder`) and
-    says who refused it rather than "another audit run" (re-audit finding
-    2). A taker that is refused records nothing: the holder stays whoever
-    holds the lock.
+    ``holder`` names the taker, carried on :attr:`AuditAlreadyRunning.holder`
+    if a run is refused while it holds the lock.
 
     The daily refresh's backfill (owner decision Q25, audit finding L3)
     holds the lock a run holds, for its need read and its backfill, so
@@ -1228,15 +1190,7 @@ def _batches(requests: Sequence[BarRequest]) -> list[list[BarRequest]]:
 
 
 async def _fetch(bars: MinuteBarSource, plan: AuditPlan, correlation_id: str) -> _Fetched:
-    """Step c (decision 6): one request per batch; a failed batch is retried by symbol.
-
-    A batch runs from its session's open to the latest end any of its
-    symbols needs; the extra bars a shorter range did not ask for are
-    harmless to :func:`~audit.grade`. A batch that raises is re-queued one
-    symbol at a time, so a fault -- and decision 16's quarantine -- stays
-    per (symbol, session). After :data:`FETCH_ABORT_AFTER` consecutive
-    transient failures the stage stops; whatever is left is ``unrequested``.
-    """
+    """Step c (decision 6): one request per batch; a failed batch is retried by symbol."""
     queue: deque[list[BarRequest]] = deque(_batches(plan.bar_requests))
     fetched: list[Bar] = []
     faults: list[_FetchFault] = []
@@ -1401,7 +1355,7 @@ async def _backfill_verdicts(
 
 
 class _CountedIpoDates:
-    """An :class:`IpoDateSource` that counts every lookup it passes on (audit L2).
+    """An :class:`IpoDateSource` that counts every lookup it passes on.
 
     The IPO bound is spent at the source, not read back from a returned
     :class:`RefreshResult`: a session whose refresh raises after asking has
@@ -1656,14 +1610,6 @@ def _to_write(
     explains -- an ``attempted`` request that raised, or a pair left
     ``unrequested`` by decision 6's abort.
 
-    While the window ended no more than :data:`~audit.TRAILING_WINDOW`
-    before the run, either kind holds it. Past that, it is *released* --
-    written ``price_unavailable`` like any other missing price -- only when
-    one of its needed pairs is in ``attempted``: a fault that recurs
-    identically every week must not be re-requested forever. A window that
-    only ``unrequested`` pairs explain was never tried, and is held at any
-    age (follow-up F2).
-
     Returns the records to write, the keys held back, and the keys released.
     """
     attempted_pairs = set(attempted)
@@ -1792,7 +1738,7 @@ def _emit_all(
 
 
 #: Called with the run's id once its ``running`` row is committed and the
-#: run is going on to grade (unit 6.4b's readiness signal).
+#: run is going on to grade.
 OnOpened = Callable[[int], None]
 
 
@@ -1857,9 +1803,8 @@ async def _open(
 ) -> tuple[int, datetime]:
     """Step a, logged either way. The run's id and ``started_at``.
 
-    ``started_at`` is read by :func:`_open_run` under the write lock, not
-    here and not earlier: see that function (R4, finding M1). The lines
-    logged before a row exists therefore carry no run instant.
+    ``started_at`` is read under the write lock in :func:`_open_run`; lines
+    logged before a row exists carry no run instant.
 
     A cancellation here arrives after :func:`_on_worker` has waited for
     ``_open_run``'s thread -- which may well have committed this run's
@@ -1867,11 +1812,7 @@ async def _open(
     :data:`ABANDONED_RUN_AFTER`, so the id is noted as the thread commits it
     and, on the cancel path, that row is closed ``failed`` (``stage =
     "open"``) before the cancellation propagates: only this run's own row,
-    by its id. A *second* cancellation during ``_on_worker``'s wait -- sent
-    by shutdown once ``AUDIT_SHUTDOWN_GRACE`` has passed since the first
-    (owner decision Q26) -- returns before the thread does, and nothing is
-    written: the row, if it lands, is left ``running`` for the abandonment
-    bound to close, so shutdown is not held hostage.
+    by its id. On a second cancellation, see :func:`_log_abandoned`.
     """
     opened: list[tuple[int, datetime]] = []
 
@@ -1959,11 +1900,6 @@ async def _run_locked(
     deps: SentimentAuditDeps, trigger: AuditTrigger, on_opened: OnOpened | None
 ) -> AuditRunResult:
     correlation_id = str(uuid.uuid4())
-    # No clock reading here: the run's ``started_at`` is read by ``_open_run``
-    # under the write lock (R4, finding M1), so a void cannot commit between
-    # the reading and the run's row.
-    # The universe first, before any row exists: a degraded one is a reason
-    # not to run (WatchUniverseUnavailable), and leaves nothing behind.
     try:
         members = await deps.watch_universe()
     except WatchUniverseUnavailable as exc:
@@ -2151,15 +2087,7 @@ def _log_abandoned(
     exc: WorkerAbandoned,
     correlation_id: str,
 ) -> None:
-    """A run whose step a second cancellation stopped waiting for (owner decision Q26).
-
-    Writes nothing, and says what the row may still become: the abandoned
-    step runs on and may commit. If that step is ``_close_run``, the run can
-    end ``succeeded`` with its source transitions standing and their notices
-    never queued -- a known residual the owner accepted (audit L3), not
-    money-bearing. Any other step leaves the row ``running``. The step's
-    name is in the message, so a reader can tell which case it was.
-    """
+    """A run whose step a second cancellation stopped waiting for (owner decision Q26)."""
     exc.name_run(run_id, correlation_id)
     logger.error(
         "sentiment audit run %d was abandoned at %s, in step %s: a second cancellation "

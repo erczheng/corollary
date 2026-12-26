@@ -157,13 +157,8 @@ function optionsBuyingPowerValue(account: AccountResponse): ReactNode {
  * Corollary keeps no ledger**, which is why nothing on this page is a running
  * balance the app maintains.
  *
- * Every figure here now comes from `GET /api/account`, which reads
- * `GET /v2/account` and computes the reconciliation server-side. Client-side
- * money arithmetic is display-only: where the server publishes a figure —
- * `equity`, `netPositionValue`, `dayChange`, `derivedEquity` — the page reads
- * it rather than re-deriving it, because two derivations that disagreed would
- * have no way to say which one is right. The one sum still done here is the
- * net of the transfers actually on screen, and it is labelled as that.
+ * Every figure comes from `GET /api/account`; the one sum done here is the
+ * net of the transfers actually on screen.
  *
  * Carries the Paper/Cash switch, not just the header's read-only badge.
  * PRD.md §2 gives the switch to "any page whose entire contents are
@@ -276,9 +271,7 @@ export function Account() {
                   value={formatUsd(account.buyingPower)}
                   icon={<TrendingUpIcon />}
                   // Read off the broker's `multiplier` and rendered verbatim.
-                  // The page must not compose this sentence: the last one it
-                  // composed said "2×" on a 4× account, which overstates
-                  // capacity, which is the direction that costs money.
+                  // The page must not compose this sentence (PRD.md §8.6).
                   note={account.margin.label}
                 />
                 <StatCard
@@ -525,11 +518,6 @@ function Transfers({
               <td className={`${TD} text-body-sm text-on-surface`}>
                 {ACTIVITY_ACTION_LABEL[t.action]}
               </td>
-              {/* Signed textually as well as by colour — DESIGN.md requires
-                  the sign on every value, because colour alone fails in
-                  grayscale and for colourblind readers. `signClass` gives
-                  bullish/bearish, never `error`: a withdrawal is not a
-                  failure. */}
               <td className={`${TD} text-right text-data-md ${signClass(t.amount ?? 0)}`}>
                 {formatUsd(t.amount ?? 0, { signed: true })}
               </td>

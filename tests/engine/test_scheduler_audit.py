@@ -172,14 +172,6 @@ def test_a_run_in_progress_makes_the_scheduled_slot_a_skip(db_engine: Engine) ->
     assert isinstance(outcome, JobSkipped) and "in progress" in outcome.reason
 
 
-# --------------------- 2026-11-20: the slot waits out the daily backfill's lock
-#
-# Owner decision Q25 made the tradeability job's verdict backfill hold the
-# audit's run lock. A scheduled run that met it used to skip for the week;
-# now it polls, bounded by ``SENTIMENT_AUDIT_LOCK_WAIT``. Another audit run
-# holding the lock is still an immediate skip: it grades the same labels.
-
-
 def _scheduled_runs(engine: Engine) -> list[tuple[str, str]]:
     with Session(engine) as session:
         return [
@@ -498,15 +490,6 @@ def test_the_sentiment_audit_job_name_is_one_shipped_constant(db_engine: Engine)
 
     source = inspect.getsource(sentiment_routes)
     assert not re.search(rf"[\"']{SENTIMENT_AUDIT_JOB}[\"']", source)
-
-
-# ----- 2026-12-09: a run that already covers the slot makes the slot a skip ----
-#
-# ``Scheduler._run_job`` asks for the first slot from the instant *before* the
-# start-up catch-up, so a catch-up audit still running at Saturday 10:00 ET is
-# followed by the slot. Without the guard that slot ran a second full audit.
-# "Covers the slot" is ``audit_run_covers_slot``, the one definition the
-# catch-up, the slot and ``scripts/weekly_audit.py`` share.
 
 
 class _OverrunningBars(FakeBars):

@@ -30,24 +30,8 @@ voided before N. A refused void writes nothing, emits nothing, logs the rule
 (JSON on stderr) and exits 1.
 
 **Nothing after the commit can undo the void, and nothing is retried here.**
-The notification goes out first and the summary is printed after it. Printing
-replaces what the console cannot encode: a piped Windows console is cp1252,
-and a reason holding a character outside it must not cost the notification.
-Any failure from the commit on (a delivery, the sink, the console) is
-logged, says the run IS voided, and exits 3. It never exits 1, which would
-claim nothing was written. Re-running would be refused as ``already_voided``
-anyway.
-
-**Whether a void that raised landed is read back, never assumed** (finding
-F1). The void returns straight after its COMMIT, but a Ctrl-C can still land
-between the two. Whenever the void raises anything but a refusal after it has
-read its clock (which it does once, under the write lock, before any write),
-the run is read back on a fresh session
-(``audit_void.read_back_void``). If this invocation's void landed (the same
-run, this reason, ``voided_at`` = that clock reading), the notification goes
-out as usual and the script exits 3. If it did not, the exit is 4 (a Ctrl-C
-is re-raised once that has been said). If the read-back fails too, it exits
-5 (a Ctrl-C is re-raised once that has been said).
+A failure after the commit exits 3, or 5 when the run cannot be read back, and
+never 1.
 
 Exit status:
 
@@ -72,7 +56,7 @@ Exit status:
   while saying so) is re-raised instead, once that has been said.
   Also anything that escaped the script's own handling (a bug, or a console
   that broke mid-handler): Python's default status for that is 1, which here
-  means "refused", so ``main`` maps it to 5 instead (finding E4). Then set
+  means "refused", so ``main`` maps it to 5 instead. Then set
   ``voided_at`` means the void stands and the bell shows whether its
   notification went out.
 
@@ -398,7 +382,7 @@ def _say(text: str, *, err: bool = False) -> None:
     """``print``, with what the console cannot encode replaced rather than
     raised. A piped Windows console is cp1252 with strict errors, so a reason
     holding a character outside it (an arrow, say) would otherwise raise
-    ``UnicodeEncodeError`` after the void has committed (finding M2). The
+    ``UnicodeEncodeError`` after the void has committed. The
     database and the notification keep the exact text. Only the console copy
     is lossy."""
     stream = sys.stderr if err else sys.stdout
@@ -434,8 +418,8 @@ def _after_commit(
     notification, problems = asyncio.run(
         notify(sessions, result, environ=environ, transport=transport)
     )
-    # The void's success line, the caller's since F1: after the notice,
-    # which is the part a log handler must not be able to cost.
+    # The void's success line, called after the notice, which is the part a
+    # log handler must not be able to cost.
     log_voided(result)
     _print_result(result)
     _say(
@@ -468,8 +452,8 @@ def _voided_but(result: VoidResult, exc: BaseException) -> None:
     """The post-commit failure: the one sentence that matters printed, then
     logged. This is the last thing the script says.
 
-    **The sentence goes first** (P1): a second Ctrl-C on the log call used
-    to skip "IS voided ... Do not re-run". Both are guarded with
+    **The sentence goes first**: a second Ctrl-C on the log call must not
+    skip "IS voided ... Do not re-run". Both are guarded with
     ``BaseException``. An ``Exception`` from either is swallowed. A Ctrl-C
     (any ``BaseException`` that is not an ``Exception``) is held until the
     log line has been tried, then re-raised, so the caller's exit 3 becomes
@@ -524,7 +508,7 @@ def _outcome_unknown(
 ) -> None:
     """The read back failed: exit 5's sentence printed, then logged.
 
-    **The sentence goes first** (P1): a Ctrl-C on the log call used to skip
+    **The sentence goes first**: a Ctrl-C on the log call must not skip
     "check ``voided_at``", with the void possibly landed and a re-run
     refused ``already_voided``. Both are guarded with ``BaseException``. An
     ``Exception`` from either is swallowed, since the caller still has
@@ -537,7 +521,7 @@ def _outcome_unknown(
             f"not be read back ({type(unreadable).__name__}). {_check_voided_at(run_id)}",
             err=True,
         )
-    except Exception:  # a console that cannot be written: the status still says it (E4)
+    except Exception:  # a console that cannot be written: the status still says it
         pass
     except BaseException as again:  # a Ctrl-C mid-sentence: still log, then re-raise
         interrupt = again
@@ -572,14 +556,14 @@ def _void_raised(
     transport: httpx.AsyncBaseTransport | None,
 ) -> int:
     """``void_audit_run`` raised something other than a refusal: read back
-    whether this invocation's void landed, never assume it (F1).
+    whether this invocation's void landed, never assume it.
 
     The void reads its clock once, under the write lock and before any
     write, so with no reading it cannot have written anything. With one, the
     run is read back on a fresh session. Landed: notify as usual and exit 3.
     Not landed: exit 4, or re-raise a Ctrl-C (any ``BaseException`` that is
     not an ``Exception``) once that has been said. Unreadable, including a
-    second Ctrl-C during the read back (E2): exit 5, or re-raise.
+    second Ctrl-C during the read back: exit 5, or re-raise.
     """
     landed: VoidResult | None = None
     if clock_readings:
@@ -592,8 +576,8 @@ def _void_raised(
                 correlation_id=correlation_id,
             )
         except BaseException as unreadable:
-            # ``BaseException``: a second Ctrl-C here used to escape with the
-            # void possibly landed and nothing said (E2).
+            # ``BaseException``: a second Ctrl-C here must not escape with the
+            # void possibly landed and nothing said.
             _outcome_unknown(run_id, exc, unreadable, correlation_id)
             if not isinstance(unreadable, Exception):
                 raise
@@ -614,7 +598,7 @@ def _void_raised(
         return EXIT_VOID_FAILED
     # This invocation's void committed; only its return was lost. The log
     # line is inside the ``try``: a second Ctrl-C on it must still say the
-    # run IS voided and exit 3 (E2).
+    # run IS voided and exit 3.
     try:
         _LOGGER.error(
             "the void committed but was interrupted before it returned; read back and notifying",
@@ -687,12 +671,9 @@ def main(
 ) -> int:
     """Void one run. ``clock``, ``environ`` and ``transport`` are for tests.
 
-    **Exit 1 means refused and nothing else** (E4). Python's own status for
-    an uncaught ``Exception`` is also 1, so anything that escapes
-    :func:`_void` is mapped to :data:`EXIT_UNKNOWN` here, with the row to
-    check. A Ctrl-C (a ``BaseException`` that is not an ``Exception``) is
-    not caught: it propagates as before, having said what it left behind.
-    A bad argument is argparse's ``SystemExit(2)``, before any of this."""
+    Exit 1 means refused; any unhandled ``Exception`` maps to
+    :data:`EXIT_UNKNOWN`, a Ctrl-C propagates after saying what it left behind,
+    and a bad argument is argparse's ``SystemExit(2)``."""
     parser = argparse.ArgumentParser(
         description=(__doc__ or "").splitlines()[0],
         epilog=(
@@ -803,7 +784,7 @@ def _void(
                     transport=transport,
                 )
             # Committed. From here on nothing may exit 1 or 4, which say
-            # "nothing was written": every outcome is 0 or 3 (finding M2).
+            # "nothing was written": every outcome is 0 or 3.
             try:
                 return _after_commit(result, sessions, environ, transport)
             except (Exception, KeyboardInterrupt) as exc:

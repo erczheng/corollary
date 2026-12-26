@@ -99,8 +99,7 @@ EXCHANGE_MAX: Final = 64
 #: The ``Money`` CHECK's width, ``length(text) BETWEEN 1 AND 40``, over the
 #: ``format(value, "f")`` spelling ``Money`` binds (sign included). Repeated
 #: from ``corollary.db.models._MONEY_TEXT_WIDTH``, which this module may not
-#: import. A wider value refused at flush aborts the whole batch; refused
-#: here, the mapper skips its one row.
+#: import.
 MONEY_TEXT_MAX: Final = 40
 #: SQLite INTEGER is signed 64-bit; a larger ``int`` raises ``OverflowError``
 #: at bind time, again for the whole batch.
@@ -149,11 +148,9 @@ class IpoStatus(StrEnum):
 IPO_FIELDS: Final = ("exchange", "shares", "price_low", "price_high", "ipo_status")
 
 
-#: The one producer the spec gives each kind. Decision 7: earnings from
-#: Finnhub, dividends from Alpaca corporate actions. Q15: IPOs from Finnhub.
-#: Q3: economic releases from FRED's release dates (the times table is a
-#: lookup, not a producer). Decision 8: central banks from the committed seed.
-#: Decision 9: geopolitical rows by hand.
+#: The one producer the spec gives each kind (module docstring). For economic
+#: releases, FRED's release dates (the times table is a lookup, not a
+#: producer).
 KIND_SOURCE: Final[Mapping[CalendarKind, CalendarSource]] = MappingProxyType(
     {
         CalendarKind.EARNINGS: CalendarSource.FINNHUB,

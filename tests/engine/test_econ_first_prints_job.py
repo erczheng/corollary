@@ -324,7 +324,7 @@ async def test_a_fixed_grid_or_a_plain_10_00_cadence_fails_the_09_25_check(
 async def test_with_all_three_pending_the_wakes_are_their_grids_and_the_catch_up(
     engine: Engine,
 ) -> None:
-    """The audit's sequence for Wed 2026-11-18: 08:40 ... 17:55, then Thursday's 10:00."""
+    """Wed 2026-11-18: 08:40 ... 17:55, then Thursday's 10:00."""
     store_rows(engine, (10, WED), (13, WED), (192, WED))
     clock = Clock(_et(WED, 7, 0))
     job = _shipped(
@@ -516,7 +516,7 @@ async def test_the_start_up_catch_up_is_the_body_and_fetches_a_missed_slot(engin
 
 
 # --------------------------------------------------------------------------
-# With the dates refresh: the stored value, and the plan's known limit
+# With the dates refresh: the stored value and plan updates
 # --------------------------------------------------------------------------
 
 
@@ -567,13 +567,13 @@ async def test_the_dates_refresh_leaves_a_value_the_job_stored_alone(engine: Eng
 async def test_a_row_the_refresh_stores_after_the_jobs_last_run_joins_its_plan_at_once(
     engine: Engine,
 ) -> None:
-    """Handoff item D, closing U6e audit L2 -- pinned here as a known limit until now.
+    """The refresh adds a newly stored release to the job's plan immediately.
 
     The dates refresh writes Wednesday's CPI just after the job's Tuesday
     10:00 run read the table. The refresh adds the release to the plan the
     job schedules from and flags the change, so the next wake is the
     release's own first slot, Wednesday 08:40 -- not Wednesday's 10:00
-    catch-up, which is what this test asserted while the limit stood.
+    catch-up.
     ``test_asleep_the_job_replans_when_the_refresh_stores_a_release`` is
     the same through the real loop.
     """
@@ -630,7 +630,7 @@ class GatedVintages(FakeVintages):
 async def test_a_release_stored_while_a_run_is_fetching_survives_that_runs_replace(
     engine: Engine,
 ) -> None:
-    """Rules audit of handoff item D: the shipped schedules fire both jobs at 10:00 ET.
+    """The shipped schedules fire both jobs at 10:00 ET.
 
     The refresh stores Thursday's CPI after the first-prints run has read
     the table and while it is fetching BOP's figure. The run's own answer,
@@ -673,7 +673,7 @@ async def test_a_release_stored_while_a_run_is_fetching_survives_that_runs_repla
 
 @pytest.mark.asyncio
 async def test_with_no_fred_vintages_the_plan_is_emptied_not_grown(engine: Engine) -> None:
-    """Rules audit of handoff item D: a job that can fetch nothing has no grid to wake on."""
+    """A job that can fetch nothing has no grid to wake on."""
     tuesday = date(2026, 11, 17)
     clock = Clock(_et(tuesday, 10, 0))
     releases = FakeReleases([FredReleaseDate(10, _release_name(10), WED)])

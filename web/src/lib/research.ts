@@ -24,15 +24,8 @@ import {
 
 /** What has been done with a recommendation.
  *
- * Two actions, not three. A `queued` disposition used to sit between these —
- * staged for the engine to place on its next run, distinct from executed
- * because nothing had reached a broker yet. It was removed deliberately:
- * every acceptance is now an immediate submission, so there is no state in
- * which the app has said yes to a candidate but nothing has been sent.
- *
- * The consequence to know before adding it back: there is no longer a way to
- * stage a candidate for the engine. Accepting one in Phase 6 goes straight
- * through `RiskManager.approve()`. */
+ * Accepting always means submitting, so there is no queued state (PRD 8,
+ * Recommended Trades). */
 export type Disposition = 'open' | 'executed' | 'dismissed'
 
 export type Dispositions = Record<string, Disposition>

@@ -61,11 +61,7 @@ looks right and skips rows.
     P&L, with nothing anywhere saying so. The first symptom is a terminal that
     believes you never win.
 
-    There is **no carve-out for ``MAX``**. An earlier draft proposed one on the
-    grounds that it is a legitimate resume cursor; it is precisely the
-    opposite, and that is the whole reason this type exists. The guard costs a
-    few lines of Python where one line of SQL would have fitted, and buys a
-    resume point that cannot silently skip.
+    There is **no carve-out for ``MAX``**.
 
     Ordering is refused for a second, independent reason too: even ignoring
     the zeroed ids, the composite does not sort chronologically. Only the
@@ -74,12 +70,6 @@ looks right and skips rows.
     the tie arbitrarily. On the recorded account the first pair it inverts is
     the two legs of one vertical — wrong lot order into the FIFO matcher,
     wrong ``open_price`` out of it.
-
-    Unlike ``Money`` this type changes nothing about storage: it is a
-    ``TypeDecorator`` over ``String`` with no bind or result processing, so
-    every dialect emits the DDL it emitted before and no migration is owed.
-    All it adds is a comparator that refuses, plus ``guard_activity_id_sql``
-    for the two forms a comparator never sees.
 
 ``UtcDateTime``
     CLAUDE.md: "All timestamps stored UTC." SQLite's DATETIME has no offset,
@@ -319,27 +309,11 @@ class Money(TypeDecorator[Decimal]):
     def load_dialect_impl(self, dialect: Dialect) -> TypeEngine[Any]:
         if dialect.name == "sqlite":
             return dialect.type_descriptor(String(_MONEY_TEXT_WIDTH))
-        # ---------------------------------------------------------------- #
-        # Aspirational, not covered. Nothing in this project runs on a
-        # non-SQLite dialect: the design spec chose SQLite with one writer,
-        # and no test opens a Postgres or MySQL connection, so this branch
-        # has never executed against a real server. It is kept because the
-        # type must remain portable in principle, not because it is known to
-        # work.
-        #
-        # It is also known to *diverge*. NUMERIC(20, 8) quantizes, so
-        # Decimal('7') comes back as Decimal('7.00000000') — equal, but not
-        # the same object the SQLite branch returns, and
-        # ``test_risk_limit_value_round_trips_as_decimal`` asserts on str().
-        # ``test_the_non_sqlite_branch_is_aspirational`` pins the divergence
-        # rather than hiding it.
-        #
-        # A real port needs three things, none of which are done here:
-        # a running server in the test matrix, a decision on that quantize,
-        # and a decision on the comparator above — on a dialect with true
-        # NUMERIC the lexicographic problem does not exist and refusing ``<``
-        # would be pure cost.
-        # ---------------------------------------------------------------- #
+        # Never run against a real non-SQLite server. Numeric(20, 8) would
+        # return Decimal('7') as Decimal('7.00000000'), pinned by
+        # test_the_non_sqlite_branch_is_aspirational_not_covered. A port needs
+        # a server in the tests and a decision on that rounding and on the
+        # comparator above.
         return dialect.type_descriptor(Numeric(20, 8))
 
     def process_bind_param(self, value: Decimal | None, dialect: Dialect) -> Any:
@@ -467,12 +441,6 @@ def _refuse_ordering_and_aggregation(
 
 def guard_money_sql(clauseelement: Any) -> None:
     """Refuse a statement that would order or aggregate a ``Money`` column.
-
-    The comparator catches everything written as an operator, which is most of
-    it; a bare ``ORDER BY`` and ``func.max()`` are caught here. ``MAX(value)``
-    over the five seeded ceilings answers ``'8'``, and
-    ``process_result_value`` turns that into ``Decimal('8')`` without
-    complaint.
 
     Attached to every Engine in ``session.create_db_engine``, which is the
     only place this codebase builds one.

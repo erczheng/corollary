@@ -318,8 +318,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Refuse before touching anything (0008's rule): each of these is the
-    # record of a void, and nothing below may delete one.
     bind = op.get_bind()
     blocking = {
         "voided audit_run row(s)": "SELECT COUNT(*) FROM audit_run WHERE voided_at IS NOT NULL "

@@ -117,15 +117,7 @@ describe('formatSessionDay', () => {
   })
 })
 
-/** The crosshair label for an intraday chart, which is drawn on an ordinal
- * axis: the sessions are concatenated, so x is a position and no longer
- * says when a point was. This is the only surface that can, so it carries
- * the weekday, the date, the year *and* the time.
- *
- * The opposite timestamp rule from `formatSessionDay` above, because the
- * input is the opposite kind of value: `IntradayPoint.at` is a UTC
- * **instant**, not a calendar date, and every instant in this terminal is
- * shown in America/New_York. */
+/** The crosshair label for the ordinal intraday axis, an instant shown in ET. */
 describe('formatSessionDateTimeET', () => {
   it('carries the date and the time, not one or the other', () => {
     // 19:55Z is 3:55 PM ET on Friday the 11th — the last five-minute bar
