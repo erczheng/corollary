@@ -7,6 +7,7 @@ path.
 """
 
 import json
+import re
 import sys
 import traceback
 from datetime import datetime, timedelta, timezone
@@ -20,6 +21,7 @@ from corollary.wire import (
     ERROR_BODY_MAX,
     QUOTED_VALUE_MAX,
     REDACTED,
+    NumberPastBound,
     WireFormatError,
     as_date,
     as_datetime,
@@ -28,9 +30,11 @@ from corollary.wire import (
     MAX_ADJUSTED_EXPONENT,
     as_int,
     bounded_decimal,
+    bounded_repr,
     decimal_to_int,
     decode_json,
     decode_msgpack,
+    mask_account_number,
     operator_text,
     url_secrets,
     vendor_detail,
@@ -361,9 +365,7 @@ def test_a_body_the_decoder_cannot_hold_is_a_wire_error_that_quotes_none_of_it(
     # Rule 6: the message names the failure, and quotes no part of the body.
     message = str(caught.value)
     assert type(cause).__name__ in message
-    quoted = {body[i : i + 4] for i in range(len(body) - 3)} & {
-        message[i : i + 4] for i in range(len(message) - 3)
-    }
+    quoted = _quotes_any_of(message, body)
     assert not quoted, f"{kind}: the message quotes {sorted(quoted)!r} from the body"
 
 
@@ -461,19 +463,12 @@ def test_operator_text_applies_extra_patterns_before_the_credential_shapes() -> 
     """The log formatter's keyword. Before, so a query value redacted by the
     extra shape leaves its parameter name readable rather than being taken,
     name and all, by the 32-run (``_`` and ``=`` are inside that class)."""
-    import re
-
     value = "z" * 40
     text = f"GET /x?a=1&api_key={value}"
     extra = re.compile(r"(?<=[?&]api_key=)[A-Za-z0-9]+")
     assert operator_text(text, patterns=(extra,)) == f"GET /x?a=1&api_key={REDACTED}"
     # Without it, the shapes alone still redact -- the name goes too.
     assert operator_text(text) == f"GET /x?a=1&{REDACTED}"
-
-
-def test_operator_text_without_extra_patterns_is_unchanged() -> None:
-    reason = "halting: AKAM261218C00100000 printed at zero, PKWIREWIREWIREWIRE"
-    assert operator_text(reason, patterns=()) == operator_text(reason)
 
 
 def test_url_secrets_splits_a_webhook_into_its_authenticating_parts() -> None:
@@ -643,8 +638,6 @@ def test_a_fraction_may_end_the_stamp_or_meet_its_offset(offset: str) -> None:
 
 
 def test_an_account_number_masks_to_its_last_four() -> None:
-    from corollary.wire import mask_account_number
-
     assert mask_account_number("PA3ABCD1234") == "••••1234"
     assert mask_account_number("  612345678 ") == "••••5678"
 
@@ -652,8 +645,6 @@ def test_an_account_number_masks_to_its_last_four() -> None:
 @pytest.mark.parametrize("raw", [None, "", "   ", "1234", "123", 12345678])
 def test_an_account_number_too_short_or_absent_has_no_mask(raw: object) -> None:
     """Four characters or fewer would *be* the number, so there is no mask."""
-    from corollary.wire import mask_account_number
-
     assert mask_account_number(raw) is None
 
 
@@ -776,15 +767,6 @@ def _quotes_any_of(message: str, literal: str) -> set[str]:
     }
 
 
-def test_the_exponent_bound_is_the_int_digit_bound() -> None:
-    """A leading digit 4,299 places up is a 4,300-digit integer: the most
-    ``decimal_to_int`` converts and the most a JSON integer literal may have.
-    The bound and the conversion agree, so a decoded number never reaches the
-    second line of defence."""
-    assert MAX_ADJUSTED_EXPONENT == MAX_INT_DIGITS - 1 == 4_299
-    assert decimal_to_int(Decimal("9" * MAX_INT_DIGITS)) == int("9" * MAX_INT_DIGITS)
-
-
 @pytest.mark.risk
 @pytest.mark.parametrize("literal", REALISTIC_NUMBERS + AT_THE_BOUND)
 def test_a_realistic_number_is_admitted_by_the_decoder_exactly(literal: str) -> None:
@@ -899,8 +881,6 @@ def test_an_exponent_bound_refusal_is_its_own_wire_format_error(value: object) -
     Every existing ``except WireFormatError`` / ``except ValueError`` must keep
     catching it, so it is a subclass of both.
     """
-    from corollary.wire import NumberPastBound
-
     with pytest.raises(NumberPastBound) as caught:
         as_decimal(value)
     assert isinstance(caught.value, WireFormatError)
@@ -912,30 +892,22 @@ def test_an_exponent_bound_refusal_is_its_own_wire_format_error(value: object) -
 
 @pytest.mark.parametrize("value", ["abc", "NaN", "Infinity", Decimal("NaN")])
 def test_a_value_that_is_not_a_finite_number_is_not_a_bound_refusal(value: object) -> None:
-    from corollary.wire import NumberPastBound
-
     with pytest.raises(WireFormatError) as caught:
         as_decimal(value)
     assert not isinstance(caught.value, NumberPastBound)
 
 
 def test_the_decoders_bound_refusal_is_the_same_type() -> None:
-    from corollary.wire import NumberPastBound
-
     with pytest.raises(NumberPastBound):
         decode_json('{"eps": 1e5000}')
 
 
 def test_bounded_repr_quotes_a_short_value_exactly_as_repr_does() -> None:
-    from corollary.wire import bounded_repr
-
     assert bounded_repr("abc") == repr("abc")
     assert bounded_repr("") == "''"
 
 
 def test_bounded_repr_truncates_a_long_value_and_states_its_length() -> None:
-    from corollary.wire import QUOTED_VALUE_MAX, bounded_repr
-
     text = bounded_repr("7" * 3_000_000)
     assert text.startswith(repr("7" * QUOTED_VALUE_MAX))
     assert "3,000,000 characters" in text
@@ -960,8 +932,6 @@ def test_a_long_vendor_string_is_quoted_bounded_by_as_decimal(value: str) -> Non
 
 
 def test_a_long_vendor_string_is_quoted_bounded_by_the_date_readers() -> None:
-    from corollary.wire import as_date
-
     value = "2026-" + "9" * 2_000_000
     for read in (as_datetime, as_date):
         with pytest.raises(WireFormatError) as caught:

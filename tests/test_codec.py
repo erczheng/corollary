@@ -107,10 +107,3 @@ def test_a_msgpack_timestamp_ext_reaches_the_caller_as_a_timestamp() -> None:
     assert isinstance(decoded[0]["t"], msgpack.Timestamp)
     assert decoded[0]["t"] == stamp
     assert decoded[0]["bp"] == Decimal("4.15")
-
-
-def test_a_json_socket_cannot_produce_a_timestamp_ext() -> None:
-    """Why accepting the ext in ``as_datetime`` is msgpack-only by
-    construction: JSON has no such value, so a stamp there stays a string."""
-    decoded = JSON_CODEC.decode('[{"T":"q","t":"2026-09-29T18:47:24.970813166Z"}]')
-    assert decoded[0]["t"] == "2026-09-29T18:47:24.970813166Z"

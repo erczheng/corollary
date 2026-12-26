@@ -802,9 +802,10 @@ async def connect_websocket(
         # Uncaught it escaped `run_session` *and* `run` (which catches only
         # SocketClosed), so no close was recorded, the reconnect loop ended
         # permanently, and the feed never returned even once the network did.
-        # `tests/test_sockets.py` pins the non-subclassing, so a `websockets`
-        # upgrade that re-parents these fails a test instead of quietly
-        # narrowing this catch.
+        # `test_every_handshake_failure_becomes_a_socket_closed` covers each
+        # of them, so a `websockets` upgrade that moves one out of
+        # `WebSocketException` fails a test instead of quietly narrowing this
+        # catch.
         #
         # All of it is one thing to a caller: no feed. Raised as SocketClosed
         # so the reconnect loop has one exception to catch, and so

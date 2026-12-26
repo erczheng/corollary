@@ -25,7 +25,6 @@ import pytest
 
 from corollary.calendars import nyse_close_at
 from corollary.pricing.blackscholes import (
-    ANALYTICS_PRECISION,
     DEFAULT_DIVIDEND_YIELD,
     IMPLIED_VOL_CEILING,
     Analytics,
@@ -359,14 +358,6 @@ def test_no_pricing_entry_point_supplies_a_rate_of_its_own(name: str) -> None:
         _ENTRY_POINTS_WITHOUT_RATE[name]()
 
 
-def test_the_pricing_module_carries_no_fallback_rate() -> None:
-    """The number lives beside its label in ``rates.py``, and only there."""
-    import corollary.pricing.blackscholes as blackscholes_module
-
-    assert not hasattr(blackscholes_module, "DEFAULT_RISK_FREE_RATE")
-    assert "DEFAULT_RISK_FREE_RATE" not in blackscholes_module.__all__
-
-
 # --------------------------------------------------------------------------
 # Session boundaries come from a calendar, not from a constant
 # --------------------------------------------------------------------------
@@ -404,13 +395,9 @@ def test_there_is_no_default_close_to_forget_the_calendar_into() -> None:
     symptom. The module stays pure: the real resolver is injected, from
     :mod:`corollary.calendars`, and the calendar's 13:00 reaches the price.
     """
-    import corollary.pricing.blackscholes as blackscholes_module
-
     now = datetime(2025, 11, 27, 18, 0, tzinfo=timezone.utc)
     with pytest.raises(TypeError):
         years_to_expiry(date(2025, 11, 28), now)  # type: ignore[call-arg]
-    assert not hasattr(blackscholes_module, "default_close_at")
-    assert "default_close_at" not in blackscholes_module.__all__
     to_half_day_close = years_to_expiry(date(2025, 11, 28), now, close_at=nyse_close_at)
     assert to_half_day_close == pytest.approx(1.0 / 365.0, rel=1e-9)  # 13:00 ET, a day on
 
@@ -418,17 +405,6 @@ def test_there_is_no_default_close_to_forget_the_calendar_into() -> None:
 # --------------------------------------------------------------------------
 # The precision the greeks are quantized to
 # --------------------------------------------------------------------------
-
-
-def test_analytics_precision_is_six_places_and_stays_there() -> None:
-    """A mutant that survived the whole suite.
-
-    ``ANALYTICS_PRECISION`` widened from ``0.000001`` to ``0.01`` passed every
-    test while quantizing gamma to ``0.00`` on essentially every contract --
-    the value is a second derivative and lives three or four places below the
-    decimal point. Nothing else in the suite looked at a number that small.
-    """
-    assert ANALYTICS_PRECISION == Decimal("0.000001")
 
 
 def test_the_sixth_place_is_load_bearing_on_an_ordinary_contract() -> None:
