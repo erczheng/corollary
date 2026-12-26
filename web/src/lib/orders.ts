@@ -442,6 +442,8 @@ export function payoffBounds(position: Position): { maxProfit: number | null; ma
 
 /** What adding to a position would risk, in the terms CLAUDE.md rule 4
  * defines: the maximum loss at expiry, which for a long option is the premium.
+ * Measured on the contracts being added at the price they would trade at, not
+ * at what the position opened for.
  *
  * `undefined` is a short with nothing covering it, whose limit is a stress loss
  * only the engine computes. `mixed_expiries` has no payoff on one day to take a
@@ -457,14 +459,15 @@ export type AddedRisk =
  * the client is never trusted; the UI's job here is to make a rejection
  * unsurprising, not to pre-empt one. The ticket renders this beside the
  * ceiling and lets you submit either way — the risk manager decides. */
-export function addedRisk(position: Position, quantity: number, equity: number | null): AddedRisk {
+export function addedRisk(position: Position, draft: OrderDraft, equity: number | null): AddedRisk {
   if (!expiresTogether(position)) return { kind: 'mixed_expiries' }
-  const { maxLoss } = payoffBounds(position)
+  const { kind, pricePerContract } = estimate(position, draft)
+  const paid = kind === 'cost' ? pricePerContract : -pricePerContract
+  const { maxLoss } = payoffBounds({ ...position, quantity: 1, costBasis: paid * CONTRACT_MULTIPLIER })
   // A short put's loss does end, at a worthless stock, but it is still uncovered.
   if (maxLoss === null || netHeld(position, 'put') < 0) return { kind: 'undefined' }
   if (equity === null || equity <= 0) return { kind: 'defined', pct: null }
-  const perContract = Math.max(0, -maxLoss) / position.quantity
-  return { kind: 'defined', pct: round2(((perContract * quantity) / equity) * 100) }
+  return { kind: 'defined', pct: round2(((Math.max(0, -maxLoss) * draft.quantity) / equity) * 100) }
 }
 
 // -------------------------------------------------------------------- //

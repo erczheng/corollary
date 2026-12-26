@@ -162,7 +162,7 @@ export function Activity() {
    * Derived, the page is already 0 in the same render the question changes
    * in, and that request never exists. */
   const [paging, setPaging] = useState({ question: '', page: 0 })
-  const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [expandedRow, setExpandedRow] = useState<string | null>(null)
   const [ticketMode, setTicketMode] = useState<TicketMode>('close')
 
   const debouncedSearch = useDebouncedValue(search.trim(), SEARCH_DEBOUNCE_MS)
@@ -344,17 +344,22 @@ export function Activity() {
             {positionsQuery.isPending
               ? 'Loading…'
               : positionsQuery.isError
-                ? ''
+                ? positionsQuery.data
+                  ? 'Last read failed'
+                  : ''
                 : `${positions.length} open in ${accountLabel}`}
           </span>
         </div>
-        {positionsQuery.isPending ? (
-          <TableSkeleton rows={3} columns={POSITION_COLUMNS} label="Loading open positions" />
-        ) : positionsQuery.isError ? (
+        {positionsQuery.isError && (
+          // A failed re-read keeps the last positions, and an order being
+          // filled in under one of them, and says so.
           <div className="px-4 py-6">
             <RequestFailed error={positionsQuery.error} what="open positions" />
           </div>
-        ) : positions.length === 0 ? (
+        )}
+        {positionsQuery.isPending ? (
+          <TableSkeleton rows={3} columns={POSITION_COLUMNS} label="Loading open positions" />
+        ) : !positionsQuery.data ? null : positions.length === 0 ? (
           <p className="px-4 py-6 text-body-md text-on-surface-variant">
             No open positions in this account. New candidates appear on the Dashboard under
             Recommended Trades.
@@ -390,26 +395,31 @@ export function Activity() {
               </tr>
             </thead>
             <tbody>
-              {positions.map((p) => (
-                <PositionRow
-                  key={p.id}
-                  position={p}
-                  columnCount={POSITION_COLUMNS}
-                  equity={equity}
-                  equityPending={accountQuery.isPending}
-                  expanded={expandedId === p.id}
-                  mode={expandedId === p.id ? ticketMode : 'close'}
-                  submitUnavailableReason={READ_ONLY_REASON}
-                  // One row open at a time. With a handful of positions an
-                  // accordion keeps the page short and makes the target of
-                  // an action unambiguous.
-                  onToggle={() => setExpandedId((id) => (id === p.id ? null : p.id))}
-                  onSelectMode={(mode) => {
-                    setExpandedId(p.id)
-                    setTicketMode(mode)
-                  }}
-                />
-              ))}
+              {positions.map((p) => {
+                // Both accounts can hold one contract under one id. A row, and
+                // the order typed in it, belongs to the account as well.
+                const rowKey = `${accountMode}:${p.id}`
+                return (
+                  <PositionRow
+                    key={rowKey}
+                    position={p}
+                    columnCount={POSITION_COLUMNS}
+                    equity={equity}
+                    equityPending={accountQuery.isPending}
+                    expanded={expandedRow === rowKey}
+                    mode={expandedRow === rowKey ? ticketMode : 'close'}
+                    submitUnavailableReason={READ_ONLY_REASON}
+                    // One row open at a time. With a handful of positions an
+                    // accordion keeps the page short and makes the target of
+                    // an action unambiguous.
+                    onToggle={() => setExpandedRow((row) => (row === rowKey ? null : rowKey))}
+                    onSelectMode={(mode) => {
+                      setExpandedRow(rowKey)
+                      setTicketMode(mode)
+                    }}
+                  />
+                )
+              })}
             </tbody>
           </table>
         )}

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, within, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, within, fireEvent, waitFor } from '@testing-library/react'
 import App from '../App'
 import { queryClient } from '../lib/queryClient'
 import { useUIStore } from '../lib/store'
@@ -1225,6 +1225,59 @@ describe('The ticket draft', () => {
     expect(within(panel).getByLabelText('Take profit')).toHaveValue(20)
   })
 
+  it('stays when a positions refetch fails, with the failure beside it', async () => {
+    const answers: Answers = { positions: [TEN] }
+    stubFetch(answers)
+    const panel = await openDetails(TEN)
+    fireEvent.change(within(panel).getByLabelText('Quantity'), { target: { value: '4' } })
+
+    answers.positions = jsonResponse(500, { error: { code: 'boom', message: 'Positions unreadable.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh the ledger' }))
+
+    const book = within(section('Open Positions'))
+    expect(await book.findByText('Positions unreadable.', {}, { timeout: 4000 })).toBeInTheDocument()
+    expect(panel).toBeInTheDocument()
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(4)
+  })
+
+  it('never reaches the same contract in the other account', async () => {
+    stubFetch({ positions: [TEN], account: jsonResponse(200, { ...PAPER, account: 'cash' }) })
+    await renderActivity()
+    // Cash first, so its positions are cached and nothing unmounts on the way back.
+    act(() => useUIStore.setState({ accountMode: 'cash' }))
+    await screen.findByText('1 open in Cash')
+    act(() => useUIStore.setState({ accountMode: 'paper' }))
+    const details = { name: `Details for ${TEN.symbol} ${TEN.contract}` }
+    fireEvent.click(await screen.findByRole('button', details))
+    fireEvent.change(screen.getByLabelText('Order type'), { target: { value: 'limit' } })
+    fireEvent.change(screen.getByLabelText('Limit price'), { target: { value: '99' } })
+    fireEvent.change(screen.getByLabelText('Quantity'), { target: { value: '4' } })
+
+    act(() => useUIStore.setState({ accountMode: 'cash' }))
+
+    expect(screen.queryByLabelText('Quantity')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', details))
+    expect(screen.getByLabelText('Quantity')).toHaveValue(10)
+    expect(screen.getByLabelText('Order type')).toHaveValue('market')
+  })
+
+  it('stays when Escape closes the bell or the palette over it', async () => {
+    stubFetch({ positions: [TEN] })
+    const panel = await openDetails(TEN)
+    fireEvent.change(within(panel).getByLabelText('Quantity'), { target: { value: '4' } })
+
+    fireEvent.click(screen.getByRole('button', { name: /^Notifications/ }))
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Notifications' })).not.toBeInTheDocument()
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(4)
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    expect(screen.getByRole('dialog', { name: 'Command palette' })).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument()
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(4)
+  })
+
   it('starts the quantity over when the action changes', async () => {
     stubFetch({ positions: [TEN] })
     const panel = await openDetails(TEN)
@@ -1306,18 +1359,22 @@ describe('What adding to a position risks', () => {
     const panel = await openAdd(SHORT_SPREAD)
     fireEvent.change(within(panel).getByLabelText('Quantity'), { target: { value: '10' } })
 
-    // $6,600 of 99,901.08.
-    expect(await within(panel).findByText(/Adds an estimated 6\.61% of equity/)).toBeInTheDocument()
+    // At the 4.16 mid, $5.84 of the $10 width: $5,840 of 99,901.08.
+    expect(await within(panel).findByText(/Adds an estimated 5\.85% of equity/)).toBeInTheDocument()
+    fireEvent.change(within(panel).getByLabelText('Limit price'), { target: { value: '3.4' } })
+    expect(within(panel).getByText(/Adds an estimated 6\.61% of equity/)).toBeInTheDocument()
   })
 
-  it('has no maximum to state on an uncovered short', async () => {
+  it('names the engine’s stress loss on an uncovered short, not a maximum', async () => {
     const panel = await openAdd({
       ...SHORT_SPREAD,
       contract: '$470 Put Jan 15',
       legs: [SHORT_SPREAD.legs[0]],
     })
 
-    expect(within(panel).getByText(/cannot state a maximum loss/)).toBeInTheDocument()
+    expect(within(panel).getByText(/±2σ stress loss/)).toBeInTheDocument()
+    // A short put's loss does end, and the payoff view beside this prints it.
+    expect(within(panel).queryByText(/maximum loss/)).not.toBeInTheDocument()
     expect(within(panel).queryByText(/% of equity/)).not.toBeInTheDocument()
   })
 

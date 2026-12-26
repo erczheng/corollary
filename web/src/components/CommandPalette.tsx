@@ -126,10 +126,12 @@ function PaletteNotice({ notice, onDismiss }: { notice: Notice | null; onDismiss
   useEffect(() => {
     if (notice === null) return
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') onDismiss()
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      onDismiss()
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [notice, onDismiss])
 
   if (notice === null) return null
@@ -356,10 +358,12 @@ export function CommandPalette() {
   useEffect(() => {
     if (!open) return
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') close()
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      close()
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [open, close])
 
   function runActive() {
