@@ -666,12 +666,10 @@ def _as_decimal(value: Any) -> Decimal | None:
 def _as_int(value: Any) -> int | None:
     """A count (a size, a volume, open interest), or ``None`` if absent.
 
-    ``wire.as_int`` reads a string with a bare ``int()``, so ``"abc"``,
-    ``"1.5"``, ``"1e3"`` and a string past Python's 4,300-digit conversion
-    limit all raise ``ValueError`` -- which ``translating`` would not have
-    caught, and which quotes the string. Both are replaced with ours, chain
-    cut, for the reason :func:`_as_decimal` gives. ``WireFormatError`` (a
-    non-finite ``Decimal``) is a ``ValueError`` too, so one clause covers it.
+    ``wire.as_int`` raises ``WireFormatError``, which quotes the string, for
+    ``"abc"``, ``"1.5"``, ``"1e3"`` and a string past Python's 4,300-digit
+    conversion limit. It is replaced with ours, chain cut, for the reason
+    :func:`_as_decimal` gives.
     """
     _refuse_container(value)
     try:
