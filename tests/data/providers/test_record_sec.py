@@ -372,8 +372,8 @@ def test_stripping_holdings_leaves_a_parseable_header() -> None:
 
 
 def _excluded(series_id: str, name: str) -> tuple[Any, str, Any]:
-    filing = rs.Filing("0000000000-26-000099", "2026-08-28", "2026-06-30", "primary_doc.xml")
-    return filing, "", rs.NportDoc(series_id, name, "", "")
+    filing = rs.Filing("0000000000-26-000099", "2026-08-28", "2026-06-30")
+    return filing, "", rs.NportDoc(series_id, name, "")
 
 
 def test_the_premium_sample_is_chosen_by_name_not_position() -> None:

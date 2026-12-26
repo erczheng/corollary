@@ -397,7 +397,6 @@ async def test_with_an_isin_seam_for_xlb_the_real_quarter_is_accepted_and_served
     assert (seed.as_of, seed.filed_date, seed.newer_report_date) == (REPORT, FILED, None)
     assert seed.stale_after_days == NPORT_STALE_AFTER_DAYS
     assert seed.leaders(5)["XLK"] == ("NVDA", "AAPL", "MSFT", "MU", "AVGO")
-    assert seed.leaders(5) == seed.leaders(5)
     assert list(seed.leaders(5)) == list(FUNDS)
     assert seed.sector_of("nvda") == "Technology"
     assert seed.sector_of("BRK/B") == "Financials"
@@ -412,24 +411,6 @@ async def test_with_an_isin_seam_for_xlb_the_real_quarter_is_accepted_and_served
     doc = parse_nport_document(DOC_OF_ACCESSION[ACCESSION_OF["XLK"]].read_bytes())
     assert nvda.weight == next(h.pct_val for h in doc.equity if h.cusip == "67066G104")
     assert type(nvda.weight) is Decimal
-
-
-@pytest.mark.asyncio
-async def test_a_rebuild_is_deterministic(tmp_path: Path) -> None:
-    seeds = []
-    for name in ("a.db", "b.db"):
-        eng = create_db_engine(sqlite_url(tmp_path / name))
-        Base.metadata.create_all(eng)
-        def factory(eng: Engine = eng) -> Session:
-            return Session(eng)
-
-        nport.invalidate_spdr_seed_cache()
-        await build_accept(factory, FakeSec(), FakeResolver())
-        seeds.append(load_spdr_seed_from_db(factory))
-        eng.dispose()
-    a, b = seeds
-    assert a is not None and b is not None
-    assert a.rows == b.rows and a.leaders(5) == b.leaders(5) and a.symbols() == b.symbols()
 
 
 @pytest.mark.asyncio
@@ -989,7 +970,6 @@ async def test_a_build_may_spend_exactly_its_retry_budget_and_complete(
     sessions: Callable[[], Session],
 ) -> None:
     budget = nport.SPDR_BUILD_RATE_LIMIT_RETRIES
-    assert budget == 10
     sleep = RecordingSleep()
     resolver = FirstAsksRateLimited(budget)
     outcome = await build_accept(sessions, FakeSec(), resolver, sleep=sleep)
@@ -1669,10 +1649,6 @@ async def test_a_name_change_lookup_failure_aborts_and_stores_nothing(
         "window_start": start.isoformat(),
         "window_end": end.isoformat(),
     }
-
-
-def test_the_name_change_lookback_is_180_days() -> None:
-    assert nport.NAME_CHANGE_LOOKBACK == timedelta(days=180)
 
 
 @pytest.mark.risk

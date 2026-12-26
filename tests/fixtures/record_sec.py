@@ -404,7 +404,6 @@ class Filing:
     accession: str
     filing_date: str
     report_date: str
-    primary_document: str
 
     @property
     def url(self) -> str:
@@ -428,7 +427,6 @@ def latest_quarter(submissions: Mapping[str, Any]) -> tuple[str, list[int], list
             accession=recent["accessionNumber"][i],
             filing_date=recent["filingDate"][i],
             report_date=recent["reportDate"][i],
-            primary_document=recent["primaryDocument"][i],
         )
         for i in kept
     ]
@@ -525,7 +523,6 @@ class NportDoc:
     series_id: str
     series_name: str
     rep_pd_end: str
-    rep_pd_date: str
     holdings: list[Holding] = field(default_factory=list)
 
     @property
@@ -556,7 +553,6 @@ def parse_nport(xml_text: str) -> NportDoc:
         series_id=_child_text(gen, "seriesId") or "",
         series_name=_child_text(gen, "seriesName") or "",
         rep_pd_end=_child_text(gen, "repPdEnd") or "",
-        rep_pd_date=_child_text(gen, "repPdDate") or "",
     )
     for element in root.iter():
         if _local(element.tag) != "invstOrSec":

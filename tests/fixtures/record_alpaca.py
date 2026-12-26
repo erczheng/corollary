@@ -40,7 +40,6 @@ Pinned by ``tests/data/news/test_recorders_read_no_env_file.py``.
 
 import asyncio
 import json
-import os
 import re
 import sys
 import uuid

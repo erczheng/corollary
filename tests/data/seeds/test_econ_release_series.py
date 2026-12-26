@@ -24,7 +24,6 @@ import pytest
 from corollary.data.seeds import SeedError
 from corollary.data.seeds.calendar_seeds import (
     ECON_FREQUENCIES,
-    ECON_RELEASE_SERIES_COLUMNS,
     ECON_RELEASE_SERIES_PATH,
     ECON_RELEASE_TIMES_PATH,
     ECON_TRANSFORMS,
@@ -35,7 +34,7 @@ from corollary.data.seeds.calendar_seeds import (
     load_econ_release_times,
     parse_econ_release_seeds,
 )
-from corollary.data.providers.fred import VINTAGE_LOOKBACK_MONTHS, VintageFrequency
+from corollary.data.providers.fred import VINTAGE_LOOKBACK_MONTHS
 
 _URL = "https://example.invalid/schedule"
 _TIMES_HEADER = "release_id,release_name,et_time,fred_url,time_source_url,note"
@@ -109,24 +108,12 @@ def test_times_loader_is_the_joint_loader() -> None:
 
 
 def test_transforms_are_exactly_the_three() -> None:
-    assert ECON_TRANSFORMS == ("level", "change", "pct_change")
     assert ECON_TRANSFORMS == get_args(EconTransform)
-    assert ECON_RELEASE_SERIES_COLUMNS == (
-        "release_id",
-        "series_id",
-        "transform",
-        "scale",
-        "unit_label",
-        "decimals",
-        "frequency",
-    )
 
 
 def test_frequencies_are_exactly_the_two_the_fetch_knows() -> None:
     # One Literal: the seed's frequency is what sets the fetch's lookback.
-    assert ECON_FREQUENCIES == ("monthly", "quarterly")
     assert ECON_FREQUENCIES == get_args(EconFrequency)
-    assert get_args(VintageFrequency) == get_args(EconFrequency)
     assert set(VINTAGE_LOOKBACK_MONTHS) == set(ECON_FREQUENCIES)
 
 

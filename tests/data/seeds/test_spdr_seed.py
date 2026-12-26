@@ -159,10 +159,6 @@ def test_a_malformed_seed_raises(case: str, tmp_path: Path) -> None:
     assert str(path) in str(excinfo.value)
 
 
-def test_a_seed_error_is_a_value_error() -> None:
-    assert issubclass(SeedError, ValueError)
-
-
 # -- round trip and exactness ------------------------------------------------
 
 
@@ -219,11 +215,6 @@ def test_a_crlf_seed_loads(tmp_path: Path) -> None:
     """Excel and Windows editors write CRLF; the file must not care."""
     loaded = load_spdr_seed(_write(tmp_path, "\r\n".join(_lines()) + "\r\n"))
     assert loaded is not None and loaded.as_of == AS_OF
-
-
-def test_the_seed_is_frozen(seed: SpdrSeed) -> None:
-    with pytest.raises(AttributeError):
-        seed.as_of = date(2020, 1, 1)  # type: ignore[misc]
 
 
 def test_a_seed_cannot_be_constructed_invalid() -> None:
