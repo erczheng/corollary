@@ -248,7 +248,7 @@ export function Dashboard() {
      longer exists under a name that has changed. Strategies stay a fixture
      this phase — there is no engine to run one — and the caption under the
      controls says so rather than letting the list read as live. */
-  const activeStrategy = strategies.find((s) => s.id === activeStrategyId) ?? strategies[0]
+  const activeStrategy = strategies.find((s) => s.id === activeStrategyId)
 
   // Halt is the *engine's* state now, not the UI's. Manual/Auto still decides
   // whether the engine would act unattended, and the pill reports that, but
@@ -381,6 +381,11 @@ export function Dashboard() {
             aria-label="Active strategy"
             className="appearance-none whitespace-nowrap rounded-full border border-outline bg-surface-container-low py-2 pl-4 pr-8 text-label-md text-on-surface focus:border-primary"
           >
+            {!activeStrategy && (
+              <option value="" disabled>
+                No active strategy
+              </option>
+            )}
             {strategies.map((s) => (
               <option key={s.id} value={s.id}>
                 Strategy: {formatStrategyName(s.name)}

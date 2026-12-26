@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, within, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, within, fireEvent, waitFor } from '@testing-library/react'
 import App from '../App'
 import { equityCurve, oldestRead, realizedWinRate } from './Dashboard'
 import { queryClient } from '../lib/queryClient'
@@ -456,6 +456,20 @@ describe('Header stats come off the broker, not the rows on screen', () => {
     const before = fetchMock.mock.calls.length
     fireEvent.click(screen.getByRole('button', { name: 'Refresh the dashboard' }))
     await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(before))
+  })
+})
+
+describe('Active strategy selector', () => {
+  it('says there is none once the active strategy is retired', async () => {
+    stubFetch()
+    await renderDashboard()
+    const selector = screen.getByLabelText('Active strategy')
+    const { activeStrategyId, setStrategyStatus } = useUIStore.getState()
+    expect(selector).toHaveValue(activeStrategyId)
+
+    act(() => setStrategyStatus(activeStrategyId, 'retired'))
+
+    expect(selector).toHaveDisplayValue('No active strategy')
   })
 })
 

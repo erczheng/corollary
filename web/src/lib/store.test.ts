@@ -1088,6 +1088,38 @@ describe('notifications emitted by the tick', () => {
   })
 })
 
+describe('the active strategy follows its status', () => {
+  const activeAndPaper = () => {
+    const [a, b] = useUIStore.getState().strategies
+    useUIStore.setState({
+      strategies: [
+        { ...a, status: 'active' },
+        { ...b, status: 'paper' },
+      ],
+      activeStrategyId: a.id,
+    })
+    return { a, b }
+  }
+
+  it('names a strategy once it is promoted', () => {
+    const { b } = activeAndPaper()
+    useUIStore.getState().setStrategyStatus(b.id, 'active')
+    expect(useUIStore.getState().activeStrategyId).toBe(b.id)
+  })
+
+  it('names none once the active one is retired', () => {
+    const { a } = activeAndPaper()
+    useUIStore.getState().setStrategyStatus(a.id, 'retired')
+    expect(useUIStore.getState().activeStrategyId).toBe('')
+  })
+
+  it('leaves the selection alone when another strategy is retired', () => {
+    const { a, b } = activeAndPaper()
+    useUIStore.getState().setStrategyStatus(b.id, 'retired')
+    expect(useUIStore.getState().activeStrategyId).toBe(a.id)
+  })
+})
+
 describe('chat history', () => {
   beforeEach(() => {
     useUIStore.setState({ ...initialState }, true)
