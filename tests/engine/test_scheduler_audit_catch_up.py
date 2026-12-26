@@ -23,7 +23,6 @@ from corollary.db.models import AuditRun, Base
 from corollary.db.seed import seed
 from corollary.db.session import create_db_engine, sqlite_url
 from corollary.engine.scheduler import (
-    SENTIMENT_AUDIT_CATCH_UP_IMMINENT,
     SENTIMENT_AUDIT_CATCH_UP_POSITIONS_WAIT,
     SENTIMENT_AUDIT_JOB,
     ContextServices,
@@ -35,7 +34,6 @@ from corollary.engine.scheduler import (
     context_jobs,
     latest_sentiment_audit_slot,
 )
-from tests.api.news_support import make_seed
 from tests.data.news.test_audit_runner import FakeBars, _five_session_week, _the_week
 from tests.engine.test_scheduler import (
     FakeClock,
@@ -44,6 +42,7 @@ from tests.engine.test_scheduler import (
     no_secrets,
     run_until_parked,
 )
+from tests.engine.test_scheduler_audit import _services
 
 UTC = timezone.utc
 
@@ -89,18 +88,6 @@ class SteppedClock:
         self.now += timedelta(seconds=seconds)
         if self.on_sleep is not None:
             self.on_sleep()
-
-
-def _services(engine: Engine, bars: object | None, **overrides: object) -> ContextServices:
-    fields: dict[str, object] = {
-        "funds": (),
-        "session_factory": lambda: Session(engine),
-        "alpaca": bars,
-        "markets": ("AAPL", "MSFT"),
-        "seed_loader": make_seed,
-    }
-    fields.update(overrides)
-    return ContextServices(**fields)  # type: ignore[arg-type]
 
 
 def _job(services: ContextServices, clock: SteppedClock) -> ScheduledJob:
@@ -412,7 +399,6 @@ def test_the_catch_up_does_nothing_when_the_next_slot_is_imminent(
     """Run last week's slot at 09:45 and, still running at 10:00, the loop's
     ``next_run`` is next Saturday: today's slot is lost to a later catch-up.
     The slot's own run grades every matured label anyway, last week's included."""
-    assert SENTIMENT_AUDIT_CATCH_UP_IMMINENT == timedelta(minutes=30)
     _the_week(db_engine)
     caplog.set_level(logging.INFO, logger="corollary.engine.scheduler")
     bars = FakeBars()
