@@ -746,6 +746,39 @@ async def test_the_chain_drops_an_adjusted_symbol_the_server_filter_missed(
     assert any("non-standard" in record.message for record in caplog.records)
 
 
+async def test_a_class_shares_chain_is_asked_for_by_its_root_without_the_dot(
+    make_provider,
+) -> None:
+    """On 2026-12-26 ``root_symbol=BRK.B`` answered no contracts and ``BRKB`` did."""
+    symbol = "BRKB261231C00290000"
+    provider, transport = make_provider(
+        by_path(
+            {
+                "/options/snapshots": lambda _request: literal(
+                    {"snapshots": {symbol: {}}, "next_page_token": None}
+                ),
+                "/v2/stocks/snapshots": lambda _request: literal(
+                    {"BRK.B": {"latestTrade": {"p": 588.2, "s": 53, "t": "2026-12-24T17:59:53Z"}}}
+                ),
+            }
+        )
+    )
+    chain = await provider.option_chain("BRK.B")
+
+    assert list(chain) == [symbol]
+    assert transport.requests[0].url.path.endswith("/BRK.B")
+    assert transport.params_for("/options/snapshots")["root_symbol"] == "BRKB"
+
+
+async def test_contracts_can_be_asked_for_by_root(make_provider) -> None:
+    provider, transport = make_provider(contracts_page("option_contracts_adjusted"))
+    await provider.option_contracts("GME1", by_root=True, include_adjusted=True)
+
+    params = transport.params_for("/v2/options/contracts")
+    assert params["root_symbol"] == "GME1"
+    assert "underlying_symbols" not in params
+
+
 @pytest.mark.parametrize("feed", ["indicative", "opra"])
 async def test_a_missing_two_sided_quote_is_blamed_on_the_configured_feed(
     make_provider, feed

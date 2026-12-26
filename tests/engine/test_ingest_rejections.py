@@ -126,6 +126,7 @@ class PoisonedProvider(FakeProvider):
         include_adjusted: bool = False,
         show_deliverables: bool = False,
         status: ContractStatus = ContractStatus.ACTIVE,
+        by_root: bool = False,
     ) -> list[OptionContract]:
         raise ProviderError(
             f"contracts endpoint returned 403 for account {FAKE_ACCOUNT} "
@@ -249,6 +250,7 @@ class KeyLeakingProvider(FakeProvider):
         include_adjusted: bool = False,
         show_deliverables: bool = False,
         status: ContractStatus = ContractStatus.ACTIVE,
+        by_root: bool = False,
     ) -> list[OptionContract]:
         raise ProviderError(
             f"contracts endpoint returned 403 while asking about {underlying}, "

@@ -410,8 +410,9 @@ class OptionContract:
     def is_adjusted(self) -> bool:
         """True when this is not a standard contract.
 
-        ``root_symbol != underlying_symbol``, and **that test is the only one
-        that works.** Checked against live data on 2026-09-10: all 270 active
+        ``root_symbol != underlying_symbol``, a class share's dot aside, and
+        **that test is the only one that works.** Checked against live data on
+        2026-09-10: all 270 active
         adjusted contracts reachable from this account — every ``GME1`` and
         ``XRX1`` — report ``multiplier: "100"`` and ``size: "100"``, identical
         to a standard contract.
@@ -691,8 +692,14 @@ class MarketDataProvider(ABC):
         include_adjusted: bool = False,
         show_deliverables: bool = False,
         status: ContractStatus = ContractStatus.ACTIVE,
+        by_root: bool = False,
     ) -> list[OptionContract]:
         """Reference data for an underlying's contracts.
+
+        With ``by_root``, ``underlying`` is an OCC root instead. That is the way
+        to ask about a symbol in hand: a root is not always a stock symbol
+        (``GME1`` is on ``GME``, ``BRKB`` on ``BRK.B``), and the answer says
+        which stock it is on.
 
         ``include_adjusted`` defaults to ``False``: an adjusted contract is
         excluded from the universe unless a caller asks for it by name and has

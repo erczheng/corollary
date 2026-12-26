@@ -16,6 +16,8 @@ from corollary.instruments import (
     format_occ_symbol,
     is_adjusted_root,
     parse_occ_symbol,
+    standard_root,
+    stock_symbol,
 )
 
 
@@ -70,6 +72,32 @@ def test_adjusted_detection_is_case_insensitive_but_not_prefix_based() -> None:
     assert is_adjusted_root("AAPL", "aapl") is False
     assert is_adjusted_root("aapl1", "AAPL") is True
     assert is_adjusted_root("BRK", "B") is True
+
+
+@pytest.mark.parametrize(
+    ("root", "stock"),
+    # Each pair as Alpaca's contracts endpoint paired them on 2026-12-26.
+    [
+        ("BRKB", "BRK.B"),
+        ("BFB", "BF.B"),
+        ("HEIA", "HEI.A"),
+        ("MOGA", "MOG.A"),
+        ("PBRA", "PBR.A"),
+        ("UHALB", "UHAL.B"),
+        ("AAPL", "AAPL"),
+        ("GOOGL", "GOOGL"),
+    ],
+)
+def test_a_class_shares_root_drops_the_dot_and_is_standard(root: str, stock: str) -> None:
+    assert standard_root(stock) == root
+    assert stock_symbol(root) == stock
+    assert is_adjusted_root(root, stock) is False
+
+
+@pytest.mark.parametrize(("root", "stock"), [("BRKB1", "BRK.B"), ("GME1", "GME")])
+def test_an_adjusted_root_is_filed_under_its_stock(root: str, stock: str) -> None:
+    assert stock_symbol(root) == stock
+    assert is_adjusted_root(root, stock) is True
 
 
 @pytest.mark.parametrize(

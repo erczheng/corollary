@@ -210,8 +210,6 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-#: Every digit, for stripping the numeric suffix off an adjusted OCC root.
-_DIGITS = "0123456789"
 
 #: The option events whose close price comes from the **underlying**, and
 #: which therefore need a settlement price before anything can be booked.
@@ -822,53 +820,26 @@ class IngestService:
     ) -> dict[str, OptionContract]:
         """Terms for every option symbol in the held history, cached by symbol.
 
-        Fetched per ``(underlying, expiration)`` rather than per symbol, which
+        Fetched per ``(OCC root, expiration)`` rather than per symbol, which
         is one request for a whole vertical instead of two. Strike bounds are
         deliberately *not* narrowed: every contract is matched back by exact
         symbol, so a filter that were subtly wrong would cost a real trade its
         P&L, and the payload saving is not worth that.
 
-        Up to four queries, in a deliberate order, each one asked only for the
-        symbols the previous one did not answer:
+        The active list first, then the **inactive** one for whatever it did
+        not answer: expired contracts leave the active list and still need
+        their multiplier; see the module docstring.
 
-        1. the OCC root, **active** — the overwhelmingly common case;
-        2. the root with its numeric suffix stripped, active — an adjusted
-           contract is filed under the underlying, and ``AAPL1`` is a modified
-           root rather than a ticker;
-        3. the OCC root, **inactive** — expired contracts leave the active list
-           and still need their multiplier; see the module docstring;
-        4. the stripped root, inactive — both exceptions at once.
-
-        Active before inactive, and verbatim before stripped, because almost
-        every symbol is answered by the first query and the others are the
-        exceptions. Reversing the order would spend an extra request per live
-        symbol on every cycle against a 200/min budget.
-
-        Every pass matches its answer back by **exact symbol** before caching,
-        which is what makes a speculative query safe: it can find the right
-        contract or nothing, never the wrong terms.
+        Each answer is matched back by **exact symbol** before caching, so a
+        query finds the right contract or nothing, never the wrong terms.
         """
         outstanding = sorted(symbol for symbol in demand if symbol not in self._terms)
         failures: dict[str, str] = {}
 
-        for underlying_of, status in _TERM_QUERIES:
+        for status in (ContractStatus.ACTIVE, ContractStatus.INACTIVE):
             if not outstanding:
                 break
-            if underlying_of is _stripped_root:
-                # Only where the root really carries a suffix, so the stripped
-                # query is never the same request twice.
-                candidates = [
-                    symbol
-                    for symbol in outstanding
-                    if demand[symbol].occ.root[-1:].isdigit()
-                ]
-            else:
-                candidates = outstanding
-            if not candidates:
-                continue
-            failures.update(
-                await self._fetch(candidates, demand, underlying_of, status)
-            )
+            failures.update(await self._fetch(outstanding, demand, status))
             outstanding = [s for s in outstanding if s not in self._terms]
 
         for symbol in sorted(demand):
@@ -910,25 +881,25 @@ class IngestService:
         self,
         symbols: Sequence[str],
         demand: Mapping[str, _Demand],
-        underlying_of: Callable[[OccSymbol], str],
         status: ContractStatus,
     ) -> dict[str, str]:
         """Fill the cache for ``symbols``. Returns the ones whose fetch failed.
 
         A failure is per *query*, so every symbol in a failed group is
-        reported: the alternative is one refusal naming an underlying, which
+        reported: the alternative is one refusal naming a root, which
         is not the thing a reader is missing a P&L for.
         """
         groups: dict[tuple[str, date], list[str]] = {}
         for symbol in symbols:
             occ = demand[symbol].occ
-            groups.setdefault((underlying_of(occ), occ.expiration), []).append(symbol)
+            groups.setdefault((occ.root, occ.expiration), []).append(symbol)
 
         failures: dict[str, str] = {}
-        for (underlying, expiration), members in sorted(groups.items()):
+        for (root, expiration), members in sorted(groups.items()):
             try:
                 found = await self._provider.option_contracts(
-                    underlying,
+                    root,
+                    by_root=True,
                     expiration_gte=expiration,
                     expiration_lte=expiration,
                     status=status,
@@ -1223,11 +1194,10 @@ class IngestService:
                 "activity_types": ",".join(kinds),
                 "expiration": entry.occ.expiration.isoformat(),
                 "carries_option_event": str(event).lower(),
-                # The ticker the contracts endpoint was asked about, which is
-                # the **OCC root** and not necessarily the underlying:
-                # `_stripped_root` asks about `GME` for a `GME1` contract, and
-                # the whole reason this row exists is that nothing came back
-                # to say which. Named `root_symbol` rather than `underlying`
+                # What the contracts endpoint was asked about: the **OCC
+                # root**, which is not necessarily the underlying (`GME1` is
+                # on `GME`), and the whole reason this row exists is that
+                # nothing came back to say. Named `root_symbol`, not `underlying`,
                 # for that reason -- `_refuse_settlement` has the contract in
                 # hand and can carry a real `underlying`, this cannot, and a
                 # key claiming the root *is* the underlying would be wrong on
@@ -2033,33 +2003,6 @@ def _re_examined(
     if symbol and symbol not in examined_symbols:
         return False
     return True
-
-
-def _occ_root(occ: OccSymbol) -> str:
-    return occ.root
-
-
-def _stripped_root(occ: OccSymbol) -> str:
-    """The OCC root with its adjusted-contract suffix removed.
-
-    Only ever used as a *query key*, and only after the verbatim root has
-    already come back empty: the answer is matched by exact symbol before
-    anything is cached, so a wrong guess finds nothing rather than the wrong
-    terms.
-    """
-    return occ.root.rstrip(_DIGITS) or occ.root
-
-
-#: The four contract-terms queries, in the order they are tried. See
-#: :meth:`IngestService._ensure_terms` for why this order and not another.
-_TERM_QUERIES: Final[
-    tuple[tuple[Callable[[OccSymbol], str], ContractStatus], ...]
-] = (
-    (_occ_root, ContractStatus.ACTIVE),
-    (_stripped_root, ContractStatus.ACTIVE),
-    (_occ_root, ContractStatus.INACTIVE),
-    (_stripped_root, ContractStatus.INACTIVE),
-)
 
 
 def _session_midnight(day: date) -> datetime:

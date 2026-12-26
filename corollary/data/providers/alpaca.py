@@ -118,7 +118,7 @@ from corollary.engine.stream import (
     reconcile_acknowledgement,
     replan_at_cap,
 )
-from corollary.instruments import is_adjusted_root, parse_occ_symbol
+from corollary.instruments import is_adjusted_root, parse_occ_symbol, standard_root
 from corollary.pricing.blackscholes import (
     DEFAULT_DIVIDEND_YIELD,
     Analytics,
@@ -1366,7 +1366,7 @@ class AlpacaProvider(MarketDataProvider):
                 # rejection: it stops AAPL1 contracts being sent at all. The
                 # symbol-level check in option_chain is the half that does not
                 # depend on the vendor honouring it.
-                "root_symbol": underlying,
+                "root_symbol": standard_root(underlying),
             },
         )
         snapshots: dict[str, OptionSnapshot] = {}
@@ -1484,6 +1484,7 @@ class AlpacaProvider(MarketDataProvider):
         include_adjusted: bool = False,
         show_deliverables: bool = False,
         status: ContractStatus = ContractStatus.ACTIVE,
+        by_root: bool = False,
     ) -> list[OptionContract]:
         """Reference data — the only source of ``multiplier`` and open interest.
 
@@ -1498,7 +1499,7 @@ class AlpacaProvider(MarketDataProvider):
             self._credentials.trading_base_url,
             "/v2/options/contracts",
             {
-                "underlying_symbols": underlying,
+                "root_symbol" if by_root else "underlying_symbols": underlying,
                 "status": status.value,
                 "limit": _CONTRACTS_PAGE_LIMIT,
                 "type": option_type.value if option_type is not None else None,

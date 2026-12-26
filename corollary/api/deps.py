@@ -77,7 +77,7 @@ from corollary.engine.scheduler import (
     PositionUnderlyings,
     Scheduler,
 )
-from corollary.instruments import parse_occ_symbol
+from corollary.instruments import parse_occ_symbol, stock_symbol
 from corollary.pricing.rates import RiskFreeRateSource
 from corollary.wire import require_aware
 
@@ -684,11 +684,6 @@ POSITION_UNDERLYINGS_TTL: Final = timedelta(minutes=5)
 CASH_SESSION_POLL: Final = timedelta(seconds=2)
 
 
-#: Class shares whose OCC root drops the dot, by root. Listed rather than
-#: inferred: ``GOOGL`` ends in a letter too, and is its own ticker.
-_CLASS_SHARE_ROOTS: Final[Mapping[str, str]] = {"BRKB": "BRK.B", "BFB": "BF.B"}
-
-
 def position_underlying(symbol: str) -> str:
     """The symbol whose news a held position is about.
 
@@ -705,8 +700,7 @@ def position_underlying(symbol: str) -> str:
         root = parse_occ_symbol(symbol).root
     except ValueError:
         return symbol
-    root = root.rstrip("0123456789") or root
-    return _CLASS_SHARE_ROOTS.get(root, root)
+    return stock_symbol(root)
 
 
 def _utc_now() -> datetime:

@@ -175,6 +175,7 @@ def _source(
         # OCC writes a class share's root without its dot.
         ("BRKB261016C00500000", "BRK.B"),
         ("BFB261016P00030000", "BF.B"),
+        ("HEIA270115C00155000", "HEI.A"),
         ("MSFT", "MSFT"),
         # Not an equity symbol: passed through, and watch_universe skips it
         # with its reason rather than this guessing.

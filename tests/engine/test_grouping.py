@@ -1169,6 +1169,19 @@ def test_an_adjusted_contract_is_flagged_and_surfaced() -> None:
     assert result.adjusted_contracts == ("AAPL1261218C00150000",)
 
 
+@pytest.mark.parametrize(
+    ("symbol", "stock"),
+    [("AAPL1261218C00150000", "AAPL"), ("BRKB261231C00290000", "BRK.B")],
+)
+def test_without_its_terms_a_contract_still_names_the_stock_it_is_on(
+    symbol: str, stock: str
+) -> None:
+    """The quote stream subscribes to this, and the root is not a stock symbol."""
+    (logical,) = group_positions((make_position(symbol, 1),)).positions
+    assert logical.underlying == stock
+    assert logical.legs[0].is_adjusted is None
+
+
 # --------------------------------------------------------------------------
 # Rows that are not option contracts
 # --------------------------------------------------------------------------

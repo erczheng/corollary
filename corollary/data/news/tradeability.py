@@ -306,19 +306,16 @@ class TradeabilityResult:
 def is_adjusted_root_ticker(ticker: str) -> bool:
     """True when the ticker itself is an adjusted OCC root such as ``AAPL1``.
 
-    An adjusted root is a standard root with a numeric suffix, so the
-    candidate standard root is the ticker with trailing digits removed, and
-    :func:`corollary.instruments.is_adjusted_root` answers whether the two
-    differ. The empty string and an all-digit string have no root to be an
-    adjustment *of*, so they answer ``False`` here and
-    :func:`assess_tradeability` reports them as ``MALFORMED_TICKER`` -- which
-    is what they are.
+    An adjusted root is a standard root with a numeric suffix. The empty
+    string and an all-digit string have no root to be an adjustment *of*, so
+    they answer ``False`` here and :func:`assess_tradeability` reports them as
+    ``MALFORMED_TICKER`` -- which is what they are.
     """
     text = normalize_symbol(ticker)
     base = text.rstrip(_DIGITS)
     if not base:
         return False
-    return is_adjusted_root(text, base)
+    return text != base
 
 
 def has_standard_contract(ticker: str, contracts: Iterable[OptionContract]) -> bool:
@@ -329,13 +326,12 @@ def has_standard_contract(ticker: str, contracts: Iterable[OptionContract]) -> b
     Anything short of an exact match answers ``False`` -- this feeds a filter
     that fails closed.
 
-    **Class shares always answer ``False``, deliberately.** OCC writes a
-    class-share root without the dot (``BRKB`` for ``BRK.B``), so the root
-    never equals the ticker and ``BRK.B`` is silently excluded from discovery.
-    That is a known, accepted exclusion: treating ``BRKB`` as ``BRK.B``'s
-    standard root is a mapping to add explicitly, with a test, not to infer.
+    **Class shares always answer ``False``, by the owner's decision** (spec
+    Q11): ``BRK.B`` has standard contracts, and stays out of discovery anyway.
     """
     symbol = normalize_symbol(ticker)
+    if "." in symbol:
+        return False
     for contract in contracts:
         if normalize_symbol(contract.underlying_symbol) != symbol:
             continue

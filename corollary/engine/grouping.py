@@ -102,7 +102,12 @@ from corollary.engine.execution.interface import (
     PositionIntent,
     PositionSide,
 )
-from corollary.instruments import OccSymbol, OptionType, parse_occ_symbol
+from corollary.instruments import (
+    OccSymbol,
+    OptionType,
+    parse_occ_symbol,
+    stock_symbol,
+)
 
 __all__ = [
     "DeclineRule",
@@ -249,9 +254,8 @@ class PositionLeg:
     #: This leg's proportional quantity within the group, in simplest form.
     #: ``1`` on an ungrouped single leg.
     ratio: int
-    #: The underlying, from the contracts endpoint where supplied. Falls back
-    #: to the symbol's OCC root, which is the same string **except on an
-    #: adjusted contract** — ``AAPL1`` has an underlying of ``AAPL``.
+    #: The underlying, from the contracts endpoint where supplied, else
+    #: :func:`~corollary.instruments.stock_symbol` of the OCC root.
     underlying: str
     #: Contracts per unit of premium, from ``/v2/options/contracts``, cached.
     #: ``None`` means the terms were not supplied — **never 100**, which is
@@ -800,7 +804,9 @@ def _leg(
         position=position,
         occ=occ,
         ratio=ratio,
-        underlying=contract.underlying_symbol if contract is not None else occ.root,
+        underlying=(
+            contract.underlying_symbol if contract is not None else stock_symbol(occ.root)
+        ),
         multiplier=contract.multiplier if contract is not None else None,
         is_adjusted=contract.is_adjusted if contract is not None else None,
         opened_as=opened_as,

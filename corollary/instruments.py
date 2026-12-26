@@ -17,8 +17,8 @@ things downstream depend on getting it exactly right:
   special dividend, OCC issues a modified root — ``AAPL1`` — and the
   deliverable is no longer 100 shares. Sizing that assumes a 100 multiplier
   computes max loss wrong on those, which is precisely the failure CLAUDE.md
-  rule 4 exists to prevent. The authoritative comparison is
-  ``root_symbol != underlying_symbol`` from ``/v2/options/contracts``; this
+  rule 4 exists to prevent. The authoritative comparison is ``root_symbol``
+  against ``underlying_symbol`` from ``/v2/options/contracts``; this
   module supplies the same answer from the symbol alone, which is what the
   chain endpoint leaves you with — its snapshots are keyed by symbol and
   carry no contract metadata at all.
@@ -37,6 +37,8 @@ __all__ = [
     "format_occ_symbol",
     "is_adjusted_root",
     "parse_occ_symbol",
+    "standard_root",
+    "stock_symbol",
 ]
 
 #: The strike field is an integer number of thousandths of a dollar.
@@ -150,6 +152,27 @@ def format_occ_symbol(
     )
 
 
+def standard_root(stock: str) -> str:
+    """The root of a standard contract on ``stock``: ``BRK.B`` is written ``BRKB``."""
+    return stock.upper().replace(".", "")
+
+
+#: The class shares Alpaca listed options on, 2026-12-26. Listed rather than
+#: inferred: ``GOOGL`` ends in a letter too, and is its own symbol.
+_CLASS_SHARES = ("BF.B", "BRK.B", "HEI.A", "MOG.A", "PBR.A", "UHAL.B")
+_CLASS_SHARE_BY_ROOT = {standard_root(stock): stock for stock in _CLASS_SHARES}
+
+
+def stock_symbol(root: str) -> str:
+    """The stock a root is on, for a caller without the contract's terms.
+
+    A contract's own ``underlying_symbol`` is the authority: a class share
+    missing from the list above comes back without its dot.
+    """
+    base = root.rstrip("0123456789") or root
+    return _CLASS_SHARE_BY_ROOT.get(base, base)
+
+
 def is_adjusted_root(root: str, underlying_symbol: str) -> bool:
     """True when the contract's deliverable is not the standard 100 shares.
 
@@ -162,4 +185,4 @@ def is_adjusted_root(root: str, underlying_symbol: str) -> bool:
     different places — one from an OCC symbol, one from a JSON field — and
     they are not guaranteed to agree on it.
     """
-    return root.upper() != underlying_symbol.upper()
+    return root.upper() != standard_root(underlying_symbol)
