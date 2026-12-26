@@ -21,9 +21,10 @@ here proves the ORM refuses to ask the question at all.
 # have no representation problem to get wrong.
 
 from decimal import Decimal
+from typing import Any
 
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import Select, desc, func, select, text, union
 from sqlalchemy.orm import Session
 
 from corollary.db.models import RiskLimit
@@ -122,6 +123,14 @@ def test_inequality_raises() -> None:
 
 
 @pytest.mark.risk
+def test_is_distinct_from_raises_for_the_reason_equality_does() -> None:
+    with pytest.raises(MoneyComparisonError):
+        RiskLimit.value.is_distinct_from(Decimal("7.0"))
+    with pytest.raises(MoneyComparisonError):
+        RiskLimit.value.is_not_distinct_from(Decimal("7.0"))
+
+
+@pytest.mark.risk
 def test_in_raises() -> None:
     with pytest.raises(MoneyComparisonError):
         RiskLimit.value.in_([Decimal("7"), Decimal("20")])
@@ -160,6 +169,47 @@ def test_order_by_desc_raises() -> None:
 def test_legacy_query_order_by_raises(seeded: Session) -> None:
     with pytest.raises(MoneyComparisonError):
         seeded.query(RiskLimit).order_by(RiskLimit.value).all()
+
+
+_VALUE = RiskLimit.value
+_SMALLEST = select(RiskLimit.key).order_by(_VALUE).limit(1)
+
+
+@pytest.mark.risk
+@pytest.mark.parametrize(
+    "statement",
+    [
+        pytest.param(
+            select(RiskLimit.key).where(RiskLimit.key == _SMALLEST.scalar_subquery()),
+            id="scalar_subquery",
+        ),
+        pytest.param(select(_SMALLEST.subquery()), id="subquery"),
+        pytest.param(select(_SMALLEST.cte()), id="cte"),
+        pytest.param(select(func.row_number().over(order_by=_VALUE)), id="window"),
+        pytest.param(select(func.row_number().over(order_by=desc("value")), _VALUE), id="window_name"),
+        pytest.param(select(_VALUE.label("v")).order_by("v"), id="label"),
+        pytest.param(select(_VALUE.label("v")).order_by(desc("v")), id="label_desc"),
+        pytest.param(select(_VALUE).order_by("value"), id="name"),
+        pytest.param(select(RiskLimit).order_by("value"), id="entity_name"),
+        pytest.param(select(RiskLimit.key).order_by("value"), id="unselected_name"),
+        pytest.param(union(select(_VALUE.label("v")), select(_VALUE)).order_by("v"), id="union"),
+    ],
+)
+def test_order_by_raises_wherever_it_sits(seeded: Session, statement: Select[Any]) -> None:
+    with pytest.raises(MoneyComparisonError, match="ORDER BY"):
+        seeded.execute(statement).all()
+
+
+@pytest.mark.risk
+def test_ordering_by_another_column_is_still_allowed(seeded: Session) -> None:
+    ranked = select(
+        RiskLimit.key.label("k"),
+        RiskLimit.value,
+        func.row_number().over(order_by=RiskLimit.key).label("n"),
+    ).cte()
+    assert len(seeded.execute(select(ranked).order_by(ranked.c.n)).all()) == 5
+    by_name = seeded.execute(select(RiskLimit.key.label("k"), _VALUE).order_by("k")).all()
+    assert by_name[0].k == "max_concurrent_positions"
 
 
 @pytest.mark.risk
