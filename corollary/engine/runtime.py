@@ -888,18 +888,29 @@ class _SocketLiveness:
     #: Whether the owner has been told of this loss of the connection, which
     #: means a recorded halt names it. Seen by an ``evaluate`` is not enough:
     #: behind somebody else's halt, a close is seen on every tick and nobody is
-    #: told. Nor is a notification, which can be lost or switched off.
+    #: told. Nor is a notification, which can be lost or switched off, except
+    #: the one that says this halt could not be recorded and never will be.
     close_announced: bool = False
+    #: Whether the database refused the halt this close belongs to. Once the
+    #: socket is back or given up, that halt is the engine's to repair and the
+    #: close is not reported, until another halt is recorded without naming it:
+    #: see :meth:`Watchdog.requeue_refused`.
+    close_refused: bool = False
     #: Whether **this** socket came back before anyone was told of the close.
     close_reopened: bool = False
     #: Whether the socket was given up before anyone was told of the close.
     close_released: bool = False
+
+    @property
+    def close_is_over(self) -> bool:
+        return self.close_reopened or self.close_released
 
     def clear_close(self) -> None:
         """Forget the close: told, and the socket is back or given up."""
         self.closed_at = None
         self.closed_detail = ""
         self.close_announced = False
+        self.close_refused = False
         self.close_reopened = False
         self.close_released = False
 
@@ -1097,8 +1108,10 @@ class Watchdog:
 
     def record_stream_closed(
         self, at: datetime, *, socket: str | None = None, detail: str = ""
-    ) -> None:
+    ) -> bool:
         """The websocket closed, for the stated reason if the transport gave one.
+
+        True for a new drop, False for a failed reconnect after one.
 
         A second drop of **the same socket** before anyone is told of the first
         replaces it: the latest is the one to report. A close on a *different*
@@ -1110,11 +1123,12 @@ class Watchdog:
         the drop was.
         """
         state = self._state(socket)
-        if state.closed_at is None or state.close_reopened:
+        dropped = state.closed_at is None or state.close_is_over
+        if dropped:
+            state.clear_close()
             state.closed_at = _utc(at)
         state.closed_detail = detail or "no reason given"
-        state.close_reopened = False
-        state.close_released = False
+        return dropped
 
     def release_socket(self, *, socket: str) -> None:
         """The engine gave this socket up, at the bell or at shutdown.
@@ -1147,8 +1161,19 @@ class Watchdog:
         if state is None:
             return
         state.close_announced = True
-        if state.close_reopened or state.close_released:
+        if state.close_is_over:
             state.clear_close()
+
+    def record_refused(self, decision: HaltDecision) -> None:
+        """The database refused the halt that covers ``decision``'s close."""
+        state = self._untold_close(decision)
+        if state is not None:
+            state.close_refused = True
+
+    def requeue_refused(self) -> None:
+        """No halt is waiting to be written, so report every untold close again."""
+        for _, state in self._sockets.items():
+            state.close_refused = False
 
     def is_untold_close(self, decision: HaltDecision) -> bool:
         """Is ``decision`` about a close nobody has been told of?"""
@@ -1157,7 +1182,7 @@ class Watchdog:
     def _untold_close(self, decision: HaltDecision) -> _SocketLiveness | None:
         if decision.rule is not HaltRule.STREAM_CLOSED:
             return None
-        state = self._sockets.get(decision.inputs["socket"])
+        state = self._sockets.get(decision.inputs.get("socket"))
         if state is None or state.closed_at is None or state.close_announced:
             return None
         return state
@@ -1485,7 +1510,9 @@ class Watchdog:
     def _pending_close(self) -> tuple[str | None, _SocketLiveness] | None:
         """The close to report next, if there is one.
 
-        One nobody has been told of comes first, or a socket that stays down
+        A close that is over, and whose refused halt is still to be written, is
+        not a fault any more: reporting it would hide the next one. Of the
+        rest, one nobody has been told of comes first, or a socket that stays down
         would hide every later close. Then oldest first, and the socket name
         breaks a tie, so two feeds dropping in the same instant are reported in
         a fixed order. One decision per tick: the next tick reports the next
@@ -1493,7 +1520,9 @@ class Watchdog:
         """
         pending: list[tuple[bool, datetime, str, str | None, _SocketLiveness]] = []
         for name, state in self._sockets.items():
-            if state.closed_at is not None:
+            if state.closed_at is not None and not (
+                state.close_refused and state.close_is_over
+            ):
                 pending.append(
                     (state.close_announced, state.closed_at, name or "", name, state)
                 )
@@ -1937,10 +1966,23 @@ class EngineRuntime:
 
         *The next one*, whenever it comes: a reconnect in between does not
         take the condition away. See :meth:`Watchdog.record_stream_open`.
+
+        Each drop is logged here, because a halt already in force can keep it
+        out of every later record.
         """
-        self._watchdog.record_stream_closed(
-            self._moment(at), socket=socket, detail=detail
-        )
+        moment = self._moment(at)
+        if self._watchdog.record_stream_closed(moment, socket=socket, detail=detail):
+            logger.warning(
+                "%s closed: %s",
+                _stream_label(socket),
+                detail,
+                extra={
+                    "event": "engine_stream_closed",
+                    "socket": socket,
+                    "detail": detail,
+                    "at": moment.isoformat(),
+                },
+            )
 
     def expect_feed(
         self, at: datetime | None = None, *, socket: str | None = None
@@ -2441,6 +2483,10 @@ class EngineRuntime:
         engine once after their resume: that halt was not about a lost
         connection, and nor was the resume. A halt written before a restart
         counts as somebody else's.
+
+        A stream whose own halt the database refused is the sixth state above
+        once it is back. If another halt is recorded before the repair lands,
+        the close is reported again and told in one of these two ways.
         """
         decision = self._watchdog.evaluate(self._now())
         if decision is None:
@@ -2473,11 +2519,12 @@ class EngineRuntime:
             if not recorded and self._retry_persist(decision):
                 recorded = True
             self._log_ongoing(decision, recorded=recorded)
-            self._tell_another_close(decision)
+            if recorded:
+                self._tell_another_close(decision)
+            else:
+                self._watchdog.record_refused(decision)
             return None
         self.halt(decision)
-        if self._recorded is not None:
-            self._watchdog.record_announced(decision)
         return decision
 
     def _tell_another_close(self, decision: HaltDecision) -> None:
@@ -2696,6 +2743,7 @@ class EngineRuntime:
             # pending repair is superseded. `_repair_unrecorded_halt` drops it
             # again on its own branch, for the reader who arrives there first.
             self._pending_repair = None
+            self._watchdog.requeue_refused()
             if recorded_reason != self._recorded_reason:
                 self._recorded = None
                 self._recorded_reason = None
@@ -2768,19 +2816,31 @@ class EngineRuntime:
         # watchdog reports what is wrong *now*, and by then nothing is.
         self._announced_decision = None if persisted else decision
         if persisted:
-            # An explained halt is in the row, so any older halt still waiting
-            # to be repaired is superseded -- and, more to the point, a resume
-            # from here on is a resume of a record a human could actually see,
-            # which the repair must never write back over.
-            self._pending_repair = None
-        # What the record now says, for `_log_ongoing` to compare the next
-        # tick's fault against: the rule, and the exact sentence written
-        # beside it. Both cleared when the write was refused -- there is no
-        # record then, and an ongoing fault with no record of it is a gap in
-        # the record whatever rule caused it.
-        self._recorded = decision.rule if persisted else None
-        self._recorded_reason = _bounded(decision.reason) if persisted else None
+            self._halt_recorded(decision)
+        else:
+            # There is no record, and an ongoing fault with no record of it is
+            # a gap in the record whatever rule caused it.
+            self._recorded = None
+            self._recorded_reason = None
+            self._watchdog.record_refused(decision)
+
+    def _halt_recorded(self, decision: HaltDecision) -> None:
+        """``engine_state`` now carries this engine's halt for ``decision``.
+
+        Any older halt still waiting to be repaired is superseded: a resume
+        from here on is a resume of a record a human could actually see, which
+        the repair must never write back over. A close that older halt was for
+        is reported again, and named in this one.
+
+        The rule and the exact sentence are kept for :meth:`_log_ongoing` to
+        compare the next tick's fault against.
+        """
+        self._pending_repair = None
+        self._recorded = decision.rule
+        self._recorded_reason = _bounded(decision.reason)
         self._sockets_named = {decision.inputs.get("socket")}
+        self._watchdog.record_announced(decision)
+        self._watchdog.requeue_refused()
 
     def _retry_persist(self, decision: HaltDecision) -> bool:
         """Write a halt this process announced and the database refused. Again.
@@ -2829,21 +2889,13 @@ class EngineRuntime:
         # joining the two.
         announced_correlation_id = self._announced_correlation_id
         announced_at = self._announced_at
-        # Exactly what a successful `halt` sets, and for the same reasons:
-        # the row is the record now, so memory of an unrecorded announcement
-        # is wrong to keep, and `_log_ongoing` has a rule and a sentence to
-        # compare the next tick's fault against.
+        # The row is the record now, so memory of an unrecorded announcement
+        # is wrong to keep.
         self._announced = None
         self._announced_correlation_id = None
         self._announced_at = None
         self._announced_decision = None
-        # Same reason as `halt`: the row now carries an explained halt, so an
-        # older unwritten one is superseded and a resume from here is visible
-        # to the gate the ordinary way.
-        self._pending_repair = None
-        self._recorded = decision.rule
-        self._recorded_reason = _bounded(decision.reason)
-        self._sockets_named = {decision.inputs.get("socket")}
+        self._halt_recorded(decision)
         logger.warning(
             "the halt for %s is now recorded; the database had refused it",
             decision.rule.value,
@@ -2984,11 +3036,7 @@ class EngineRuntime:
         correlation_id = pending.correlation_id or self._correlation_ids()
 
         if self._persist(repaired):
-            # The row is the record again: nothing left to repair, and
-            # `_log_ongoing` has a rule and a sentence to compare against.
-            self._pending_repair = None
-            self._recorded = repaired.rule
-            self._recorded_reason = _bounded(reason)
+            self._halt_recorded(repaired)
             logger.warning(
                 "the halt for %s is recorded after the fault ended; the "
                 "database had refused it",
@@ -3019,6 +3067,10 @@ class EngineRuntime:
 
         if self._repair_attempts >= REPAIR_MAX_ATTEMPTS:
             self._pending_repair = None
+            # The alert below is the last word on this halt. A close it did not
+            # name gets a halt, and an alert, of its own.
+            self._watchdog.record_announced(pending.decision)
+            self._watchdog.requeue_refused()
             logger.error(
                 "the halt for %s could not be recorded in %d attempts; "
                 "engine_state does not carry it",
