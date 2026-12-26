@@ -167,8 +167,7 @@ interface UIState {
    *
    * Rows, not a stamp: `markPolled` is separate, because a poll that
    * returned nothing usable is still a poll that answered. The caller
-   * converts its wire rows with `liveFromStockQuote` /
-   * `liveFromUnderlyingQuote`, because which endpoint a row arrived on is
+   * converts its wire rows with `liveFromStockQuote`, because which endpoint a row arrived on is
    * something the call site knows and the server deliberately does not
    * assert. */
   applyPolledQuotes: (rows: readonly LiveQuote[]) => void

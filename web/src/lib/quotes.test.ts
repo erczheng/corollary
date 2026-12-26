@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import type { LiveQuote, StockQuote, UnderlyingQuote } from './types'
+import type { LiveQuote, StockQuote } from './types'
 // Imported *into the test only*, for the mirror pin below. The two
 // constants stay uncoupled in production code on purpose.
 import { STALE_AFTER_MS } from '../components/LiveStatus'
@@ -7,7 +7,6 @@ import {
   changeOf,
   changePctOf,
   liveFromStockQuote,
-  liveFromUnderlyingQuote,
   liveStockRows,
   MAX_HELD_AGE_MS,
   mergeQuote,
@@ -555,24 +554,6 @@ describe('the two producers', () => {
     expect(live.previousClose).toBeNull()
     expect(changeOf(live)).toBeNull()
     expect(changePctOf(live)).toBeNull()
-  })
-
-  it('reads an underlying row’s previous close outright and carries no volume', () => {
-    const quote: UnderlyingQuote = {
-      symbol: 'AAPL',
-      price: 101.5,
-      at: EARLY,
-      previousClose: 100,
-      history: [],
-      intraday: [],
-    }
-    const live = liveFromUnderlyingQuote(quote)
-
-    expect(live.previousClose).toBe(100)
-    expect(live.source).toBe('poll')
-    expect(live.volume).toBeNull()
-    expect(live.avgVolume).toBeNull()
-    expect(live.marketCap).toBeNull()
   })
 
   it('a streamed quote carries a price and nothing else', () => {
