@@ -38,11 +38,8 @@ export function addDays(date: string, n: number): string {
 }
 
 /** The range the panel requests: Eastern today, inclusive, forward. */
-export function calendarWindow(
-  today: string,
-  days: number = CALENDAR_WINDOW_DAYS,
-): { from: string; to: string } {
-  return { from: today, to: addDays(today, days - 1) }
+export function calendarWindow(today: string): { from: string; to: string } {
+  return { from: today, to: addDays(today, CALENDAR_WINDOW_DAYS - 1) }
 }
 
 /* ---------------------------------------------------------------------- *
@@ -158,7 +155,7 @@ export type EconomicReading =
       note: string | null
     }
   | { kind: 'awaiting'; text: string }
-  | { kind: 'unavailable'; text: string; reason: string }
+  | { kind: 'unavailable'; reason: string }
   | { kind: 'upcoming'; text: string }
 
 export const AWAITING_TEXT = "Released, awaiting FRED's first print"
@@ -169,7 +166,6 @@ export function economicReading(
 ): EconomicReading {
   const unavailable = (reason: string): EconomicReading => ({
     kind: 'unavailable',
-    text: `${UNAVAILABLE_LEAD} ${reason}`,
     reason,
   })
   switch (event.valueState) {
