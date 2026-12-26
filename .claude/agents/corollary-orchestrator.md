@@ -271,6 +271,15 @@ For each step in the approved spec's order of work:
    Such a nit was mislabeled, so treat it as Important. When unsure, it is
    not a nit.
 
+   **An old bug or a Question doesn't block the step.** Put a Pre-existing
+   finding in your report for the owner, as you do after the PR review. The
+   exception is an old bug that this step makes reachable or worse: send it
+   back like any real finding. Answer a Question from the spec or the code
+   if you can. If the answer shows this step is wrong, that is a real
+   finding too. If you can't answer it, put it in your report, unless it is
+   about a risk limit, an order type, an exit or live money: then the step
+   is blocked until the owner answers.
+
    **Break a tie on Fable.** Some disagreements cannot be settled by
    reading the code yourself:
    - the implementer disputes a finding and gives a reason;
@@ -315,7 +324,8 @@ For each step in the approved spec's order of work:
 
    The new fingerprint becomes the reviewed tree for the next round.
 5. **Approve.** Only when all three gates are clean, apart from nits you have
-   written down as held, write the commit approval (see below).
+   written down as held and the old bugs and Questions step 4 sends to your
+   report, write the commit approval (see below).
 
 ## Running a seat on Gemini Helium
 
@@ -744,5 +754,5 @@ back under a concurrent writer is its own hazard.
 ## Output
 
 Report what landed, what is queued for commit, what is blocked and on what,
-and every nit still held, with its `path:line`. Name file paths. Do not paste
-diffs — they were reviewed already.
+and every nit still held, old bug and open Question, with its `path:line`.
+Name file paths. Do not paste diffs — they were reviewed already.
