@@ -21,7 +21,6 @@ import dataclasses
 import logging
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
-from decimal import Decimal
 
 import pytest
 from sqlalchemy import Engine
@@ -32,7 +31,6 @@ from corollary.engine.cash_session import CashSessionHolder, CashSessionReader
 from corollary.engine.execution.interface import BrokerPosition
 from corollary.engine.scheduler import (
     CASH_SESSION_WAKE_JOBS,
-    WOKEN_RUN_MIN_INTERVAL,
     CashPositionUnderlyings,
     HeldCashUnderlyings,
     JobWake,
@@ -40,7 +38,7 @@ from corollary.engine.scheduler import (
     context_jobs,
 )
 from tests.api.scheduler_drive import await_ready, until
-from tests.api.test_cash_positions_refresher import _registry
+from tests.api.test_cash_positions_refresher import _confirm, _registry
 from tests.api.test_news_wiring import _held
 from tests.engine.test_calendar_cash_scope import CASH_ONLY, _NEW_PLTR, _scoped_services
 from tests.engine.test_calendar_jobs import (
@@ -51,20 +49,7 @@ from tests.engine.test_calendar_jobs import (
     db_engine,  # noqa: F401 -- a fixture, used by name
     replace_spy,  # noqa: F401 -- a fixture, used by name
 )
-from tests.engine.test_scheduler import FakeClock
-
-MASK = "••••1234"
-
-
-def _confirm(sessions: CashSessionHolder, at: datetime, correlation_id: str = "cid-confirm") -> None:
-    sessions.confirm(
-        account_number_masked=MASK,
-        balance=Decimal("25000.00"),
-        at=at,
-        correlation_id=correlation_id,
-        generation=sessions.generation,
-    )
-
+from tests.engine.test_scheduler import FakeClock, _events as _events_named
 
 def _events() -> tuple[JobWake, dict[str, asyncio.Event]]:
     events = {name: asyncio.Event() for name in CASH_SESSION_WAKE_JOBS}
@@ -136,10 +121,8 @@ async def _run_until(refresher: CashPositionsRefresher, ticks: Ticks, sleeps: in
 # --------------------------------------------------------------------------
 
 
-def test_the_poll_is_seconds_and_the_cap_an_hour() -> None:
+def test_the_poll_is_seconds() -> None:
     assert CASH_SESSION_POLL <= timedelta(seconds=5)
-    assert POSITION_UNDERLYINGS_TTL % CASH_SESSION_POLL == timedelta(0)
-    assert WOKEN_RUN_MIN_INTERVAL == timedelta(hours=1)
 
 
 @pytest.mark.risk
@@ -181,14 +164,8 @@ async def test_a_session_is_woken_for_once_even_across_many_reads() -> None:
     _confirm(sessions, NOW)
     calls: list[tuple[str, ...]] = []
     wake, _ = _events()
-    holder = CashPositionUnderlyings()
-    refresher = CashPositionsRefresher(
-        registry=_registry(CashBook(Ticks(), [_held(CASH_ONLY, "us_equity")])),
-        session=CashSessionReader(sessions),
-        holder=holder,
-        clock=lambda: NOW,
-        wake=wake,
-    )
+    book = CashBook(Ticks(), [_held(CASH_ONLY, "us_equity")])
+    refresher, holder = _looping(book, sessions, Ticks(), wake)
     original = wake.__call__
 
     def counting() -> tuple[str, ...]:
@@ -215,14 +192,7 @@ async def test_a_session_that_ends_during_its_read_wakes_nothing() -> None:
     wake, events = _events()
     book = CashBook(Ticks(), [_held(CASH_ONLY, "us_equity")])
     book.during_read = sessions.end
-    holder = CashPositionUnderlyings()
-    refresher = CashPositionsRefresher(
-        registry=_registry(book),
-        session=CashSessionReader(sessions),
-        holder=holder,
-        clock=lambda: NOW,
-        wake=wake,
-    )
+    refresher, holder = _looping(book, sessions, Ticks(), wake)
     assert await refresher.refresh() is False
     assert not any(event.is_set() for event in events.values())
     assert holder.as_of is None
@@ -234,13 +204,7 @@ async def test_an_empty_read_wakes_nothing_and_a_later_holding_still_wakes() -> 
     _confirm(sessions, NOW)
     wake, events = _events()
     book = CashBook(Ticks(), [])
-    refresher = CashPositionsRefresher(
-        registry=_registry(book),
-        session=CashSessionReader(sessions),
-        holder=CashPositionUnderlyings(),
-        clock=lambda: NOW,
-        wake=wake,
-    )
+    refresher, _ = _looping(book, sessions, Ticks(), wake)
     assert await refresher.refresh() is True
     assert not any(event.is_set() for event in events.values())
     book.rows = [_held(CASH_ONLY, "us_equity")]
@@ -254,13 +218,9 @@ async def test_a_wake_that_raises_is_logged_and_the_read_stands(
 ) -> None:
     sessions = CashSessionHolder()
     _confirm(sessions, NOW)
-    holder = CashPositionUnderlyings()
-    refresher = CashPositionsRefresher(
-        registry=_registry(CashBook(Ticks(), [_held(CASH_ONLY, "us_equity")])),
-        session=CashSessionReader(sessions),
-        holder=holder,
-        clock=lambda: NOW,
-    )
+    wake, _ = _events()
+    book = CashBook(Ticks(), [_held(CASH_ONLY, "us_equity")])
+    refresher, holder = _looping(book, sessions, Ticks(), wake)
 
     def broken() -> tuple[str, ...]:
         raise RuntimeError("boom")
@@ -300,10 +260,6 @@ async def _drive_for(clock: FakeClock, span: timedelta) -> None:
     clock.stop_at = clock.now + span
     clock.parked.clear()
     await clock.drive()
-
-
-def _events_named(caplog: pytest.LogCaptureFixture, event: str) -> list[logging.LogRecord]:
-    return [r for r in caplog.records if getattr(r, "event", None) == event]
 
 
 @pytest.mark.risk

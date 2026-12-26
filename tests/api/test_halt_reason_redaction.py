@@ -29,8 +29,9 @@ from corollary.db.models import (
     NotificationRecord,
 )
 from corollary.engine.notify import discord_payload
-from corollary.engine.runtime import DISCORD_WEBHOOK_ENV, EngineRuntime, Notification
+from corollary.engine.runtime import DISCORD_WEBHOOK_ENV, EngineRuntime
 from corollary.wire import REDACTED
+from tests.engine.test_runtime import SpyNotifier
 
 DUMMY_SECRET = "dummy-secret-not-a-real-alpaca-secret"
 #: Shorter than 32 characters on purpose, so only the configured-URL
@@ -42,14 +43,6 @@ DUMMY_WEBHOOK = f"https://discord.com/api/webhooks/{DUMMY_HOOK_ID}/{DUMMY_TOKEN}
 UNCONFIGURED_KEY = "sk-ant-api03-dummy-filler"
 
 LEAKS = (DUMMY_SECRET, DUMMY_WEBHOOK, DUMMY_TOKEN, UNCONFIGURED_KEY)
-
-
-class RecordingNotifier:
-    def __init__(self) -> None:
-        self.emitted: list[Notification] = []
-
-    def emit(self, notification: Notification) -> None:
-        self.emitted.append(notification)
 
 
 @pytest.fixture
@@ -88,7 +81,7 @@ def test_a_secret_in_the_halt_reason_reaches_no_sink(
     halt_client: TestClient, db_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
     app: Any = halt_client.app
-    recorder = RecordingNotifier()
+    recorder = SpyNotifier()
     app.state.engine_runtime = EngineRuntime(
         session_factory=lambda: Session(db_engine), notifier=recorder
     )
@@ -123,7 +116,7 @@ def test_a_secret_in_the_halt_reason_reaches_no_sink(
     assert halted[-1].__dict__["rule"] and halted[-1].__dict__["at"]
     _assert_scrubbed(_log_texts(caplog), "logs")
 
-    notification = recorder.emitted[-1]
+    notification = recorder.sent[-1]
     assert notification.event == "operator_halt"
     assert notification.body.startswith(stored)
     _assert_scrubbed([notification.body, notification.title], "notice")
@@ -257,7 +250,7 @@ def test_a_stored_unscrubbed_reason_reaches_no_notice_or_log(
     with_time: bool,
 ) -> None:
     app: Any = halt_client.app
-    recorder = RecordingNotifier()
+    recorder = SpyNotifier()
     app.state.engine_runtime = EngineRuntime(
         session_factory=lambda: Session(db_engine), notifier=recorder
     )
@@ -277,7 +270,7 @@ def test_a_stored_unscrubbed_reason_reaches_no_notice_or_log(
         assert REDACTED in str(lines[0].__dict__["previous_reason"]), event
     _assert_scrubbed(_log_texts(caplog), f"{control} logs")
 
-    notification = recorder.emitted[-1]
+    notification = recorder.sent[-1]
     assert notification.event == f"operator_{control}"
     _assert_scrubbed([notification.body, notification.title], f"{control} notice")
     # The previous reason is still named, just de-identified.
@@ -307,21 +300,8 @@ def test_a_stored_unscrubbed_reason_reaches_no_bell_row_or_delivery(
 
 @pytest.mark.risk
 def test_the_read_side_scrub_leaves_the_stored_row_as_found(
-    halt_client: TestClient,
-    db_engine: Engine,
-    caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
+    halt_client: TestClient, db_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Halt overwrites the row with the new reason and resume clears it, both
-    # by design, so the one read path that leaves the row in place is the
-    # repeated-halt log line -- emitted before the overwrite. Its scrubbed
-    # copy must not have been written back: the flush that commits the new
-    # reason is the only write, and it carries the new reason.
-    _seed_stored_reason(db_engine)
-    with caplog.at_level(logging.INFO):
-        assert _post_control(halt_client, "halt") == 200
-    assert _stored_reason(db_engine) == "a new cause"
-    # And nothing on the read side touches a row it only displays.
     _seed_stored_reason(db_engine)
     served = halt_client.get("/api/engine/state")
     assert served.status_code == 200

@@ -10,13 +10,11 @@
 """
 
 import logging
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import partial
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, select, text
@@ -26,12 +24,7 @@ from corollary.api.app import create_app
 from corollary.api.deps import RiskFreeRateSplitError, ServiceRegistry
 from corollary.data.macro.risk_free import store_observations
 from corollary.data.providers.alpaca import AlpacaProvider
-from corollary.data.providers.fred import (
-    FRED_API_KEY_ENV,
-    FredCredentials,
-    FredProvider,
-    parse_observations,
-)
+from corollary.data.providers.fred import FRED_API_KEY_ENV, FredProvider, parse_observations
 from corollary.db.models import FredObservationRecord
 from corollary.engine.scheduler import build_context_scheduler
 from corollary.pricing.rates import (
@@ -40,11 +33,10 @@ from corollary.pricing.rates import (
     RiskFreeRateSource,
     rate_from_dgs3mo,
 )
-from corollary.ratelimit import FRED_HOST, HostRateLimiter
 from tests.api.conftest import VendorLookupGuard
 from tests.api.scheduler_drive import drive_until_parked
-from tests.data.providers.test_fred_provider import FAKE_KEY, dgs3mo_body, fixture_body_text
-from tests.engine.test_scheduler import WED_1500_ET, FakeClock
+from tests.data.providers.test_fred_provider import FAKE_KEY, dgs3mo_body
+from tests.engine.test_scheduler import WED_1500_ET, FakeClock, _recorded_fred
 
 UTC = timezone.utc
 
@@ -69,32 +61,6 @@ def _store_recorded(db_engine: Engine) -> None:
             fetched_at=datetime(2026, 9, 23, 14, 0, tzinfo=UTC),
         )
         session.commit()
-
-
-@asynccontextmanager
-async def _recorded_fred() -> AsyncIterator[FredProvider]:
-    """A FRED provider replaying the recorded DGS3MO response.
-
-    A context manager because the provider does not close a client it was
-    handed, and a ``MockTransport`` client left open is a resource warning
-    at best.
-    """
-    body = fixture_body_text("p3_observations_dgs3mo").encode("utf-8")
-
-    def respond(request: httpx.Request) -> httpx.Response:
-        assert request.url.host == FRED_HOST, request.url.host
-        return httpx.Response(200, content=body)
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-        provider = FredProvider(
-            credentials=FredCredentials(api_key=FAKE_KEY),
-            client=client,
-            limiter=HostRateLimiter(per_host={}),
-        )
-        try:
-            yield provider
-        finally:
-            await provider.aclose()
 
 
 # --------------------------------------------------------------------------
@@ -279,43 +245,35 @@ async def test_with_fred_and_an_empty_table_the_lifespan_fetches_once_at_start(
     make_registry: Callable[..., ServiceRegistry], db_engine: Engine
 ) -> None:
     async with _recorded_fred() as fred:
-        await _fetch_once_at_start(make_registry, db_engine, fred)
+        registry = _registry_with(make_registry, fred)
+        clock = FakeClock(
+            WED_1500_ET,
+            stop_at=WED_1500_ET + timedelta(minutes=30),
+            wait_for_threads=True,
+        )
+        app = create_app(
+            registry=registry,
+            db_engine=db_engine,
+            scheduler=partial(build_context_scheduler, clock=clock, sleep=clock.sleep),
+        )
+        async with app.router.lifespan_context(app):
+            assert registry.rates.current() == FALLBACK_RISK_FREE_RATE  # seeded empty
+            # Per-step guards only, the driver awaited: see tests/api/scheduler_drive.py.
+            await drive_until_parked(app.state.scheduler, clock)
+            status = app.state.scheduler.status()["fred_dgs3mo"]
 
-
-async def _fetch_once_at_start(
-    make_registry: Callable[..., ServiceRegistry],
-    db_engine: Engine,
-    fred: FredProvider,
-) -> None:
-    registry = _registry_with(make_registry, fred)
-    clock = FakeClock(
-        WED_1500_ET,
-        stop_at=WED_1500_ET + timedelta(minutes=30),
-        wait_for_threads=True,
-    )
-    app = create_app(
-        registry=registry,
-        db_engine=db_engine,
-        scheduler=partial(build_context_scheduler, clock=clock, sleep=clock.sleep),
-    )
-    async with app.router.lifespan_context(app):
-        assert registry.rates.current() == FALLBACK_RISK_FREE_RATE  # seeded empty
-        # Per-step guards only, the driver awaited: see tests/api/scheduler_drive.py.
-        await drive_until_parked(app.state.scheduler, clock)
-        status = app.state.scheduler.status()["fred_dgs3mo"]
-
-    assert status.failures == 0
-    assert status.runs == 1  # the catch-up; 10:00 ET was already past
-    assert registry.rates.current().provenance is RateProvenance.FRED_DGS3MO
-    assert registry.rates.current().observation_date == date(2026, 9, 22)
-    with Session(db_engine) as session:
-        # DGS3MO's rows only: ``fred_macro``'s catch-up (step 8, U4) shares
-        # this FRED and table, and stores its own VIXCLS and junk rows too.
-        stored = list(
-            session.scalars(
-                select(FredObservationRecord).where(
-                    FredObservationRecord.series_id == "DGS3MO"
+        assert status.failures == 0
+        assert status.runs == 1  # the catch-up; 10:00 ET was already past
+        assert registry.rates.current().provenance is RateProvenance.FRED_DGS3MO
+        assert registry.rates.current().observation_date == date(2026, 9, 22)
+        with Session(db_engine) as session:
+            # DGS3MO's rows only: ``fred_macro``'s catch-up (step 8, U4) shares
+            # this FRED and table, and stores its own VIXCLS and junk rows too.
+            stored = list(
+                session.scalars(
+                    select(FredObservationRecord).where(
+                        FredObservationRecord.series_id == "DGS3MO"
+                    )
                 )
             )
-        )
-    assert len(stored) == 10
+        assert len(stored) == 10
