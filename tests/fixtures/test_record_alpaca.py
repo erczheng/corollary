@@ -16,9 +16,11 @@ import os
 import re
 import subprocess
 import sys
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
+import httpx
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -27,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # this file's own directory is not, which is why both entries are needed.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+import record_alpaca  # noqa: E402
 from record_alpaca import (  # noqa: E402
     REDACTED,
     REDACTED_SUBSTRING,
@@ -600,6 +603,61 @@ def test_no_argument_records_everything() -> None:
 @pytest.mark.parametrize("name", SECTIONS)
 def test_one_section_records_only_that_half(name: str) -> None:
     assert parse_sections([name]) == frozenset({name})
+
+
+async def _record_market(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, contracts_status: int
+) -> list[httpx.Request]:
+    """Run the market half against a mock that answers ``{}``, or an error for contracts."""
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        batch = "VMW" in request.url.params.get("underlying_symbols", "")
+        return httpx.Response(contracts_status if batch else 200, json={})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr(record_alpaca.httpx, "AsyncClient", lambda **_: client)
+    monkeypatch.setattr(record_alpaca, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["record_alpaca.py", "market"])
+    for name, value in {
+        "ALPACA_PAPER_API_KEY": "not-a-key",
+        "ALPACA_PAPER_SECRET_KEY": "not-a-secret",
+        "ALPACA_OPTIONS_FEED": "indicative",
+        "ALPACA_STOCK_FEED_HISTORICAL": "sip",
+        "ALPACA_STOCK_FEED_REALTIME": "iex",
+    }.items():
+        monkeypatch.setenv(name, value)
+    try:
+        await record_alpaca.main()
+    finally:
+        await client.aclose()
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_a_refused_contract_hunt_is_not_saved_as_an_empty_success(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(record_alpaca, "GREEKS_EXPIRY", "9999-01-15")
+    with pytest.raises(SystemExit, match="429"):
+        await _record_market(monkeypatch, tmp_path, 429)
+    assert not (tmp_path / "option_contracts_adjusted.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_an_expired_greeks_expiry_stops_the_market_half_before_any_write(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(record_alpaca, "GREEKS_EXPIRY", "2020-01-17")
+    with pytest.raises(SystemExit, match="GREEKS_EXPIRY"):
+        await _record_market(monkeypatch, tmp_path, 200)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_greeks_expiry_is_usable_through_its_own_day() -> None:
+    expiry = date.fromisoformat(record_alpaca.GREEKS_EXPIRY)
+    record_alpaca.require_unexpired_greeks(expiry)
 
 
 def test_a_section_name_is_normalised() -> None:

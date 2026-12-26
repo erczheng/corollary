@@ -44,6 +44,7 @@ import os
 import re
 import sys
 import uuid
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Final, Sequence
@@ -63,7 +64,8 @@ from corollary.data.providers.alpaca import (  # noqa: E402
 OUTPUT_DIR = Path(__file__).resolve().parent / "alpaca"
 
 #: An expiry five weeks out, where Alpaca populates IV and greeks on every
-#: strike. The near-dated chain only carries them near the money.
+#: strike. The near-dated chain only carries them near the money. Move it
+#: forward by hand before recording again: :func:`require_unexpired_greeks`.
 GREEKS_EXPIRY = "2026-10-16"
 
 #: The window the adjusted-contract hunt runs over.
@@ -283,6 +285,15 @@ def parse_sections(argv: Sequence[str]) -> frozenset[str]:
             f"Accepted: {', '.join(SECTIONS)}, or no argument at all for both."
         )
     return frozenset(requested)
+
+
+def require_unexpired_greeks(today: date) -> None:
+    """Exit when :data:`GREEKS_EXPIRY` has passed: its chain would record empty."""
+    if date.fromisoformat(GREEKS_EXPIRY) < today:
+        raise SystemExit(
+            f"ABORTED before any request: GREEKS_EXPIRY {GREEKS_EXPIRY} has "
+            "expired. Set it to a listed expiry about five weeks out."
+        )
 
 
 # --------------------------------------------------------------------------
@@ -598,6 +609,8 @@ async def main() -> None:
 
     sections = parse_sections(sys.argv[1:])
     print(f"recording sections: {', '.join(sorted(sections))}")
+    if "market" in sections:
+        require_unexpired_greeks(date.today())
 
     credentials = AlpacaCredentials.paper_from_env()
     secrets = (credentials.key_id, credentials.secret_key)
@@ -805,6 +818,12 @@ async def main() -> None:
                         "limit": 10000,
                     },
                 )
+                if page["status_code"] != 200:
+                    raise SystemExit(
+                        "ABORTED: the adjusted-contract hunt answered "
+                        f"{page['status_code']}; option_contracts_adjusted "
+                        "was not written."
+                    )
                 for contract in (page["body"] or {}).get("option_contracts", []):
                     if contract.get("root_symbol") != contract["underlying_symbol"]:
                         adjusted.append(contract)
