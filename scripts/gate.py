@@ -109,10 +109,20 @@ while another run holds the lock. Keeping a backend pass takes one process
 the lock either. If a full run over the same backend files finishes while a
 pass is being kept, the gate starts over from that run's answer.
 
+**A run that hangs.** pytest prints as it goes, so when the tests print
+nothing for five minutes the gate stops them, with their workers and whatever
+runs beside them, and exits 8. That is no verdict. A test that is stuck for a
+minute has its stack printed first (``faulthandler_timeout`` in
+``pyproject.toml``), which names the file and line. Nothing else is watched.
+mypy says nothing until it ends, and has taken 14 minutes on a busy machine,
+and the risk collect's output is held back. ``run_tests.py`` on its own has no
+such limit.
+
 Exit codes: 0 green, or nothing in scope; 1 a check failed (``--check``:
 not covered); 2 interrupted (Ctrl+C), no receipt; 4 usage error; 6 the tree
-changed during the run; 7 another run has the machine, nothing ran. Any other non-zero exit is a crash in the gate
-itself, and is not a verdict on the tree.
+changed during the run; 7 another run has the machine, nothing ran; 8 pytest
+hung and was stopped. Any other non-zero exit is a crash in the gate itself.
+Neither that nor 8 is a verdict on the tree.
 """
 
 from __future__ import annotations
@@ -126,13 +136,15 @@ import io
 import json
 import os
 import platform
+import queue
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -151,6 +163,13 @@ FAILED = 1
 USAGE_ERROR = 4
 TREE_CHANGED = 6
 BUSY = suite_lock.BUSY
+HUNG = 8
+
+#: How long pytest may print nothing before the gate stops it. The longest
+#: silence in a healthy full run was 23 s (2026-12-25), and a loaded machine has
+#: slowed other checks twelvefold.
+QUIET_LIMIT_SECONDS = 300.0
+_LOOK_SECONDS = 0.5
 
 _WEB_PREFIX = "web/"
 
@@ -572,11 +591,32 @@ def _banner(text: str) -> None:
     print(f"== gate: {text} ==", flush=True)
 
 
+class Hung(Exception):
+    """pytest printed nothing for :data:`QUIET_LIMIT_SECONDS`."""
+
+
+def _kill_tree(proc: subprocess.Popen[bytes]) -> None:
+    """End a command and everything it started: pytest has workers, and ``npm`` is a wrapper on Windows."""
+    if proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        with contextlib.suppress(OSError):
+            tree = ["taskkill", "/T", "/F", "/PID", str(proc.pid)]
+            subprocess.run(tree, capture_output=True, check=False)
+    proc.kill()
+    proc.wait()
+
+
 def _stream(argv: Sequence[str], cwd: Path) -> tuple[int, str]:
-    """Run a command with its output passed straight through; keep the tail.
+    """Run pytest with its output passed straight through; keep the tail.
 
     The bytes go to our stdout unchanged rather than being decoded and
     re-encoded, so a child's encoding never becomes this script's error.
+
+    Raises :class:`Hung` when it goes quiet for too long. A thread does the
+    reading, because a read that never returns can't be timed. The wait is
+    counted in looks, not by a clock: nothing looks while the laptop sleeps,
+    so a night with the lid closed adds one look, not eight hours.
     """
     tail = bytearray()
     try:
@@ -586,14 +626,35 @@ def _stream(argv: Sequence[str], cwd: Path) -> tuple[int, str]:
         print(message, flush=True)
         return 127, message
     out = cast(io.BufferedReader, proc.stdout)
-    try:
+    chunks: queue.SimpleQueue[bytes] = queue.SimpleQueue()
+
+    def read() -> None:
         while chunk := out.read1(65536):
+            chunks.put_nowait(chunk)
+        chunks.put_nowait(b"")
+
+    threading.Thread(target=read, daemon=True).start()
+    quiet_looks = 0
+    try:
+        while True:
+            try:
+                chunk = chunks.get(timeout=_LOOK_SECONDS)
+            except queue.Empty:
+                quiet_looks += 1
+                if quiet_looks * _LOOK_SECONDS < QUIET_LIMIT_SECONDS:
+                    continue
+                quiet = f"for {QUIET_LIMIT_SECONDS / 60:g} minutes"
+                if proc.poll() is None:
+                    raise Hung(f"pytest printed nothing {quiet}, so it was stopped") from None
+                raise Hung(f"pytest ended, but something it started held its output open {quiet}") from None
+            if not chunk:
+                return proc.wait(), _text(bytes(tail))
+            quiet_looks = 0
             _echo(chunk)
             tail += chunk
             del tail[:-65536]
-        return proc.wait(), _text(bytes(tail))
-    except KeyboardInterrupt:
-        proc.kill()
+    except (KeyboardInterrupt, Hung):
+        _kill_tree(proc)
         raise
 
 
@@ -669,15 +730,9 @@ class _Running:
                 continue
 
     def kill(self) -> None:
-        """End it and everything it started: ``npm`` is only a wrapper on Windows."""
-        if self._proc is None or self._proc.poll() is not None:
-            return
-        if sys.platform == "win32":
-            with contextlib.suppress(OSError):
-                tree = ["taskkill", "/T", "/F", "/PID", str(self._proc.pid)]
-                subprocess.run(tree, capture_output=True, check=False)
-        self._proc.kill()
-        self._proc.wait()
+        """End it and everything it started."""
+        if self._proc is not None:
+            _kill_tree(self._proc)
 
     @property
     def printed(self) -> bool:
@@ -1077,6 +1132,9 @@ def main(argv: Sequence[str]) -> int:
     except suite_lock.SuiteBusy as exc:
         _banner(f"BUSY: {exc}. Nothing ran; run the same command again -> exit {BUSY}")
         return BUSY
+    except Hung as exc:
+        _banner(f"HUNG: {exc}. No verdict; run the same command once more -> exit {HUNG}")
+        return HUNG
     except KeyboardInterrupt:
         _banner("interrupted; no receipt written -> exit 2")
         return run_tests.INTERRUPTED

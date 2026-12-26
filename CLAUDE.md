@@ -780,7 +780,8 @@ simplifier's baseline, the test-runner and the committer cost one run
 between them, not four. The committer commits on a receipt rather than
 re-running, and re-runs only when the tree moved after the gate. A run whose
 tree changed mid-way writes no receipt and exits 6; exit 7 means another run
-has the machine (see above). `--force` re-runs
+has the machine (see above); exit 8 (`HUNG`) means pytest printed nothing for
+five minutes and was stopped, which is no verdict. `--force` re-runs
 regardless; use it only with a concrete doubt about a specific receipt.
 `-m risk` through `run_tests.py` is still the quick check *before* an
 engine change. The gate is for signing off *after* one.

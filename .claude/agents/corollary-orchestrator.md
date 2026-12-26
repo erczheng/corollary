@@ -653,7 +653,9 @@ keeping your own context short matters twice as much.
   because of it, found another full run on the machine. That is no result, so
   never start a fix round on it. Dispatch it again once. If it is still
   `BUSY`, stop and tell the owner which run holds the machine and since when,
-  because that run may have hung. Never ask for `--force` to be safe: it re-runs ~4
+  because that run may have hung. `HUNG` (exit 8) is no result either, so
+  dispatch it again once. If it hangs again on the same test, that test is
+  the finding. Never ask for `--force` to be safe: it re-runs ~4
   min of checks on identical content. Ask for it only with a stated doubt
   about a specific receipt.
 - **Queue each unit as it passes**, rather than batching approvals to the end
