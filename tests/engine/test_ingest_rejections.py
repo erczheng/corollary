@@ -183,9 +183,8 @@ async def test_every_row_carries_the_rule_the_inputs_and_a_timestamp(
         assert row.correlation_id == result.correlation_id
         assert row.account == PAPER
 
-    booked = [row for row in rows if row.source == "ingest"]
-    assert booked, "ingestion's own refusals belong in the table too"
-    assert any(row.inputs for row in rows), "rule 8's inputs, on something"
+    # Rule 8's inputs, from ingestion's own refusals and from the matcher's.
+    assert {row.source for row in rows if row.inputs} == {"ingest", "ledger"}
     assert any(row.symbol == NVDA_OTM_CALL for row in rows)
     assert any(row.activity_ids for row in rows)
 

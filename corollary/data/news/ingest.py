@@ -288,6 +288,7 @@ def url_key(url: str) -> str:
     scheme = parts.scheme
     if scheme == "http":
         scheme = "https"
+    host = host.lower()  # `hostname` leaves what follows a `%` as it was
     if host.startswith("www."):
         host = host[len("www.") :]
     if port is not None and port not in (80, 443):
