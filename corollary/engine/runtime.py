@@ -845,14 +845,19 @@ def _abandoned_body(decision: HaltDecision, *, attempts: int) -> str:
     )
 
 
+def _stream_label(socket: str | None) -> str:
+    return f"The {socket} stream" if socket else "The market data stream"
+
+
 def _another_close_body(decision: HaltDecision) -> str:
     """What the owner reads for a close behind a halt they already know of."""
-    socket = decision.inputs["socket"]
-    label = f"The {socket} stream" if socket else "The market data stream"
-    back = " and has since reconnected" if decision.inputs["reconnected"] else ""
+    closed = f"{_stream_label(decision.inputs['socket'])} closed too"
+    if decision.inputs["reconnected"]:
+        after = "It has since reconnected."
+    else:
+        after = "If it is still down when you resume, the engine halts again."
     return _bounded(
-        f"{label} closed too ({decision.inputs['detail']}){back}. The engine was "
-        "already halted, and the resume it is waiting for covers this as well."
+        f"{closed} ({decision.inputs['detail']}). The engine was already halted. {after}"
     )
 
 
@@ -1130,21 +1135,30 @@ class Watchdog:
         else:
             state.close_released = True
 
-    def record_announced(self, decision: HaltDecision) -> bool:
-        """``decision``'s close is told now. True when it had not been before.
+    def record_announced(self, decision: HaltDecision) -> None:
+        """``decision``'s close has been told.
 
         Only a close cares: see :meth:`record_stream_open` and
         :meth:`release_socket`.
         """
-        if decision.rule is not HaltRule.STREAM_CLOSED:
-            return False
-        state = self._sockets.get(decision.inputs["socket"])
-        if state is None or state.closed_at is None or state.close_announced:
-            return False
+        state = self._untold_close(decision)
+        if state is None:
+            return
         state.close_announced = True
         if state.close_reopened or state.close_released:
             state.clear_close()
-        return True
+
+    def is_untold_close(self, decision: HaltDecision) -> bool:
+        """Is ``decision`` about a close nobody has been told of?"""
+        return self._untold_close(decision) is not None
+
+    def _untold_close(self, decision: HaltDecision) -> _SocketLiveness | None:
+        if decision.rule is not HaltRule.STREAM_CLOSED:
+            return None
+        state = self._sockets.get(decision.inputs["socket"])
+        if state is None or state.closed_at is None or state.close_announced:
+            return None
+        return state
 
     def _state(self, socket: str | None) -> _SocketLiveness:
         """This socket's record, created on first sight.
@@ -1316,7 +1330,7 @@ class Watchdog:
             closed_at = state.closed_at
             assert closed_at is not None  # `_pending_close` selected on it
             reconnected = state.close_reopened
-            label = f"The {name} stream" if name else "The market data stream"
+            label = _stream_label(name)
             if reconnected:
                 reason = (
                     f"{label} closed ({state.closed_detail}) and "
@@ -1743,12 +1757,12 @@ class EngineRuntime:
         #: process wrote. Already truncated through :func:`_bounded`, so it
         #: compares equal to what a read brings back.
         self._recorded_reason: str | None = None
-        #: The sockets this engine's own halt has already named to the owner,
-        #: so one that keeps dropping is told once per halt.
+        #: The sockets named in the ``halted_reason`` this engine wrote, so one
+        #: that keeps dropping is told once per halt.
         self._sockets_named: set[str | None] = set()
-        #: The fault :meth:`_log_ongoing` last logged as masked, so a halt
-        #: that hides one for hours logs it once.
-        self._masked_logged: tuple[HaltRule, str | None, str | None] | None = None
+        #: The faults :meth:`_log_ongoing` has logged as masked, by rule and
+        #: socket, so a halt that hides one for hours logs it once.
+        self._masked_logged: set[tuple[HaltRule, str | None]] = set()
 
     # -- state a caller can read ------------------------------------------
 
@@ -1905,8 +1919,8 @@ class EngineRuntime:
     ) -> None:
         """The socket came back. **This does not resume anything.**
 
-        Clears only this socket's close once an ``evaluate`` has seen it; see
-        :meth:`Watchdog.record_stream_open`.
+        Ends only this socket's close, and only once somebody has been told of
+        it; see :meth:`Watchdog.record_stream_open`.
         """
         self._watchdog.record_stream_open(self._moment(at), socket=socket)
 
@@ -2423,11 +2437,12 @@ class EngineRuntime:
         it is told at once, and the resume that halt already needs covers it.
         Behind anybody else's it waits, reconnected or not, and halts the
         engine once after their resume: that halt was not about a lost
-        connection, and nor was the resume.
+        connection, and nor was the resume. A halt written before a restart
+        counts as somebody else's.
         """
         decision = self._watchdog.evaluate(self._now())
         if decision is None:
-            self._masked_logged = None
+            self._masked_logged.clear()
             # The fault ended, and any announcement belonged to that episode,
             # so clear it: see `_announced`. `_recorded` describes the row and
             # is left alone.
@@ -2456,52 +2471,75 @@ class EngineRuntime:
             if not recorded and self._retry_persist(decision):
                 recorded = True
             self._log_ongoing(decision, recorded=recorded)
-            if not self._tell_another_close(decision):
-                return None
-            if self._halt_is_recorded() or self._announced is not None:
-                return None
-            # A resume landed before that was told, so it did not cover it.
+            self._tell_another_close(decision)
+            return None
         self.halt(decision)
         self._watchdog.record_announced(decision)
         return decision
 
-    def _tell_another_close(self, decision: HaltDecision) -> bool:
-        """Tell the owner of a close behind this engine's own halt, if it is news.
+    def _tell_another_close(self, decision: HaltDecision) -> None:
+        """Add a close behind this engine's own halt to that halt, and say so.
 
-        True when a notification went out. Once per socket per halt: one that
-        keeps dropping while the halt stands is one fault, and the halt or an
-        earlier notice has named it.
+        The halt's own reason is what counts as told: the owner reads it before
+        they resume, and a notification can be lost or switched off. Until that
+        write lands the close stays untold, so the next tick tries again, or
+        halts for it if the owner has resumed meanwhile.
         """
-        if self._recorded is None and self._announced is None:
-            return False
-        if not self._watchdog.record_announced(decision):
-            return False
+        if self._recorded is None or not self._watchdog.is_untold_close(decision):
+            return
         socket = decision.inputs["socket"]
-        if socket in self._sockets_named:
+        if socket not in self._sockets_named:
+            if not self._add_to_recorded_reason(f"{_stream_label(socket)} closed too."):
+                return
+            self._sockets_named.add(socket)
+            correlation_id = self._correlation_ids()
+            channels = self._channels_for(HALT_EVENT)
+            logger.warning(
+                "another stream closed while the engine was halted: %s",
+                decision.reason,
+                extra={
+                    "event": "engine_halt_another_close",
+                    "rule": decision.rule.value,
+                    "reason": decision.reason,
+                    "inputs": dict(decision.inputs),
+                    "channels": list(channels),
+                    "at": decision.at.isoformat(),
+                    "correlation_id": correlation_id,
+                },
+            )
+            self._emit(
+                title="Another stream closed",
+                body=_another_close_body(decision),
+                at=decision.at,
+                channels=channels,
+                correlation_id=correlation_id,
+            )
+        self._watchdog.record_announced(decision)
+
+    def _add_to_recorded_reason(self, sentence: str) -> bool:
+        """Put ``sentence`` in front of this engine's own ``halted_reason``.
+
+        In front, because a long reason is cut at the end. False when the
+        database refused, or the row no longer carries this engine's halt.
+        """
+        try:
+            with self._session_factory() as session:
+                # Before the read, so a resume cannot land between the two.
+                take_write_lock(session)
+                state = engine_state(session)
+                if not state.halted or state.halted_reason != self._recorded_reason:
+                    return False
+                reason = _bounded(f"{sentence} {state.halted_reason}")
+                state.halted_reason = reason
+                session.commit()
+        except Exception:
+            logger.exception(
+                "could not add a second closed stream to the recorded halt; "
+                "trying again on the next tick",
+                extra={"event": "engine_halt_not_extended"},
+            )
             return False
-        self._sockets_named.add(socket)
-        correlation_id = self._correlation_ids()
-        channels = self._channels_for(HALT_EVENT)
-        logger.warning(
-            "another stream closed while the engine was halted: %s",
-            decision.reason,
-            extra={
-                "event": "engine_halt_another_close",
-                "rule": decision.rule.value,
-                "reason": decision.reason,
-                "inputs": dict(decision.inputs),
-                "channels": list(channels),
-                "at": decision.at.isoformat(),
-                "correlation_id": correlation_id,
-            },
-        )
-        self._emit(
-            title="Another stream closed",
-            body=_another_close_body(decision),
-            at=decision.at,
-            channels=channels,
-            correlation_id=correlation_id,
-        )
+        self._recorded_reason = reason
         return True
 
     def _log_ongoing(self, decision: HaltDecision, *, recorded: bool) -> None:
@@ -2531,13 +2569,10 @@ class EngineRuntime:
         that may not describe the fault.
         """
         masked = self._recorded is not decision.rule
-        fault = (
-            decision.rule,
-            decision.inputs.get("socket"),
-            decision.inputs.get("closed_at"),
-        )
-        news = masked and fault != self._masked_logged
-        self._masked_logged = fault if masked else None
+        fault = (decision.rule, decision.inputs.get("socket"))
+        news = masked and fault not in self._masked_logged
+        if masked:
+            self._masked_logged.add(fault)
         logger.log(
             logging.WARNING if news else logging.DEBUG,
             (
@@ -2801,6 +2836,7 @@ class EngineRuntime:
         self._pending_repair = None
         self._recorded = decision.rule
         self._recorded_reason = _bounded(decision.reason)
+        self._sockets_named = {decision.inputs.get("socket")}
         logger.warning(
             "the halt for %s is now recorded; the database had refused it",
             decision.rule.value,
