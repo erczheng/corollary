@@ -57,6 +57,7 @@ on the way to SEC's counter.
 """
 
 import asyncio
+import os
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -109,10 +110,16 @@ ALPACA_LIVE_TRADING_HOST = "api.alpaca.markets"
 FINNHUB_HOST = "finnhub.io"
 
 #: Alpaca's documented Basic-plan ceiling, per host. Algo Trader Plus raises
-#: only ``data.alpaca.markets`` to 10,000/min while the trading host stays at
-#: 200; passing 10,000 to ``HostRateLimiter`` raises every Alpaca host, so an
-#: upgrade needs a per-host budget for ``data.alpaca.markets`` in code.
+#: only ``data.alpaca.markets`` (:data:`_PAID_DATA_REQUESTS_PER_MINUTE`); the
+#: trading hosts stay at 200.
 DEFAULT_REQUESTS_PER_MINUTE = 200
+
+#: ``data.alpaca.markets`` on Algo Trader Plus.
+_PAID_DATA_REQUESTS_PER_MINUTE = 10_000
+
+#: The plan setting and its paid value, spelled as ``engine/runtime.py`` does.
+_DATA_PLAN_ENV = "ALPACA_DATA_PLAN"
+_PAID_PLAN = "algo_trader_plus"
 
 #: Finnhub's free-tier ceiling. A third of Alpaca's, on a host that is not
 #: Alpaca's, which is why :class:`HostRateLimiter` meters per host rather than
@@ -477,8 +484,14 @@ def default_limiter() -> HostRateLimiter:
     own budget passes one in, which is what the tests do. Constructed lazily
     rather than at import so a process that never talks to Alpaca never builds
     one.
+
+    ``ALPACA_DATA_PLAN`` naming the paid plan raises ``data.alpaca.markets``
+    alone. Anything else, a typo included, keeps the Basic ceiling.
     """
     global _DEFAULT_LIMITER
     if _DEFAULT_LIMITER is None:
-        _DEFAULT_LIMITER = HostRateLimiter()
+        budgets = dict(DEFAULT_PER_HOST_BUDGETS)
+        if (os.environ.get(_DATA_PLAN_ENV) or "").strip().lower() == _PAID_PLAN:
+            budgets[ALPACA_DATA_HOST] = ceiling_budget(_PAID_DATA_REQUESTS_PER_MINUTE)
+        _DEFAULT_LIMITER = HostRateLimiter(per_host=budgets)
     return _DEFAULT_LIMITER

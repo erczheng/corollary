@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from corollary import ratelimit
 from corollary.ratelimit import (
     DEFAULT_PER_HOST_BUDGETS,
     FINNHUB_HOST,
@@ -26,6 +27,7 @@ from corollary.ratelimit import (
     SEC_WWW_HOST,
     STOCKTWITS_HOST,
     ALPACA_DATA_HOST,
+    ALPACA_LIVE_TRADING_HOST,
     ALPACA_PAPER_TRADING_HOST,
     DEFAULT_REQUESTS_PER_MINUTE,
     HostBudget,
@@ -303,6 +305,42 @@ def test_the_default_limiter_carries_the_documented_ceiling() -> None:
     trading = default_limiter().bucket_for(ALPACA_PAPER_TRADING_HOST)
     assert trading.worst_case_per_window < float(DEFAULT_REQUESTS_PER_MINUTE)
     assert trading.refill_per_window == 180.0
+
+
+@pytest.fixture
+def fresh_default(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """The next ``default_limiter()`` builds a new limiter, for this test only."""
+    monkeypatch.setattr(ratelimit, "_DEFAULT_LIMITER", None)
+    return monkeypatch
+
+
+def test_the_paid_plan_raises_the_market_data_ceiling_alone(
+    fresh_default: pytest.MonkeyPatch,
+) -> None:
+    """Algo Trader Plus is 10,000/min on ``data.``; the trading API stays at 200."""
+    fresh_default.setenv("ALPACA_DATA_PLAN", " Algo_Trader_Plus ")
+    limiter = default_limiter()
+
+    data = limiter.bucket_for(ALPACA_DATA_HOST)
+    assert (data.capacity, data.refill_per_window) == (500.0, 9_000.0)
+    for host in (ALPACA_PAPER_TRADING_HOST, ALPACA_LIVE_TRADING_HOST):
+        trading = limiter.bucket_for(host)
+        assert (trading.capacity, trading.refill_per_window) == (10.0, 180.0)
+    assert limiter.bucket_for(FINNHUB_HOST).capacity == 60.0
+
+
+@pytest.mark.parametrize("plan", [None, "", "basic", "premium"])
+def test_any_other_plan_keeps_the_basic_ceiling_everywhere(
+    fresh_default: pytest.MonkeyPatch, plan: str | None
+) -> None:
+    if plan is None:
+        fresh_default.delenv("ALPACA_DATA_PLAN", raising=False)
+    else:
+        fresh_default.setenv("ALPACA_DATA_PLAN", plan)
+    limiter = default_limiter()
+    for host in (ALPACA_DATA_HOST, ALPACA_PAPER_TRADING_HOST, ALPACA_LIVE_TRADING_HOST):
+        bucket = limiter.bucket_for(host)
+        assert (bucket.capacity, bucket.refill_per_window) == (10.0, 180.0)
 
 
 def test_an_explicit_per_host_budget_overrides_the_default(clock: FakeClock) -> None:
