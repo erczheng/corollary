@@ -354,7 +354,9 @@ function OptionsChains({
   }
   // A re-read can rank the row under an open ticket onto another page, which
   // would drop the ticket and everything typed in it. The page follows it.
-  const ticketOnPage = pageItems.some((c) => contractKeyOf(c) === expanded)
+  const ticketOnPage = pageItems.some(
+    (c) => contractKeyOf(c) === expanded && c.bid !== null && c.ask !== null,
+  )
   const [shown, setShown] = useState({ read: chainQuery.data, ticketOnPage })
   if (shown.read !== chainQuery.data || shown.ticketOnPage !== ticketOnPage) {
     if (shown.read !== chainQuery.data && shown.ticketOnPage && !ticketOnPage) {

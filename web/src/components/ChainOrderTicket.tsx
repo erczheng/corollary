@@ -418,7 +418,7 @@ export function ChainOrderTicket({
               <span className="mt-2 block">
                 {est.kind === 'cost' ? 'Estimated cost' : 'Estimated credit'} {formatUsd(est.amount)}
                 {risk.kind === 'undefined'
-                  ? '. Maximum loss is undefined on a short.'
+                  ? '. A short is an undefined-risk position, so there is no risk figure to state.'
                   : equity === null
                     ? `, risking ${formatUsd(risk.amount)} — a share of this account that could not be computed.`
                     : `, risking ${formatUsd(risk.amount)} — ${formatPct(risk.pct)} of this account.`}

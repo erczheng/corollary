@@ -478,6 +478,34 @@ describe('the chain is fetched for one underlying at a time', () => {
     expect(chains.getByText('Page 2 of 3')).toBeInTheDocument()
   })
 
+  it('stays put when the open row has no quote and so no ticket', async () => {
+    let read = 1
+    const ladder = () =>
+      Array.from({ length: 40 }, (_, i) => ({
+        ...CHAIN[0],
+        symbol: `NVDA260914C00${200 + i}000`,
+        strike: 200 + i,
+        bid: i === 0 && read > 1 ? null : CHAIN[0].bid,
+        volume: i === 0 && read > 2 ? 1 : 1_000 - i,
+      }))
+    serve({ chain: () => jsonResponse(200, ladder()) })
+    render(<App />)
+    await screen.findByText('NVIDIA Corp.')
+    await openChain('NVDA')
+    fireEvent.change(await screen.findByLabelText('Rank chain by'), { target: { value: 'volume' } })
+    fireEvent.click(await screen.findByRole('button', { name: /^Trade NVDA260914C00200000/ }))
+
+    read = 2
+    await act(() => queryClient.refetchQueries({ queryKey: ['markets', 'chain'] }))
+    await waitFor(() => expect(screen.queryByLabelText('Contracts')).not.toBeInTheDocument())
+    read = 3
+    await act(() => queryClient.refetchQueries({ queryKey: ['markets', 'chain'] }))
+
+    // Now last by volume, so the row has left this page and the page stays.
+    await waitFor(() => expect(screen.queryByText('NVDA260914C00200000')).not.toBeInTheDocument())
+    expect(screen.getByText('Page 1 of 3')).toBeInTheDocument()
+  })
+
   it('opens another chain on its first page, whichever control chose it', async () => {
     const ladder = Array.from({ length: 20 }, (_, i) => ({
       ...CHAIN[0],

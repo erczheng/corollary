@@ -1240,6 +1240,19 @@ describe('The ticket draft', () => {
     expect(within(panel).getByLabelText('Quantity')).toHaveValue(4)
   })
 
+  it('survives Escape in a dialog open over it', async () => {
+    stubFetch({ positions: [TEN], account: jsonResponse(200, { ...PAPER, account: 'cash' }) })
+    const panel = await openDetails(TEN)
+    fireEvent.change(within(panel).getByLabelText('Quantity'), { target: { value: '4' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Cash' }))
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument()
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(4)
+  })
+
   it('never reaches the same contract in the other account', async () => {
     stubFetch({ positions: [TEN], account: jsonResponse(200, { ...PAPER, account: 'cash' }) })
     await renderActivity()
@@ -1288,6 +1301,19 @@ describe('The ticket draft', () => {
     fireEvent.click(within(panel).getByRole('button', { name: 'Close' }))
     expect(within(panel).getByLabelText('Quantity')).toHaveValue(10)
   })
+})
+
+it('does not call an account empty when the last read failed', async () => {
+  const answers: Answers = { positions: [] }
+  stubFetch(answers)
+  await renderActivity()
+  await screen.findByText(/No open positions in this account/)
+
+  answers.positions = jsonResponse(500, { error: { code: 'boom', message: 'Positions unreadable.' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh the ledger' }))
+
+  await screen.findByText('Positions unreadable.', {}, { timeout: 4000 })
+  expect(screen.queryByText(/No open positions in this account/)).not.toBeInTheDocument()
 })
 
 describe('The row menu', () => {

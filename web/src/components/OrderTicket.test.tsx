@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { OrderTicket } from './OrderTicket'
 import { ACCOUNT_SNAPSHOTS } from '../lib/mockData'
 import { queryClient } from '../lib/queryClient'
@@ -46,6 +46,8 @@ it('sends nothing when the position shrinks below the order being confirmed', ()
   const confirm = screen.getByRole('button', { name: 'Close position' })
   fireEvent.click(confirm)
   expect(submitPositionOrder).not.toHaveBeenCalled()
+  const dialog = screen.getByRole('alertdialog')
+  expect(within(dialog).getByText(/You hold 1 contract/)).toBeInTheDocument()
 
   rerender(ticket(HELD))
   fireEvent.click(confirm)

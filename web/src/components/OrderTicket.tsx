@@ -497,7 +497,13 @@ export function OrderTicket({
         onCancel={() => setConfirming(false)}
         // A background read can shrink the position while this is open.
         confirmDisabled={errors.length > 0}
-      />
+      >
+        {errors.map((e) => (
+          <p key={e} className="mt-3 text-body-md text-error">
+            {e}
+          </p>
+        ))}
+      </ConfirmDialog>
     </form>
   )
 }
