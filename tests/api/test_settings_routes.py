@@ -15,9 +15,10 @@ import json
 import logging
 import re
 from collections.abc import Callable, Iterator, Mapping
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import get_args
+from typing import Any, get_args
 
 import pytest
 from fastapi import FastAPI
@@ -25,6 +26,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
+from corollary.api.deps import scheduler_status
 from corollary.api.routes.settings import (
     ALPACA_DATA_PLAN_ENV,
     UNSET,
@@ -44,6 +46,8 @@ from corollary.db.models import (
     RiskLimit,
 )
 from corollary.db.seed import NOTIFICATION_ROUTE_DEFAULTS
+from corollary.engine.scheduler import EveryInterval, JobStatus
+from corollary.secret_env import SECRET_ENV_VARS
 
 SETTINGS_MODULE = (
     Path(__file__).resolve().parents[2]
@@ -605,11 +609,10 @@ def test_a_feed_value_alpaca_does_not_accept_is_refused(
 def test_the_page_says_when_the_running_process_disagrees(
     settings_client: TestClient,
 ) -> None:
-    """The provider reads the environment; Settings edits the table.
+    """The provider reads the environment and never the table Settings edits.
 
-    Until the process restarts those are two different values, and a page that
-    shows the stored one without saying so is claiming the engine is doing
-    something it is not.
+    A page that shows the stored value without saying so is claiming the
+    engine is doing something it is not.
     """
     settings_client.put(
         "/api/settings/feeds",
@@ -618,8 +621,9 @@ def test_the_page_says_when_the_running_process_disagrees(
 
     row = by_key(settings_client.get("/api/settings/feeds").json(), "stockHistorical")
 
-    assert "sip" in str(row["help"])
-    assert "restart" in str(row["help"]).lower()
+    assert "'sip' from ALPACA_STOCK_FEED_HISTORICAL" in str(row["help"])
+    # No restart applies the stored value either.
+    assert "restart" not in str(row["help"]).lower()
 
 
 def test_an_unset_feed_variable_is_named(
@@ -789,6 +793,21 @@ def test_a_key_value_never_reaches_the_wire(settings_client: TestClient) -> None
     assert not re.search(r"PK[A-Z0-9]{6,}", raw)
 
 
+def test_massives_key_says_what_goes_without_it(settings_client: TestClient) -> None:
+    body = settings_client.get("/api/settings/keys").json()
+    massive = by_key([{"key": row["envVar"], **row} for row in body], "MASSIVE_API_KEY")
+
+    assert "unused" not in massive["purpose"]
+    assert "news" in massive["purpose"].lower()
+    assert massive["optional"] is False
+
+
+def test_every_credential_has_a_row(settings_client: TestClient) -> None:
+    body = settings_client.get("/api/settings/keys").json()
+
+    assert {row["envVar"] for row in body} == set(SECRET_ENV_VARS)
+
+
 def test_an_absent_key_reads_absent(
     settings_app: FastAPI, settings_client: TestClient
 ) -> None:
@@ -943,8 +962,23 @@ def test_sources_say_which_panels_are_real_and_which_are_fixtures(
     sentiment = next(
         row for name, row in named.items() if "sentiment" in name.lower()
     )
-    assert sentiment["status"] == "disconnected"
-    assert "sample data" in sentiment["detail"].lower()
+    # The accuracy table is the stored audit, not a fixture. Massive's key is
+    # not in this environment, so one of the two sources has no labels.
+    assert sentiment["status"] == "degraded"
+    assert "sample data" not in sentiment["detail"].lower()
+    assert "MASSIVE_API_KEY not set" in sentiment["detail"]
+
+
+def test_news_sentiment_reads_connected_with_both_sources(
+    settings_app: FastAPI, settings_client: TestClient
+) -> None:
+    set_env(settings_app, MASSIVE_API_KEY="not-a-real-secret-massive")
+
+    body = settings_client.get("/api/settings/sources").json()
+    sentiment = next(row for row in body if "sentiment" in row["name"].lower())
+
+    assert sentiment["status"] == "connected"
+    assert "audit" in sentiment["detail"]
 
 
 def test_finnhub_says_what_its_key_serves(
@@ -976,9 +1010,9 @@ def test_fred_names_the_three_series_it_reads(
     fred = next(row for row in body if row["name"].startswith("FRED"))
     detail = fred["detail"]
 
-    # VIXCLS and BAMLH0A0HYM2 have no refresh job until U4: `connected`
-    # would overclaim.
+    # This app runs no scheduler, so nothing refreshes them.
     assert fred["status"] == "degraded"
+    assert "no scheduler" in detail.lower()
     # Rule 6: the sources row names the variable, never its value.
     assert "not-a-real-secret-fred" not in response.text
     assert "nothing reads it" not in detail.lower()
@@ -986,6 +1020,72 @@ def test_fred_names_the_three_series_it_reads(
     for series in ("DGS3MO", "VIXCLS", "BAMLH0A0HYM2"):
         assert series in detail
     assert "later step" not in detail.lower()
+
+
+FRED_RAN_AT = datetime(2026, 12, 22, 15, 0, tzinfo=timezone.utc)
+
+
+def fred_job(name: str, **fields: Any) -> JobStatus:
+    """A FRED job whose latest run succeeded, unless ``fields`` say otherwise."""
+    base: dict[str, Any] = {
+        "name": name,
+        "rule": "test",
+        "schedule": "test",
+        "cadence": EveryInterval(timedelta(days=1)),
+        "next_run": FRED_RAN_AT + timedelta(days=1),
+        "last_started": FRED_RAN_AT,
+        "last_success": FRED_RAN_AT,
+        "last_failure": None,
+        "last_error_type": None,
+        "runs": 1,
+        "failures": 0,
+    }
+    base.update(fields)
+    return JobStatus(**base)
+
+
+@pytest.mark.parametrize(
+    ("macro", "status", "says"),
+    [
+        pytest.param({}, "connected", "", id="refreshed"),
+        pytest.param(
+            {"last_success": None, "last_skipped": FRED_RAN_AT, "runs": 0, "skips": 1},
+            "connected",
+            "",
+            id="already-current-at-start",
+        ),
+        pytest.param(
+            {"last_failure": FRED_RAN_AT + timedelta(hours=1), "last_error_type": "FredError"},
+            "degraded",
+            "fred_macro's latest run failed (FredError)",
+            id="failing",
+        ),
+        pytest.param(
+            {"last_success": None, "runs": 0},
+            "degraded",
+            "fred_macro has not finished a run",
+            id="not-run-yet",
+        ),
+        pytest.param({"stopped": True}, "degraded", "fred_macro is not running", id="stopped"),
+    ],
+)
+def test_freds_status_follows_its_refresh_jobs(
+    settings_app: FastAPI,
+    settings_client: TestClient,
+    macro: dict[str, Any],
+    status: str,
+    says: str,
+) -> None:
+    settings_app.dependency_overrides[scheduler_status] = lambda: {
+        "fred_dgs3mo": fred_job("fred_dgs3mo"),
+        "fred_macro": fred_job("fred_macro", **macro),
+    }
+
+    body = settings_client.get("/api/settings/sources").json()
+    fred = next(row for row in body if row["name"].startswith("FRED"))
+
+    assert fred["status"] == status
+    assert says in fred["detail"]
 
 
 def test_fred_without_a_key_still_names_the_three_series(
