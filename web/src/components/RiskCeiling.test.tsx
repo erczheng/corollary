@@ -106,13 +106,22 @@ const NO_STATS = {
 
 /** `served` is the risk-limit payload under test: a list with a value, a
  * list with a null value, or an empty list. All three are real answers from
- * `GET /api/settings/limits`, and the tickets have to tell them apart. */
-function stubFetch(served: RiskLimit[]): void {
+ * `GET /api/settings/limits`, and the tickets have to tell them apart. So are
+ * a read still in flight and a refused one, which are no answer at all. */
+type Served = RiskLimit[] | 'in flight' | 'refused'
+
+function answerLimits(served: Served): Promise<Response> {
+  if (served === 'in flight') return new Promise(() => {})
+  if (served === 'refused') return Promise.resolve(jsonResponse(403, { detail: 'refused' }))
+  return Promise.resolve(jsonResponse(200, served))
+}
+
+function stubFetch(served: Served): void {
   vi.stubGlobal(
     'fetch',
     vi.fn((input: unknown) => {
       const url = String(input)
-      if (url.includes('/settings/limits')) return Promise.resolve(jsonResponse(200, served))
+      if (url.includes('/settings/limits')) return answerLimits(served)
       if (url.includes('/markets/stocks')) return Promise.resolve(jsonResponse(200, STOCKS))
       if (url.includes('/markets/chain/')) return Promise.resolve(jsonResponse(200, CHAIN))
       if (url.includes('/markets/underlyings')) return Promise.resolve(jsonResponse(200, []))
@@ -142,7 +151,7 @@ afterEach(() => {
 
 /** These are advisory readouts; the engine enforces (CLAUDE.md rule 4). */
 describe('the per-trade risk ceiling follows the server', () => {
-  async function openAddTicket(served: RiskLimit[]): Promise<void> {
+  async function openAddTicket(served: Served): Promise<void> {
     stubFetch(served)
     render(<App />)
     fireEvent.click(screen.getByRole('link', { name: 'Activity' }))
@@ -170,7 +179,17 @@ describe('the per-trade risk ceiling follows the server', () => {
     expect(await screen.findByText(/No per-trade ceiling is configured/)).toBeInTheDocument()
   })
 
-  async function openChainTicket(served: RiskLimit[]): Promise<void> {
+  it.each([
+    ['in flight', /The per-trade ceiling is still being read/],
+    ['refused', /The per-trade ceiling could not be read/],
+  ] as const)('claims nothing about the ceiling in the position ticket while its read is %s', async (served, said) => {
+    await openAddTicket(served)
+
+    expect(await screen.findByText(said)).toBeInTheDocument()
+    expect(screen.queryByText(/No per-trade ceiling is configured/)).not.toBeInTheDocument()
+  })
+
+  async function openChainTicket(served: Served): Promise<void> {
     stubFetch(served)
     render(<App />)
     fireEvent.click(screen.getByRole('link', { name: 'Markets' }))
@@ -208,5 +227,15 @@ describe('the per-trade risk ceiling follows the server', () => {
     expect(
       screen.queryByText(/per-trade ceiling\. The engine enforces this limit/),
     ).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['in flight', /The per-trade risk ceiling is still being read/],
+    ['refused', /The per-trade risk ceiling could not be read/],
+  ] as const)('claims nothing about the ceiling in the chain ticket while its read is %s', async (served, said) => {
+    await openChainTicket(served)
+
+    expect(await screen.findByText(said)).toBeInTheDocument()
+    expect(screen.queryByText(/No per-trade risk ceiling is configured/)).not.toBeInTheDocument()
   })
 })

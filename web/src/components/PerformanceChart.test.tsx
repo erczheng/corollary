@@ -173,7 +173,7 @@ describe('PerformanceChart', () => {
       expect(screen.getByText(/Entirely since Corollary’s first run/)).toBeInTheDocument()
     })
 
-    it('compares instants, not dates, on the day of the first run', () => {
+    it('says the whole day is Corollary’s when it first ran before the session began', () => {
       renderChart({ range: '1D', series: intraday, t0: '2025-08-13T12:00:00Z' })
 
       expect(screen.getByText(/Entirely since Corollary’s first run/)).toBeInTheDocument()

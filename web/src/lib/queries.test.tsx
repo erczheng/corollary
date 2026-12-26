@@ -10,6 +10,7 @@ import {
   useChain,
   useHaltEngine,
   usePositions,
+  useRiskLimits,
   useSentimentAudit,
 } from './queries'
 import { SENTIMENT_AUDIT_STATES } from './mockData'
@@ -222,6 +223,30 @@ describe('mutations', () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
 
     expect(client.getQueryData(queryKeys.engineState())).toEqual(halted)
+  })
+})
+
+describe('a ceiling nobody configured', () => {
+  it('comes back as null and stays null — no substituted number', async () => {
+    stubFetchByUrl(() =>
+      jsonResponse(200, [
+        {
+          key: 'max_risk_per_trade_pct',
+          label: 'Max risk per trade',
+          value: null,
+          unit: '%',
+          min: 0.1,
+          max: 25,
+          help: 'Ceiling on the risk of a single position.',
+        },
+      ]),
+    )
+    const { Wrapper } = wrapper()
+
+    const { result } = renderHook(() => useRiskLimits(), { wrapper: Wrapper })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+
+    expect(result.current.data?.[0].value).toBeNull()
   })
 })
 

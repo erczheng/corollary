@@ -359,7 +359,7 @@ export function Activity() {
         )}
         {positionsQuery.isPending ? (
           <TableSkeleton rows={3} columns={POSITION_COLUMNS} label="Loading open positions" />
-        ) : !positionsQuery.data ? null : positions.length === 0 ? (
+        ) : positionsQuery.isError && positions.length === 0 ? null : positions.length === 0 ? (
           <p className="px-4 py-6 text-body-md text-on-surface-variant">
             No open positions in this account. New candidates appear on the Dashboard under
             Recommended Trades.
