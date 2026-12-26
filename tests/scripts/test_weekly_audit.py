@@ -451,6 +451,10 @@ def test_a_failed_run_exits_non_zero(wa: ModuleType) -> None:
     assert world.server.stops == 1
 
 
+def test_the_deadline_leaves_the_run_two_hours_after_the_lock_wait(wa: ModuleType) -> None:
+    assert wa.RUN_DEADLINE - wa.SENTIMENT_AUDIT_LOCK_WAIT == timedelta(hours=2)
+
+
 def test_no_run_by_the_deadline_times_out_and_still_stops_the_server(wa: ModuleType) -> None:
     world = World(statuses=[wa.AuditStatus(last_run=None, next_run_at=None)])
     assert wa.run_weekly_audit(world.effects(wa)) is wa.Exit.TIMED_OUT
