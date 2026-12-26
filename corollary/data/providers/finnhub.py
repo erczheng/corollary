@@ -934,7 +934,8 @@ class FinnhubProvider(FundamentalsProvider):
         overflow is lost for that symbol and day ... logged with the symbol
         and date rather than retried."* "Today" is ``to_date``. When the
         window is already one day there is nothing finer to ask for, so a
-        capped answer is logged without a second request.
+        capped answer is logged without a second request. What a capped window
+        may have cut from the days before ``to_date`` is logged, not fetched.
 
         Raises :class:`NewsProviderError` if a request fails -- including the
         today-alone re-request, rather than returning the capped window as if
@@ -956,6 +957,7 @@ class FinnhubProvider(FundamentalsProvider):
         overflow_rows = 0
         if len(rows) >= COMPANY_NEWS_CAP_THRESHOLD:
             if from_date < to_date:
+                _log_company_older_day_cut(wanted, from_date, to_date, len(rows))
                 retried = True
                 today_rows = await self._company_rows(wanted, to_date, to_date)
                 batches.append(today_rows)
@@ -1296,6 +1298,41 @@ def _log_company_overflow(symbol: str, day: date, retried: bool, rows: int) -> N
             "date": day.isoformat(),
             "rows": rows,
             "retried_today_alone": retried,
+            "threshold": COMPANY_NEWS_CAP_THRESHOLD,
+            "vendor": FINNHUB_HOST,
+        },
+    )
+
+
+def _log_company_older_day_cut(
+    symbol: str, from_date: date, to_date: date, rows: int
+) -> None:
+    """A capped window drops its oldest rows, so the loss is in the days before ``to_date``.
+
+    Info, not a warning: in normal running those days were polled while they
+    were current, and a busy name's window is capped on every poll.
+    """
+    logger.info(
+        "finnhub company news for %s from %s to %s returned %d rows, at or above "
+        "the %d-row threshold under the ~%d-row cap; the oldest articles before "
+        "%s may be missing from this answer",
+        symbol,
+        from_date.isoformat(),
+        to_date.isoformat(),
+        rows,
+        COMPANY_NEWS_CAP_THRESHOLD,
+        COMPANY_NEWS_CAP,
+        to_date.isoformat(),
+        extra={
+            "event": "finnhub_company_news_older_day_cut",
+            "rule": (
+                "a capped window keeps its newest rows and only to_date is "
+                "re-requested; what the older day may have lost is logged"
+            ),
+            "symbol": symbol,
+            "from_date": from_date.isoformat(),
+            "to_date": to_date.isoformat(),
+            "rows": rows,
             "threshold": COMPANY_NEWS_CAP_THRESHOLD,
             "vendor": FINNHUB_HOST,
         },
