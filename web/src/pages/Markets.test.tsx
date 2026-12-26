@@ -427,6 +427,26 @@ describe('the chain is fetched for one underlying at a time', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Refresh market snapshots' }))
     await waitFor(() => expect(chainCalls).toHaveLength(2))
   })
+
+  it('opens another chain on its first page, whichever control chose it', async () => {
+    const ladder = Array.from({ length: 20 }, (_, i) => ({
+      ...CHAIN[0],
+      symbol: `NVDA260914C00${200 + i}000`,
+      strike: 200 + i,
+    }))
+    serve({ chain: () => jsonResponse(200, ladder) })
+    render(<App />)
+    await screen.findByText('NVIDIA Corp.')
+    await openChain('NVDA')
+    const chains = within(section('Options chains'))
+    fireEvent.click(await chains.findByRole('button', { name: 'Next' }))
+    expect(chains.getByText('Page 2 of 2')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show SPY chart' }))
+    fireEvent.click(screen.getByRole('button', { name: /View SPY chain/ }))
+
+    expect(await chains.findByText('Page 1 of 2')).toBeInTheDocument()
+  })
 })
 
 describe('open interest, per decision 15', () => {

@@ -338,6 +338,17 @@ function OptionsChains({
 
   const rows = sortChain(filterChain(chain, { minVolume }), sort)
   const { page, pageCount, pageItems, setPage } = usePagination(rows, PAGE_SIZE)
+  // Here rather than in the picker, because the stock table changes the
+  // underlying too.
+  const [shownUnderlying, setShownUnderlying] = useState(underlying)
+  if (shownUnderlying !== underlying) {
+    setShownUnderlying(underlying)
+    // The expanded ticket belongs to a row that may not be in the
+    // new result set. Leaving it open would put a ticket for a
+    // contract you can no longer see under one you can.
+    setExpanded(null)
+    setPage(1)
+  }
   const derivedOnPage = pageItems.some((c) => ivSourceOf(c) === 'derived')
 
   // The dropdown and the headers drive one sort between them. Clicking a
@@ -366,14 +377,7 @@ function OptionsChains({
           <SymbolCombobox
             symbols={symbols}
             value={underlying}
-            onChange={(next) => {
-              onUnderlyingChange(next)
-              // The expanded ticket belongs to a row that may not be in the
-              // new result set. Leaving it open would put a ticket for a
-              // contract you can no longer see under one you can.
-              setExpanded(null)
-              setPage(1)
-            }}
+            onChange={onUnderlyingChange}
             label="Search underlying"
           />
           <select
