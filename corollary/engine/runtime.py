@@ -133,6 +133,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from corollary.db.models import NOTIFICATION_CHANNELS, NotificationRoute
+from corollary.db.session import take_write_lock
 from corollary.engine.state import engine_state, mark_started
 from corollary.engine.stream import (
     EQUITY_STREAM_SYMBOL_CAP,
@@ -2922,6 +2923,10 @@ class EngineRuntime:
         """
         try:
             with self._session_factory() as session:
+                # Before the read: from a cold start ``halted`` is already
+                # true, so only the reason would be written, and a resume
+                # committing in between would leave the engine running.
+                take_write_lock(session)
                 state = engine_state(session)
                 state.halted = True
                 state.halted_reason = _bounded(decision.reason)

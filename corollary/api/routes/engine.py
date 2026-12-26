@@ -39,6 +39,7 @@ from corollary.api.deps import SessionDep
 from corollary.api.operator import halt_notice, notify_after_response, resume_notice
 from corollary.api.schemas import EngineStateResponse, HaltRequest
 from corollary.db.models import EngineState
+from corollary.db.session import take_write_lock
 from corollary.engine.state import engine_state
 from corollary.wire import operator_text
 
@@ -224,6 +225,9 @@ def halt(
     at = datetime.now(timezone.utc)
     correlation_id = str(uuid.uuid4())
     reason = _scrubbed_reason(request, body.reason)
+    # Before the read: a resume committing between it and the write below would
+    # otherwise win, because only the columns that changed are written.
+    take_write_lock(session)
     state = engine_state(session)
     previous_reason = _scrubbed_stored_reason(request, state.halted_reason)
 
@@ -299,6 +303,9 @@ def resume(
     """
     at = datetime.now(timezone.utc)
     correlation_id = str(uuid.uuid4())
+    # Before the read, so this ends only a halt it has seen: one recorded
+    # meanwhile, by the watchdog say, waits for this commit and then stands.
+    take_write_lock(session)
     state = engine_state(session)
     ended = _clear_halt(
         state, request=request, at=at, correlation_id=correlation_id
