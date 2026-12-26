@@ -76,24 +76,32 @@ function ActionsMenu({
   onSelect,
   onDetach,
   onReattach,
+  readOnly,
 }: {
   position: Position
   openedByName: string | null
   onSelect: (mode: TicketMode) => void
   onDetach: () => void
   onReattach: () => void
+  /** A strategy change would reach nothing, so the item says so instead. */
+  readOnly: boolean
 }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const wasOpen = useRef(false)
 
+  // In the capture phase, so it runs before the row's own Escape listener and
+  // can mark the key as used.
   useEffect(() => {
     if (!open) return
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setOpen(false)
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      setOpen(false)
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [open])
 
   // Focus moves into the menu on open and back to the button on close.
@@ -102,11 +110,15 @@ function ActionsMenu({
   // page of four expandable rows means finding your place again.
   useEffect(() => {
     if (open) ref.current?.querySelector('button')?.focus()
-    else triggerRef.current?.focus()
+    else if (wasOpen.current) triggerRef.current?.focus()
+    wasOpen.current = open
   }, [open])
 
   const item =
-    'block w-full px-3 py-2 text-left text-label-md text-on-surface hover:bg-surface-container-low'
+    'block w-full px-3 py-2 text-left text-label-md text-on-surface hover:bg-surface-container-low disabled:pointer-events-none disabled:text-on-surface-variant'
+  const unavailable = readOnly && (
+    <span className="block text-caption text-caution">Not available in this phase</span>
+  )
 
   return (
     <div className="relative inline-flex" ref={ref}>
@@ -133,14 +145,16 @@ function ActionsMenu({
               {position.attachedExit ? 'Edit exit' : 'Attach exit'}
             </button>
             {position.strategyId ? (
-              <button type="button" className={item} onClick={() => { onDetach(); setOpen(false) }}>
+              <button type="button" className={item} disabled={readOnly} onClick={() => { onDetach(); setOpen(false) }}>
                 Detach from strategy
+                {unavailable}
               </button>
             ) : (
-              <button type="button" className={item} onClick={() => { onReattach(); setOpen(false) }}>
+              <button type="button" className={item} disabled={readOnly} onClick={() => { onReattach(); setOpen(false) }}>
                 {/* Names the destination. "Reattach to strategy" reads as
                     though it could mean the active one. */}
                 {openedByName ? `Reattach to ${openedByName}` : 'Reattach to strategy'}
+                {unavailable}
               </button>
             )}
           </div>
@@ -156,7 +170,8 @@ interface PositionRowProps {
   mode: TicketMode
   onToggle: () => void
   onSelectMode: (mode: TicketMode) => void
-  equity: number
+  equity: number | null
+  equityPending: boolean
   columnCount: number
   /** Passed through to the ticket. See `OrderTicket`: set, the ticket
    * estimates and cannot submit. */
@@ -170,6 +185,7 @@ export function PositionRow({
   onToggle,
   onSelectMode,
   equity,
+  equityPending,
   columnCount,
   submitUnavailableReason,
 }: PositionRowProps) {
@@ -180,7 +196,7 @@ export function PositionRow({
   useEffect(() => {
     if (!expanded) return
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') onToggle()
+      if (e.key === 'Escape' && !e.defaultPrevented) onToggle()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -268,6 +284,7 @@ export function PositionRow({
               onSelect={onSelectMode}
               onDetach={() => detachFromStrategy(position.id)}
               onReattach={() => reattachToStrategy(position.id)}
+              readOnly={submitUnavailableReason !== undefined}
             />
           </div>
         </td>
@@ -287,6 +304,7 @@ export function PositionRow({
                 mode={mode}
                 onModeChange={onSelectMode}
                 equity={equity}
+                equityPending={equityPending}
                 strategyName={strategyName}
                 submitUnavailableReason={submitUnavailableReason}
               />

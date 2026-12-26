@@ -1,39 +1,35 @@
 import { describe, it, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { LiveStatus } from './LiveStatus'
+import { NEWS_POLL_MS } from '../lib/queries'
 
-function titleFor(props: Parameters<typeof LiveStatus>[0]): string {
+function pill(props: Parameters<typeof LiveStatus>[0]): HTMLElement {
   render(<LiveStatus {...props} />)
-  return screen.getByRole('status').getAttribute('title') ?? ''
+  return screen.getByRole('status')
 }
 
-const NOW = () => new Date().toISOString()
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
 
-/** Alpaca meters 200 option quotes and 30 equity symbols separately. */
-describe('the poll tooltip', () => {
-  it('blames the option quote budget, not a 30-symbol websocket', () => {
-    const title = titleFor({ kind: 'poll', at: NOW() })
+describe('the news feed pill', () => {
+  it.each([
+    ['before the first read', null],
+    ['while live', ago(0)],
+    ['once stale', ago(10 * NEWS_POLL_MS)],
+  ])('speaks of the news feed, never of prices, %s', (_, at) => {
+    const status = pill({ kind: 'news', at })
 
-    expect(title).toMatch(/200/)
-    expect(title).toMatch(/option stream/)
-    // The correction itself. Either spelling of the old claim is a
-    // regression, and both are one careless edit away.
-    expect(title).not.toMatch(/30/)
-    expect(title).not.toMatch(/capped at/)
+    for (const text of [status.title, status.getAttribute('aria-label')]) {
+      expect(text).toMatch(/news feed/i)
+      expect(text).not.toMatch(/price|chain|quote|snapshot/i)
+    }
   })
 
-  it('still says what the poll covers and that chains are excluded', () => {
-    const title = titleFor({ kind: 'poll', at: NOW() })
-
-    expect(title).toMatch(/Polled snapshots across every quoted symbol/)
-    expect(title).toMatch(/Chains are not streamed/)
+  it('stays live while the next read is still in flight', () => {
+    expect(pill({ kind: 'news', at: ago(NEWS_POLL_MS + 3_000) })).toHaveTextContent(/^Live/)
   })
 
-  /** A `title` attribute that runs long stops being read, which is how a
-   * tooltip ends up carrying a false claim nobody notices. The budget is a
-   * design guard, not a fact about Alpaca. */
-  it('stays short enough to be read', () => {
-    expect(titleFor({ kind: 'poll', at: NOW() }).length).toBeLessThanOrEqual(200)
+  it('goes stale once a read has been missed', () => {
+    expect(pill({ kind: 'news', at: ago(2 * NEWS_POLL_MS + 1_000) })).toHaveTextContent(/^Stale/)
   })
 })
 
@@ -41,13 +37,13 @@ describe('the poll tooltip', () => {
  * claim — it should not acquire one. */
 describe('the stream tooltip', () => {
   it('describes the position stream without quoting a budget', () => {
-    const title = titleFor({ kind: 'stream', at: NOW() })
-
-    expect(title).toBe('Streaming prices for the open positions in this account.')
+    expect(pill({ kind: 'stream', at: ago(0) }).title).toBe(
+      'Streaming prices for the open positions in this account.',
+    )
   })
 
   it('reports the absence of a price rather than a limit, when stale', () => {
-    const title = titleFor({ kind: 'poll', at: new Date(Date.now() - 60_000).toISOString() })
+    const { title } = pill({ kind: 'stream', at: ago(60_000) })
 
     expect(title).toMatch(/not current/)
     expect(title).not.toMatch(/200|30/)

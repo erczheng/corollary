@@ -30,7 +30,8 @@ function priceLabel(order: WorkingOrder): string {
     return `${formatUsd(order.stopPrice)} → ${formatUsd(order.limitPrice)}`
   }
   if (order.orderType === 'stop' && order.stopPrice !== null) return formatUsd(order.stopPrice)
-  if (order.limitPrice !== null) return formatUsd(order.limitPrice)
+  // The broker signs a multi-leg credit negative. The side says that already.
+  if (order.limitPrice !== null) return formatUsd(Math.abs(order.limitPrice))
   return '—'
 }
 

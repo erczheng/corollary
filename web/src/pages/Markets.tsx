@@ -14,7 +14,7 @@ import {
 } from '../hooks/useMarketPoll'
 import { useUIStore } from '../lib/store'
 import { sendMarketsVisible } from '../lib/liveSocket'
-import { useAccount, useChain, useStocks } from '../lib/queries'
+import { useAccount, useChain, useRefreshChain, useStocks } from '../lib/queries'
 import { isAccountUnavailable, isApiError } from '../lib/api'
 import { type OptionContract } from '../lib/types'
 import { liveStockRows, type LiveStockRow } from '../lib/quotes'
@@ -314,6 +314,7 @@ function OptionsChains({
   symbols,
   spot,
   equity,
+  equityPending,
   equityUnavailable,
 }: {
   /** Lifted, because the stock table points this at a symbol too. Two
@@ -322,9 +323,11 @@ function OptionsChains({
   onUnderlyingChange: (symbol: string | null) => void
   symbols: string[]
   spot: number | null
-  /** Null when the account balance could not be read — the ticket says so
-   * rather than quoting a percentage of a number nobody has. */
+  /** Null while the account balance is being read or when it could not be —
+   * the ticket says which rather than quoting a percentage of a number nobody
+   * has. */
   equity: number | null
+  equityPending: boolean
   equityUnavailable: boolean
 }) {
   // Disabled until an underlying is chosen: three vendor operations hang
@@ -338,6 +341,30 @@ function OptionsChains({
 
   const rows = sortChain(filterChain(chain, { minVolume }), sort)
   const { page, pageCount, pageItems, setPage } = usePagination(rows, PAGE_SIZE)
+  // Here rather than in the picker, because the stock table changes the
+  // underlying too.
+  const [shownUnderlying, setShownUnderlying] = useState(underlying)
+  if (shownUnderlying !== underlying) {
+    setShownUnderlying(underlying)
+    // The expanded ticket belongs to a row that may not be in the
+    // new result set. Leaving it open would put a ticket for a
+    // contract you can no longer see under one you can.
+    setExpanded(null)
+    setPage(1)
+  }
+  // A re-read can rank the row under an open ticket onto another page, which
+  // would drop the ticket and everything typed in it. The page follows it.
+  const hasTicket = (c: OptionContract) =>
+    contractKeyOf(c) === expanded && c.bid !== null && c.ask !== null
+  const ticketOnPage = pageItems.some(hasTicket)
+  const [shown, setShown] = useState({ read: chainQuery.data, ticketOnPage })
+  if (shown.read !== chainQuery.data || shown.ticketOnPage !== ticketOnPage) {
+    if (shown.read !== chainQuery.data && shown.ticketOnPage && !ticketOnPage) {
+      const at = rows.findIndex(hasTicket)
+      if (at !== -1) setPage(Math.floor(at / PAGE_SIZE) + 1)
+    }
+    setShown({ read: chainQuery.data, ticketOnPage })
+  }
   const derivedOnPage = pageItems.some((c) => ivSourceOf(c) === 'derived')
 
   // The dropdown and the headers drive one sort between them. Clicking a
@@ -366,14 +393,7 @@ function OptionsChains({
           <SymbolCombobox
             symbols={symbols}
             value={underlying}
-            onChange={(next) => {
-              onUnderlyingChange(next)
-              // The expanded ticket belongs to a row that may not be in the
-              // new result set. Leaving it open would put a ticket for a
-              // contract you can no longer see under one you can.
-              setExpanded(null)
-              setPage(1)
-            }}
+            onChange={onUnderlyingChange}
             label="Search underlying"
           />
           <select
@@ -414,13 +434,21 @@ function OptionsChains({
         </div>
       </div>
 
+      {chainQuery.isError && chainQuery.data ? (
+        // A failed re-read keeps the last chain, and an order being filled in
+        // under one of its rows, and says so.
+        <div className="px-4 pt-4">
+          <RequestFailed error={chainQuery.error} what={`the ${underlying} chain`} />
+        </div>
+      ) : null}
+
       {underlying === null ? (
         <p className="px-4 py-6 max-w-prose text-body-md text-on-surface-variant">
           Pick an underlying to read its chain. One name at a time, deliberately: a chain is three
           vendor calls and the whole listed universe at once is a request budget spent on contracts
           nobody asked to see.
         </p>
-      ) : chainQuery.isError ? (
+      ) : chainQuery.isError && !chainQuery.data ? (
         <div className="px-4 py-6">
           <RequestFailed error={chainQuery.error} what={`the ${underlying} chain`} />
         </div>
@@ -536,6 +564,7 @@ function OptionsChains({
                               quote={quote}
                               spot={spot}
                               equity={equity}
+                              equityPending={equityPending}
                               equityUnavailable={equityUnavailable}
                               onDone={() => setExpanded(null)}
                             />
@@ -611,6 +640,10 @@ function useViewportHint(
    * on a delivered send, so a hint the socket could not take never
    * displaces it. */
   const previouslySent = useRef<string[] | null>(null)
+  /** The newest hint found no open socket. The socket replays it when it
+   * reopens, so the engine may come to hold a hint {@link sent} does not
+   * show, and the next one is sent whatever the diff says. */
+  const undelivered = useRef(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** **Does an observer owe us a first answer?** True from the moment a
    * fresh observer starts watching rows until its first callback, and
@@ -633,14 +666,15 @@ function useViewportHint(
   const awaitingObserver = useRef(false)
 
   const flush = useCallback((symbols: string[]) => {
-    if (!marketsVisibleDiffers(sent.current, symbols)) return
+    if (!undelivered.current && !marketsVisibleDiffers(sent.current, symbols)) return
     // There is no acknowledgement frame, so `true` means only that the
     // message reached the socket; silence from the server is what says it
     // landed. `false` means there was no open socket to say it on — not
     // delivered, so it is not recorded as sent and the next settle says it
     // again. A duplicate is cheap: the server answers an identical list
     // UNCHANGED, which triggers no re-plan and so costs no marks.
-    if (sendMarketsVisible(symbols)) {
+    undelivered.current = !sendMarketsVisible(symbols)
+    if (!undelivered.current) {
       // Both records move together, and only on a delivered message: what
       // the server held a moment ago is exactly what this send replaced.
       previouslySent.current = sent.current
@@ -1035,6 +1069,7 @@ export function Markets() {
   // Equity, for the ticket's advisory risk estimate only. The engine
   // enforces the limit; this number informs.
   const accountQuery = useAccount()
+  const refreshChain = useRefreshChain()
 
   // **The live merge, decision 18.** The response is the row; the live quote
   // map is whatever a writer has since reported about it. A symbol with no
@@ -1110,6 +1145,7 @@ export function Markets() {
             onRefresh={() => {
               void stocksQuery.refetch()
               void accountQuery.refetch()
+              void refreshChain()
             }}
           />
         </div>
@@ -1121,7 +1157,8 @@ export function Markets() {
         hidden. A chain is a snapshot read, taken when you open it and when you refresh — every
         option contract is its own quote, and a page of chains is far past the option stream’s
         200-quote budget, so nothing here streams.
-        Trading a row opens a position in your {accountMode === 'paper' ? 'Paper' : 'Cash'} account.
+        Trade opens an order ticket for your {accountMode === 'paper' ? 'Paper' : 'Cash'} account. It
+        prices an order and cannot place one in this phase.
       </p>
 
       {cashUnavailable && (
@@ -1143,7 +1180,8 @@ export function Markets() {
         symbols={symbols}
         spot={spot}
         equity={equity}
-        equityUnavailable={cashUnavailable || accountQuery.isError}
+        equityPending={accountQuery.isPending}
+        equityUnavailable={cashUnavailable}
       />
       <StocksAndEtfs
         stocks={stocks}

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, within, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, within, fireEvent, waitFor } from '@testing-library/react'
 import App from '../App'
 import { queryClient } from '../lib/queryClient'
 import { useUIStore } from '../lib/store'
@@ -288,6 +288,7 @@ interface Answers {
   positions?: Position[] | Response
   working?: WorkingOrder[] | Response
   account?: Response
+  paper?: Response
   underlyings?: UnderlyingQuote[] | Response
   /** Called with the parsed query of every `/api/activity` request, so a
    * test can assert what went *out* rather than only what came back — which
@@ -331,7 +332,7 @@ function stubFetch(answers: Answers = {}) {
     }
     if (url.includes('/account')) {
       if (url.includes('account=cash')) return Promise.resolve(answers.account ?? UNAVAILABLE)
-      return Promise.resolve(jsonResponse(200, PAPER))
+      return Promise.resolve(answers.paper ?? jsonResponse(200, PAPER))
     }
     return Promise.resolve(jsonResponse(200, {}))
   })
@@ -459,6 +460,7 @@ describe('Header stats', () => {
 
     expect(await screen.findByText('Ledger unreadable.', {}, { timeout: 4000 })).toBeInTheDocument()
     expect(screen.queryByRole('group', { name: 'Lifetime P&L' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/^Loading (average|lifetime)/)).not.toBeInTheDocument()
   })
 })
 
@@ -485,7 +487,7 @@ describe('Closings the lifetime figures are missing', () => {
     const gap = screen.getByRole('region', {
       name: '2 closings are missing from the figures above',
     })
-    expect(within(gap).getByText(/reason is not recorded yet/)).toBeInTheDocument()
+    expect(within(gap).getByText(/does not show why/)).toBeInTheDocument()
     expect(gap.textContent).not.toMatch(/adjusted deliverable|assignment|exercise/i)
   })
 
@@ -870,6 +872,17 @@ describe('Open Positions', () => {
     expect(loser.className).not.toContain('text-error')
   })
 
+  it('signs a short’s mark, basis and value, which are all negative', async () => {
+    stubFetch()
+    await renderActivity()
+
+    const panel = section('Open Positions')
+    const row = (await within(panel).findByText(/Put Credit Spread/)).closest('tr')!
+    expect(within(row).getByText('−$4.16')).toBeInTheDocument()
+    expect(within(row).getByText('−$340.00')).toBeInTheDocument()
+    expect(within(row).getByText('−$615.00')).toBeInTheDocument()
+  })
+
   it('explains an empty book rather than showing a bare table', async () => {
     stubFetch({ positions: [] })
     await renderActivity()
@@ -901,6 +914,21 @@ describe('Working Orders', () => {
     const panel = section('Working Orders')
     expect(await within(panel).findByText(WORKING.contract)).toBeInTheDocument()
     expect(within(panel).getByText('1 working in Paper')).toBeInTheDocument()
+  })
+
+  it('states a credit order’s price unsigned, since its side carries the direction', async () => {
+    const credit: WorkingOrder = {
+      ...WORKING,
+      contract: 'AMD $470/$460 Put Credit Spread Jan 15',
+      side: 'STO',
+      limitPrice: -3.4,
+    }
+    stubFetch({ working: [credit] })
+    await renderActivity()
+
+    const panel = section('Working Orders')
+    const row = (await within(panel).findByText(credit.contract)).closest('tr')!
+    expect(within(row).getByText('$3.40')).toBeInTheDocument()
   })
 
   /** A cancel would be the first broker write in this codebase and would
@@ -1059,6 +1087,339 @@ describe('A live credit spread', () => {
     // Cleared, the estimate falls back to crossing the spread.
     fireEvent.change(within(panel).getByLabelText('Limit price'), { target: { value: '' } })
     expect(figure(panel, 'Estimated cost')).toBe('$512.00')
+  })
+})
+
+describe('Export CSV', () => {
+  /** The most rows the API serves in one page. */
+  const MAX_PAGE_SIZE = 200
+
+  /** A ledger behind the API's own page limit. `total` can move between
+   * requests, as it does when a fill lands during an export. */
+  function serveLedger(total: (request: number) => number) {
+    let exportRequests = 0
+    return (params: URLSearchParams): Response => {
+      const page = Number(params.get('page'))
+      const pageSize = Number(params.get('pageSize'))
+      if (pageSize > MAX_PAGE_SIZE) return jsonResponse(422, {})
+      const rows = total(pageSize === MAX_PAGE_SIZE ? exportRequests++ : 0)
+      const items = Array.from({ length: rows }, (_, i) => ({
+        ...FILL_LOSS,
+        id: `row-${i}`,
+        contract: i === 0 ? FILL_LOSS.contract : `AAPL $${i} Call Dec 18`,
+      }))
+      return jsonResponse(200, {
+        items: items.slice(page * pageSize, (page + 1) * pageSize),
+        total: rows,
+        page,
+        pageSize,
+        hasMore: (page + 1) * pageSize < rows,
+      })
+    }
+  }
+
+  let files: string[]
+
+  beforeEach(() => {
+    files = []
+    vi.stubGlobal(
+      'Blob',
+      class {
+        constructor(parts: string[]) {
+          files.push(parts.join(''))
+        }
+      },
+    )
+    URL.createObjectURL = vi.fn(() => 'blob:corollary/1')
+    URL.revokeObjectURL = vi.fn()
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('writes every row of a ledger longer than one page', async () => {
+    stubFetch({ activity: serveLedger(() => 201) })
+    await renderActivity()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }))
+
+    await waitFor(() => expect(files).toHaveLength(1))
+    // A header, then the rows.
+    expect(files[0].split('\n')).toHaveLength(202)
+  })
+
+  it('writes nothing when the ledger moves during the export', async () => {
+    stubFetch({ activity: serveLedger((request) => 201 + request) })
+    await renderActivity()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }))
+
+    expect(await screen.findByText(/Nothing was written/)).toBeInTheDocument()
+    expect(files).toEqual([])
+  })
+})
+
+describe('The ticket draft', () => {
+  const TEN: Position = { ...LONG_CALL, quantity: 10 }
+  const MOVED: Position = { ...TEN, bid: 17.0, ask: 17.2, last: 17.1, value: 17100 }
+
+  /** Reads the positions again with a moved quote, as a refocus does. */
+  async function refetchMoved(answers: Answers, panel: HTMLElement) {
+    answers.positions = [MOVED]
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh the ledger' }))
+    await waitFor(() => expect(figure(panel, 'Bid / ask')).toBe('$17.00 / $17.20'))
+  }
+
+  it('survives a positions refetch', async () => {
+    const answers: Answers = { positions: [TEN] }
+    stubFetch(answers)
+    const panel = await openDetails(TEN)
+    fireEvent.click(within(panel).getByRole('button', { name: 'Add' }))
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(1)
+    fireEvent.change(within(panel).getByLabelText('Order type'), { target: { value: 'limit' } })
+    fireEvent.change(within(panel).getByLabelText('Limit price'), { target: { value: '14.5' } })
+
+    await refetchMoved(answers, panel)
+
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(1)
+    expect(within(panel).getByLabelText('Order type')).toHaveValue('limit')
+    expect(within(panel).getByLabelText('Limit price')).toHaveValue(14.5)
+  })
+
+  it('keeps the quantity a close started with', async () => {
+    const answers: Answers = { positions: [TEN] }
+    stubFetch(answers)
+    const panel = await openDetails(TEN)
+
+    answers.positions = [{ ...MOVED, quantity: 12 }]
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh the ledger' }))
+    await waitFor(() => expect(figure(panel, 'Bid / ask')).toBe('$17.00 / $17.20'))
+
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(10)
+  })
+
+  it('lets an untouched limit follow the quote', async () => {
+    const answers: Answers = { positions: [TEN] }
+    stubFetch(answers)
+    const panel = await openDetails(TEN)
+    fireEvent.change(within(panel).getByLabelText('Order type'), { target: { value: 'limit' } })
+
+    await refetchMoved(answers, panel)
+
+    expect(within(panel).getByLabelText('Limit price')).toHaveValue(17.1)
+  })
+
+  it('keeps a half-typed exit through a refetch', async () => {
+    const answers: Answers = { positions: [TEN] }
+    stubFetch(answers)
+    const panel = await openDetails(TEN)
+    fireEvent.click(within(panel).getByRole('button', { name: 'Attach exit', pressed: false }))
+    fireEvent.change(within(panel).getByLabelText('Take profit'), { target: { value: '20' } })
+
+    answers.positions = [MOVED]
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh the ledger' }))
+    await screen.findByText('$17,100.00')
+
+    expect(within(panel).getByLabelText('Take profit')).toHaveValue(20)
+  })
+
+  it('stays when a positions refetch fails, with the failure beside it', async () => {
+    const answers: Answers = { positions: [TEN] }
+    stubFetch(answers)
+    const panel = await openDetails(TEN)
+    fireEvent.change(within(panel).getByLabelText('Quantity'), { target: { value: '4' } })
+
+    answers.positions = jsonResponse(500, { error: { code: 'boom', message: 'Positions unreadable.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh the ledger' }))
+
+    const book = within(section('Open Positions'))
+    expect(await book.findByText('Positions unreadable.', {}, { timeout: 4000 })).toBeInTheDocument()
+    expect(panel).toBeInTheDocument()
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(4)
+  })
+
+  it('survives Escape in a dialog open over it', async () => {
+    stubFetch({ positions: [TEN], account: jsonResponse(200, { ...PAPER, account: 'cash' }) })
+    const panel = await openDetails(TEN)
+    fireEvent.change(within(panel).getByLabelText('Quantity'), { target: { value: '4' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Cash' }))
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument()
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(4)
+  })
+
+  it('never reaches the same contract in the other account', async () => {
+    stubFetch({ positions: [TEN], account: jsonResponse(200, { ...PAPER, account: 'cash' }) })
+    await renderActivity()
+    // Cash first, so its positions are cached and nothing unmounts on the way back.
+    act(() => useUIStore.setState({ accountMode: 'cash' }))
+    await screen.findByText('1 open in Cash')
+    act(() => useUIStore.setState({ accountMode: 'paper' }))
+    const details = { name: `Details for ${TEN.symbol} ${TEN.contract}` }
+    fireEvent.click(await screen.findByRole('button', details))
+    fireEvent.change(screen.getByLabelText('Order type'), { target: { value: 'limit' } })
+    fireEvent.change(screen.getByLabelText('Limit price'), { target: { value: '99' } })
+    fireEvent.change(screen.getByLabelText('Quantity'), { target: { value: '4' } })
+
+    act(() => useUIStore.setState({ accountMode: 'cash' }))
+
+    expect(screen.queryByLabelText('Quantity')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', details))
+    expect(screen.getByLabelText('Quantity')).toHaveValue(10)
+    expect(screen.getByLabelText('Order type')).toHaveValue('market')
+  })
+
+  it('stays when Escape closes the bell or the palette over it', async () => {
+    stubFetch({ positions: [TEN] })
+    const panel = await openDetails(TEN)
+    fireEvent.change(within(panel).getByLabelText('Quantity'), { target: { value: '4' } })
+
+    fireEvent.click(screen.getByRole('button', { name: /^Notifications/ }))
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Notifications' })).not.toBeInTheDocument()
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(4)
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    expect(screen.getByRole('dialog', { name: 'Command palette' })).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument()
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(4)
+  })
+
+  it('starts the quantity over when the action changes', async () => {
+    stubFetch({ positions: [TEN] })
+    const panel = await openDetails(TEN)
+    fireEvent.change(within(panel).getByLabelText('Quantity'), { target: { value: '4' } })
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Add' }))
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(1)
+    fireEvent.click(within(panel).getByRole('button', { name: 'Close' }))
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(10)
+  })
+})
+
+it('does not call an account empty when the last read failed', async () => {
+  const answers: Answers = { positions: [] }
+  stubFetch(answers)
+  await renderActivity()
+  await screen.findByText(/No open positions in this account/)
+
+  answers.positions = jsonResponse(500, { error: { code: 'boom', message: 'Positions unreadable.' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh the ledger' }))
+
+  await screen.findByText('Positions unreadable.', {}, { timeout: 4000 })
+  expect(screen.queryByText(/No open positions in this account/)).not.toBeInTheDocument()
+})
+
+describe('The row menu', () => {
+  function menuButton(position: Position): HTMLElement {
+    return screen.getByRole('button', {
+      name: `More actions for ${position.symbol} ${position.contract}`,
+    })
+  }
+
+  it('leaves focus where it was when rows arrive', async () => {
+    const answers: Answers = { positions: [LONG_CALL] }
+    stubFetch(answers)
+    await renderActivity()
+    const search = screen.getByRole('searchbox')
+    search.focus()
+
+    answers.positions = [LONG_CALL, SHORT_SPREAD]
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh the ledger' }))
+    await waitFor(() => expect(menuButton(SHORT_SPREAD)).toBeInTheDocument())
+
+    expect(search).toHaveFocus()
+  })
+
+  it('takes focus back when it closes', async () => {
+    stubFetch({ positions: [LONG_CALL] })
+    await openDetails(LONG_CALL)
+    fireEvent.click(menuButton(LONG_CALL))
+    screen.getByRole('searchbox').focus()
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    expect(menuButton(LONG_CALL)).toHaveFocus()
+  })
+
+  it('closes on Escape without collapsing the row under it', async () => {
+    stubFetch({ positions: [LONG_CALL] })
+    const panel = await openDetails(LONG_CALL)
+    fireEvent.change(within(panel).getByLabelText('Quantity'), { target: { value: '3' } })
+    fireEvent.click(menuButton(LONG_CALL))
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(3)
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(panel).not.toBeInTheDocument()
+  })
+
+  it('says a strategy cannot take a position back yet', async () => {
+    stubFetch({ positions: [LONG_CALL] })
+    await openDetails(LONG_CALL)
+    fireEvent.click(menuButton(LONG_CALL))
+
+    const item = within(screen.getByRole('menu')).getByRole('button', { name: /^Reattach/ })
+    expect(item).toBeDisabled()
+    expect(item).toHaveTextContent('Not available in this phase')
+  })
+})
+
+describe('What adding to a position risks', () => {
+  async function openAdd(position: Position, answers: Answers = {}): Promise<HTMLElement> {
+    stubFetch({ positions: [position], ...answers })
+    const panel = await openDetails(position)
+    fireEvent.click(within(panel).getByRole('button', { name: 'Add' }))
+    return panel
+  }
+
+  it('is the maximum loss on a credit spread, not the credit', async () => {
+    const panel = await openAdd(SHORT_SPREAD)
+    fireEvent.change(within(panel).getByLabelText('Quantity'), { target: { value: '10' } })
+
+    // At the 4.16 mid, $5.84 of the $10 width: $5,840 of 99,901.08.
+    expect(await within(panel).findByText(/Adds an estimated 5\.85% of equity/)).toBeInTheDocument()
+    fireEvent.change(within(panel).getByLabelText('Limit price'), { target: { value: '3.4' } })
+    expect(within(panel).getByText(/Adds an estimated 6\.61% of equity/)).toBeInTheDocument()
+  })
+
+  it('names the engine’s stress loss on an uncovered short, not a maximum', async () => {
+    const panel = await openAdd({
+      ...SHORT_SPREAD,
+      contract: '$470 Put Jan 15',
+      legs: [SHORT_SPREAD.legs[0]],
+    })
+
+    expect(within(panel).getByText(/±2σ stress loss/)).toBeInTheDocument()
+    // A short put's loss does end, and the payoff view beside this prints it.
+    expect(within(panel).queryByText(/maximum loss/)).not.toBeInTheDocument()
+    expect(within(panel).queryByText(/% of equity/)).not.toBeInTheDocument()
+  })
+
+  it('says the balance could not be read, never 0%', async () => {
+    const panel = await openAdd(LONG_CALL, {
+      paper: jsonResponse(500, { error: { code: 'boom', message: 'Balance unreadable.' } }),
+    })
+
+    expect(
+      await within(panel).findByText(/balance could not be read/, {}, { timeout: 4000 }),
+    ).toBeInTheDocument()
+    expect(within(panel).queryByText(/% of equity/)).not.toBeInTheDocument()
+  })
+
+  it('says the balance is still being read while it is', async () => {
+    const panel = await openAdd(LONG_CALL, { paper: jsonResponse(200, pending()) })
+
+    expect(within(panel).getByText(/balance is still being read/)).toBeInTheDocument()
+    expect(within(panel).queryByText(/% of equity/)).not.toBeInTheDocument()
   })
 })
 

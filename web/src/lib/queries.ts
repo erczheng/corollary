@@ -425,6 +425,13 @@ export function useChain(underlying: string | null, query: ChainQuery = {}) {
   })
 }
 
+/** Reads the open chain again. One nobody has open is only marked stale, so
+ * it is read when it is next opened. */
+export function useRefreshChain() {
+  const client = useQueryClient()
+  return () => client.invalidateQueries({ queryKey: ['markets', 'chain'] })
+}
+
 /* -------------------------------------------------------------------------
  * Engine
  * ---------------------------------------------------------------------- */

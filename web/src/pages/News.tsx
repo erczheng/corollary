@@ -290,7 +290,8 @@ function EmptyFeed({
   filter: NewsFilter
   onWidenScope: () => void
 }) {
-  if (filter.sentiment !== null && filter.sentiment !== 'unclassified') {
+  const narrowed = filter.sector !== null || filter.publisher !== null
+  if (filter.sentiment !== null && filter.sentiment !== 'unclassified' && !narrowed) {
     return (
       <p className="py-6 text-body-md text-on-surface-variant">
         No headlines labelled {SENTIMENT_LABEL[filter.sentiment]}{' '}
@@ -302,7 +303,7 @@ function EmptyFeed({
       </p>
     )
   }
-  if (filter.sector !== null || filter.publisher !== null) {
+  if (filter.sentiment !== null || narrowed) {
     return (
       <p className="py-6 text-body-md text-on-surface-variant">
         No headlines match those filters {LOOKBACK_PHRASE[filter.lookback]}. They combine rather
@@ -427,6 +428,9 @@ function LiveFeed({
   }
 
   const pageCount = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1
+  // The total can shrink under an open page, and the server answers a page
+  // past the end with no rows.
+  if (data && page > pageCount) setPage(pageCount)
 
   return (
     <section aria-labelledby="live-feed-heading">
@@ -700,17 +704,14 @@ function MoverReasonLine({ reason }: { reason: NewsMoverReason }) {
 function MoverRow({
   mover,
   lookback,
-  watching,
-  failed,
-  onWatch,
 }: {
   mover: NewsMover
   /** Decides whether an article time needs its date (`moverArticleTime`). */
   lookback: NewsLookback
-  watching: boolean
-  failed: unknown
-  onWatch: () => void
 }) {
+  // One mutation per row: a shared one reports only its latest call, so a
+  // refusal for this name would be lost once another was watched.
+  const add = useAddWatch()
   const conflicting = mover.directions.length > 1
   return (
     <li className="py-3">
@@ -739,12 +740,12 @@ function MoverRow({
             matters. */}
         <button
           type="button"
-          onClick={onWatch}
-          disabled={watching}
+          onClick={() => add.mutate(mover.ticker)}
+          disabled={add.isPending}
           aria-label={`Watch ${mover.ticker}`}
           className="ml-auto rounded bg-primary px-2 py-0.5 text-label-sm text-on-primary disabled:opacity-50"
         >
-          {watching ? 'Adding…' : 'Watch'}
+          {add.isPending ? 'Adding…' : 'Watch'}
         </button>
       </div>
 
@@ -803,9 +804,9 @@ function MoverRow({
         </p>
       ) : null}
 
-      {failed ? (
+      {add.isError ? (
         <div className="mt-1">
-          <RequestFailed error={failed} what="the watch list" />
+          <RequestFailed error={add.error} what="the watch list" />
         </div>
       ) : null}
     </li>
@@ -844,7 +845,6 @@ function NonePassed({ movers }: { movers: NewsMovers }) {
 
 function MoversInTheNews({ lookback }: { lookback: NewsLookback }) {
   const movers = useNewsMovers(lookback)
-  const add = useAddWatch()
   const data = movers.data
   const empty = data ? moversEmptyState(data) : null
   // From the panel's own reasons, never the feed's page (Q22): the feed can
@@ -909,14 +909,7 @@ function MoversInTheNews({ lookback }: { lookback: NewsLookback }) {
               {/* The server's order, exactly. Rules rows rank first and the
                   client never re-ranks — the one-sort rule markets.ts keeps. */}
               {data.items.map((m) => (
-                <MoverRow
-                  key={m.ticker}
-                  mover={m}
-                  lookback={lookback}
-                  watching={add.isPending && add.variables === m.ticker}
-                  failed={add.isError && add.variables === m.ticker ? add.error : null}
-                  onWatch={() => add.mutate(m.ticker)}
-                />
+                <MoverRow key={m.ticker} mover={m} lookback={lookback} />
               ))}
             </ol>
           ) : null}
@@ -966,12 +959,18 @@ function ManualWatches() {
     >
       {watch.isPending ? (
         <p className="mt-3 text-caption text-on-surface-variant">Loading the watch list…</p>
-      ) : watch.isError ? (
+      ) : !list ? (
         <div className="mt-3">
           <RequestFailed error={watch.error} what="the watch list" />
         </div>
-      ) : list ? (
+      ) : (
         <>
+          {/* A failed re-read keeps the last answer on screen, and says so. */}
+          {watch.isError ? (
+            <div className="mt-2">
+              <RequestFailed error={watch.error} what="the watch list" />
+            </div>
+          ) : null}
           {list.seedMissing ? (
             <p className="mt-2 text-caption text-on-surface-variant">
               The SPDR holdings seed is not built, so sector leaders are not watched yet — they
@@ -1040,7 +1039,7 @@ function ManualWatches() {
             </p>
           ) : null}
         </>
-      ) : null}
+      )}
     </RailCard>
   )
 }
@@ -1743,7 +1742,7 @@ export function News() {
             Market intelligence, sentiment and what is scheduled ahead.
           </p>
         </div>
-        <LiveStatus at={feedAt} kind="poll" />
+        <LiveStatus at={feedAt} kind="news" />
       </div>
 
       {/* The rail comes first in the source, so a screen reader and a narrow

@@ -225,13 +225,12 @@ export function PerformanceChart({
 
       {points.length > 0 && !isPending && !isError && (
         /* The first point is the broker's, often before the engine existed
-         * (PRD §8.1). Date comparison uses the intraday key's UTC date
-         * against t₀'s. */
+         * (PRD §8.1). */
         <p className="mt-6 max-w-prose text-caption text-on-surface-variant">
           The broker's own equity curve, from {pointLabel(points[0].key)}.{' '}
           {t0 === null
             ? 'Corollary’s first run is not recorded, so none of this is attributed to the engine.'
-            : points[0].key.slice(0, 10) < t0.slice(0, 10)
+            : startsBefore(points[0].key, t0, resolution)
               ? `Part of this window predates Corollary’s first run on ${formatDateTimeET(t0)} ET — it is the account’s history, not the engine’s record.`
               : `Entirely since Corollary’s first run on ${formatDateTimeET(t0)} ET.`}{' '}
           Nothing is reconstructed. Drag across the chart to measure a period.
@@ -239,6 +238,12 @@ export function PerformanceChart({
       )}
     </div>
   )
+}
+
+/** Whether a series point falls before the engine's first run. An intraday key
+ * is an instant, so it compares as one; a daily key has only its date. */
+function startsBefore(key: string, t0: string, resolution: ChartSeries['resolution']): boolean {
+  return resolution === 'intraday' ? Date.parse(key) < Date.parse(t0) : key < t0.slice(0, 10)
 }
 
 function Plot({

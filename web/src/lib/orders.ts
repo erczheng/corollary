@@ -374,21 +374,37 @@ export function payoffCurve(position: Position, steps = 81): PayoffPoint[] {
   })
 }
 
-/** Underlying prices where the curve crosses zero, found by linear
- * interpolation across a sign change. Numeric rather than closed-form so
- * it works for any structure, including ones with more legs than the
- * fixtures currently carry. */
-export function breakevens(curve: PayoffPoint[]): number[] {
+/** Contracts of one right held per unit, long less short. Below zero, some of
+ * the shorts have nothing covering them. */
+function netHeld(position: Position, right: PositionLeg['right']): number {
+  return position.legs.reduce(
+    (net, leg) => (leg.right === right ? net + leg.ratio * (leg.side === 'long' ? 1 : -1) : net),
+    0,
+  )
+}
+
+/** Underlying prices where the payoff at expiry crosses zero, lowest first.
+ *
+ * Exact, and not read off `payoffCurve`: a sample can land on zero, and a
+ * breakeven can lie outside the plotted window. The payoff is a straight line
+ * between strikes, so each crossing is found on its own segment. Only where
+ * `expiresTogether`. */
+export function breakevens(position: Position): number[] {
+  const strikes = [...new Set(position.legs.map((leg) => leg.strike))].sort((a, b) => a - b)
   const out: number[] = []
-  for (let i = 1; i < curve.length; i++) {
-    const a = curve[i - 1]
-    const b = curve[i]
-    if (a.pnl === 0) out.push(a.underlying)
-    else if (a.pnl < 0 !== b.pnl < 0) {
-      const t = Math.abs(a.pnl) / (Math.abs(a.pnl) + Math.abs(b.pnl))
-      out.push(round2(a.underlying + (b.underlying - a.underlying) * t))
+  let from = { underlying: 0, pnl: payoffAt(position, 0) }
+  for (const strike of strikes) {
+    const to = { underlying: strike, pnl: payoffAt(position, strike) }
+    if (from.pnl * to.pnl < 0) {
+      const t = Math.abs(from.pnl) / (Math.abs(from.pnl) + Math.abs(to.pnl))
+      out.push(round2(from.underlying + (to.underlying - from.underlying) * t))
     }
+    if (to.pnl === 0) out.push(strike)
+    from = to
   }
+  // Above the highest strike only the calls move the payoff.
+  const slope = netHeld(position, 'call') * position.quantity * CONTRACT_MULTIPLIER
+  if (from.pnl * slope < 0) out.push(round2(from.underlying - from.pnl / slope))
   return out
 }
 
@@ -413,10 +429,7 @@ export function expiresTogether(position: Position): boolean {
  * the calls alone decide which way it runs. Only where `expiresTogether`. */
 export function payoffBounds(position: Position): { maxProfit: number | null; maxLoss: number | null } {
   const pnls = [0, ...position.legs.map((leg) => leg.strike)].map((at) => payoffAt(position, at))
-  const callsHeld = position.legs.reduce(
-    (net, leg) => (leg.right === 'call' ? net + leg.ratio * (leg.side === 'long' ? 1 : -1) : net),
-    0,
-  )
+  const callsHeld = netHeld(position, 'call')
   return {
     maxProfit: callsHeld > 0 ? null : Math.max(...pnls),
     maxLoss: callsHeld < 0 ? null : Math.min(...pnls),
@@ -427,17 +440,34 @@ export function payoffBounds(position: Position): { maxProfit: number | null; ma
 // Risk limits — advisory only
 // -------------------------------------------------------------------- //
 
-/** What adding to this position would risk, as a percentage of equity.
+/** What adding to a position would risk, in the terms CLAUDE.md rule 4
+ * defines: the maximum loss at expiry, which for a long option is the premium.
+ * Measured on the contracts being added at the price they would trade at, not
+ * at what the position opened for.
  *
- * This is an **estimate for display**, never an approval. CLAUDE.md rule 4
+ * `undefined` is a short with nothing covering it, whose limit is a stress loss
+ * only the engine computes. `mixed_expiries` has no payoff on one day to take a
+ * maximum from. Neither has a figure to show. `pct` is null without a positive
+ * equity to measure against. */
+export type AddedRisk =
+  | { kind: 'defined'; pct: number | null }
+  | { kind: 'undefined' }
+  | { kind: 'mixed_expiries' }
+
+/** This is an **estimate for display**, never an approval. CLAUDE.md rule 4
  * is explicit that the engine enforces limits and a value arriving from
  * the client is never trusted; the UI's job here is to make a rejection
  * unsurprising, not to pre-empt one. The ticket renders this beside the
  * ceiling and lets you submit either way — the risk manager decides. */
-export function addedRiskPct(position: Position, quantity: number, equity: number): number {
-  if (equity <= 0) return 0
-  const perUnit = Math.abs(openUnitValue(position))
-  return round2(((perUnit * quantity * CONTRACT_MULTIPLIER) / equity) * 100)
+export function addedRisk(position: Position, draft: OrderDraft, equity: number | null): AddedRisk {
+  if (!expiresTogether(position)) return { kind: 'mixed_expiries' }
+  const { kind, pricePerContract } = estimate(position, draft)
+  const paid = kind === 'cost' ? pricePerContract : -pricePerContract
+  const { maxLoss } = payoffBounds({ ...position, quantity: 1, costBasis: paid * CONTRACT_MULTIPLIER })
+  // A short put's loss does end, at a worthless stock, but it is still uncovered.
+  if (maxLoss === null || netHeld(position, 'put') < 0) return { kind: 'undefined' }
+  if (equity === null || equity <= 0) return { kind: 'defined', pct: null }
+  return { kind: 'defined', pct: round2(((Math.max(0, -maxLoss) * draft.quantity) / equity) * 100) }
 }
 
 // -------------------------------------------------------------------- //

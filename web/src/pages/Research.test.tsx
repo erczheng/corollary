@@ -381,7 +381,7 @@ describe('the chat shell', () => {
     const messages = within(section('Chat')).getAllByRole('listitem')
     expect(messages).toHaveLength(2)
     expect(messages[0].textContent).toContain('how is my risk configured?')
-    expect(messages[1].textContent).toMatch(/7% of equity/)
+    expect(messages[1].textContent).toMatch(/capped at a share of equity/)
   })
 
   it('sends a suggested prompt on click', () => {

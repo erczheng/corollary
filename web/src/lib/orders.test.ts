@@ -26,7 +26,7 @@ import {
   structureValue,
   validateExit,
   validateOrder,
-  addedRiskPct,
+  addedRisk,
   estimateOpen,
   occSymbol,
   openCrossingPrice,
@@ -335,7 +335,7 @@ describe('payoff at expiry', () => {
     expect(payoffAt(liveSpread, 500)).toBe(340)
     expect(payoffAt(liveSpread, 400)).toBe(-660)
     expect(payoffBounds(liveSpread)).toEqual({ maxProfit: 340, maxLoss: -660 })
-    expect(breakevens(payoffCurve(liveSpread))).toEqual([466.6])
+    expect(breakevens(liveSpread)).toEqual([466.6])
   })
 
   it('takes a short put’s loss all the way to a worthless stock', () => {
@@ -375,9 +375,49 @@ describe('payoff at expiry', () => {
 
   it('finds the breakeven where the curve crosses zero', () => {
     // A credit spread breaks even at the short strike less the credit.
-    const [be] = breakevens(payoffCurve(shortSpread))
+    const [be] = breakevens(shortSpread)
     expect(be).toBeGreaterThan(429)
     expect(be).toBeLessThan(429.5)
+  })
+
+  it('states each breakeven once, wherever it falls', () => {
+    const call = (costBasis: number): Position => ({
+      ...longCall,
+      underlying: 47,
+      quantity: 1,
+      costBasis,
+      legs: [{ ...longCall.legs[0], strike: 50 }],
+    })
+    expect(breakevens(call(380))).toEqual([53.8])
+    // Past the right-hand edge of the plotted curve.
+    expect(breakevens(call(605))).toEqual([56.05])
+  })
+
+  it('finds both breakevens of a straddle, and one that sits on a strike', () => {
+    const [leg] = longCall.legs
+    const straddle: Position = {
+      ...longCall,
+      quantity: 1,
+      costBasis: 1000,
+      legs: [
+        { ...leg, strike: 100 },
+        { ...leg, strike: 100, right: 'put' },
+      ],
+    }
+    expect(breakevens(straddle)).toEqual([90, 110])
+    // A $10-wide call spread sold for the full width breaks even at the long
+    // strike and stays at zero above it.
+    const fullWidth: Position = {
+      ...longCall,
+      direction: 'short',
+      quantity: 1,
+      costBasis: -1000,
+      legs: [
+        { ...leg, strike: 100, side: 'short' },
+        { ...leg, strike: 110 },
+      ],
+    }
+    expect(breakevens(fullWidth)).toEqual([110])
   })
 
   it('spans every strike and the current underlying', () => {
@@ -496,13 +536,42 @@ describe('exitTrigger', () => {
 })
 
 describe('added risk is advisory', () => {
+  const adding = (quantity: number, over: Parameters<typeof draft>[0] = {}) =>
+    draft({ mode: 'add', quantity, ...over })
+
   it('scales with quantity against equity', () => {
     // 1.75 per unit × 2 contracts × 100 = 350, against 35,000 equity.
-    expect(addedRiskPct(longCall, 2, 35_000)).toBe(1)
+    // Bought at 1.00 and now 9.90 / 10.10: what is added costs today's ask.
+    const moved = { ...longCall, quantity: 1, costBasis: 100, bid: 9.9, ask: 10.1, last: 10 }
+    expect(addedRisk(moved, adding(1), 10_000)).toEqual({ kind: 'defined', pct: 10.1 })
+    const limit = adding(2, { orderType: 'limit', limitPrice: 9.5 })
+    expect(addedRisk(moved, limit, 10_000)).toEqual({ kind: 'defined', pct: 19 })
   })
 
-  it('never divides by a zero or negative equity', () => {
-    expect(addedRiskPct(longCall, 2, 0)).toBe(0)
+  it('sizes a credit spread by its maximum loss, not by the credit', () => {
+    // Opened for 3.40, and selling another now takes in 0.40: on a $10-wide
+    // spread that leaves 9.60 to lose, $9,600 on ten.
+    const decayed = { ...liveSpread, bid: -0.6, ask: -0.4, last: -0.5 }
+    expect(addedRisk(decayed, adding(10), 100_000)).toEqual({ kind: 'defined', pct: 9.6 })
+  })
+
+  it('states no figure for an uncovered short, put or call', () => {
+    expect(addedRisk(liveShortPut, adding(1), 100_000)).toEqual({ kind: 'undefined' })
+    expect(addedRisk(liveShortCall, adding(1), 100_000)).toEqual({ kind: 'undefined' })
+    const [short, long] = liveSpread.legs
+    const twoAgainstOne = { ...liveSpread, legs: [{ ...short, ratio: 2 }, long] }
+    expect(addedRisk(twoAgainstOne, adding(1), 100_000)).toEqual({ kind: 'undefined' })
+  })
+
+  it('states no figure where the legs expire on different dates', () => {
+    const [short, long] = liveSpread.legs
+    const diagonal = { ...liveSpread, legs: [short, { ...long, symbol: 'AMD270219P00460000' }] }
+    expect(addedRisk(diagonal, adding(1), 100_000)).toEqual({ kind: 'mixed_expiries' })
+  })
+
+  it('has no share to state without a positive equity', () => {
+    expect(addedRisk(longCall, adding(2), 0)).toEqual({ kind: 'defined', pct: null })
+    expect(addedRisk(longCall, adding(2), null)).toEqual({ kind: 'defined', pct: null })
   })
 })
 

@@ -59,6 +59,11 @@ export function SymbolCombobox({
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === 'Tab') {
+      setOpen(false)
+      return
+    }
+
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
       if (!open) {
@@ -108,6 +113,8 @@ export function SymbolCombobox({
           setOpen(true)
         }}
         onFocus={() => setOpen(true)}
+        // A choice leaves the box focused, so the next click fires no focus.
+        onClick={() => setOpen(true)}
         onKeyDown={onKeyDown}
         className={`w-40 rounded border border-outline bg-surface px-2 py-2 text-label-md focus:border-primary ${
           query === '' ? 'text-on-surface placeholder:text-on-surface' : 'text-on-surface'

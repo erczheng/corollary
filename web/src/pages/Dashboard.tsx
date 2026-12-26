@@ -248,7 +248,7 @@ export function Dashboard() {
      longer exists under a name that has changed. Strategies stay a fixture
      this phase — there is no engine to run one — and the caption under the
      controls says so rather than letting the list read as live. */
-  const activeStrategy = strategies.find((s) => s.id === activeStrategyId) ?? strategies[0]
+  const activeStrategy = strategies.find((s) => s.id === activeStrategyId)
 
   // Halt is the *engine's* state now, not the UI's. Manual/Auto still decides
   // whether the engine would act unattended, and the pill reports that, but
@@ -264,6 +264,8 @@ export function Dashboard() {
   const readAt = oldestRead([
     accountQuery.dataUpdatedAt,
     historyQuery.dataUpdatedAt,
+    statsQuery.dataUpdatedAt,
+    positionsQuery.dataUpdatedAt,
     executionsQuery.dataUpdatedAt,
     engineQuery.dataUpdatedAt,
   ])
@@ -381,6 +383,11 @@ export function Dashboard() {
             aria-label="Active strategy"
             className="appearance-none whitespace-nowrap rounded-full border border-outline bg-surface-container-low py-2 pl-4 pr-8 text-label-md text-on-surface focus:border-primary"
           >
+            {!activeStrategy && (
+              <option value="" disabled>
+                No active strategy
+              </option>
+            )}
             {strategies.map((s) => (
               <option key={s.id} value={s.id}>
                 Strategy: {formatStrategyName(s.name)}
@@ -439,9 +446,11 @@ export function Dashboard() {
         {FLATTEN_UNAVAILABLE_REASON}{' '}
         {positionsQuery.isPending
           ? ''
-          : openPositionCount === 1
-            ? 'There is 1 open position in this account.'
-            : `There are ${openPositionCount} open positions in this account.`}{' '}
+          : positionsQuery.isError
+            ? 'The open positions in this account could not be read.'
+            : openPositionCount === 1
+              ? 'There is 1 open position in this account.'
+              : `There are ${openPositionCount} open positions in this account.`}{' '}
         Strategies are still fixtures in this phase — the scanner that would run one arrives with
         the engine, so the selector above records a preference and nothing acts on it yet.
       </p>
@@ -459,12 +468,13 @@ export function Dashboard() {
           `gutter`), down and across alike, so the whitespace framing any card
           measures the same in both directions. */}
       <div className="mt-8 grid grid-cols-1 gap-8 sm:grid-cols-3">
-        {accountQuery.isPending || !account ? (
+        {accountQuery.isPending && (
           <>
             <StatCardSkeleton label="Loading total balance" />
             <StatCardSkeleton label="Loading the day's change" />
           </>
-        ) : (
+        )}
+        {account && (
           <>
             <StatCard
               label="Total balance"
@@ -496,9 +506,8 @@ export function Dashboard() {
           </>
         )}
 
-        {statsQuery.isPending ? (
-          <StatCardSkeleton label="Loading the win rate" />
-        ) : (
+        {statsQuery.isPending && <StatCardSkeleton label="Loading the win rate" />}
+        {statsQuery.data && (
           <WinRateCard stats={statsQuery.data} accountLabel={accountLabel} />
         )}
       </div>
@@ -506,6 +515,12 @@ export function Dashboard() {
       {accountQuery.isError && (
         <div className="mt-4">
           <RequestFailed error={accountQuery.error} what="the account balance" />
+        </div>
+      )}
+
+      {statsQuery.isError && (
+        <div className="mt-4">
+          <RequestFailed error={statsQuery.error} what="the win rate" />
         </div>
       )}
 
@@ -632,11 +647,11 @@ function WinRateCard({
   stats,
   accountLabel,
 }: {
-  stats: ActivityStats | undefined
+  stats: ActivityStats
   accountLabel: string
 }) {
   const rate = realizedWinRate(stats)
-  const settled = stats ? stats.wins + stats.losses : 0
+  const settled = stats.wins + stats.losses
 
   return (
     <StatCard

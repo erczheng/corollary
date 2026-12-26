@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ConfirmDialog } from './ConfirmDialog'
 import { useUIStore } from '../lib/store'
 import {
@@ -13,7 +13,7 @@ import { useRiskLimits } from '../lib/queries'
 import {
   MULTI_LEG_NOTE,
   ORDER_SIDE_LABEL,
-  addedRiskPct,
+  addedRisk,
   daysToExpiry,
   availableOrderTypes,
   estimate,
@@ -60,8 +60,10 @@ interface OrderTicketProps {
   position: Position
   mode: TicketMode
   onModeChange: (mode: TicketMode) => void
-  /** Account equity, for the advisory risk estimate. Display only. */
-  equity: number
+  /** Account equity, for the advisory risk estimate. Display only. Null while
+   * the balance is being read or when it could not be. */
+  equity: number | null
+  equityPending: boolean
   strategyName: string | null
   /** When set, the submit button is disabled with this reason and the confirm cannot open. */
   submitUnavailableReason?: string
@@ -72,6 +74,7 @@ export function OrderTicket({
   mode,
   onModeChange,
   equity,
+  equityPending,
   strategyName,
   submitUnavailableReason,
 }: OrderTicketProps) {
@@ -82,40 +85,51 @@ export function OrderTicket({
 
   const types = availableOrderTypes(position)
 
-  const [quantity, setQuantity] = useState(String(position.quantity))
+  // Fixed when the action starts: a background read must not resize the order.
+  const startingQuantity = mode === 'add' ? '1' : String(position.quantity)
+  const [quantity, setQuantity] = useState(startingQuantity)
   const [orderType, setOrderType] = useState<OrderType>(types[0])
-  const [limitPrice, setLimitPrice] = useState(String(midPrice(orderQuote(position))))
+  // Null is a field not typed in. It shows a default that follows the position,
+  // so a background read moves the default and never what was typed.
+  const [typedLimit, setLimitPrice] = useState<string | null>(null)
   const [stopPrice, setStopPrice] = useState('')
   const [timeInForce, setTimeInForce] = useState<TimeInForce>('day')
   const [confirming, setConfirming] = useState(false)
 
   const existing = position.attachedExit
-  const [takeProfit, setTakeProfit] = useState(existing ? String(existing.takeProfit) : '')
-  const [exitStop, setExitStop] = useState(existing ? String(existing.stopPrice) : '')
-  const [exitStopLimit, setExitStopLimit] = useState(
-    existing?.stopLimitPrice != null ? String(existing.stopLimitPrice) : '',
-  )
-  const [exitTif, setExitTif] = useState<TimeInForce>(existing?.timeInForce ?? 'gtc')
+  const [typedTakeProfit, setTakeProfit] = useState<string | null>(null)
+  const [typedExitStop, setExitStop] = useState<string | null>(null)
+  const [typedExitStopLimit, setExitStopLimit] = useState<string | null>(null)
+  const [chosenExitTif, setExitTif] = useState<TimeInForce | null>(null)
 
-  // Switching rows reuses this component, so the draft has to follow the
-  // position rather than persist across it — otherwise you inherit the
-  // last position's quantity and prices without noticing.
-  useEffect(() => {
-    setQuantity(String(position.quantity))
-    setOrderType(availableOrderTypes(position)[0])
-    setLimitPrice(String(midPrice(orderQuote(position))))
+  const limitPrice = typedLimit ?? String(midPrice(orderQuote(position)))
+  const takeProfit = typedTakeProfit ?? String(existing?.takeProfit ?? '')
+  const exitStop = typedExitStop ?? String(existing?.stopPrice ?? '')
+  const exitStopLimit = typedExitStopLimit ?? String(existing?.stopLimitPrice ?? '')
+  const exitTif = chosenExitTif ?? existing?.timeInForce ?? 'gtc'
+
+  function resetDraft() {
+    setQuantity(startingQuantity)
+    setOrderType(types[0])
+    setLimitPrice(null)
     setStopPrice('')
-    const attached = position.attachedExit
-    setTakeProfit(attached ? String(attached.takeProfit) : '')
-    setExitStop(attached ? String(attached.stopPrice) : '')
-    setExitStopLimit(attached?.stopLimitPrice != null ? String(attached.stopLimitPrice) : '')
-    setExitTif(attached?.timeInForce ?? 'gtc')
-  }, [position])
+    setTakeProfit(null)
+    setExitStop(null)
+    setExitStopLimit(null)
+    setExitTif(null)
+  }
+
+  // A draft belongs to one position. Otherwise the next one inherits its
+  // quantity and prices without anyone noticing.
+  useEffect(() => {
+    resetDraft()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [position.id])
 
   useEffect(() => {
-    if (mode === 'close') setQuantity(String(position.quantity))
-    if (mode === 'add') setQuantity('1')
-  }, [mode, position.quantity])
+    setQuantity(startingQuantity)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode])
 
   const orderMode = mode === 'exit' ? 'close' : mode
   const draft: OrderDraft = {
@@ -139,13 +153,11 @@ export function OrderTicket({
   const side = resolvedSide(position, orderMode)
   const quote = orderQuote(position)
 
-  const riskPct = useMemo(
-    () => addedRiskPct(position, draft.quantity, equity),
-    [position, draft.quantity, equity],
-  )
+  const risk = addedRisk(position, { ...draft, mode: 'add' }, equity)
   /* Read from the server so it matches Settings; null means none is configured
-     and is said in words below. */
-  const riskCeiling = riskLimitFor(riskLimitsQuery.data ?? [], 'max_risk_per_trade_pct')
+     and is said in words below. Undefined until the limits have been read. */
+  const riskCeiling =
+    riskLimitsQuery.data && riskLimitFor(riskLimitsQuery.data, 'max_risk_per_trade_pct')
 
   const dte = daysToExpiry(position.expiry, marketToday())
   /* A GTC order cannot outlive the contract it is written on — the
@@ -172,6 +184,7 @@ export function OrderTicket({
     } else {
       submitPositionOrder(position.id, draft)
     }
+    resetDraft()
     setConfirming(false)
   }
 
@@ -376,11 +389,31 @@ export function OrderTicket({
                This exists so a rejection is unsurprising, not to pre-empt
                one — the ticket still submits and lets the risk manager
                decide. */
-            <p className="text-caption text-on-surface-variant">
-              Adds an estimated {formatPct(riskPct)} of equity
-              {riskCeiling === null
-                ? '. No per-trade ceiling is configured'
-                : ` against a ${riskCeiling}% per-trade ceiling`}
+            <p
+              className={`text-caption ${
+                risk.kind === 'defined' && equity !== null ? 'text-on-surface-variant' : 'text-caution'
+              }`}
+            >
+              {risk.kind === 'undefined'
+                ? 'An uncovered short is an undefined-risk position. The engine sizes it against a ±2σ stress loss ' +
+                  `on ${position.symbol}’s 20-day realized volatility, which this ticket does not have`
+                : risk.kind === 'mixed_expiries'
+                  ? 'The legs expire on different dates, so this ticket cannot state a maximum loss'
+                  : equity === null
+                    ? equityPending
+                      ? 'The account balance is still being read, so the share of equity this adds is not known yet'
+                      : 'The account balance could not be read, so the share of equity this adds is unknown'
+                    : risk.pct === null
+                      ? 'This account has no equity to measure the added risk against'
+                      : `Adds an estimated ${formatPct(risk.pct)} of equity${
+                          riskCeiling === undefined
+                            ? riskLimitsQuery.isPending
+                              ? '. The per-trade ceiling is still being read'
+                              : '. The per-trade ceiling could not be read'
+                            : riskCeiling === null
+                              ? '. No per-trade ceiling is configured'
+                              : ` against a ${riskCeiling}% per-trade ceiling`
+                        }`}
               . The risk manager decides; this is an estimate.
             </p>
           )}
@@ -416,7 +449,10 @@ export function OrderTicket({
         {mode === 'exit' && existing && submitUnavailableReason === undefined && (
           <button
             type="button"
-            onClick={() => cancelExit(position.id)}
+            onClick={() => {
+              cancelExit(position.id)
+              resetDraft()
+            }}
             className="rounded border border-error px-4 py-2 text-label-md text-error transition-colors duration-base ease-standard hover:bg-error-container"
           >
             Cancel exit
@@ -464,7 +500,15 @@ export function OrderTicket({
         }
         onConfirm={submit}
         onCancel={() => setConfirming(false)}
-      />
+        // A background read can shrink the position while this is open.
+        confirmDisabled={errors.length > 0}
+      >
+        {errors.map((e) => (
+          <p key={e} className="mt-3 text-body-md text-error">
+            {e}
+          </p>
+        ))}
+      </ConfirmDialog>
     </form>
   )
 }
