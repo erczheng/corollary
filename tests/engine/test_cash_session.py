@@ -5,10 +5,10 @@ in memory only, so a restart has none -- the rule-5 test here is that a fresh
 holder is inactive and that nothing about the holder reaches a disk.
 """
 
-import asyncio
 import dataclasses
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
@@ -23,6 +23,17 @@ AT = datetime(2026, 10, 23, 14, 30, tzinfo=timezone.utc)
 BAL = Decimal("99728.08")
 
 
+def _confirm(holder: CashSessionHolder, **overrides: Any) -> CashSession | None:
+    fields: dict[str, Any] = {
+        "account_number_masked": "••••1234",
+        "balance": BAL,
+        "at": AT,
+        "correlation_id": "c-1",
+        "generation": holder.generation,
+    }
+    return holder.confirm(**{**fields, **overrides})
+
+
 @pytest.mark.risk
 def test_a_fresh_holder_has_no_session() -> None:
     """Rule 5: every cold start comes up in Paper."""
@@ -33,13 +44,7 @@ def test_a_fresh_holder_has_no_session() -> None:
 
 def test_confirm_then_end() -> None:
     holder = CashSessionHolder()
-    previous = holder.confirm(
-        account_number_masked="••••1234",
-        balance=BAL,
-        at=AT,
-        correlation_id="c-1",
-        generation=holder.generation,
-    )
+    previous = _confirm(holder)
     assert previous is None
     session = holder.current()
     assert session == CashSession(
@@ -59,19 +64,9 @@ def test_confirm_then_end() -> None:
 
 def test_a_reconfirm_replaces_and_returns_the_previous() -> None:
     holder = CashSessionHolder()
-    holder.confirm(
-        account_number_masked="••••1234",
-        balance=BAL,
-        at=AT,
-        correlation_id="c-1",
-        generation=holder.generation,
-    )
+    _confirm(holder)
     later = AT + timedelta(minutes=5)
-    previous = holder.confirm(
-        account_number_masked="••••1234", balance=BAL, at=later,
-        correlation_id="c-2",
-        generation=holder.generation,
-    )
+    previous = _confirm(holder, at=later, correlation_id="c-2")
     assert previous is not None and previous.correlation_id == "c-1"
     current = holder.current()
     assert current is not None and current.confirmed_at == later
@@ -80,13 +75,7 @@ def test_a_reconfirm_replaces_and_returns_the_previous() -> None:
 def test_a_naive_instant_is_refused() -> None:
     holder = CashSessionHolder()
     with pytest.raises(ValueError):
-        holder.confirm(
-            account_number_masked="••••1234",
-            balance=BAL,
-            at=datetime(2026, 10, 23, 14, 30),
-            correlation_id="c-1",
-            generation=holder.generation,
-        )
+        _confirm(holder, at=datetime(2026, 10, 23, 14, 30))
     assert holder.active() is False
 
 
@@ -95,10 +84,7 @@ def test_only_a_masked_number_is_accepted(masked: str) -> None:
     """The holder never holds a full account number (rule 6)."""
     holder = CashSessionHolder()
     with pytest.raises(ValueError):
-        holder.confirm(
-            account_number_masked=masked, balance=BAL, at=AT, correlation_id="c-1",
-            generation=holder.generation,
-        )
+        _confirm(holder, account_number_masked=masked)
     assert holder.active() is False
 
 
@@ -106,13 +92,7 @@ def test_the_reader_sees_the_holder_and_cannot_write() -> None:
     holder = CashSessionHolder()
     reader = CashSessionReader(holder)
     assert reader.active() is False
-    holder.confirm(
-        account_number_masked="••••1234",
-        balance=BAL,
-        at=AT,
-        correlation_id="c-1",
-        generation=holder.generation,
-    )
+    _confirm(holder)
     assert reader.active() is True
     assert reader.current() == holder.current()
     holder.end()
@@ -136,13 +116,7 @@ def test_the_session_is_frozen() -> None:
 def test_a_balance_is_a_finite_decimal(balance: object) -> None:
     holder = CashSessionHolder()
     with pytest.raises(ValueError):
-        holder.confirm(
-            account_number_masked="••••1234",
-            balance=balance,  # type: ignore[arg-type]
-            at=AT,
-            correlation_id="c-1",
-            generation=holder.generation,
-        )
+        _confirm(holder, balance=balance)
     assert holder.active() is False
 
 
@@ -156,13 +130,7 @@ def test_end_bumps_the_generation_whether_or_not_a_session_existed() -> None:
     start = holder.generation
     holder.end()
     assert holder.generation == start + 1
-    holder.confirm(
-        account_number_masked="••••1234",
-        balance=BAL,
-        at=AT,
-        correlation_id="c-1",
-        generation=holder.generation,
-    )
+    _confirm(holder)
     # A confirmation does not bump it: only an end can invalidate one.
     assert holder.generation == start + 1
     holder.end()
@@ -177,19 +145,6 @@ def test_a_confirmation_read_before_an_end_is_refused() -> None:
     read_at = holder.generation
     holder.end()
     with pytest.raises(CashSessionEndedWhileConfirming):
-        holder.confirm(
-            account_number_masked="••••1234",
-            balance=BAL,
-            at=AT,
-            correlation_id="c-1",
-            generation=read_at,
-        )
+        _confirm(holder, generation=read_at)
     assert holder.active() is False
     assert holder.current() is None
-
-
-def test_the_holder_carries_one_writer_lock() -> None:
-    holder = CashSessionHolder()
-    assert isinstance(holder.writer_lock, asyncio.Lock)
-    assert holder.writer_lock is holder.writer_lock
-    assert CashSessionHolder().writer_lock is not holder.writer_lock

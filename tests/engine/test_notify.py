@@ -12,7 +12,7 @@ import json
 import logging
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -175,19 +175,20 @@ def _halt_decision() -> HaltDecision:
     )
 
 
-def _runtime(
-    engine: Engine,
-    notifier: Any,
-    *,
-    session_factory: Callable[[], Session] | None = None,
-) -> EngineRuntime:
+def _runtime(engine: Engine, notifier: Any) -> EngineRuntime:
     return EngineRuntime(
-        session_factory=session_factory or (lambda: Session(engine)),
+        session_factory=lambda: Session(engine),
         now=lambda: AT,
         notifier=notifier,
         env={DISCORD_WEBHOOK_ENV: WEBHOOK_URL},
         correlation_ids=lambda: "halt-corr",
     )
+
+
+def _two_sink_runtime(engine: Engine, discord: DiscordNotifier) -> EngineRuntime:
+    """A runtime whose alerts go to the bell and to ``discord``."""
+    bell = DbNotifier(session_factory=lambda: Session(engine))
+    return _runtime(engine, FanoutNotifier([bell, discord]))
 
 
 def _set_route(engine: Engine, channel: str, enabled: bool) -> None:
@@ -252,13 +253,7 @@ async def test_a_hung_webhook_does_not_delay_a_halt(db_engine: Engine) -> None:
     hung = Hung()
     discord = _discord(db_engine, httpx.MockTransport(hung), timeout_seconds=0.2)
     discord.start()
-    runtime = _runtime(
-        db_engine,
-        FanoutNotifier(
-            [DbNotifier(session_factory=lambda: Session(db_engine)), discord]
-        ),
-    )
-    _set_route(db_engine, "bell", True)
+    runtime = _two_sink_runtime(db_engine, discord)
     try:
         started = time.monotonic()
         runtime.halt(_halt_decision())
@@ -282,7 +277,6 @@ async def test_emit_from_a_worker_thread_is_delivered(db_engine: Engine) -> None
     recorder = Recorder(httpx.Response(204))
     discord = _discord(db_engine, recorder.transport())
     discord.start()
-    DbNotifier(session_factory=lambda: Session(db_engine)).emit(_notification())
     try:
         thread = threading.Thread(target=discord.emit, args=(_notification(),))
         thread.start()
@@ -305,12 +299,10 @@ async def test_emit_from_a_worker_thread_is_delivered(db_engine: Engine) -> None
 async def _deliver_one(
     engine: Engine,
     transport: httpx.AsyncBaseTransport,
-    notification: Notification | None = None,
     **kwargs: Any,
 ) -> Notification:
-    """Write the notification row, deliver it to Discord, wait for the outcome."""
-    notification = notification or _notification()
-    DbNotifier(session_factory=lambda: Session(engine)).emit(notification)
+    """Deliver one notification to Discord and wait for the outcome."""
+    notification = _notification()
     discord = _discord(engine, transport, **kwargs)
     discord.start()
     try:
@@ -488,7 +480,6 @@ async def test_a_disabled_sink_records_why(db_engine: Engine) -> None:
 async def test_shutdown_records_what_it_never_sent(db_engine: Engine) -> None:
     hung = Hung()
     notification = _notification()
-    DbNotifier(session_factory=lambda: Session(db_engine)).emit(notification)
     discord = _discord(
         db_engine,
         httpx.MockTransport(hung),
@@ -526,7 +517,6 @@ async def test_a_client_that_cannot_be_built_drops_every_alert_at_once(
         raise FileNotFoundError("SSL_CERT_FILE points nowhere")
 
     notification = _notification()
-    DbNotifier(session_factory=lambda: Session(db_engine)).emit(notification)
     discord = _discord(db_engine, Recorder().transport())
     monkeypatch.setattr(httpx, "AsyncClient", no_client)
     with pytest.raises(FileNotFoundError):
@@ -546,7 +536,6 @@ async def test_a_dead_delivery_task_drops_every_alert_at_once(db_engine: Engine)
     """A ``_run`` task that has ended for any reason delivers nothing more."""
     recorder = Recorder()
     notification = _notification()
-    DbNotifier(session_factory=lambda: Session(db_engine)).emit(notification)
     discord = _discord(db_engine, recorder.transport())
     discord.start()
     try:
@@ -617,12 +606,7 @@ async def test_the_webhook_url_is_absent_from_a_whole_halt(
     recorder = Recorder(httpx.Response(500, text=WEBHOOK_URL), httpx.Response(204))
     discord = _discord(db_engine, recorder.transport(), sleep=Sleeps())
     discord.start()
-    runtime = _runtime(
-        db_engine,
-        FanoutNotifier(
-            [DbNotifier(session_factory=lambda: Session(db_engine)), discord]
-        ),
-    )
+    runtime = _two_sink_runtime(db_engine, discord)
     try:
         with caplog.at_level(logging.DEBUG):
             runtime.halt(_halt_decision())
@@ -630,9 +614,11 @@ async def test_the_webhook_url_is_absent_from_a_whole_halt(
     finally:
         await discord.aclose()
     assert TOKEN not in _everything_logged(caplog)
-    for row in _deliveries(db_engine):
+    deliveries, records = _deliveries(db_engine), _records(db_engine)
+    assert recorder.requests and deliveries and records
+    for row in deliveries:
         assert TOKEN not in row.detail
-    for record in _records(db_engine):
+    for record in records:
         assert TOKEN not in record.title + record.body
 
 
@@ -646,12 +632,7 @@ async def test_the_halt_alert_reaches_both_sinks(db_engine: Engine) -> None:
     recorder = Recorder(httpx.Response(204))
     discord = _discord(db_engine, recorder.transport())
     discord.start()
-    runtime = _runtime(
-        db_engine,
-        FanoutNotifier(
-            [DbNotifier(session_factory=lambda: Session(db_engine)), discord]
-        ),
-    )
+    runtime = _two_sink_runtime(db_engine, discord)
     try:
         runtime.halt(_halt_decision())
         await discord.join()
@@ -692,12 +673,7 @@ async def test_routing_is_read_at_emit_time(db_engine: Engine) -> None:
     recorder = Recorder()
     discord = _discord(db_engine, recorder.transport())
     discord.start()
-    runtime = _runtime(
-        db_engine,
-        FanoutNotifier(
-            [DbNotifier(session_factory=lambda: Session(db_engine)), discord]
-        ),
-    )
+    runtime = _two_sink_runtime(db_engine, discord)
     try:
         _set_route(db_engine, "discord", False)
         runtime.halt(_halt_decision())
