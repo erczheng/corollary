@@ -30,6 +30,10 @@ export function filterCommands(commands: Command[], query: string): Command[] {
   )
 }
 
+/** What a fresh palette highlights. Pages lead the list whatever the engine
+ * says, so this command is always there. */
+const FIRST_COMMAND_ID = `page-${DESTINATIONS[0].to}`
+
 /** Tone of a notice. `caution` is a capability this phase does not have,
  * `error` is a request that actually failed, `info` is a write that landed.
  * A Phase 2 limitation is **not** an error — nothing is broken. */
@@ -207,7 +211,10 @@ export function CommandPalette() {
   const dismissRecommendation = useUIStore((s) => s.dismissRecommendation)
 
   const [query, setQuery] = useState('')
-  const [selected, setSelected] = useState(0)
+  // The highlighted **command**, never its row number. The engine poll adds and
+  // removes rows while the palette is open, and a remembered row number puts
+  // whatever slid into that row under Enter — Execute, or Resume.
+  const [selectedId, setSelectedId] = useState<string | null>(FIRST_COMMAND_ID)
   const [notice, setNotice] = useState<Notice | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -321,9 +328,15 @@ export function CommandPalette() {
   ])
 
   const results = filterCommands(commands, query)
-  // Clamped rather than remembered: after filtering, index 7 may not exist.
-  const activeIndex = Math.min(selected, Math.max(results.length - 1, 0))
+  // -1 once the highlighted command is withdrawn. Nothing is highlighted then,
+  // and Enter does nothing until the arrows or the pointer choose a row again.
+  const activeIndex = results.findIndex((c) => c.id === selectedId)
   const active = results[activeIndex]
+
+  function moveHighlight(step: 1 | -1) {
+    const next = activeIndex === -1 ? 0 : activeIndex + step
+    if (next >= 0 && next < results.length) setSelectedId(results[next].id)
+  }
 
   useEffect(() => {
     if (open) inputRef.current?.focus()
@@ -334,7 +347,7 @@ export function CommandPalette() {
   useEffect(() => {
     if (!open) {
       setQuery('')
-      setSelected(0)
+      setSelectedId(FIRST_COMMAND_ID)
     }
   }, [open])
 
@@ -386,15 +399,15 @@ export function CommandPalette() {
             aria-activedescendant={active ? `palette-${active.id}` : undefined}
             onChange={(e) => {
               setQuery(e.target.value)
-              setSelected(0)
+              setSelectedId(filterCommands(commands, e.target.value)[0]?.id ?? null)
             }}
             onKeyDown={(e) => {
               if (e.key === 'ArrowDown') {
                 e.preventDefault()
-                setSelected((i) => Math.min(i + 1, results.length - 1))
+                moveHighlight(1)
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault()
-                setSelected((i) => Math.max(i - 1, 0))
+                moveHighlight(-1)
               } else if (e.key === 'Enter') {
                 e.preventDefault()
                 runActive()
@@ -421,7 +434,8 @@ export function CommandPalette() {
                   id={`palette-${command.id}`}
                   role="option"
                   aria-selected={i === activeIndex}
-                  onMouseEnter={() => setSelected(i)}
+                  // Not `onMouseEnter`: rows sliding under a still pointer fire it.
+                  onMouseMove={() => setSelectedId(command.id)}
                   onClick={() => {
                     close()
                     command.run()
