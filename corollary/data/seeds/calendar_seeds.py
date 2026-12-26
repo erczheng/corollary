@@ -2,8 +2,8 @@
 
 Spec decision 8: central-bank decision dates are a committed seed per year,
 ``central_banks_<year>.csv`` beside this file, with a time only where the bank
-publishes one. A year with no seed says so -- :func:`seed_gaps` and
-:func:`banks_without_seed` answer it -- rather than going quietly empty on
+publishes one. A year with no seed says so -- :func:`seed_gaps`
+answers it -- rather than going quietly empty on
 1 January. Spec Q3: FRED's ``/releases/dates`` supplies economic-release
 *dates*; ``econ_release_times.csv`` is the hand-kept table of each release's
 usual ET *time*.
@@ -256,10 +256,6 @@ class CentralBankDecision:
     at: datetime | None
     source_url: str
     note: str
-
-    def at_et(self) -> datetime | None:
-        """The announcement instant for display in ``America/New_York``."""
-        return None if self.at is None else self.at.astimezone(ET_ZONE)
 
 
 @dataclass(frozen=True)
@@ -663,24 +659,6 @@ def seed_gaps(year: int, directory: Path | None = None) -> tuple[SeedGap, ...]:
             for bank in Bank
         )
     return seed.gaps()
-
-
-def banks_without_seed(year: int, directory: Path | None = None) -> tuple[SeedGap, ...]:
-    """The banks with no seeded dates at all for ``year`` -- no file, or unpublished.
-
-    Partial coverage is not here: that bank has a seed. :func:`seed_gaps`
-    carries both.
-    """
-    return tuple(gap for gap in seed_gaps(year, directory) if gap.kind is not GapKind.PARTIAL)
-
-
-def parse_econ_release_times(text: str, source: str = "<string>") -> EconReleaseTimes:
-    """Parse the Q3 table alone. Raises :class:`SeedError` naming ``source`` and the line.
-
-    This is the single-file structural check, for fixtures. The shipped table
-    is loaded with its series partner by :func:`load_econ_release_seeds`.
-    """
-    return _parse_econ_release_times_lines(text, source)[0]
 
 
 def _parse_econ_release_times_lines(

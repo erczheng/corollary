@@ -500,11 +500,6 @@ class FinnhubProvider(FundamentalsProvider):
         """Build from the process environment."""
         return cls(credentials=FinnhubCredentials.from_env(env), **kwargs)
 
-    @property
-    def limiter(self) -> HostRateLimiter:
-        """The budget this provider spends against. Shared by default."""
-        return self._limiter
-
     async def aclose(self) -> None:
         """Close the transport, but only if we opened it."""
         if self._owns_client:

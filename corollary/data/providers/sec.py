@@ -802,19 +802,9 @@ class SecProvider:
             return None
         return cls(user_agent=agent, **kwargs)
 
-    @property
-    def limiter(self) -> HostRateLimiter:
-        return self._limiter
-
     async def aclose(self) -> None:
         if self._owns_client:
             await self._client.aclose()
-
-    async def __aenter__(self) -> "SecProvider":
-        return self
-
-    async def __aexit__(self, *exc: object) -> None:
-        await self.aclose()
 
     # ---------------------------------------------------------------- HTTP
 

@@ -246,10 +246,6 @@ class MassiveProvider:
             )
             return None
 
-    @property
-    def limiter(self) -> HostRateLimiter:
-        return self._limiter
-
     async def aclose(self) -> None:
         """Close the transport, but only if we opened it."""
         if self._owns_client:

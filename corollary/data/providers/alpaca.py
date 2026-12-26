@@ -115,7 +115,6 @@ from corollary.engine.stream import (
     DropRule,
     Stream,
     SubscriptionPlan,
-    not_streamed_message,
     reconcile_acknowledgement,
     replan_at_cap,
 )
@@ -2744,11 +2743,6 @@ class PlanRevision:
     removed: int
     dispatched: bool
 
-    @property
-    def changed(self) -> bool:
-        """Did the subscription set move at all?"""
-        return bool(self.added or self.removed)
-
 
 class AlpacaQuoteStream(VendorStream):
     """One market-data websocket: the option stream or the stock stream.
@@ -2875,10 +2869,6 @@ class AlpacaQuoteStream(VendorStream):
     # -- what a caller can read -------------------------------------------
 
     @property
-    def stream(self) -> Stream:
-        return self._stream
-
-    @property
     def channel(self) -> str:
         return self._channel
 
@@ -2905,10 +2895,6 @@ class AlpacaQuoteStream(VendorStream):
         if self._acknowledgement is None:
             return self._plan.not_streamed
         return self._acknowledgement.not_streamed
-
-    @property
-    def message(self) -> str | None:
-        return not_streamed_message(self.not_streamed)
 
     # -- the protocol ------------------------------------------------------
 

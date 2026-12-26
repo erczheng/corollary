@@ -380,7 +380,6 @@ async def test_fewer_symbols_acknowledged_than_subscribed_counts_as_not_streamed
         await client.run_session()
 
     assert client.not_streamed == 1
-    assert client.message == "1 symbol not streamed"
     ack = client.acknowledgement
     assert ack is not None
     assert ack.channel == QUOTES_CHANNEL
@@ -955,7 +954,6 @@ async def test_a_revised_plan_with_no_connection_waits_for_the_next_handshake() 
 
     assert revision.added == 1
     assert revision.removed == 0
-    assert revision.changed is True
     assert revision.dispatched is False
     assert client.plan.subscribed == ("AAPL", "NVDA")
 
@@ -979,7 +977,8 @@ async def test_a_revised_plan_that_changes_nothing_is_not_a_resubscribe() -> Non
     )
     revision = await client.apply_plan(equity_plan("AAPL"))
 
-    assert revision.changed is False
+    assert revision.added == 0
+    assert revision.removed == 0
     assert revision.dispatched is False
     # The plan in force is kept, so the correlation id on this socket's
     # records still names the decision that reached the vendor.
@@ -1421,7 +1420,6 @@ async def test_a_coalesced_reply_equal_to_the_interim_state_is_the_surviving_mut
             assert caplog.records == []
             assert client.acknowledgement is None
             assert client.not_streamed == 0
-            assert client.message is None
 
             # And it heals on the next word from the server, which is what
             # keeps it a mute rather than a hole: NVDA is named then.
@@ -1501,7 +1499,6 @@ async def test_a_revision_before_the_handshake_is_answered_is_not_dispatched() -
         )
         revision = await client.apply_plan(equity_plan("AAPL", "NVDA"))
 
-        assert revision.changed is True
         assert revision.dispatched is False
         # The auth frame, and nothing after it.
         assert socket.sent == [{"action": "auth", "key": KEY, "secret": SECRET}]

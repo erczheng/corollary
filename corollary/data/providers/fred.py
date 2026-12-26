@@ -100,8 +100,6 @@ __all__ = [
     "vintage_window_params",
 ]
 
-logger = logging.getLogger(__name__)
-
 #: The environment variable holding the key. Named in ``.env.example``.
 FRED_API_KEY_ENV: Final = "FRED_API_KEY"
 
@@ -665,10 +663,6 @@ class FredProvider:
     ) -> "FredProvider":
         """Build from the process environment. Raises :class:`FredCredentialsError`."""
         return cls(credentials=FredCredentials.from_env(env), **kwargs)
-
-    @property
-    def limiter(self) -> HostRateLimiter:
-        return self._limiter
 
     @property
     def secrets(self) -> Sequence[str]:
