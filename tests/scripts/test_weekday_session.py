@@ -747,6 +747,21 @@ def test_the_real_execution_state_call_is_typed_dword_to_dword(ws: ModuleType) -
     assert function.restype is ctypes.c_uint32
 
 
+def test_a_client_that_cannot_be_built_is_logged_as_a_crash(
+    ws: ModuleType, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``httpx.Client()`` raises when ``SSL_CERT_FILE`` names a missing file."""
+
+    def no_client() -> None:
+        raise FileNotFoundError("SECRET path")
+
+    monkeypatch.setattr(ws, "configure_logging", lambda: None)
+    monkeypatch.setattr(ws.httpx, "Client", no_client)
+    caplog.set_level(logging.INFO, logger="weekday_session")
+    assert ws.main() == int(ws.Exit.SERVER_FAILED)
+    assert _events(caplog) == ["crashed"]
+
+
 # ------------------------------------------------- a log config that cannot load
 
 
