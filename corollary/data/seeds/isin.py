@@ -138,9 +138,6 @@ class IsinRefusal(StrEnum):
 class IsinMappingSource(Protocol):
     """What the resolver needs from OpenFIGI: :class:`~corollary.data.providers.openfigi.OpenFigiProvider`."""
 
-    @property
-    def jobs_per_request(self) -> int: ...
-
     async def map_isins(self, isins: Sequence[str]) -> dict[str, MappingResult]: ...
 
 

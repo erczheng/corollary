@@ -284,9 +284,7 @@ async def record_roots(rec: Recorder, trading: str) -> None:
         save(name, _envelope(f"/v2/options/contracts?{_qs(root_params)}", got), rec.secrets)
 
 
-async def record_bars(
-    rec: Recorder, feeds: FeedConfig, name: str = "p4_stock_bars_adv_lookback"
-) -> None:
+async def record_bars(rec: Recorder, feeds: FeedConfig) -> None:
     """One multi-symbol daily-bars page from ``adv_request_start`` -- the window
     plus Q10's one-year lookback -- to the last completed session.
 
@@ -309,7 +307,7 @@ async def record_bars(
         "sort": "asc",
     }
     got = await rec.get(DATA_BASE_URL, "/v2/stocks/bars", bar_params)
-    save(name, _envelope(f"/v2/stocks/bars?{_qs(bar_params)}", got), rec.secrets)
+    save("p4_stock_bars_adv_lookback", _envelope(f"/v2/stocks/bars?{_qs(bar_params)}", got), rec.secrets)
 
 
 # ----------------------------------------------------------------- measure

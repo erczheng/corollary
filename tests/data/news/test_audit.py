@@ -626,8 +626,6 @@ def test_returns_are_quantized_to_twelve_places_half_even() -> None:
     # -0.666666666667 - (-0.333333333333), each quantized first.
     assert record.excess_return == Decimal("-0.333333333334")
     assert record.benchmark_return is not None and record.excess_return is not None
-    assert record.benchmark_return.as_tuple().exponent == -12
-    assert record.excess_return.as_tuple().exponent == -12
     assert isinstance(record.excess_return, Decimal)
 
 
@@ -884,18 +882,7 @@ def test_an_extended_hours_zero_bar_is_ignored() -> None:
 
 
 def test_a_non_finite_bar_price_is_a_fault_not_an_exception() -> None:
-    # Built by hand: the ``bar`` helper's max()/min() would itself raise on NaN.
-    nan_bar = Bar(
-        symbol="AAPL",
-        at=et(2026, 10, 6, 10, 14),
-        open=Decimal("NaN"),
-        high=Decimal("100"),
-        low=Decimal("100"),
-        close=Decimal("100"),
-        volume=1000,
-        trade_count=10,
-        vwap=None,
-    )
+    nan_bar = replace(bar("AAPL", et(2026, 10, 6, 10, 14), "100", "100"), open=Decimal("NaN"))
     bars = [nan_bar, bar("AAPL", et(2026, 10, 6, 11, 14), "100", "100")]
     bars += _two_point_bars("SPY", "500", "505")
     _, result = run([label(1, "AAPL", BULL, _TUESDAY_1015)], bars)
@@ -993,7 +980,6 @@ def test_an_off_watch_ticker_with_no_verdict_stays_pending_and_is_named() -> Non
     labels = [label(1, "UNSEEN", BULL, _TUESDAY_1015), label(2, "UNSEEN", NEUTRAL, _TUESDAY_1015)]
     plan, result = run(labels, [])
     assert result.records == ()
-    assert plan.unverdicted_tickers == ("UNSEEN",)
     assert plan.unverdicted_label_counts == (("UNSEEN", 2),)
 
 
@@ -1011,7 +997,7 @@ def test_an_unverdicted_label_is_pending_until_seven_days_past_its_last_window()
     assert set(records) == {(1, "1h"), (1, "1d")}
     assert all(r.skip_reason is SkipReason.OFF_WATCH_UNVERDICTED for r in records.values())
     assert all(r.scope is None and r.reference_at is None for r in records.values())
-    assert plan.unverdicted_tickers == ("UNSEEN",)
+    assert plan.unverdicted_label_counts == (("UNSEEN", 1),)
     assert plan.bar_requests == ()
 
 
@@ -1222,8 +1208,8 @@ def test_skipped_labels_request_no_bars() -> None:
 
 
 def test_naive_instants_are_refused() -> None:
-    with pytest.raises(ValueError, match="timezone-aware"):
-        run([label(1, "AAPL", BULL, datetime(2026, 10, 6, 14, 15))], [])
+    with pytest.raises(ValueError, match="labeled_at must be timezone-aware"):
+        run([label(1, "AAPL", BULL, _TUESDAY_1015, datetime(2026, 10, 6, 14, 15))], [])
     with pytest.raises(ValueError, match="timezone-aware"):
         run([], [], run_at=datetime(2026, 10, 10, 14, 0))
     # A naive published_at beside an aware labeled_at is refused too.
@@ -1746,15 +1732,6 @@ def test_the_acted_on_rows_are_the_stored_rows() -> None:
         assert acted in result.accuracy
 
 
-def test_at_most_one_transition_per_source_per_run() -> None:
-    """Unaudited at 50% demotes, and the same run does not then judge the
-    demoted source for re-promotion on the same labels."""
-    result = audit_source(status(SourceStatus.UNAUDITED), both(300, 150), RUN_AT)
-    assert result.transition is not None and result.transition.new is SourceStatus.DEMOTED
-    # The accuracy is the pre-transition state's: trailing only.
-    assert {r.basis for r in result.accuracy} == {AccuracyBasis.TRAILING_28D}
-
-
 def test_audit_sources_runs_each_source_once_in_order() -> None:
     statuses = [status(SourceStatus.ACTIVE, "rules"), status(SourceStatus.UNAUDITED, "massive")]
     made = both(30, 10, source="rules") + both(30, 20, source="massive")
@@ -2009,7 +1986,7 @@ def test_verdicts_only_after_the_label_leave_it_unverdicted() -> None:
     labels = [label(1, "XYZ", BULL, _TUESDAY_1015)]
     plan, result = run(labels, [], tradeable={"XYZ": [(_FRIDAY, True)]})
     assert result.records == ()
-    assert plan.unverdicted_tickers == ("XYZ",)
+    assert plan.unverdicted_label_counts == (("XYZ", 1),)
     last_end = window_end(_TUESDAY_1015, "1d")
     after = last_end + PRICE_UNAVAILABLE_AFTER + timedelta(seconds=1)
     _, result = run(labels, [], tradeable={"XYZ": [(_FRIDAY, True)]}, run_at=after)

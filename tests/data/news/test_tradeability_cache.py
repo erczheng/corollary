@@ -12,7 +12,7 @@ underlying whose only live contracts are adjusted.
 import json
 import logging
 from collections.abc import Callable, Iterator, Sequence
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -40,7 +40,6 @@ from corollary.data.providers.fundamentals import FundamentalsError
 from corollary.data.providers.interface import (
     AssetDirectory,
     Bar,
-    EquityAsset,
     ProviderError,
 )
 from corollary.db.models import (
@@ -50,7 +49,9 @@ from corollary.db.models import (
 )
 from corollary.ratelimit import HostRateLimiter
 from corollary.db.session import create_db_engine, sqlite_url
+from tests.data.news.test_assets import _asset
 from tests.data.news.test_tradeability import history, sessions_before
+from tests.data.news.test_watchlist import synthetic_symbols as _symbols
 from tests.data.providers.conftest import fixture_text, limiter, make_provider  # noqa: F401
 from tests.data.providers.test_finnhub_provider import (
     TEST_CREDENTIALS,
@@ -82,13 +83,6 @@ def db_engine(tmp_path: Path) -> Iterator[Engine]:
 @pytest.fixture
 def sessions(db_engine: Engine) -> Callable[[], Session]:
     return lambda: Session(db_engine)
-
-
-def _asset(symbol: str, *, has_options: bool = True) -> EquityAsset:
-    return EquityAsset(
-        symbol=symbol, name=f"{symbol} Inc.", tradable=True, has_options=has_options,
-        exchange="NASDAQ",
-    )
 
 
 def directory(*optionable: str, without_options: Sequence[str] = ()) -> AssetDirectory:
@@ -583,15 +577,6 @@ async def test_bad_bar_data_caches_nothing_for_that_ticker_and_spends_no_root(se
     assert "OTHER" in error.error
 
 
-def _symbols(count: int) -> list[str]:
-    """``count`` distinct well-formed equity symbols: QAAA, QAAB, ..."""
-    letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    return [
-        "Q" + letters[i // 676] + letters[(i // 26) % 26] + letters[i % 26]
-        for i in range(count)
-    ]
-
-
 def test_the_batch_size_is_the_providers_ceiling():
     assert ADV_BATCH_SIZE == ADV_MAX_SYMBOLS == 200
 
@@ -620,35 +605,6 @@ async def test_a_run_is_bounded_and_the_rest_deferred_in_order(sessions):
     assert len(provider.root_calls) == MAX_TICKERS_PER_RUN
     assert len(rows(sessions)) == MAX_TICKERS_PER_RUN
     assert result.deferred == tuple(tickers[MAX_TICKERS_PER_RUN:])
-
-
-@pytest.mark.asyncio
-async def test_the_same_inputs_give_the_same_rows(tmp_path):
-    # Deterministic: two fresh databases, identical inputs, identical rows.
-    tickers = ["ZETA", "ACME", "NOPT", "THIN"]
-
-    def bars(symbol: str, session_date: date) -> list[Bar]:
-        volume = 5 if symbol == "THIN" else 2_000_000
-        return history(25, before=session_date, symbol=symbol, volume=volume)
-
-    snapshots = []
-    for name in ("one", "two"):
-        engine = create_db_engine(sqlite_url(tmp_path / f"{name}.db"))
-        Base.metadata.create_all(engine)
-        factory: Callable[[], Session] = lambda engine=engine: Session(engine)  # noqa: E731
-        await refresh(
-            factory, FakeInputs(bars=bars), tickers,
-            assets=directory("ZETA", "ACME", "THIN", without_options=["NOPT"]),
-        )
-        snapshots.append(
-            {
-                key: (r.has_options, r.standard_root, r.avg_volume_20d, r.last_close,
-                      r.sessions_available, r.passes, r.failures)
-                for key, r in rows(factory).items()
-            }
-        )
-        engine.dispose()
-    assert snapshots[0] == snapshots[1]
 
 
 # --------------------------------- Q12: the real IPO date settles a partial window

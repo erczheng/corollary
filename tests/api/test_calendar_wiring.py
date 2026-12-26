@@ -1,4 +1,4 @@
-"""The lifespan hands the calendar jobs the same vendor instances as every other job.
+"""The lifespan hands the calendar, composite and consensus jobs the same vendor instances as every other job.
 
 Phase 3 step 7, unit 7.2c-2. Decision 15: one bucket per host. A calendar job
 holding a *second* Finnhub, Alpaca or FRED client would spend that host's
@@ -32,6 +32,10 @@ async def test_the_calendar_jobs_share_the_news_and_fred_jobs_vendor_instances(
         assert services.dividends is services.alpaca
         assert services.fred_releases is services.fred
         assert services.fred_vintages is services.fred
+        assert services.finnhub_recommendations is services.finnhub
+        assert services.macro_prices is services.alpaca
+        # The feed is the provider's configuration, read off the provider.
+        assert services.macro_prices.feeds.stock_historical
     await registry.aclose()
 
 
@@ -48,4 +52,6 @@ async def test_with_no_vendor_key_every_calendar_vendor_is_absent(db_engine: Eng
             None,
         )
         assert services.fred_vintages is None
+        assert services.finnhub_recommendations is None
+        assert services.macro_prices is None
     await registry.aclose()

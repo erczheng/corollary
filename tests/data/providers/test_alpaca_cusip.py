@@ -16,7 +16,6 @@ here and says so. The CUSIPs are real issuers' public identifiers, not
 credentials.
 """
 
-import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -32,7 +31,7 @@ from corollary.data.providers.interface import (
     RateLimitedError,
 )
 from corollary.ratelimit import ALPACA_PAPER_TRADING_HOST, HostRateLimiter
-from tests.data.providers.conftest import BASIC_FEEDS, TEST_CREDENTIALS, load_fixture
+from tests.data.providers.conftest import BASIC_FEEDS, TEST_CREDENTIALS, literal, load_fixture
 
 pytestmark = pytest.mark.asyncio
 
@@ -44,10 +43,6 @@ def recorded_row(symbol: str) -> dict[str, Any]:
     rows: list[dict[str, Any]] = load_fixture("p4_assets_active_sample")["body"]
     (row,) = [r for r in rows if r["symbol"] == symbol]
     return row
-
-
-def literal(body: Any, status: int = 200) -> tuple[int, str]:
-    return (status, body if isinstance(body, str) else json.dumps(body))
 
 
 async def test_a_resolved_cusip_is_one_request_on_the_trading_host(make_provider):
@@ -151,6 +146,28 @@ async def test_a_403_raises_its_own_type(make_provider):
         await provider.asset_by_cusip(NVDA_CUSIP)
 
 
+async def refused_429(header: str | None) -> RateLimitedError:
+    """The error raised when Alpaca answers 429 with ``header`` as its reset header."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        headers = {} if header is None else {"X-RateLimit-Reset": header}
+        return httpx.Response(429, json={"message": "too many"}, headers=headers, request=request)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    provider = AlpacaProvider(
+        credentials=TEST_CREDENTIALS,
+        feeds=BASIC_FEEDS,
+        client=client,
+        limiter=HostRateLimiter(per_host={}),
+    )
+    try:
+        with pytest.raises(RateLimitedError) as caught:
+            await provider.asset_by_cusip(NVDA_CUSIP)
+    finally:
+        await client.aclose()
+    return caught.value
+
+
 @pytest.mark.parametrize(
     ("header", "expected"),
     [
@@ -171,27 +188,11 @@ async def test_a_429_carries_the_reset_header_as_an_aware_utc_instant(
     than parse prose; anything that does not read as an epoch second is
     ``None``, never a guess.
     """
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        headers = {} if header is None else {"X-RateLimit-Reset": header}
-        return httpx.Response(429, json={"message": "too many"}, headers=headers, request=request)
-
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    provider = AlpacaProvider(
-        credentials=TEST_CREDENTIALS,
-        feeds=BASIC_FEEDS,
-        client=client,
-        limiter=HostRateLimiter(per_host={}),
-    )
-    try:
-        with pytest.raises(RateLimitedError) as caught:
-            await provider.asset_by_cusip(NVDA_CUSIP)
-    finally:
-        await client.aclose()
-    assert caught.value.reset_at == expected
+    error = await refused_429(header)
+    assert error.reset_at == expected
     if expected is not None:
-        assert caught.value.reset_at is not None
-        assert caught.value.reset_at.utcoffset() == timedelta(0)
+        assert error.reset_at is not None
+        assert error.reset_at.utcoffset() == timedelta(0)
 
 
 @pytest.mark.parametrize(
@@ -213,24 +214,7 @@ async def test_a_429_message_carries_the_parsed_reset_never_the_raw_header(
     So it quotes the reset as parsed -- an ISO instant, or "absent" -- and
     never the header text a vendor or a proxy in front of it chose to send.
     """
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        headers = {} if header is None else {"X-RateLimit-Reset": header}
-        return httpx.Response(429, json={"message": "too many"}, headers=headers, request=request)
-
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    provider = AlpacaProvider(
-        credentials=TEST_CREDENTIALS,
-        feeds=BASIC_FEEDS,
-        client=client,
-        limiter=HostRateLimiter(per_host={}),
-    )
-    try:
-        with pytest.raises(RateLimitedError) as caught:
-            await provider.asset_by_cusip(NVDA_CUSIP)
-    finally:
-        await client.aclose()
-    message = str(caught.value)
+    message = str(await refused_429(header))
     assert TEST_CREDENTIALS.secret_key not in message
     assert f"Server window reset: {says}" in message
     if header is not None:

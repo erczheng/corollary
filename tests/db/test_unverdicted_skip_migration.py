@@ -91,15 +91,7 @@ def _refused(url: str, sql: str) -> str:
 
 
 def _rows(url: str) -> dict[str, list[tuple[object, ...]]]:
-    eng = create_db_engine(url)
-    try:
-        with eng.connect() as conn:
-            return {
-                table: [tuple(r) for r in conn.execute(text(f"SELECT * FROM {table} ORDER BY label_id"))]
-                for table in _TABLES
-            }
-    finally:
-        eng.dispose()
+    return {table: _table_rows(url, table) for table in _TABLES}
 
 
 def _shape(url: str, table: str) -> dict[str, object]:

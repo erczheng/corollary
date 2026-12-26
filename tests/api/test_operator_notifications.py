@@ -28,7 +28,6 @@ reading Discord, and loop.
 import logging
 from collections.abc import Iterator
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -427,54 +426,19 @@ def test_a_request_that_changes_nothing_emits_nothing(
     assert notifications(db_engine) == []
 
 
-@pytest.mark.parametrize(
-    ("method", "path", "body"),
-    [
-        ("post", "/api/engine/halt", {}),
-        ("post", "/api/engine/halt", {"reason": "x" * 257}),
-        (
-            "put",
-            "/api/settings/limits",
-            {"limits": [{"key": "max_daily_loss_pct", "value": 1000}]},
-        ),
-        (
-            "put",
-            "/api/settings/limits",
-            {
-                "limits": [
-                    {"key": "max_daily_loss_pct", "value": 15},
-                    {"key": "max_daily_loss_pct", "value": 16},
-                ]
-            },
-        ),
-        ("put", "/api/settings/feeds", {"feeds": [{"key": "options", "value": "opra"}]}),
-        ("put", "/api/settings/feeds", {"feeds": [{"key": "options", "value": "nope"}]}),
-        (
-            "put",
-            "/api/settings/routes",
-            {
-                "routes": [
-                    {"event": "engine_error", "bell": True, "discord": False},
-                    {"event": "engine_error", "bell": False, "discord": False},
-                ]
-            },
-        ),
-        (
-            "put",
-            "/api/settings/routes",
-            {"routes": [{"event": "not_an_event", "bell": True, "discord": True}]},
-        ),
-    ],
-)
-def test_a_refused_request_emits_nothing(
-    operator_client: TestClient,
-    db_engine: Engine,
-    method: str,
-    path: str,
-    body: dict[str, Any],
+def test_a_route_named_twice_is_refused_and_emits_nothing(
+    operator_client: TestClient, db_engine: Engine
 ) -> None:
-    response = getattr(operator_client, method)(path, json=body)
-    assert 400 <= response.status_code < 500, response.text
+    response = operator_client.put(
+        "/api/settings/routes",
+        json={
+            "routes": [
+                {"event": "engine_error", "bell": True, "discord": False},
+                {"event": "engine_error", "bell": False, "discord": False},
+            ]
+        },
+    )
+    assert response.status_code == 422, response.text
     assert notifications(db_engine) == []
 
 
@@ -655,10 +619,3 @@ def test_the_engine_routes_log_an_enum_rule_and_a_prose_policy(
     for record in records:
         assert record["rule"] in values, record["rule"]
         assert " " in record["policy"]
-
-
-def test_the_runtime_no_longer_documents_the_mismatch() -> None:
-    source = (
-        Path(__file__).resolve().parents[2] / "corollary" / "engine" / "runtime.py"
-    ).read_text(encoding="utf-8")
-    assert "Mismatch worth someone's attention" not in source

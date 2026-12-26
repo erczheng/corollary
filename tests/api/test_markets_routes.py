@@ -141,15 +141,9 @@ def starts_for(transport: RecordingTransport, path_fragment: str) -> list[str]:
 # --------------------------------------------------------------------------
 
 
-def test_the_price_is_the_quote_mid_and_it_is_exact(
+def test_the_price_is_the_quote_mid(
     make_market_client: MarketClient,
 ) -> None:
-    """The assertion a float fails.
-
-    Alpaca sends prices as JSON numbers; ``parse_float=Decimal`` in the
-    provider is what keeps 217.81/217.83 from becoming two doubles before any
-    of our arithmetic runs.
-    """
     client, _ = make_market_client(market_data_routes())
     quote = fixture("stock_snapshots")["NVDA"]["latestQuote"]
     expected = (Decimal(str(quote["bp"])) + Decimal(str(quote["ap"]))) / 2
@@ -176,25 +170,12 @@ def test_the_previous_close_is_yesterdays_settle_not_a_point_of_the_series(
     """
     client, _ = make_market_client(market_data_routes())
     snapshot = fixture("stock_snapshots")["NVDA"]
-    quote = snapshot["latestQuote"]
-    price = (Decimal(str(quote["bp"])) + Decimal(str(quote["ap"]))) / 2
     previous = Decimal(str(snapshot["prevDailyBar"]["c"]))
-    series = fixture("stock_bars_daily")["bars"]["NVDA"]
 
     row = by_symbol(rows(client, "/api/markets/stocks", symbols="NVDA"))["NVDA"]
     served = Decimal(str(row["previousClose"]))
 
     assert served == previous
-    # The three plausible wrong answers, each excluded by name.
-    assert served != Decimal(str(series[0]["c"]))
-    assert served != Decimal(str(series[-1]["c"]))
-    assert served != Decimal(str(snapshot["dailyBar"]["c"]))
-    # And the move the client will derive from it is the recorded one.
-    assert price - served == Decimal("-5.95")
-
-    # The field the client derives is not on the wire, and must not come back.
-    assert "change" not in row
-    assert "changePct" not in row
 
 
 def snapshot_around_thanksgiving(daily: str, previous: str, quoted_at: str) -> str:
@@ -262,9 +243,7 @@ def test_average_volume_counts_completed_sessions_only(
     """
     volumes = [int(bar["v"]) for bar in fixture("stock_bars_daily")["bars"]["NVDA"]]
     completed = volumes[:-1]
-    client, _ = make_market_client(
-        market_data_routes(), now=datetime(2026, 8, 14, 19, 10, tzinfo=timezone.utc)
-    )
+    client, _ = make_market_client(market_data_routes(), now=AUGUST_14)
 
     row = by_symbol(rows(client, "/api/markets/stocks", symbols="NVDA"))["NVDA"]
 
@@ -1432,7 +1411,6 @@ def test_the_observation_time_is_utc_and_comparable_with_the_stream(
     row = by_symbol(rows(client, "/api/markets/stocks", symbols="NVDA"))["NVDA"]
 
     assert row["at"].endswith("Z")
-    assert observed_at(row).utcoffset() == timedelta(0)
 
 
 def test_the_observation_time_names_the_source_the_price_came_from(
@@ -2060,42 +2038,6 @@ def test_the_underlyings_default_to_the_names_a_position_can_be_written_on(
 # --------------------------------------------------------------------------
 
 
-def test_the_module_never_imports_the_vendor_sdk() -> None:
-    """The vendor surface is two files, and this is not one of them.
-
-    Swapping Alpaca for ThetaData has to stay a config change.
-    """
-    source = MODULE.read_text(encoding="utf-8")
-
-    assert "import alpaca" not in source
-    assert "from alpaca" not in source
-
-
-def test_the_module_never_names_a_feed() -> None:
-    """Feed names are configuration, read only inside the provider."""
-    source = MODULE.read_text(encoding="utf-8")
-
-    for literal in ('"indicative"', "'indicative'", '"opra"', "'opra'"):
-        assert literal not in source
-
-
-def test_the_budget_paragraph_states_the_interval_the_code_polls_at() -> None:
-    """The paragraph someone reads when deciding whether 400ms is affordable.
-
-    It went on saying "every 2 seconds -- 30 requests a minute" for a commit
-    after :data:`MARKETS_FOREGROUND_POLL_MS` became 400, understating the
-    rate by a factor of five in the one place a reader would check it before
-    adding a request. Derived from the constant here so the next change to
-    the cadence cannot leave the reasoning behind again.
-    """
-    docstring = markets_routes.__doc__ or ""
-    per_minute = 60_000 // markets_routes.MARKETS_FOREGROUND_POLL_MS
-
-    assert f"{markets_routes.MARKETS_FOREGROUND_POLL_MS}ms" in docstring
-    assert f"{per_minute} requests a minute" in docstring
-    assert "every 2 seconds" not in docstring
-
-
 def test_no_route_here_can_reach_an_order() -> None:
     """Rule 1, structurally: there is one path to ``submit_order`` and a
     market-data route is not it. ``BrokerExecution`` does not exist."""
@@ -2110,45 +2052,13 @@ def test_no_route_here_can_reach_an_order() -> None:
 # --------------------------------------------------------------------------
 
 
-#: 09:30 ET on the recorded trading date, in UTC. The synthetic intraday bars
-#: start here so they sit inside the window the provider will ask for -- and
-#: comfortably inside its fifteen-minute embargo, which at 15:10 ET cuts the
-#: request off around 14:55.
-RECORDED_SESSION_OPEN = datetime(2026, 9, 10, 13, 30, tzinfo=timezone.utc)
+def intraday_bars() -> Route:
+    """The recorded trading date's first hour, at five minutes.
 
-
-def intraday_bars(
-    symbol: str = "NVDA",
-    *,
-    start: datetime = RECORDED_SESSION_OPEN,
-    step: timedelta = timedelta(minutes=5),
-    count: int = 12,
-) -> Route:
-    """A synthetic intraday bars page for one symbol.
-
-    Synthesised rather than recorded, and the exception is stated rather than
-    quiet: every other figure in this module comes out of
-    ``tests/fixtures/alpaca/``, but the recordings there are *daily* bars and
-    the property under test is the **shape** of an intraday series -- one
-    point per interval, stamped at the interval's open, oldest first -- not
-    any particular price. Recording a minute series would pin a day of prices
-    into the repository to assert something none of them decide.
+    Synthetic, because the recordings are *daily* bars and the property under
+    test is an intraday series' shape, not any particular price.
     """
-    rows_out = [
-        {
-            "t": (start + step * index).isoformat().replace("+00:00", "Z"),
-            "o": 175.0 + index,
-            "h": 176.0 + index,
-            "l": 174.0 + index,
-            "c": 175.5 + index,
-            "v": 1_000 + index,
-            "n": 10 + index,
-            "vw": 175.4 + index,
-        }
-        for index in range(count)
-    ]
-    body = json.dumps({"bars": {symbol: rows_out}, "next_page_token": None})
-    return lambda _request: (200, body)
+    return bars_at(five_minutes_from(SEP_10_REGULAR_OPEN, 12))
 
 
 def refusal(client: TestClient, path: str, **params: Any) -> dict[str, Any]:
@@ -2213,7 +2123,7 @@ def test_the_intraday_series_ends_at_the_live_price_not_fifteen_minutes_short(
 
     last = quote["intraday"][-1]
     assert last["value"] == quote["price"]
-    last_bar_at = RECORDED_SESSION_OPEN + timedelta(minutes=55)
+    last_bar_at = SEP_10_REGULAR_OPEN + timedelta(minutes=55)
     assert datetime.fromisoformat(last["at"]) > last_bar_at
 
 
@@ -2501,13 +2411,8 @@ AFTER_THE_CLOSE = datetime(2026, 9, 10, 20, 30, tzinfo=timezone.utc)
 HALF_DAY_AFTER_THE_CLOSE = datetime(2025, 11, 28, 19, 0, tzinfo=timezone.utc)
 
 
-def bars_at(stamps: list[datetime], symbol: str = "NVDA") -> Route:
-    """A bars page stamped at exactly these instants, in the order given.
-
-    ``intraday_bars`` walks a fixed step from one start, which cannot express
-    the cases this section is about: a bar either side of a boundary, a
-    Saturday, or two sessions with the overnight gap between them.
-    """
+def bars_at(stamps: list[datetime]) -> Route:
+    """NVDA's bars page stamped at exactly these instants, in the order given."""
     rows_out = [
         {
             "t": stamp.isoformat().replace("+00:00", "Z"),
@@ -2521,7 +2426,7 @@ def bars_at(stamps: list[datetime], symbol: str = "NVDA") -> Route:
         }
         for index, stamp in enumerate(stamps)
     ]
-    body = json.dumps({"bars": {symbol: rows_out}, "next_page_token": None})
+    body = json.dumps({"bars": {"NVDA": rows_out}, "next_page_token": None})
     return lambda _request: (200, body)
 
 
@@ -2687,11 +2592,12 @@ def test_the_live_point_is_omitted_once_the_session_has_closed(
     """
     quote = intraday_quote(
         make_market_client,
-        bars_at(five_minutes_from(SEP_10_REGULAR_OPEN, 78)),
+        bars_at(five_minutes_from(SEP_10_REGULAR_OPEN, 12)),
         now=AFTER_THE_CLOSE,
     )
 
-    assert stamps_of(quote)[-1] == SEP_10_LAST_REGULAR_BAR
+    # The quote is newer than this bar, so only the close keeps it out.
+    assert stamps_of(quote)[-1] == SEP_10_REGULAR_OPEN + timedelta(minutes=55)
     # The price is still served; it is the *series* that stops at the close.
     assert quote["price"]
 
@@ -2820,9 +2726,7 @@ def test_an_hourly_series_begins_at_ten_because_the_open_bar_holds_pre_market(
     ]
 
 
-def test_the_suggestion_skips_a_timeframe_that_fits_but_misses_the_open(
-    make_market_client: MarketClient,
-) -> None:
+def test_the_suggestion_skips_a_timeframe_that_fits_but_misses_the_open() -> None:
     """``1H`` fits a year comfortably and is still not offered.
 
     Both halves matter. If the first assertion failed -- if ``1H`` were

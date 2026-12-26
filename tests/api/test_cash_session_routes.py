@@ -25,25 +25,18 @@ from corollary.api.app import create_app
 from corollary.api.deps import ServiceRegistry
 from corollary.api.routes import account as account_routes
 from corollary.api.routes.account import CASH_SESSION_UNAVAILABLE, cash_session_now
-from corollary.db.models import (
-    AuditLog,
-    EngineState,
-    NotificationDelivery,
-    NotificationRecord,
-)
+from corollary.db.models import AuditLog, EngineState
 from corollary.engine.cash_session import CashSessionHolder
 from corollary.engine.execution.interface import BrokerAuthError, BrokerError
 from corollary.engine.runtime import DISCORD_WEBHOOK_ENV
 
 from .conftest import FIXTURE_DIR, RecordedBroker
+from .test_operator_notifications import channels_of as _channels, notifications as _notifications
 
-FULL_NUMBER = json.loads((FIXTURE_DIR / "account.json").read_text(encoding="utf-8"))[
-    "body"
-]["account_number"]
+_ACCOUNT = json.loads((FIXTURE_DIR / "account.json").read_text(encoding="utf-8"))["body"]
+FULL_NUMBER = _ACCOUNT["account_number"]
 LIVE_MASK = "••••" + FULL_NUMBER[-4:]
-LIVE_EQUITY = json.loads((FIXTURE_DIR / "account.json").read_text(encoding="utf-8"))[
-    "body"
-]["equity"]
+LIVE_EQUITY = _ACCOUNT["equity"]
 NOW = datetime(2026, 10, 23, 14, 30, tzinfo=timezone.utc)
 FAKE_WEBHOOK = "https://discord.com/api/webhooks/1234/not-a-real-webhook-token"
 
@@ -91,25 +84,6 @@ def _audit(engine: Engine) -> list[tuple[str, str, str, str]]:
         ]
 
 
-def _notifications(engine: Engine) -> list[NotificationRecord]:
-    with Session(engine) as session:
-        rows = list(session.scalars(select(NotificationRecord)))
-        for row in rows:
-            session.expunge(row)
-    return sorted(rows, key=lambda row: row.at)
-
-
-def _channels(engine: Engine, notification_id: str) -> set[str]:
-    with Session(engine) as session:
-        return set(
-            session.scalars(
-                select(NotificationDelivery.channel).where(
-                    NotificationDelivery.notification_id == notification_id
-                )
-            )
-        )
-
-
 def _halt_state(engine: Engine) -> tuple[bool, str | None, datetime | None]:
     with Session(engine) as session:
         state = session.scalars(select(EngineState)).one()
@@ -135,10 +109,25 @@ def _record_notices(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> list
     return seen
 
 
-def _refusals(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
-    return [
-        r for r in caplog.records if r.__dict__.get("event") == "cash_session_refused"
-    ]
+def _refusals(
+    caplog: pytest.LogCaptureFixture, event: str = "cash_session_refused"
+) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.__dict__.get("event") == event]
+
+
+def _hold_the_live_read(cash_broker: RecordedBroker) -> tuple[threading.Event, threading.Event]:
+    """Block the live account read. Returns (it was reached, let it go)."""
+    entered = threading.Event()
+    release = threading.Event()
+
+    async def blocking() -> Any:
+        account = await RecordedBroker.account(cash_broker)
+        entered.set()
+        await asyncio.to_thread(release.wait, 60)
+        return account
+
+    cash_broker.account = blocking  # type: ignore[method-assign]
+    return entered, release
 
 
 def _failing_audit(
@@ -308,9 +297,7 @@ def test_every_refusal_is_logged_with_rule_inputs_and_time(
         live_client.post(
             "/api/account/cash-session", json={"accountNumber": "••••9999"}
         )
-    [record] = [
-        r for r in caplog.records if r.__dict__.get("event") == "cash_session_refused"
-    ]
+    [record] = _refusals(caplog)
     assert record.__dict__["reason"] == "account_mismatch"
     assert "rule 5" in record.__dict__["rule"]
     assert record.__dict__["echoed"] == "••••9999"
@@ -326,9 +313,7 @@ def test_the_503_is_logged_too(
         keyless_client.post(
             "/api/account/cash-session", json={"accountNumber": LIVE_MASK}
         )
-    [record] = [
-        r for r in caplog.records if r.__dict__.get("event") == "cash_session_refused"
-    ]
+    [record] = _refusals(caplog)
     assert record.__dict__["reason"] == "no_live_credentials"
     assert record.__dict__["at"]
 
@@ -471,16 +456,7 @@ def test_a_delete_during_a_confirmation_answers_at_once_and_refuses_it(
     account. The DELETE answers without waiting on that read, and the
     confirm, which read before the end, is refused: Cash never comes on."""
     seen = _record_notices(live_client, monkeypatch)
-    entered = threading.Event()
-    release = threading.Event()
-
-    async def blocking() -> Any:
-        account = await RecordedBroker.account(cash_broker)
-        entered.set()
-        await asyncio.to_thread(release.wait, 10)
-        return account
-
-    cash_broker.account = blocking  # type: ignore[method-assign]
+    entered, release = _hold_the_live_read(cash_broker)
     results: dict[str, Any] = {}
 
     def post() -> None:
@@ -533,16 +509,7 @@ def test_switching_to_paper_during_a_slow_reconfirm_ends_cash_at_once(
     first = live_client.post("/api/account/cash-session", json={"accountNumber": LIVE_MASK})
     assert first.status_code == 200
     seen = _record_notices(live_client, monkeypatch)
-    entered = threading.Event()
-    release = threading.Event()
-
-    async def blocking() -> Any:
-        account = await RecordedBroker.account(cash_broker)
-        entered.set()
-        await asyncio.to_thread(release.wait, 60)
-        return account
-
-    cash_broker.account = blocking  # type: ignore[method-assign]
+    entered, release = _hold_the_live_read(cash_broker)
     holder = _holder(live_client)
     off = threading.Event()
     real_end = holder.end
@@ -680,11 +647,7 @@ def test_a_failed_confirm_commit_with_no_prior_session_ends_inactive(
     assert live_client.get("/api/account/cash-session").json() == INACTIVE
     # Nothing was on, so nothing ended and nobody is told otherwise.
     assert seen == []
-    [unrecorded] = [
-        r
-        for r in caplog.records
-        if r.__dict__.get("event") == "cash_session_unrecorded"
-    ]
+    [unrecorded] = _refusals(caplog, "cash_session_unrecorded")
     assert unrecorded.levelno == logging.ERROR
     assert unrecorded.__dict__["correlation_id"]
 
@@ -725,11 +688,7 @@ def test_a_failed_end_commit_is_still_a_204_inactive_and_notified(
     assert _holder(live_client).active() is False
     assert live_client.get("/api/account/cash-session").json() == INACTIVE
     assert seen == ["cash_session_ended"]
-    [unrecorded] = [
-        r
-        for r in caplog.records
-        if r.__dict__.get("event") == "cash_session_end_unrecorded"
-    ]
+    [unrecorded] = _refusals(caplog, "cash_session_end_unrecorded")
     assert unrecorded.levelno == logging.ERROR
     assert "rule 5" in unrecorded.__dict__["rule"]
     assert unrecorded.__dict__["correlation_id"]

@@ -20,9 +20,9 @@ from typing import Any
 
 import pytest
 
-from corollary.data.providers.alpaca import AlpacaProvider
+from corollary.data.providers.alpaca import AlpacaProvider, _as_decimal, _as_int
 from corollary.data.providers.interface import ProviderError
-from corollary.wire import as_datetime
+from corollary.wire import MAX_ADJUSTED_EXPONENT, as_datetime
 
 from .conftest import TEST_CREDENTIALS, load_fixture, single
 
@@ -345,8 +345,6 @@ async def test_the_recorded_empty_bodies_still_parse_to_nothing(make_provider: A
 
 async def test_a_float_still_reaches_the_decimal_boundary_as_a_type_error() -> None:
     """The container/boolean guard must not swallow the float tripwire."""
-    from corollary.data.providers.alpaca import _as_decimal, _as_int
-
     with pytest.raises(TypeError, match="float"):
         _as_decimal(4.019)
     with pytest.raises(TypeError):
@@ -359,8 +357,6 @@ async def test_the_vendor_text_survives_only_for_the_stream_log() -> None:
     ``test_a_new_field_fault_is_loud_while_another_fields_window_is_open`` in
     ``test_alpaca_stream.py`` pins the stream end of this.
     """
-    from corollary.data.providers.alpaca import _as_decimal, _as_int
-
     for coerce, value in ((_as_decimal, "not-a-price"), (_as_int, "not-a-size")):
         with pytest.raises(ProviderError) as caught:
             coerce(value)
@@ -373,9 +369,6 @@ async def test_a_number_past_the_exponent_bound_is_not_called_unreadable(
     value: object,
 ) -> None:
     """A bound refusal names the bound, and never says "not a finite number"."""
-    from corollary.data.providers.alpaca import _as_decimal
-    from corollary.wire import MAX_ADJUSTED_EXPONENT
-
     with pytest.raises(ProviderError) as caught:
         _as_decimal(value)
     message = str(caught.value)
@@ -392,8 +385,6 @@ async def test_a_number_past_the_exponent_bound_is_not_called_unreadable(
 
 async def test_the_stream_log_text_carries_the_vendor_text_once() -> None:
     """A real non-number keeps its wording, and its bounded sample, in the log."""
-    from corollary.data.providers.alpaca import _as_decimal
-
     with pytest.raises(ProviderError) as caught:
         _as_decimal("not-a-price")
     logged = caught.value.log_text()  # type: ignore[attr-defined]

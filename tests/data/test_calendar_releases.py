@@ -34,7 +34,7 @@ TIMES = load_econ_release_times()
 START = date(2026, 10, 10)
 END = date(2026, 11, 9)
 
-CPI, EMPLOYMENT, CONSTRUCTION_SPENDING = 10, 50, 229
+CPI, EMPLOYMENT = 10, 50
 
 
 def recorded_rows() -> tuple[FredReleaseDate, ...]:

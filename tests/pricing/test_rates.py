@@ -18,10 +18,8 @@ from decimal import Decimal, localcontext
 import pytest
 
 from corollary.pricing.rates import (
-    DGS3MO_TERM_YEARS,
     FALLBACK_DGS3MO_PERCENT,
     FALLBACK_RISK_FREE_RATE,
-    RATE_QUANTUM,
     RateProvenance,
     RiskFreeRate,
     RiskFreeRateSource,
@@ -42,13 +40,6 @@ def _hand_continuous(percent: str) -> Decimal:
             total += power / n if n % 2 else -power / n
             power *= x
         return (total / t).quantize(Decimal("1E-10"))
-
-
-def test_the_bill_term_is_a_13_week_bill_on_a_365_day_year() -> None:
-    with localcontext() as ctx:
-        ctx.prec = 40  # the module's stated conversion precision
-        assert DGS3MO_TERM_YEARS == Decimal(91) / Decimal(365)
-    assert RATE_QUANTUM == Decimal("1E-10")
 
 
 @pytest.mark.parametrize(

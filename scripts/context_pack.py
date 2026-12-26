@@ -217,9 +217,9 @@ def _parse_python(path: str, lines: Sequence[str]) -> ast.Module:
         raise RefError(f"{path}: does not parse: {exc}") from exc
 
 
-def _start_with_comments(node: ast.AST, lines: Sequence[str]) -> int:
+def _start_with_comments(node: ast.stmt, lines: Sequence[str]) -> int:
     decorators: list[ast.expr] = getattr(node, "decorator_list", [])
-    start = min([getattr(node, "lineno"), *(d.lineno for d in decorators)])
+    start = min([node.lineno, *(d.lineno for d in decorators)])
     while start > 1 and lines[start - 2].lstrip().startswith("#"):
         start -= 1
     return start

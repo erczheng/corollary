@@ -128,6 +128,10 @@ Served = str | tuple[int, str | bytes] | None
 Route = Callable[[httpx.Request], Served]
 
 
+def literal(body: Any, status: int = 200) -> tuple[int, str]:
+    return (status, body if isinstance(body, str) else json.dumps(body))
+
+
 class RecordingTransport(httpx.MockTransport):
     """A mock transport that logs what it served.
 
@@ -200,7 +204,6 @@ def make_provider(
     limiter: HostRateLimiter,
 ) -> Iterator[Callable[..., tuple[AlpacaProvider, RecordingTransport]]]:
     """Build a provider wired to a routing function over the fixtures."""
-    created: list[httpx.AsyncClient] = []
 
     def build(
         route: Route,
@@ -212,7 +215,6 @@ def make_provider(
     ) -> tuple[AlpacaProvider, RecordingTransport]:
         transport = RecordingTransport(route)
         client = httpx.AsyncClient(transport=transport)
-        created.append(client)
         provider = AlpacaProvider(
             credentials=credentials,
             feeds=feeds,

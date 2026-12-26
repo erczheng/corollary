@@ -235,6 +235,10 @@ class FakeMassive:
         return answer
 
 
+def massive_page(*articles: NewsArticle, cursor: datetime) -> MassiveNews:
+    return MassiveNews(articles=articles, cursor=cursor, complete=True, pages=1, skipped=0)
+
+
 @dataclass
 class FakeAlpacaNewsAnswer:
     articles: tuple[NewsArticle, ...]
@@ -249,9 +253,7 @@ class FakeAlpaca:
     answers: list[FakeAlpacaNewsAnswer | Exception | None] = field(default_factory=list)
     calls: list[datetime] = field(default_factory=list)
 
-    async def news(
-        self, *, start: datetime, end: datetime | None = None, max_pages: int = 5
-    ) -> FakeAlpacaNewsAnswer:
+    async def news(self, *, start: datetime) -> FakeAlpacaNewsAnswer:
         self.calls.append(start)
         answer = self.answers.pop(0) if self.answers else None
         if isinstance(answer, Exception):
@@ -259,16 +261,6 @@ class FakeAlpaca:
         if answer is None:
             return FakeAlpacaNewsAnswer(articles=(), cursor=start.replace(microsecond=0))
         return answer
-
-
-async def wait_for(event: threading.Event, timeout: float = 5.0) -> None:
-    """Yield to the loop until ``event`` is set by a worker thread."""
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
-    while not event.is_set():
-        if loop.time() > deadline:
-            raise AssertionError("timed out waiting for the worker thread")
-        await asyncio.sleep(0.005)
 
 
 # ------------------------------------------------------------------ watch_interval
@@ -495,19 +487,13 @@ async def test_the_store_lock_serialises_two_concurrent_polls(
     watch = WatchTierPoller(provider=FakeCompanyNews(), universe=UniverseBox("AAPL"), store=store)
     massive = FakeMassive(
         answers=[
-            MassiveNews(
-                articles=(article(NewsFeed.MASSIVE_NEWS, "m1"),),
-                cursor=NOW,
-                complete=True,
-                pages=1,
-                skipped=0,
-            )
+            massive_page(article(NewsFeed.MASSIVE_NEWS, "m1"), cursor=NOW)
         ]
     )
     discovery = MassiveNewsPoller(provider=massive, store=store)
 
     first = asyncio.create_task(watch.poll_next(NOW))
-    await wait_for(first_inside)
+    assert await asyncio.to_thread(first_inside.wait, 5)
     second = asyncio.create_task(discovery.poll(NOW))
     for _ in range(20):
         await asyncio.sleep(0.005)
@@ -540,11 +526,11 @@ async def test_a_cancelled_store_still_holds_off_the_next_one(
             first_inside.set()
             assert release_first.wait(5)
         order.append(f"exit:{batch[0].vendor_id}")
-        return IngestResult(0, 0, len(batch), 0, 0, 0, False)
+        return IngestResult(0, 0, len(batch), 0, 0)
 
     monkeypatch.setattr(pollers, "store_articles", slow_store)
     first = asyncio.create_task(store.store([article(NewsFeed.ALPACA_NEWS, "one")], now=NOW))
-    await wait_for(first_inside)
+    assert await asyncio.to_thread(first_inside.wait, 5)
     first.cancel()
     second = asyncio.create_task(store.store([article(NewsFeed.ALPACA_NEWS, "two")], now=NOW))
     for _ in range(20):
@@ -576,16 +562,13 @@ async def test_alpaca_first_start_is_two_hours_back_then_the_returned_cursor(sto
 
 
 @pytest.mark.asyncio
-async def test_alpaca_error_raises_and_leaves_the_cursor(
-    store: NewsStore, sessions: Callable[[], Session]
-) -> None:
+async def test_alpaca_error_raises_and_leaves_the_cursor(store: NewsStore) -> None:
     provider = FakeAlpaca(answers=[NewsProviderError("alpaca 500")])
     poller = AlpacaNewsPoller(provider=provider, store=store)
     with pytest.raises(NewsProviderError):
         await poller.poll(NOW)
     await poller.poll(NOW + timedelta(minutes=1))
     assert provider.calls == [NOW - FIRST_RUN_LOOKBACK] * 2
-    assert row_count(sessions) == 0
 
 
 @pytest.mark.asyncio
@@ -709,13 +692,7 @@ async def test_a_future_returned_massive_cursor_is_clamped_to_now_and_logged(
     ahead = NOW + timedelta(hours=6)
     provider = FakeMassive(
         answers=[
-            MassiveNews(
-                articles=(article(NewsFeed.MASSIVE_NEWS, "ahead", published_at=ahead),),
-                cursor=ahead,
-                complete=True,
-                pages=1,
-                skipped=0,
-            ),
+            massive_page(article(NewsFeed.MASSIVE_NEWS, "ahead", published_at=ahead), cursor=ahead),
         ]
     )
     poller = MassiveNewsPoller(provider=provider, store=store)
@@ -752,13 +729,7 @@ async def test_massive_reads_back_a_two_hour_overlap_and_never_regresses(store: 
     newest = NOW - timedelta(minutes=1)
     provider = FakeMassive(
         answers=[
-            MassiveNews(
-                articles=(article(NewsFeed.MASSIVE_NEWS, "1", published_at=newest),),
-                cursor=newest,
-                complete=True,
-                pages=1,
-                skipped=0,
-            ),
+            massive_page(article(NewsFeed.MASSIVE_NEWS, "1", published_at=newest), cursor=newest),
             None,  # nothing new: the provider returns the value passed in
             None,
         ]
@@ -776,16 +747,13 @@ async def test_massive_reads_back_a_two_hour_overlap_and_never_regresses(store: 
 
 
 @pytest.mark.asyncio
-async def test_massive_error_raises_stores_nothing_and_keeps_the_cursor(
-    store: NewsStore, sessions: Callable[[], Session]
-) -> None:
+async def test_massive_error_raises_and_keeps_the_cursor(store: NewsStore) -> None:
     provider = FakeMassive(answers=[NewsProviderError("massive 503")])
     poller = MassiveNewsPoller(provider=provider, store=store)
     with pytest.raises(NewsProviderError):
         await poller.poll(NOW)
     await poller.poll(NOW)
     assert provider.calls == [NOW - FIRST_RUN_LOOKBACK] * 2
-    assert row_count(sessions) == 0
 
 
 @pytest.mark.asyncio
@@ -958,20 +926,8 @@ async def _second_finishes_first(poll: Callable[[datetime], Any], gate: Gated) -
 async def test_an_overlapping_massive_call_cannot_set_the_cursor_back(store: NewsStore) -> None:
     early, late = NOW - timedelta(minutes=50), NOW - timedelta(minutes=10)
     gate = Gated(
-        MassiveNews(
-            articles=(article(NewsFeed.MASSIVE_NEWS, "a", published_at=early),),
-            cursor=early,
-            complete=True,
-            pages=1,
-            skipped=0,
-        ),
-        MassiveNews(
-            articles=(article(NewsFeed.MASSIVE_NEWS, "b", published_at=late),),
-            cursor=late,
-            complete=True,
-            pages=1,
-            skipped=0,
-        ),
+        massive_page(article(NewsFeed.MASSIVE_NEWS, "a", published_at=early), cursor=early),
+        massive_page(article(NewsFeed.MASSIVE_NEWS, "b", published_at=late), cursor=late),
     )
     poller = MassiveNewsPoller(provider=gate, store=store)
     await _second_finishes_first(poller.poll, gate)
@@ -1155,14 +1111,6 @@ def fake_refresh(monkeypatch: pytest.MonkeyPatch) -> list[TradeabilityCall]:
     return calls
 
 
-class NoInputs:
-    async def has_standard_root(self, ticker: str) -> bool:
-        raise AssertionError("not called")
-
-    async def adv_daily_bars(self, symbols: Sequence[str], *, session_date: date) -> Any:
-        raise AssertionError("not called")
-
-
 def label(
     sessions: Callable[[], Session],
     vendor_id: str,
@@ -1197,7 +1145,7 @@ async def _refresh(
 ) -> RefreshResult | PollSkipped:
     return await refresh_tradeability_cache(
         holder=holder,
-        provider=NoInputs(),
+        provider=object(),
         universe=UniverseBox("NVDA"),
         session_factory=sessions,
         now=now,
@@ -1322,11 +1270,6 @@ async def test_the_per_run_cap_defers_the_oldest_signals(
     assert inputs.requested == tickers[:MAX_TICKERS_PER_RUN]
 
 
-class Ipos:
-    async def ipo_date(self, symbol: str) -> date | None:
-        raise AssertionError("not called")
-
-
 @pytest.mark.asyncio
 async def test_tradeability_passes_the_ipo_date_source_through_and_defaults_to_none(
     sessions: Callable[[], Session], holder: AssetDirectoryHolder, fake_refresh: list[TradeabilityCall]
@@ -1340,10 +1283,10 @@ async def test_tradeability_passes_the_ipo_date_source_through_and_defaults_to_n
     )
     label(sessions, "today", "ORCL")
     common: dict[str, Any] = dict(
-        holder=holder, provider=NoInputs(), universe=UniverseBox("NVDA"),
+        holder=holder, provider=object(), universe=UniverseBox("NVDA"),
         session_factory=sessions, now=now,
     )
-    source = Ipos()
+    source = object()
     await refresh_tradeability_cache(**common, ipo_dates=source)
     await refresh_tradeability_cache(**common)
     assert [call.ipo_dates for call in fake_refresh] == [source, None]
@@ -1354,12 +1297,12 @@ async def test_tradeability_skips_without_a_directory_or_a_provider(
     sessions: Callable[[], Session], holder: AssetDirectoryHolder, fake_refresh: list[TradeabilityCall]
 ) -> None:
     common: dict[str, Any] = dict(universe=UniverseBox("NVDA"), session_factory=sessions, now=NOW)
-    no_dir = await refresh_tradeability_cache(holder=holder, provider=NoInputs(), **common)
+    no_dir = await refresh_tradeability_cache(holder=holder, provider=object(), **common)
     assert isinstance(no_dir, PollSkipped) and "asset directory" in no_dir.reason
     await holder.refresh(DirectorySource())
     no_provider = await refresh_tradeability_cache(holder=holder, provider=None, **common)
     assert isinstance(no_provider, PollSkipped)
-    nothing = await refresh_tradeability_cache(holder=holder, provider=NoInputs(), **common)
+    nothing = await refresh_tradeability_cache(holder=holder, provider=object(), **common)
     assert isinstance(nothing, PollSkipped) and "no off-watch" in nothing.reason
     assert fake_refresh == []
 
@@ -1376,7 +1319,7 @@ async def test_a_stale_directory_is_still_used_and_logged_with_its_age(
     label(sessions, "x", "ORCL")
     with caplog.at_level(logging.WARNING, logger=pollers.__name__):
         result = await refresh_tradeability_cache(
-            holder=stale, provider=NoInputs(), universe=UniverseBox("NVDA"),
+            holder=stale, provider=object(), universe=UniverseBox("NVDA"),
             session_factory=sessions, now=NOW,
         )
     assert isinstance(result, RefreshResult)

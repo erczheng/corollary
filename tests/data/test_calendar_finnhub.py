@@ -215,10 +215,6 @@ async def test_a_failed_calendar_request_raises(
         await provider.ipo_calendar(date(2026, 10, 10), date(2026, 11, 9))
 
 
-def test_access_denied_is_a_provider_error() -> None:
-    assert issubclass(CalendarAccessDenied, CalendarProviderError)
-
-
 @pytest.mark.asyncio
 async def test_an_inverted_window_is_refused_before_any_request(
     make_provider: ProviderFactory,

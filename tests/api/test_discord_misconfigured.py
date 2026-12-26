@@ -35,38 +35,13 @@ from corollary.db.models import (
 )
 from corollary.engine.notify import DiscordNotifier
 from corollary.engine.runtime import DISCORD_WEBHOOK_ENV
+from tests.engine.test_notify import _deliveries, _everything_logged, _halted
 
 pytestmark = pytest.mark.risk
 
 TOKEN = "dummy-token-not-real"
 HOST_FRAGMENT = "[::1"
 MALFORMED_WEBHOOK_URL = f"https://{HOST_FRAGMENT}/api/webhooks/1/{TOKEN}"
-
-
-def _everything_logged(caplog: pytest.LogCaptureFixture) -> str:
-    """Every captured record, message, extras and traceback, as one string."""
-    formatter = logging.Formatter()
-    parts = []
-    for record in caplog.records:
-        parts.append(formatter.format(record))
-        parts.append(repr(record.__dict__))
-    return "\n".join(parts)
-
-
-def _deliveries(engine: Engine) -> list[NotificationDelivery]:
-    with Session(engine) as session:
-        rows = list(
-            session.scalars(select(NotificationDelivery).order_by(NotificationDelivery.id))
-        )
-        session.expunge_all()
-        return rows
-
-
-def _halted(engine: Engine) -> bool:
-    with Session(engine) as session:
-        state = session.get(EngineState, ENGINE_STATE_ID)
-        assert state is not None
-        return state.halted
 
 
 @pytest.fixture

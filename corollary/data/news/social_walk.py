@@ -328,12 +328,6 @@ class _Period:
     refusals: int = 0
 
 
-@dataclass(frozen=True)
-class _Prepared:
-    fresh: bool
-    refused: bool
-
-
 class SocialWalker:
     """The ``social_attention`` job's body and the state its schedule reads.
 
@@ -962,7 +956,6 @@ class WalkIdle:
 
     reason: str
     quiet: bool = False
-    fresh_as_of: datetime | None = None
 
 
 _EPOCH: Final = datetime(1970, 1, 1, tzinfo=timezone.utc)

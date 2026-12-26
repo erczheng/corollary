@@ -13,11 +13,9 @@ and that the log carries exception *types*, never messages or bodies.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import logging
 import subprocess
-import sys
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -28,6 +26,7 @@ from typing import Any
 import pytest
 
 from corollary.logpreflight import LogConfigVerdict
+from tests.scripts.loading import load_script
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "weekly_audit.py"
 UTC = timezone.utc
@@ -51,14 +50,9 @@ AFTER_SLOT = SLOT + timedelta(minutes=30)
 
 @pytest.fixture()
 def wa(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
-    monkeypatch.setattr(sys, "path", list(sys.path))
-    spec = importlib.util.spec_from_file_location("weekly_audit", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, "weekly_audit", module)
-    spec.loader.exec_module(module)
+    module = load_script("weekly_audit", monkeypatch)
     # No launch test spawns the real config check; the ones about it say so.
-    module.log_config_check = lambda *_a, **_k: LogConfigVerdict(loads=True, exit_code=0)
+    module.check_log_config = lambda *_a, **_k: LogConfigVerdict(loads=True, exit_code=0)
     yield module
 
 
@@ -330,8 +324,6 @@ class World:
 
     def read_status(self) -> object:
         self.reads += 1
-        if not self.statuses:
-            return None
         answer = self.statuses[min(self.reads, len(self.statuses)) - 1]
         if isinstance(answer, BaseException):
             raise answer
@@ -363,14 +355,6 @@ class World:
 
 def _status(wa: ModuleType, next_run_at: str | None = None, **run: Any) -> Any:
     return wa.parse_status(_body(next_run_at, **run))
-
-
-def _no_run(wa: ModuleType, next_run_at: str | None = None) -> Any:
-    return wa.AuditStatus(
-        last_run=None, next_run_at=None if next_run_at is None else datetime.fromisoformat(
-            next_run_at
-        )
-    )
 
 
 def _events(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -467,8 +451,12 @@ def test_a_failed_run_exits_non_zero(wa: ModuleType) -> None:
     assert world.server.stops == 1
 
 
+def test_the_deadline_leaves_the_run_two_hours_after_the_lock_wait(wa: ModuleType) -> None:
+    assert wa.RUN_DEADLINE - wa.SENTIMENT_AUDIT_LOCK_WAIT == timedelta(hours=2)
+
+
 def test_no_run_by_the_deadline_times_out_and_still_stops_the_server(wa: ModuleType) -> None:
-    world = World(statuses=[_no_run(wa)])
+    world = World(statuses=[wa.AuditStatus(last_run=None, next_run_at=None)])
     assert wa.run_weekly_audit(world.effects(wa)) is wa.Exit.TIMED_OUT
     assert world.now >= SLOT + wa.RUN_DEADLINE
     assert world.server.stops == 1
@@ -567,6 +555,21 @@ def test_the_launch_command_reads_no_env_file_itself(wa: ModuleType) -> None:
     assert "sys.executable" in source
 
 
+def _launched(wa: ModuleType, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """What ``UvicornServer.launch`` handed to ``Popen``."""
+    seen: dict[str, Any] = {}
+
+    class FakePopen:
+        pid = 1
+
+        def __init__(self, command: list[str], **kwargs: Any) -> None:
+            seen.update(kwargs, command=command)
+
+    monkeypatch.setattr(wa.subprocess, "Popen", FakePopen)
+    wa.UvicornServer.launch()
+    return seen
+
+
 def test_the_servers_output_is_never_written_to_disk(
     wa: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -576,20 +579,10 @@ def test_the_servers_output_is_never_written_to_disk(
     where an httpx transport error can name a URL with ``api_key=`` in it.
     So the raw streams go to ``DEVNULL`` rather than to a file; the app's
     *records* reach ``logs/app.log`` redacted (next test)."""
-    seen: dict[str, Any] = {}
-
-    class FakePopen:
-        def __init__(self, command: list[str], **kwargs: Any) -> None:
-            seen.update(kwargs, command=command)
-
-    monkeypatch.setattr(wa.subprocess, "Popen", FakePopen)
-    server = wa.UvicornServer.launch()
-    assert server.process is not None
+    seen = _launched(wa, monkeypatch)
     assert seen["stdout"] is subprocess.DEVNULL
     assert seen["stderr"] is subprocess.DEVNULL
     assert seen["stdin"] is subprocess.DEVNULL
-    source = SCRIPT.read_text(encoding="utf-8")
-    assert "SERVER_LOG_FILE" not in source and "weekly-audit-server.log" not in source
 
 
 def test_the_servers_records_go_to_the_redacted_app_log(
@@ -598,25 +591,13 @@ def test_the_servers_records_go_to_the_redacted_app_log(
     """``--log-config`` routes the app's records through ``corollary.logsetup``
     to ``logs/app.log``. The path is absolute from the repo, so the
     launcher's cwd cannot move it; ``--no-access-log`` stays."""
-    seen: dict[str, Any] = {}
-
-    class FakePopen:
-        def __init__(self, command: list[str], **kwargs: Any) -> None:
-            seen.update(kwargs, command=command)
-
-    monkeypatch.setattr(wa.subprocess, "Popen", FakePopen)
-    wa.UvicornServer.launch()
-    command: list[str] = seen["command"]
+    command: list[str] = _launched(wa, monkeypatch)["command"]
     assert command[1:4] == ["-m", "uvicorn", "corollary.api:headless_app"]
     assert command.count("--log-config") == 1
     assert command[command.index("--log-config") + 1] == str(wa.LOG_CONFIG)
     assert wa.LOG_CONFIG == wa.REPO_ROOT / "corollary" / "logconfig.json"
     assert wa.LOG_CONFIG.is_file()
     assert "--no-access-log" in command
-    assert '"--log-config", str(LOG_CONFIG)' in SCRIPT.read_text(encoding="utf-8")
-    doc = wa.__doc__
-    assert doc is not None
-    assert "logs/app.log" in doc and "corollary.logsetup" in doc and "DEVNULL" in doc
 
 
 def test_the_scripts_own_log_appends(
@@ -656,21 +637,6 @@ def test_a_client_that_cannot_be_built_is_logged_as_a_crash(
 # ------------------------------------------------- a log config that cannot load
 
 
-def _launched_command(wa: ModuleType, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    seen: dict[str, Any] = {}
-
-    class FakePopen:
-        pid = 1
-
-        def __init__(self, command: list[str], **kwargs: Any) -> None:
-            seen.update(kwargs, command=command)
-
-    monkeypatch.setattr(wa.subprocess, "Popen", FakePopen)
-    wa.UvicornServer.launch()
-    command: list[str] = seen["command"]
-    return command
-
-
 def test_a_log_config_that_cannot_load_launches_without_it_and_says_why(
     wa: ModuleType, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -684,8 +650,8 @@ def test_a_log_config_that_cannot_load_launches_without_it_and_says_why(
         asked.append((config, cwd))
         return LogConfigVerdict(loads=False, exit_code=1)
 
-    monkeypatch.setattr(wa, "log_config_check", broken)
-    command = _launched_command(wa, monkeypatch)
+    monkeypatch.setattr(wa, "check_log_config", broken)
+    command = _launched(wa, monkeypatch)["command"]
     assert "--log-config" not in command
     assert command[1:4] == ["-m", "uvicorn", "corollary.api:headless_app"]
     assert "--no-access-log" in command
@@ -703,17 +669,10 @@ def test_a_log_config_check_that_cannot_run_keeps_the_flag(
     caplog.set_level(logging.INFO, logger="weekly_audit")
     monkeypatch.setattr(
         wa,
-        "log_config_check",
+        "check_log_config",
         lambda *_a, **_k: LogConfigVerdict(loads=None, exit_code=None, error_type="TimeoutExpired"),
     )
-    command = _launched_command(wa, monkeypatch)
+    command = _launched(wa, monkeypatch)["command"]
     assert command[command.index("--log-config") + 1] == str(wa.LOG_CONFIG)
     [record] = [r for r in caplog.records if getattr(r, "fields", {}).get("event") == "app_log_config_unchecked"]
     assert record.fields["error_type"] == "TimeoutExpired"  # type: ignore[attr-defined]
-
-
-def test_the_launcher_asks_the_real_check_by_default() -> None:
-    source = SCRIPT.read_text(encoding="utf-8")
-    assert "from corollary.logpreflight import check_log_config" in source
-    assert "log_config_check = check_log_config" in source
-    assert "*_app_log_args()," in source

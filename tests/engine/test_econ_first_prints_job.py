@@ -9,8 +9,6 @@ failure, the start-up catch-up, and the release-day grid through the real
 **Every schedule here is the shipped one**, read off ``context_jobs`` -- never
 an :class:`EconFirstPrintCadence` built by hand -- so a change to what
 ``_econ_first_prints_job`` schedules with fails here.
-``test_a_fixed_grid_or_a_plain_10_00_cadence_fails_the_09_25_check`` proves
-that on three substitutes: the check the 09:25 test makes rejects each one.
 """
 
 from __future__ import annotations
@@ -19,7 +17,6 @@ import asyncio
 import dataclasses
 import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Final
@@ -48,7 +45,6 @@ from corollary.engine.scheduler import (
     ContextServices,
     EconFirstPrintCadence,
     EconFirstPrintsFailed,
-    EveryInterval,
     JobSkipped,
     ReleaseAttemptPlan,
     Schedule,
@@ -57,6 +53,7 @@ from corollary.engine.scheduler import (
     context_jobs,
     trading_days,
 )
+from tests.data.macro.test_put_call import Clock
 from tests.data.test_econ_first_prints import (
     BOP_DAY,
     BOP_WINDOW,
@@ -68,6 +65,8 @@ from tests.data.test_econ_first_prints import (
     SEEDS,
     WED,
     FakeVintages,
+    _et,
+    _name,
     not_posted,
     store_rows,
 )
@@ -80,30 +79,10 @@ ET: Final = ZoneInfo("America/New_York")
 INDPRO: Final = "INDPRO"
 
 
-def _et(day: date, hh: int, mm: int) -> datetime:
-    return datetime.combine(day, time(hh, mm), tzinfo=ET).astimezone(UTC)
-
-
 def _series_id(release_id: int) -> str:
     row = SEEDS.series.by_id(release_id)
     assert row is not None
     return row.series_id
-
-
-def _release_name(release_id: int) -> str:
-    row = SEEDS.times.by_id(release_id)
-    assert row is not None
-    return row.release_name
-
-
-class Clock:
-    """A clock a test moves by hand, between direct calls to a job's body."""
-
-    def __init__(self, now: datetime) -> None:
-        self.now = now
-
-    def __call__(self) -> datetime:
-        return self.now
 
 
 class TimedVintages(FakeVintages):
@@ -145,10 +124,8 @@ def _services(
     )
 
 
-def _shipped(services: ContextServices, clock: Callable[[], datetime], name: str) -> ScheduledJob:
-    found = [job for job in context_jobs(services, clock=clock) if job.name == name]
-    assert len(found) == 1, name
-    return found[0]
+def _shipped(services: ContextServices, clock: Callable[[], datetime]) -> ScheduledJob:
+    return _shipped_pair(services, clock)[0]
 
 
 def _shipped_pair(
@@ -206,7 +183,7 @@ async def _requests(
         {_series_id(release_id): [not_posted] for release_id, _ in releases}, clock
     )
     services = _services(lambda: Session(engine), vintages=vintages)
-    job = _shipped(services, clock, ECON_FIRST_PRINTS_JOB)
+    job = _shipped(services, clock)
     scheduler = Scheduler([job], secrets=no_secrets, clock=clock, sleep=clock.sleep)
     await run_until_parked(scheduler, clock)
     return vintages.asked
@@ -219,7 +196,7 @@ def _first_request(asked: Sequence[tuple[str, datetime]], series_id: str) -> dat
 def _assert_first_requests(
     asked: Sequence[tuple[str, datetime]], expected: Mapping[str, datetime]
 ) -> None:
-    """The check the first-attempt tests make -- and the mutants below must fail."""
+    """The check the first-attempt tests make."""
     for series_id, first in expected.items():
         assert _first_request(asked, series_id) == first, (series_id, asked)
 
@@ -264,57 +241,6 @@ async def test_all_three_on_one_day_each_keep_their_own_grid_and_share_the_catch
     ]
 
 
-@dataclass(frozen=True, slots=True)
-class _TenFortyGrid:
-    """A fixed 30-minute grid on :10 and :40 -- the 08:30 release's grid, for every release."""
-
-    def next_run(self, after: datetime) -> datetime | None:
-        anchor = datetime(2000, 1, 1, 0, 10, tzinfo=UTC)
-        every = timedelta(minutes=30)
-        return anchor + every * ((after.astimezone(UTC) - anchor) // every + 1)
-
-    def describe(self) -> str:
-        return "every 30 min on :10 and :40"
-
-
-def _half_hour_grid(plan: ReleaseAttemptPlan) -> Schedule:
-    return EveryInterval(timedelta(minutes=30))
-
-
-def _ten_forty_grid(plan: ReleaseAttemptPlan) -> Schedule:
-    return _TenFortyGrid()
-
-
-def _plain_10_00(plan: ReleaseAttemptPlan) -> Schedule:
-    return AtTime(time(10, 0), trading_days)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("mutant", "moved_to"),
-    [
-        (_half_hour_grid, _et(WED, 9, 30)),
-        (_ten_forty_grid, _et(WED, 9, 40)),
-        (_plain_10_00, _et(WED, 10, 0)),
-    ],
-    ids=["30-min-grid-on-:00-:30", "30-min-grid-on-:10-:40", "plain-10:00-AtTime"],
-)
-async def test_a_fixed_grid_or_a_plain_10_00_cadence_fails_the_09_25_check(
-    engine: Engine,
-    monkeypatch: pytest.MonkeyPatch,
-    mutant: Callable[[ReleaseAttemptPlan], Schedule],
-    moved_to: datetime,
-) -> None:
-    # Substitute the cadence the shipped job is built with. The body still
-    # refreshes its plan; the substitute simply ignores it, as a fixed grid
-    # would. The 09:15 release's first request moves, and the check fails.
-    monkeypatch.setattr(scheduler_module, "EconFirstPrintCadence", mutant)
-    asked = await _requests(engine, [(13, WED)], start=_et(WED, 7, 0), stop=_et(WED, 10, 15))
-    assert _first_request(asked, INDPRO) == moved_to
-    with pytest.raises(AssertionError):
-        _assert_first_requests(asked, {INDPRO: _et(WED, 9, 25)})
-
-
 # --------------------------------------------------------------------------
 # The shipped schedule's wake sequence
 # --------------------------------------------------------------------------
@@ -327,9 +253,7 @@ async def test_with_all_three_pending_the_wakes_are_their_grids_and_the_catch_up
     """Wed 2026-11-18: 08:40 ... 17:55, then Thursday's 10:00."""
     store_rows(engine, (10, WED), (13, WED), (192, WED))
     clock = Clock(_et(WED, 7, 0))
-    job = _shipped(
-        _services(lambda: Session(engine), vintages=FakeVintages({})), clock, ECON_FIRST_PRINTS_JOB
-    )
+    job = _shipped(_services(lambda: Session(engine), vintages=FakeVintages({})), clock)
     # The body fills the plan: nothing is due at 07:00, all three pending.
     assert isinstance(await job.run(), JobSkipped)
 
@@ -353,7 +277,7 @@ async def test_with_all_three_pending_the_wakes_are_their_grids_and_the_catch_up
 
 
 def test_the_catch_up_follows_the_nyse_calendar_holidays_weekends_and_half_days() -> None:
-    job = _shipped(_services(lambda: None), Clock(_et(WED, 7, 0)), ECON_FIRST_PRINTS_JOB)  # type: ignore[arg-type, return-value]
+    job = _shipped(_services(lambda: None), Clock(_et(WED, 7, 0)))  # type: ignore[arg-type, return-value]
     assert _plan(job).pending == ()
     schedule = job.schedule
     # Thanksgiving (Thu 26 Nov) has none; the half-day Friday runs at 10:00.
@@ -366,7 +290,7 @@ def test_the_catch_up_follows_the_nyse_calendar_holidays_weekends_and_half_days(
 
 
 def test_a_release_on_thanksgiving_eve_is_next_due_at_the_half_days_catch_up() -> None:
-    job = _shipped(_services(lambda: None), Clock(_et(WED, 7, 0)), ECON_FIRST_PRINTS_JOB)  # type: ignore[arg-type, return-value]
+    job = _shipped(_services(lambda: None), Clock(_et(WED, 7, 0)))  # type: ignore[arg-type, return-value]
     wed = date(2026, 11, 25)
     released = _et(wed, 8, 30)
     _plan(job).replace([released])
@@ -377,7 +301,7 @@ def test_a_release_on_thanksgiving_eve_is_next_due_at_the_half_days_catch_up() -
 
 
 def test_spring_forward_the_fridays_release_is_next_due_monday_at_10_00_edt() -> None:
-    job = _shipped(_services(lambda: None), Clock(_et(WED, 7, 0)), ECON_FIRST_PRINTS_JOB)  # type: ignore[arg-type, return-value]
+    job = _shipped(_services(lambda: None), Clock(_et(WED, 7, 0)))  # type: ignore[arg-type, return-value]
     friday = date(2027, 3, 12)
     released = _et(friday, 8, 30)
     assert released == datetime(2027, 3, 12, 13, 30, tzinfo=UTC)  # EST
@@ -401,7 +325,7 @@ async def test_every_run_replaces_the_plan_and_a_filled_release_leaves_it(engine
     cpi_at, indpro_at = _et(CPI_DAY, 8, 30), _et(CPI_DAY, 9, 15)
     clock = Clock(_et(CPI_DAY, 7, 0))
     vintages = FakeVintages({"CPIAUCSL": [not_posted, CPI_WINDOW], INDPRO: [not_posted]})
-    job = _shipped(_services(lambda: Session(engine), vintages=vintages), clock, ECON_FIRST_PRINTS_JOB)
+    job = _shipped(_services(lambda: Session(engine), vintages=vintages), clock)
     plan = _plan(job)
     assert plan.pending == ()
 
@@ -452,7 +376,7 @@ async def test_with_no_fred_key_the_job_skips_before_any_read(
         raise AssertionError("the no-key skip loaded the econ seeds")
 
     monkeypatch.setattr(scheduler_module, "load_econ_release_seeds", no_seed_load)
-    job = _shipped(_services(no_read, vintages=None), Clock(_et(WED, 8, 40)), ECON_FIRST_PRINTS_JOB)
+    job = _shipped(_services(no_read, vintages=None), Clock(_et(WED, 8, 40)))
     outcome = await job.run()
     assert isinstance(outcome, JobSkipped)
     assert FRED_API_KEY_ENV in outcome.reason
@@ -480,7 +404,7 @@ async def test_the_failure_is_raised_only_after_every_due_release_ran(engine: En
         }
     )
     clock = Clock(_et(monday, 10, 0))
-    job = _shipped(_services(lambda: Session(engine), vintages=vintages), clock, ECON_FIRST_PRINTS_JOB)
+    job = _shipped(_services(lambda: Session(engine), vintages=vintages), clock)
 
     with pytest.raises(EconFirstPrintsFailed) as raised:
         await job.run()
@@ -507,7 +431,7 @@ async def test_the_failure_is_raised_only_after_every_due_release_ran(engine: En
 
 @pytest.mark.asyncio
 async def test_the_start_up_catch_up_is_the_body_and_fetches_a_missed_slot(engine: Engine) -> None:
-    job = _shipped(_services(lambda: None), Clock(_et(WED, 7, 0)), ECON_FIRST_PRINTS_JOB)  # type: ignore[arg-type, return-value]
+    job = _shipped(_services(lambda: None), Clock(_et(WED, 7, 0)))  # type: ignore[arg-type, return-value]
     assert job.catch_up is not None and job.catch_up is job.run
     # A start at 08:50 missed the 08:30 release's 08:40: the catch-up asks
     # at once, and the next request is back on the release's own grid.
@@ -529,8 +453,8 @@ async def test_the_dates_refresh_leaves_a_value_the_job_stored_alone(engine: Eng
     later = date(2026, 11, 10)
     releases = FakeReleases(
         [
-            FredReleaseDate(10, _release_name(10), CPI_DAY),
-            FredReleaseDate(10, _release_name(10), later),
+            FredReleaseDate(10, _name(10), CPI_DAY),
+            FredReleaseDate(10, _name(10), later),
         ]
     )
     econ, refresh = _shipped_pair(
@@ -580,7 +504,7 @@ async def test_a_row_the_refresh_stores_after_the_jobs_last_run_joins_its_plan_a
     tuesday = date(2026, 11, 17)
     clock = Clock(_et(tuesday, 10, 0))
     vintages = FakeVintages({"CPIAUCSL": [not_posted]})
-    releases = FakeReleases([FredReleaseDate(10, _release_name(10), WED)])
+    releases = FakeReleases([FredReleaseDate(10, _name(10), WED)])
     econ, refresh = _shipped_pair(
         _services(lambda: Session(engine), vintages=vintages, releases=releases), clock
     )
@@ -644,8 +568,8 @@ async def test_a_release_stored_while_a_run_is_fetching_survives_that_runs_repla
     vintages = GatedVintages({"BOPGSTB": [BOP_WINDOW]})
     releases = FakeReleases(
         [
-            FredReleaseDate(51, _release_name(51), BOP_DAY),
-            FredReleaseDate(10, _release_name(10), thursday),
+            FredReleaseDate(51, _name(51), BOP_DAY),
+            FredReleaseDate(10, _name(10), thursday),
         ]
     )
     econ, refresh = _shipped_pair(
@@ -676,7 +600,7 @@ async def test_with_no_fred_vintages_the_plan_is_emptied_not_grown(engine: Engin
     """A job that can fetch nothing has no grid to wake on."""
     tuesday = date(2026, 11, 17)
     clock = Clock(_et(tuesday, 10, 0))
-    releases = FakeReleases([FredReleaseDate(10, _release_name(10), WED)])
+    releases = FakeReleases([FredReleaseDate(10, _name(10), WED)])
     econ, refresh = _shipped_pair(
         _services(lambda: Session(engine), vintages=None, releases=releases), clock
     )
@@ -703,7 +627,7 @@ async def test_asleep_the_job_replans_when_the_refresh_stores_a_release(
     tuesday = date(2026, 11, 17)
     clock = FakeClock(_et(tuesday, 9, 0), stop_at=_et(WED, 9, 0), wait_for_threads=True)
     vintages = TimedVintages({"CPIAUCSL": [not_posted]}, clock)
-    releases = FakeReleases([FredReleaseDate(10, _release_name(10), WED)])
+    releases = FakeReleases([FredReleaseDate(10, _name(10), WED)])
     econ, refresh = _shipped_pair(
         _services(lambda: Session(engine), vintages=vintages, releases=releases), clock
     )

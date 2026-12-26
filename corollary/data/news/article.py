@@ -158,8 +158,3 @@ class NewsArticle:
             self, "tickers", tuple(dict.fromkeys(t for t in cleaned if t))
         )
         object.__setattr__(self, "insights", tuple(self.insights))
-
-    @property
-    def is_market(self) -> bool:
-        """Tagged to no ticker by the vendor -- a ``MARKET`` item."""
-        return not self.tickers

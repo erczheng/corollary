@@ -77,7 +77,6 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "CalendarEventNotEditableError",
     "CalendarEventNotFoundError",
-    "CalendarStoreError",
     "SeedImport",
     "StoredCalendarEvent",
     "UpsertCounts",
@@ -112,11 +111,7 @@ _BANK_LABEL: Final = {
 # --- errors -----------------------------------------------------------------
 
 
-class CalendarStoreError(Exception):
-    """Base for the refusals a route maps to a 4xx."""
-
-
-class CalendarEventNotFoundError(CalendarStoreError):
+class CalendarEventNotFoundError(Exception):
     """No live row with this id: never created, or already removed. A 404."""
 
     def __init__(self, event_id: int) -> None:
@@ -124,7 +119,7 @@ class CalendarEventNotFoundError(CalendarStoreError):
         self.event_id = event_id
 
 
-class CalendarEventNotEditableError(CalendarStoreError):
+class CalendarEventNotEditableError(Exception):
     """The row is a vendor or seed row; only manual geopolitical rows may change.
 
     Not a subclass of :class:`CalendarEventNotFoundError`: the row exists, and
@@ -144,10 +139,9 @@ class CalendarEventNotEditableError(CalendarStoreError):
 class WindowReplaceError(ValueError):
     """A :func:`replace_window` call the store refuses; nothing was written.
 
-    A ``ValueError``, not a :class:`CalendarStoreError`: no route reaches
-    this, and a refusal here is a caller bug (an event outside its own
-    window, a kind from the wrong source), not a client's request to map to
-    a 4xx.
+    A ``ValueError``: no route reaches this, and a refusal here is a caller
+    bug (an event outside its own window, a kind from the wrong source), not
+    a client's request to map to a 4xx.
     """
 
 
@@ -184,10 +178,6 @@ class StoredCalendarEvent:
     def editable(self) -> bool:
         """Whether the manual routes may change this row (decision 9)."""
         return self.source is CalendarSource.MANUAL
-
-    def at_et(self) -> datetime | None:
-        """The instant for display in ``America/New_York``; ``None`` if date-only."""
-        return None if self.at is None else self.at.astimezone(ET_ZONE)
 
 
 @dataclass(frozen=True)

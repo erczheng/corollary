@@ -98,7 +98,6 @@ ROUNDING: Final = ROUND_HALF_UP
 BULLISH_LABEL: Final = "Bullish"
 BEARISH_LABEL: Final = "Bearish"
 
-_SECOND: Final = timedelta(seconds=1)
 _MICROSECOND: Final = timedelta(microseconds=1)
 _MICROS_PER_MINUTE: Final = Decimal(60_000_000)
 _MICROS_PER_HOUR: Final = Decimal(3_600_000_000)
@@ -351,10 +350,6 @@ class Window:
     def length(self) -> Decimal:
         """Its real elapsed length in :attr:`unit`: 390 minutes, 17.5 hours."""
         return _length_in(self.unit, self.end - self.start)
-
-    @property
-    def bucket_count(self) -> int:
-        return (self.end - self.start) // BUCKET_LENGTH
 
 
 def _length_in(unit: Literal["minute", "hour"], span: timedelta) -> Decimal:

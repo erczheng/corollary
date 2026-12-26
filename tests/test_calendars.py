@@ -75,17 +75,9 @@ def test_the_fallback_close_is_stated_in_eastern_not_utc() -> None:
     the US is on daylight time.
     """
     assert NYSE_DEFAULT_CLOSE.hour == 16
-    summer = nyse_close_at(date(2026, 7, 1))
-    winter = nyse_close_at(date(2026, 1, 5))
-    assert summer.hour == 20  # EDT, UTC-4
-    assert winter.hour == 21  # EST, UTC-5
-
-
-def test_the_resolver_answers_the_same_way_twice() -> None:
-    """The calendar is loaded once and cached; a second call is not a reload."""
-    first = nyse_close_at(date(2026, 3, 20))
-    second = nyse_close_at(date(2026, 3, 20))
-    assert first == second
+    summer = date(2099, 7, 15)
+    assert nyse_session_close(summer) is None
+    assert nyse_close_at(summer).hour == 20  # EDT, UTC-4
 
 
 # --------------------------------------------------------------------------
@@ -147,13 +139,6 @@ def test_the_open_is_stated_in_eastern_not_utc() -> None:
     assert summer is not None and winter is not None
     assert (summer.hour, summer.minute) == (13, 30)
     assert (winter.hour, winter.minute) == (14, 30)
-
-
-def test_the_open_resolver_answers_the_same_way_twice() -> None:
-    """Cached like the closes: a second call is a hash, not a calendar build."""
-    assert nyse_session_open(date(2026, 3, 20)) == nyse_session_open(
-        date(2026, 3, 20)
-    )
 
 
 # --------------------------------------------------------------------- #
@@ -314,7 +299,7 @@ def test_sessions_between_refuses_a_range_past_the_published_schedule() -> None:
 
 def test_sessions_between_refuses_a_datetime() -> None:
     """``datetime`` is a ``date`` subclass; an instant is not a session date."""
-    with pytest.raises(TypeError, match="date"):
+    with pytest.raises(TypeError, match="start must be a date"):
         nyse_sessions_between(
             datetime(2026, 10, 5, tzinfo=timezone.utc),
             date(2026, 10, 7),

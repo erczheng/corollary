@@ -67,11 +67,6 @@ def test_tickers_are_uppercased_deduplicated_and_ordered_as_the_vendor_sent() ->
     assert tagged.tickers == ("NVDA", "AMD", "X:BTCUSD")
 
 
-def test_no_tickers_means_a_market_item() -> None:
-    assert article(tickers=()).is_market
-    assert not article().is_market
-
-
 def test_blank_summary_and_publisher_become_none() -> None:
     blank = article(summary="  ", publisher="")
     assert blank.summary is None
@@ -88,9 +83,3 @@ def test_an_insight_without_a_ticker_or_a_sentiment_is_refused() -> None:
         VendorInsight(ticker=" ", sentiment="positive", reasoning=None)
     with pytest.raises(ValueError):
         VendorInsight(ticker="META", sentiment="", reasoning=None)
-
-
-def test_the_record_is_frozen() -> None:
-    record = article()
-    with pytest.raises(AttributeError):
-        record.headline = "changed"  # type: ignore[misc]

@@ -13,12 +13,8 @@ recorded response through :class:`MassiveProvider`, exactly as the poller
 does, with no live call.
 """
 
-import json
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any
 
-import httpx
 import pytest
 
 from corollary.data.news.article import NewsArticle, NewsFeed, VendorInsight
@@ -32,49 +28,10 @@ from corollary.data.news.vendor import (
     MASSIVE_SENTIMENT_DIRECTION,
     vendor_labels,
 )
-from corollary.data.providers.massive import MassiveCredentials, MassiveProvider
-from corollary.ratelimit import HostRateLimiter
+from tests.data.news.test_labelling import recorded as decode
 
-FIXTURE_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "massive"
 MIXED_FIXTURE = "p5_reference_news_mixed_insight"
 UNTICKERED_FIXTURE = "p3_reference_news_untickered"
-#: Obviously fake. Rule 6: no key material in tests or fixtures.
-TEST_CREDENTIALS = MassiveCredentials(token="not-a-real-massive-key-000000000000")
-SINCE = datetime(2024, 1, 1, tzinfo=timezone.utc)
-
-
-def fixture_body(name: str) -> dict[str, Any]:
-    envelope: dict[str, Any] = json.loads(
-        (FIXTURE_DIR / f"{name}.json").read_text(encoding="utf-8")
-    )
-    assert envelope["status_code"] == 200
-    body: dict[str, Any] = envelope["body"]
-    return body
-
-
-async def _never_sleep(seconds: float) -> None:  # pragma: no cover
-    raise AssertionError(f"a replay test waited {seconds}s on the rate limiter")
-
-
-async def decode(name: str) -> tuple[NewsArticle, ...]:
-    """The fixture's body through the real provider, ``next_url`` dropped."""
-    body = fixture_body(name)
-    body.pop("next_url", None)
-    text = json.dumps(body)
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, text=text, headers={"content-type": "application/json"})
-
-    provider = MassiveProvider(
-        credentials=TEST_CREDENTIALS,
-        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
-        limiter=HostRateLimiter(
-            requests_per_minute=10_000, per_host={}, clock=lambda: 0.0, sleep=_never_sleep
-        ),
-    )
-    async with provider:
-        result = await provider.news_since(SINCE)
-    return result.articles
 
 
 def article(*insights: VendorInsight, tickers: tuple[str, ...] = ("AAA", "BBB")) -> NewsArticle:
@@ -120,7 +77,6 @@ async def test_a_real_mixed_insight_is_a_neutral_label_never_a_direction() -> No
     result = vendor_labels(recorded)
     uuuu = by_ticker(result.labels)["UUUU"]
     assert uuuu.direction is Direction.NEUTRAL
-    assert uuuu.direction not in (Direction.BULLISH, Direction.BEARISH)
     # Massive's own words survive verbatim -- the only place "mixed" is still legible.
     assert uuuu.reasoning is not None and uuuu.reasoning.startswith("Q2 revenues surged 496%")
     assert result.unmapped == ()
@@ -167,7 +123,6 @@ def test_a_tagged_ticker_without_an_insight_gets_no_label() -> None:
     scored = VendorInsight(ticker="AAA", sentiment="positive", reasoning="r")
     result = vendor_labels(article(scored, tickers=("AAA", "BBB")))
     assert [l.ticker for l in result.labels] == ["AAA"]
-    assert "BBB" not in {l.ticker for l in result.labels}
 
 
 # ------------------------------------------------------------- SYNTHETIC

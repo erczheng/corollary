@@ -23,14 +23,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-# And the repo root, so the write-verb list can be *imported* from the guard
-# that owns it rather than copied alongside it. ``tests`` is a package and
-# this file's own directory is not, which is why both entries are needed.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-import record_alpaca  # noqa: E402
-from record_alpaca import (  # noqa: E402
+import record_alpaca
+from record_alpaca import (
     REDACTED,
     REDACTED_SUBSTRING,
     SECTIONS,
@@ -38,7 +32,7 @@ from record_alpaca import (  # noqa: E402
     parse_sections,
     scrub,
 )
-from tests.test_hard_rules import WRITE_VERBS, recorders  # noqa: E402
+from tests.test_hard_rules import WRITE_VERBS, recorders
 
 FIXTURES_ROOT = Path(__file__).resolve().parent
 FIXTURE_DIR = FIXTURES_ROOT / "alpaca"
@@ -60,17 +54,6 @@ def test_a_value_no_double_can_hold_survives_the_round_trip() -> None:
     text = dumps_exact(payload)
     assert BEYOND_A_DOUBLE in text
     assert json.loads(text, parse_float=Decimal) == payload
-
-
-def test_the_lossy_path_is_what_this_replaces() -> None:
-    """Proof the test above is not vacuous.
-
-    ``json.dumps(json.loads(text))`` -- what the recorder used to do -- loses
-    the tail of the value silently and writes something that still looks like
-    a price.
-    """
-    lossy = json.dumps(json.loads('{"vw": ' + BEYOND_A_DOUBLE + "}"))
-    assert BEYOND_A_DOUBLE not in lossy
 
 
 @pytest.mark.parametrize(

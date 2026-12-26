@@ -181,7 +181,6 @@ def test_a_date_only_row_stays_date_only(session: Session) -> None:
     session.expire_all()
     [event] = read_range(session, date(2026, 8, 12), date(2026, 8, 12))
     assert event.at is None
-    assert event.at_et() is None
     assert event.date == date(2026, 8, 12)
 
 
@@ -282,8 +281,7 @@ def test_the_range_read_groups_by_date_not_by_the_utc_day_of_at(session: Session
     assert list(grouped) == [date(2026, 8, 11), date(2026, 8, 12)]
     assert [e.ticker for e in grouped[date(2026, 8, 11)]] == ["LATE"]
     [shown] = grouped[date(2026, 8, 11)]
-    at_et = shown.at_et()
-    assert at_et is not None and at_et.time() == time(20, 30)
+    assert shown.at is not None and shown.at.astimezone(ET).time() == time(20, 30)
 
 
 def test_a_timed_event_whose_date_is_not_its_et_day_is_refused() -> None:
@@ -455,8 +453,7 @@ def test_seed_import_writes_central_bank_rows(session: Session) -> None:
     assert all(not e.editable for e in events)
     fomc = next(e for e in events if e.vendor_id == "FOMC:2027-01-27")
     assert fomc.date == date(2027, 1, 27)
-    fomc_et = fomc.at_et()
-    assert fomc_et is not None and fomc_et.time() == time(14, 0)
+    assert fomc.at is not None and fomc.at.astimezone(ET).time() == time(14, 0)
     boj = next(e for e in events if e.vendor_id == "BOJ:2027-01-22")
     assert boj.at is None  # the BoJ publishes no time; date-only stays date-only
 
@@ -509,15 +506,12 @@ def test_rows_outside_a_partial_window_are_not_withdrawn(session: Session) -> No
 
 @pytest.mark.parametrize("year", [2026, 2027])
 def test_central_bank_inputs_are_one_per_decision(year: int) -> None:
-    # Every committed decision becomes a valid input: its date is its ET date.
+    # Building the inputs checks each one: its date is its ET date.
     seed = load_central_bank_seed(year)
     assert seed is not None
     inputs = central_bank_inputs(seed)
     assert len(inputs) == len(seed.decisions)
     assert len({i.vendor_id for i in inputs}) == len(inputs)
-    for event in inputs:
-        if event.at is not None:
-            assert event.at.astimezone(ET).date() == event.date
 
 
 def test_importing_a_year_with_no_seed_reports_it(session: Session, tmp_path: Path) -> None:

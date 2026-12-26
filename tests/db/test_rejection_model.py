@@ -112,7 +112,7 @@ def test_a_book_that_is_not_a_book_is_refused(session: Session) -> None:
     session.rollback()
 
 
-def test_a_source_outside_the_two_vocabularies_is_refused(session: Session) -> None:
+def test_a_source_outside_the_two_vocabularies_is_refused() -> None:
     """Caught in Python before the INSERT, and by a CHECK if it ever is not.
 
     ``rule`` deliberately has no such list — the enums are the authority and a

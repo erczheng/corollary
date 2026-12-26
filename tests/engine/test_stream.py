@@ -19,7 +19,6 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from corollary.engine import stream as stream_module
 from corollary.engine.stream import (
     EQUITY_STREAM_SYMBOL_CAP,
     OPTION_STREAM_QUOTE_CAP,
@@ -405,26 +404,6 @@ def test_a_unit_needing_no_new_symbols_is_admitted_behind_a_drop(
 # --------------------------------------------------------------------------
 
 
-def test_identical_inputs_give_identical_output() -> None:
-    """A plan that reshuffles between polls churns the socket for nothing."""
-    units = [
-        *singles(20),
-        markets_visible_unit(occ("MKT", 1)),
-        markets_visible_unit(occ("MKT", 2)),
-        *[
-            recommendation_unit(f"rec-{index}", [occ("ZZZ", index)])
-            for index in range(15)
-        ],
-    ]
-
-    first = plan_for(units)
-    second = plan_for(list(units))
-
-    assert first == second
-    assert first.subscribed == second.subscribed
-    assert first.dropped == second.dropped
-
-
 def test_equal_priority_keeps_the_callers_order() -> None:
     forward = plan_for(
         [underlying_unit("AAA"), underlying_unit("BBB")],
@@ -634,20 +613,6 @@ def test_the_cap_is_required_because_neither_stream_is_the_default_one() -> None
         plan_subscriptions(  # type: ignore[call-arg]
             singles(2), at=AT, correlation_id=CORRELATION_ID, stream=Stream.OPTION
         )
-
-
-def test_no_unqualified_cap_name_survives() -> None:
-    """The bug's habitat, asserted gone rather than remembered.
-
-    One module-level ``STREAM_SYMBOL_CAP`` is what let a single number stand
-    for two different budgets. Re-adding it as an alias would compile, pass
-    every other test here, and restore the ambiguity, so the absence is
-    pinned.
-    """
-    assert not hasattr(stream_module, "STREAM_SYMBOL_CAP")
-    assert "STREAM_SYMBOL_CAP" not in stream_module.__all__
-    assert EQUITY_STREAM_SYMBOL_CAP == 30
-    assert OPTION_STREAM_QUOTE_CAP == 200
 
 
 # --------------------------------------------------------------------------

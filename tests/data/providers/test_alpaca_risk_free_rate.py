@@ -148,6 +148,7 @@ async def test_vendor_and_unavailable_analytics_carry_no_rate_of_ours(
     ]
     assert vendor
     assert all(s.analytics_rate is None for s in vendor)
+    assert unavailable
     assert all(s.analytics_rate is None for s in unavailable)
 
 

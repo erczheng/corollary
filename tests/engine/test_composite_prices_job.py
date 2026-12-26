@@ -20,7 +20,7 @@ import logging
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Final
+from typing import Final
 
 import pytest
 from sqlalchemy import Engine, func, select
@@ -54,13 +54,12 @@ from tests.data.macro.test_prices import (
     SEED_AS_OF,
     FakeSource,
     StubSeed,
+    _records,
 )
+from tests.data.macro.test_put_call import Clock
 from tests.engine.test_scheduler import no_secrets
 
 M = ComponentKey.MOMENTUM
-ST = ComponentKey.STRENGTH
-BR = ComponentKey.BREADTH
-SH = ComponentKey.SAFE_HAVEN
 
 #: Friday 2026-12-04, a full session: 16:00 ET close, so the slot is 17:00 ET.
 SLOT: Final = datetime(2026, 12, 4, 22, 0, tzinfo=UTC)
@@ -88,34 +87,11 @@ def factory(engine: Engine) -> sessionmaker[Session]:
     return sessionmaker(bind=engine)
 
 
-class Clock:
-    """A clock a test sets by hand between direct calls to a job's body."""
-
-    def __init__(self, now: datetime) -> None:
-        self.now = now
-
-    def __call__(self) -> datetime:
-        return self.now
-
-
-def _seed(names: tuple[str, ...] = NAMES) -> Callable[[], Any]:
-    """A seed loader over a :class:`StubSeed`.
-
-    ``Any``, not ``StubSeed``: ``ContextServices.seed_loader`` names
-    ``SpdrSeed``, while the prices job reads only what
-    :class:`~corollary.data.macro.prices.UniverseSeed` declares, which the
-    stub satisfies -- the same contract ``_services``' ``seed`` takes.
-    """
-    seed = StubSeed(SEED_AS_OF, frozenset(names))
-    return lambda: seed
-
-
 def _services(
     factory: sessionmaker[Session],
     *,
     source: object | None,
     fred: object | None,
-    seed: Callable[[], Any] | None = None,
     alpaca: object | None = None,
 ) -> ContextServices:
     return ContextServices(
@@ -124,7 +100,7 @@ def _services(
         alpaca=alpaca,  # type: ignore[arg-type]
         macro_prices=source,  # type: ignore[arg-type]
         fred=fred,  # type: ignore[arg-type]
-        seed_loader=seed if seed is not None else _seed(),
+        seed_loader=lambda: StubSeed(SEED_AS_OF, frozenset(NAMES)),  # type: ignore[arg-type, return-value]
     )
 
 
@@ -152,14 +128,6 @@ def _count(factory: sessionmaker[Session], component: ComponentKey) -> int:
 
 def _fred_series(fred: FakeFred) -> set[str]:
     return {series_id for series_id, _limit in fred.calls}
-
-
-def _records(caplog: pytest.LogCaptureFixture, **match: Any) -> list[logging.LogRecord]:
-    return [
-        r
-        for r in caplog.records
-        if all(getattr(r, key, None) == value for key, value in match.items())
-    ]
 
 
 def _leaks(caplog: pytest.LogCaptureFixture, text: str) -> list[logging.LogRecord]:

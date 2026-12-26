@@ -13,15 +13,15 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-import importlib.util
 import shutil
 import subprocess
-import sys
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+
+from tests.scripts.loading import load_script
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 HOME = SCRIPTS.parent
@@ -29,12 +29,7 @@ HOME = SCRIPTS.parent
 
 @pytest.fixture()
 def guard(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
-    spec = importlib.util.spec_from_file_location("simplify_guard", SCRIPTS / "simplify_guard.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, "simplify_guard", module)
-    spec.loader.exec_module(module)
-    yield module
+    yield load_script("simplify_guard", monkeypatch)
 
 
 @pytest.fixture()

@@ -6,7 +6,6 @@
 the factory, gets none: no suite run can reach ``api.stocktwits.com``.
 """
 
-from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 
 import pytest
@@ -16,21 +15,12 @@ from corollary.api.app import create_app
 from corollary.api.deps import AccountMode, ServiceRegistry
 from corollary.data.news.social_walk import SocialUnknownSymbols
 from corollary.data.providers.stocktwits import StockTwitsProvider
-from corollary.engine.scheduler import ContextServices, Scheduler, build_context_scheduler
+from corollary.engine.scheduler import ContextServices
 from tests.api.conftest import FakeProvider, RecordedBroker
+from tests.api.test_news_wiring import _capturing
 from tests.engine.test_scheduler import FakeClock
 
 NOW = datetime(2026, 12, 15, 15, 0, tzinfo=UTC)
-
-
-def _capturing(
-    captured: list[ContextServices], clock: FakeClock
-) -> Callable[[ContextServices, Callable[[], Sequence[str]]], Scheduler]:
-    def factory(services: ContextServices, secrets: Callable[[], Sequence[str]]) -> Scheduler:
-        captured.append(services)
-        return build_context_scheduler(services, secrets, clock=clock, sleep=clock.sleep)
-
-    return factory
 
 
 @pytest.mark.asyncio

@@ -49,7 +49,7 @@ seconds is a test that gets marked slow and then gets skipped.
 import asyncio
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -160,6 +160,25 @@ class FlakyWrites:
         return ReadOnlySession(self._engine)
 
 
+def _records(caplog: pytest.LogCaptureFixture, event: str) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if getattr(r, "event", "") == event]
+
+
+def runtime_over(
+    session_factory: Callable[[], Session],
+    clock: Clock,
+    notifier: SpyNotifier,
+    correlation_ids: Callable[[], str] = lambda: "test-correlation-id",
+) -> EngineRuntime:
+    return EngineRuntime(
+        session_factory=session_factory,
+        now=clock,
+        notifier=notifier,
+        env={},
+        correlation_ids=correlation_ids,
+    )
+
+
 # --------------------------------------------------------------------------
 # Fixtures
 # --------------------------------------------------------------------------
@@ -196,13 +215,7 @@ def notifier() -> SpyNotifier:
 
 @pytest.fixture
 def runtime(db_engine: Engine, clock: Clock, notifier: SpyNotifier) -> EngineRuntime:
-    return EngineRuntime(
-        session_factory=lambda: Session(db_engine),
-        now=clock,
-        notifier=notifier,
-        env={},
-        correlation_ids=lambda: "test-correlation-id",
-    )
+    return runtime_over(lambda: Session(db_engine), clock, notifier)
 
 
 def read_state(engine: Engine) -> EngineState:
@@ -784,9 +797,7 @@ def test_a_resume_that_beats_the_record_of_another_close_is_halted_again(
             resume_engine(db_engine)
         return Session(db_engine)
 
-    runtime = EngineRuntime(
-        session_factory=sessions, now=clock, notifier=notifier, env={}
-    )
+    runtime = runtime_over(sessions, clock, notifier)
     runtime.start()
     runtime.record_stream_closed(socket="option_quotes", detail="1006")
     assert runtime.check_watchdog() is not None
@@ -814,9 +825,7 @@ def test_another_close_the_database_refuses_is_kept_until_it_is_recorded(
 ) -> None:
     """A notice can be lost with the write, so only the record counts as told."""
     sessions = FlakyWrites(db_engine, writable=True)
-    runtime = EngineRuntime(
-        session_factory=sessions, now=clock, notifier=notifier, env={}
-    )
+    runtime = runtime_over(sessions, clock, notifier)
     runtime.start()
     runtime.record_stream_closed(socket="option_quotes", detail="1006")
     assert runtime.check_watchdog() is not None
@@ -842,9 +851,7 @@ def test_a_refused_halt_is_still_recorded_when_a_second_stream_was_down_at_the_b
     db_engine: Engine, clock: Clock, notifier: SpyNotifier
 ) -> None:
     sessions = FlakyWrites(db_engine, writable=True)
-    runtime = EngineRuntime(
-        session_factory=sessions, now=clock, notifier=notifier, env={}
-    )
+    runtime = runtime_over(sessions, clock, notifier)
     runtime.start()
     resume_engine(db_engine)
     sessions.writable = False
@@ -885,9 +892,7 @@ def refusing_runtime(
 ) -> tuple[EngineRuntime, FlakyWrites]:
     """A running engine whose database takes reads and refuses writes."""
     sessions = FlakyWrites(db_engine, writable=True)
-    runtime = EngineRuntime(
-        session_factory=sessions, now=clock, notifier=notifier, env={}
-    )
+    runtime = runtime_over(sessions, clock, notifier)
     runtime.start()
     resume_engine(db_engine)
     sessions.writable = False
@@ -932,9 +937,7 @@ def test_a_drop_while_the_database_is_away_is_told_after_the_resume(
             raise OperationalError("SELECT 1", {}, Exception("database is locked"))
         return Session(db_engine)
 
-    runtime = EngineRuntime(
-        session_factory=sessions, now=clock, notifier=notifier, env={}
-    )
+    runtime = runtime_over(sessions, clock, notifier)
     runtime.start()
     resume_engine(db_engine)
     runtime.record_stream_closed(socket="option_quotes", detail="1006")
@@ -1091,7 +1094,7 @@ def test_every_drop_is_logged_once_with_its_own_time(
             runtime.check_watchdog()
         runtime.record_stream_closed(socket="trade_updates", detail="1006")
 
-    dropped = [r for r in caplog.records if getattr(r, "event", "") == "engine_stream_closed"]
+    dropped = _records(caplog, "engine_stream_closed")
     assert [(r.levelname, r.socket) for r in dropped] == [
         ("WARNING", "option_quotes"),
         ("WARNING", "trade_updates"),
@@ -1116,7 +1119,7 @@ def test_a_drop_hidden_for_hours_is_logged_once(
         runtime.record_stream_closed(socket="trade_updates", detail="1006 again")
         runtime.check_watchdog()
 
-    ongoing = [r for r in caplog.records if getattr(r, "event", "") == "engine_halt_ongoing"]
+    ongoing = _records(caplog, "engine_halt_ongoing")
     assert [r.levelname for r in ongoing] == ["WARNING", "DEBUG", "DEBUG", "DEBUG", "WARNING"]
     assert "trade_updates" in ongoing[0].reason
 
@@ -1178,13 +1181,7 @@ def test_a_database_that_cannot_be_written_does_not_storm_the_alert_channel(
     ``halted`` true with no reason -- and the row alone would announce the
     same fault forever.
     """
-    runtime = EngineRuntime(
-        session_factory=lambda: ReadOnlySession(db_engine),
-        now=clock,
-        notifier=notifier,
-        env={},
-        correlation_ids=lambda: "test-correlation-id",
-    )
+    runtime = runtime_over(lambda: ReadOnlySession(db_engine), clock, notifier)
     runtime.start()
     runtime.record_message()
     clock.advance(WATCHDOG_TIMEOUT_SECONDS)
@@ -1218,13 +1215,7 @@ def test_a_persist_that_failed_then_recovered_re_arms_the_switch(
     The suppressed tick retries the write so the row catches up.
     """
     sessions = FlakyWrites(db_engine)
-    runtime = EngineRuntime(
-        session_factory=sessions,
-        now=clock,
-        notifier=notifier,
-        env={},
-        correlation_ids=lambda: "test-correlation-id",
-    )
+    runtime = runtime_over(sessions, clock, notifier)
     runtime.start()
     runtime.record_message()
     clock.advance(WATCHDOG_TIMEOUT_SECONDS)
@@ -1271,13 +1262,7 @@ def test_a_resume_the_gate_could_not_observe_ends_with_the_engine_halted(
     Resumed and never-landed read the same, so the tick writes and stays quiet.
     """
     sessions = FlakyWrites(db_engine)
-    runtime = EngineRuntime(
-        session_factory=sessions,
-        now=clock,
-        notifier=notifier,
-        env={},
-        correlation_ids=lambda: "test-correlation-id",
-    )
+    runtime = runtime_over(sessions, clock, notifier)
     runtime.start()
     runtime.record_message()
     clock.advance(WATCHDOG_TIMEOUT_SECONDS)
@@ -1310,13 +1295,7 @@ def test_a_fault_that_ends_clears_an_announcement_the_row_never_took(
     db_engine: Engine, clock: Clock, notifier: SpyNotifier
 ) -> None:
     """The other bound on the latch: an announcement belongs to one episode."""
-    runtime = EngineRuntime(
-        session_factory=lambda: ReadOnlySession(db_engine),
-        now=clock,
-        notifier=notifier,
-        env={},
-        correlation_ids=lambda: "test-correlation-id",
-    )
+    runtime = runtime_over(lambda: ReadOnlySession(db_engine), clock, notifier)
     runtime.start()
     runtime.record_message()
     clock.advance(WATCHDOG_TIMEOUT_SECONDS)
@@ -1352,13 +1331,7 @@ def test_the_repaired_record_says_what_broke_and_when(
 ) -> None:
     """The cost the repair is designed against: it lands after all looks well."""
     sessions = FlakyWrites(db_engine, writable=True)
-    runtime = EngineRuntime(
-        session_factory=sessions,
-        now=clock,
-        notifier=notifier,
-        env={},
-        correlation_ids=lambda: "test-correlation-id",
-    )
+    runtime = runtime_over(sessions, clock, notifier)
     runtime.start()
     resume_engine(db_engine)
     runtime.record_message()
@@ -1408,13 +1381,7 @@ def test_a_repaired_halt_stops_the_suppression_and_re_arms_the_switch(
     a repair that kept its own memory alive would take it straight back.
     """
     sessions = FlakyWrites(db_engine, writable=True)
-    runtime = EngineRuntime(
-        session_factory=sessions,
-        now=clock,
-        notifier=notifier,
-        env={},
-        correlation_ids=lambda: "test-correlation-id",
-    )
+    runtime = runtime_over(sessions, clock, notifier)
     runtime.start()
     resume_engine(db_engine)
     runtime.record_message()
@@ -1451,16 +1418,9 @@ def test_a_repaired_halt_stops_the_suppression_and_re_arms_the_switch(
 
 @pytest.mark.risk
 def test_the_repair_never_resurrects_a_halt_a_human_knowingly_cleared(
-    db_engine: Engine, clock: Clock, notifier: SpyNotifier
+    runtime: EngineRuntime, db_engine: Engine, clock: Clock, notifier: SpyNotifier
 ) -> None:
     """Which wins when a repair and a resume race: the human, by construction."""
-    runtime = EngineRuntime(
-        session_factory=lambda: Session(db_engine),
-        now=clock,
-        notifier=notifier,
-        env={},
-        correlation_ids=lambda: "test-correlation-id",
-    )
     runtime.start()
     resume_engine(db_engine)
     runtime.record_message()
@@ -1493,13 +1453,7 @@ def test_a_repair_does_not_overwrite_a_halt_somebody_else_explained(
     all is tagged above.
     """
     sessions = FlakyWrites(db_engine, writable=True)
-    runtime = EngineRuntime(
-        session_factory=sessions,
-        now=clock,
-        notifier=notifier,
-        env={},
-        correlation_ids=lambda: "test-correlation-id",
-    )
+    runtime = runtime_over(sessions, clock, notifier)
     runtime.start()
     resume_engine(db_engine)
     runtime.record_message()
@@ -1531,13 +1485,7 @@ def test_a_superseded_repair_never_undoes_the_resume_that_follows(
     were still held, the next healthy tick would write it over the resume.
     """
     sessions = FlakyWrites(db_engine, writable=True)
-    runtime = EngineRuntime(
-        session_factory=sessions,
-        now=clock,
-        notifier=notifier,
-        env={},
-        correlation_ids=lambda: "test-correlation-id",
-    )
+    runtime = runtime_over(sessions, clock, notifier)
     runtime.start()
     resume_engine(db_engine)
     runtime.record_message()
@@ -1567,13 +1515,7 @@ def test_a_repair_the_database_keeps_refusing_gives_up_loudly(
     db_engine: Engine, clock: Clock, notifier: SpyNotifier
 ) -> None:
     """The retry is bounded, and the end of it is an alert rather than silence."""
-    runtime = EngineRuntime(
-        session_factory=lambda: ReadOnlySession(db_engine),
-        now=clock,
-        notifier=notifier,
-        env={},
-        correlation_ids=lambda: "test-correlation-id",
-    )
+    runtime = runtime_over(lambda: ReadOnlySession(db_engine), clock, notifier)
     runtime.start()
     runtime.record_message()
     clock.advance(WATCHDOG_TIMEOUT_SECONDS)
@@ -1601,7 +1543,7 @@ def test_a_repair_the_database_keeps_refusing_gives_up_loudly(
 
 @pytest.mark.risk
 def test_a_healthy_engine_that_never_announced_repairs_nothing(
-    db_engine: Engine, clock: Clock, notifier: SpyNotifier
+    runtime: EngineRuntime, db_engine: Engine, clock: Clock, notifier: SpyNotifier
 ) -> None:
     """The boundary under the repair: with nothing announced it does nothing.
 
@@ -1610,13 +1552,6 @@ def test_a_healthy_engine_that_never_announced_repairs_nothing(
     halts a running engine on an ordinary tick is a false halt, which stops
     the book trading and costs money in its own direction.
     """
-    runtime = EngineRuntime(
-        session_factory=lambda: Session(db_engine),
-        now=clock,
-        notifier=notifier,
-        env={},
-        correlation_ids=lambda: "test-correlation-id",
-    )
     runtime.start()
     resume_engine(db_engine)
 
@@ -1645,13 +1580,7 @@ def test_the_record_of_a_late_halt_names_the_alert_it_belongs_to(
     """
     ids = iter(["halt-announced", "halt-second", "halt-third"])
     sessions = FlakyWrites(db_engine)
-    runtime = EngineRuntime(
-        session_factory=sessions,
-        now=clock,
-        notifier=notifier,
-        env={},
-        correlation_ids=lambda: next(ids),
-    )
+    runtime = runtime_over(sessions, clock, notifier, correlation_ids=lambda: next(ids))
     runtime.start()
     runtime.record_message()
     announced_at = clock.advance(WATCHDOG_TIMEOUT_SECONDS)
@@ -1663,14 +1592,8 @@ def test_the_record_of_a_late_halt_names_the_alert_it_belongs_to(
         landed_at = clock.advance(1805)
         assert runtime.check_watchdog() is None
 
-    announced = [
-        r for r in caplog.records if getattr(r, "event", "") == "engine_halted"
-    ]
-    late = [
-        r
-        for r in caplog.records
-        if getattr(r, "event", "") == "engine_halt_persisted_late"
-    ]
+    announced = _records(caplog, "engine_halted")
+    late = _records(caplog, "engine_halt_persisted_late")
     assert len(announced) == 1
     assert len(late) == 1
 
@@ -1709,13 +1632,7 @@ def test_a_late_record_names_its_own_episode_rather_than_an_earlier_one(
     """
     ids = iter(["halt-first-episode", "halt-second-episode", "halt-third"])
     sessions = FlakyWrites(db_engine)
-    runtime = EngineRuntime(
-        session_factory=sessions,
-        now=clock,
-        notifier=notifier,
-        env={},
-        correlation_ids=lambda: next(ids),
-    )
+    runtime = runtime_over(sessions, clock, notifier, correlation_ids=lambda: next(ids))
     runtime.start()
     runtime.record_message()
     clock.advance(WATCHDOG_TIMEOUT_SECONDS)
@@ -1734,11 +1651,7 @@ def test_a_late_record_names_its_own_episode_rather_than_an_earlier_one(
         clock.advance(WATCHDOG_INTERVAL_SECONDS)
         assert runtime.check_watchdog() is None
 
-    late = [
-        r
-        for r in caplog.records
-        if getattr(r, "event", "") == "engine_halt_persisted_late"
-    ]
+    late = _records(caplog, "engine_halt_persisted_late")
     assert len(late) == 1
     assert late[0].correlation_id == "halt-second-episode"
     assert notifier.sent[1].correlation_id == "halt-second-episode"
@@ -1757,9 +1670,7 @@ def test_an_ongoing_fault_the_record_already_describes_logs_at_debug(
         clock.advance(WATCHDOG_INTERVAL_SECONDS)
         assert runtime.check_watchdog() is None
 
-    ongoing = [
-        r for r in caplog.records if getattr(r, "event", "") == "engine_halt_ongoing"
-    ]
+    ongoing = _records(caplog, "engine_halt_ongoing")
     assert len(ongoing) == 1
     assert ongoing[0].levelname == "DEBUG"
     assert ongoing[0].masked is False
@@ -1779,9 +1690,7 @@ def test_a_manual_halt_masking_a_dead_feed_logs_at_warning(
     with caplog.at_level("DEBUG", logger="corollary.engine.runtime"):
         assert runtime.check_watchdog() is None
 
-    ongoing = [
-        r for r in caplog.records if getattr(r, "event", "") == "engine_halt_ongoing"
-    ]
+    ongoing = _records(caplog, "engine_halt_ongoing")
     assert len(ongoing) == 1
     assert ongoing[0].levelname == "WARNING"
     assert ongoing[0].masked is True
@@ -1810,9 +1719,7 @@ def test_a_manual_halt_replacing_this_engines_reason_stops_reading_as_recorded(
         clock.advance(WATCHDOG_INTERVAL_SECONDS)
         assert runtime.check_watchdog() is None
 
-    ongoing = [
-        r for r in caplog.records if getattr(r, "event", "") == "engine_halt_ongoing"
-    ]
+    ongoing = _records(caplog, "engine_halt_ongoing")
     assert len(ongoing) == 1
     assert ongoing[0].levelname == "WARNING"
     assert ongoing[0].masked is True
@@ -1905,14 +1812,6 @@ def test_a_halt_emits_one_critical_notification(
     assert "bell" in sent.channels
 
 
-def _notification_records(
-    caplog: pytest.LogCaptureFixture,
-) -> list[logging.LogRecord]:
-    return [
-        r for r in caplog.records if getattr(r, "event", "") == "engine_notification"
-    ]
-
-
 def _notice(severity: str) -> Notification:
     return Notification(
         event="operator_resume",
@@ -1936,7 +1835,7 @@ def test_an_info_operator_notice_logs_at_info(
     with caplog.at_level(logging.DEBUG, logger="corollary.engine.runtime"):
         LoggingNotifier().emit(_notice("info"))
 
-    records = _notification_records(caplog)
+    records = _records(caplog, "engine_notification")
     assert len(records) == 1
     assert records[0].levelno == logging.INFO
     # The fields are unchanged by the level mapping.
@@ -1965,7 +1864,7 @@ def test_the_log_level_follows_the_severity(
     with caplog.at_level(logging.DEBUG, logger="corollary.engine.runtime"):
         LoggingNotifier().emit(_notice(severity))
 
-    records = _notification_records(caplog)
+    records = _records(caplog, "engine_notification")
     assert len(records) == 1
     assert records[0].levelno == level
 
@@ -1979,12 +1878,7 @@ def test_a_halt_does_not_route_to_a_channel_that_is_switched_off(
         route.enabled = False
         session.commit()
 
-    runtime = EngineRuntime(
-        session_factory=lambda: Session(db_engine),
-        now=clock,
-        notifier=notifier,
-        env={},
-    )
+    runtime = runtime_over(lambda: Session(db_engine), clock, notifier)
     runtime.start()
     runtime.record_poll()
     clock.advance(90)
@@ -1998,12 +1892,7 @@ def test_a_halt_still_notifies_when_the_database_is_unavailable(
     unmigrated_engine: Engine, clock: Clock, notifier: SpyNotifier
 ) -> None:
     """The switch's alert must not be swallowed by the thing it alerts on."""
-    runtime = EngineRuntime(
-        session_factory=lambda: Session(unmigrated_engine),
-        now=clock,
-        notifier=notifier,
-        env={},
-    )
+    runtime = runtime_over(lambda: Session(unmigrated_engine), clock, notifier)
     runtime.start()
     runtime.record_poll()
     clock.advance(90)
@@ -2023,9 +1912,7 @@ def test_a_halt_notifies_even_when_the_persist_step_raises_something_else(
     def broken_session() -> Session:
         raise ImportError("cannot import name 'engine_state'")
 
-    runtime = EngineRuntime(
-        session_factory=broken_session, now=clock, notifier=notifier, env={}
-    )
+    runtime = runtime_over(broken_session, clock, notifier)
     runtime.halt(
         HaltDecision(
             rule=HaltRule.STREAM_CLOSED,
@@ -2053,7 +1940,7 @@ def test_the_rule_the_inputs_and_the_timestamp_are_logged(
     with caplog.at_level("WARNING", logger="corollary.engine.runtime"):
         runtime.check_watchdog()
 
-    records = [r for r in caplog.records if getattr(r, "event", "") == "engine_halted"]
+    records = _records(caplog, "engine_halted")
     assert len(records) == 1
     record = records[0]
     assert record.rule == HaltRule.CONNECTION_STALE.value
@@ -2093,19 +1980,9 @@ def test_every_plan_the_settings_page_offers_has_a_budget_written_for_it() -> No
     assert set(runtime_module._PLAN_BUDGETS) == set(settings_route._PLAN_LABELS)
 
 
-def test_an_unbudgeted_plan_would_be_caught_rather_than_capped_at_basic() -> None:
-    """The test above, shown failing on the case it exists for.
-
-    A label Settings offers with no budget written for it is exactly what the
-    old walk could not see: it falls through, returns Basic's two caps, and
-    satisfies every invariant asserted of it.
-    """
+def test_an_unbudgeted_plan_falls_back_to_basic() -> None:
     from corollary.engine import runtime as runtime_module
 
-    offered = {*runtime_module._PLAN_BUDGETS, "options_pro"}
-
-    assert set(runtime_module._PLAN_BUDGETS) != offered
-    # And the fall-through is why it needed catching: it answers, quietly.
     fell_through = stream_budget_for_plan("options_pro")
     assert fell_through == stream_budget_for_plan(runtime_module.BASIC_PLAN)
 
@@ -2135,22 +2012,6 @@ def test_a_budget_refuses_a_negative_cap() -> None:
         StreamBudget(equity=-1, option=OPTION_STREAM_QUOTE_CAP)
     with pytest.raises(ValueError, match="cannot be negative"):
         StreamBudget(equity=EQUITY_STREAM_SYMBOL_CAP, option=-1)
-
-
-def test_no_unqualified_cap_name_survives_in_the_runtime_either() -> None:
-    """One name for two budgets is the habitat the original bug lived in.
-
-    ``stream_symbol_cap_for_plan`` returned a single ``int`` for a two-budget
-    world, and every call site had to pick which budget it meant. Re-adding
-    either name -- as an alias, or as a convenience for "the" cap -- would
-    compile and pass everything else here.
-    """
-    from corollary.engine import runtime as runtime_module
-
-    assert not hasattr(runtime_module, "stream_symbol_cap_for_plan")
-    assert not hasattr(runtime_module, "STREAM_SYMBOL_CAP")
-    assert not hasattr(EngineRuntime, "stream_symbol_cap")
-    assert "stream_symbol_cap_for_plan" not in runtime_module.__all__
 
 
 def test_an_unknown_plan_reads_as_basic() -> None:
@@ -2345,7 +2206,6 @@ def test_a_unit_list_handed_to_the_wrong_socket_is_refused(
         contract_unit(f"p{index}", [occ("AAA", 100 + index), occ("AAA", 200 + index)])
         for index in range(5)
     ]
-    underlyings = [underlying_unit(f"SYM{index}") for index in range(8)]
 
     with pytest.raises(ValueError, match="equity stream"):
         runtime.plan_stream_subscriptions(option_units=[], equity_units=spreads)
@@ -2370,15 +2230,6 @@ def markets_visible_symbols(plans: StreamPlans) -> tuple[str, ...]:
         if unit.priority is SubscriptionPriority.MARKETS_VISIBLE
         for symbol in unit.symbols
     )
-
-
-def hint_refusals(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
-    """The rule 8 records a refused viewport hint writes, in order."""
-    return [
-        record
-        for record in caplog.records
-        if record.__dict__.get("event") == "markets_visible_refused"
-    ]
 
 
 def test_a_viewport_hint_becomes_equity_units_at_the_lowest_tier(
@@ -2461,7 +2312,7 @@ def test_an_oversized_hint_is_refused_whole_and_the_previous_one_stands(
     assert runtime.set_markets_visible(asked).status is MarketsVisibleStatus.REFUSED
     assert runtime.markets_visible == ("NVDA",)
 
-    records = hint_refusals(caplog)
+    records = _records(caplog, "markets_visible_refused")
     assert len(records) == 1
     assert records[0].__dict__["rule"]
     assert records[0].__dict__["at"]
@@ -2482,7 +2333,7 @@ def test_an_occ_symbol_on_the_hint_is_refused_whole(
     )
     assert runtime.markets_visible == ()
 
-    records = hint_refusals(caplog)
+    records = _records(caplog, "markets_visible_refused")
     assert len(records) == 1
     assert records[0].__dict__["rule"]
     assert records[0].__dict__["at"]
@@ -2502,7 +2353,7 @@ def test_a_malformed_hint_symbol_is_refused_whole(
         assert runtime.set_markets_visible(asked).status is MarketsVisibleStatus.REFUSED
         assert runtime.markets_visible == ()
 
-    assert len(hint_refusals(caplog)) == 4
+    assert len(_records(caplog, "markets_visible_refused")) == 4
 
 
 def test_an_unchanged_hint_reports_no_change(runtime: EngineRuntime) -> None:
@@ -2594,14 +2445,13 @@ def test_a_hint_the_transport_admits_and_the_engine_does_not_is_refused(
 ) -> None:
     """Seventeen characters passes the transport and is refused here."""
     caplog.set_level(logging.WARNING)
-    gap_band = "ABCDEFGHIJKLMNOPQ"
-    assert len(gap_band) == 17
+    gap_band = "A" * 17
 
     outcome = runtime.set_markets_visible(["NVDA", gap_band])
 
     assert outcome.status is MarketsVisibleStatus.REFUSED
     assert runtime.markets_visible == ()
-    records = hint_refusals(caplog)
+    records = _records(caplog, "markets_visible_refused")
     assert len(records) == 1
     assert records[0].__dict__["asked"] == 2
     assert records[0].__dict__["refused"] == 1

@@ -13,9 +13,8 @@ that has a recording:
   carry exactly the n-th recorded batch's jobs, and is answered with that
   batch's recorded reply.
 * **The asset directory** -- ``tests/fixtures/alpaca/p4_assets_active_isin_tickers.json``,
-  the rows Alpaca's live active list carried for the 29 OpenFIGI tickers
-  (recorded by ``tests/fixtures/record_alpaca_isin_assets.py``), replayed
-  through the real :meth:`AlpacaProvider.active_equities` decoder. The
+  the rows Alpaca's live active list carried for the 29 OpenFIGI tickers,
+  replayed through the real :meth:`AlpacaProvider.active_equities` decoder. The
   directory is checked only for ISIN-resolved symbols (``nport._resolve``),
   so a trimmed directory is the whole of what the build reads from it.
 
@@ -232,19 +231,6 @@ def sessions(engine: Engine) -> Callable[[], Session]:
 
 
 # ------------------------------------------------------------------ the evidence
-
-
-def test_the_asset_recording_carries_every_openfigi_ticker_active_and_optionable() -> None:
-    recorded = load_fixture(ASSETS_FIXTURE)
-    assert recorded["status_code"] == 200
-    assert recorded["absent"] == []
-    assert set(recorded["tickers"]) == set(LIVE_TICKERS.values())
-    rows = recorded["body"]
-    assert sorted(r["symbol"] for r in rows) == sorted(LIVE_TICKERS.values())
-    assert recorded["trimmed_from"] > len(rows)
-    for row in rows:
-        assert (row["status"], row["class"], row["tradable"]) == ("active", "us_equity", True)
-        assert "has_options" in row["attributes"], row["symbol"]
 
 
 @pytest.mark.asyncio

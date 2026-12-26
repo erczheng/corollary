@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from corollary.api.app import create_app
 from corollary.api.deps import ServiceRegistry
 from corollary.data.news.audit_runner import run_sentiment_audit
-from corollary.db.models import ENGINE_STATE_ID, AuditRun, EngineState
+from corollary.db.models import AuditRun
 from corollary.engine import scheduler as scheduler_module
 from corollary.engine.runtime import EngineRuntime
 from corollary.engine.scheduler import (
@@ -33,6 +33,7 @@ from corollary.engine.scheduler import (
     no_scheduler,
 )
 from tests.api.scheduler_drive import await_ready, drive_until_parked
+from tests.api.test_cash_session_routes import _halt_state
 from tests.data.news.test_audit_runner import _deps as audit_deps
 from tests.data.news.test_audit_runner import hold_worker_step
 from tests.engine.test_scheduler import (
@@ -45,14 +46,6 @@ from tests.engine.test_scheduler import (
 )
 
 UTC = timezone.utc
-
-
-def _context_tasks() -> list[asyncio.Task[object]]:
-    return [
-        task
-        for task in asyncio.all_tasks()
-        if task.get_name().startswith("context-job:") and not task.done()
-    ]
 
 
 @pytest.mark.asyncio
@@ -83,7 +76,7 @@ async def test_the_no_op_job_runs_in_the_lifespan_across_a_holiday_and_a_half_da
     assert HALF_DAY_OPEN <= probe.last_success < HALF_DAY_CLOSE
     assert probe.last_success == HALF_DAY_CLOSE - timedelta(minutes=15)
     assert probe.next_run == MONDAY_OPEN
-    assert _context_tasks() == []  # shutdown cancelled and awaited every job
+    assert FakeClock._live_jobs() == []  # shutdown cancelled and awaited every job
 
 
 @pytest.mark.asyncio
@@ -100,7 +93,7 @@ async def test_an_app_built_for_a_test_runs_no_scheduler(
     assert app.state.scheduler is None
     async with app.router.lifespan_context(app):
         assert app.state.scheduler is None
-        assert _context_tasks() == []
+        assert FakeClock._live_jobs() == []
 
 
 def test_both_shipped_apps_run_the_context_scheduler() -> None:
@@ -218,14 +211,7 @@ async def test_a_scheduler_task_that_died_does_not_skip_the_rest_of_shutdown(
                 if getattr(r, "event", None) == "context_job_task_died"
             ]
     assert closed == ["runtime", "registry"]
-    assert _context_tasks() == []
-
-
-def _halt_state(engine: Engine) -> tuple[bool, str | None, datetime | None]:
-    with Session(engine) as session:
-        state = session.get(EngineState, ENGINE_STATE_ID)
-        assert state is not None
-        return (state.halted, state.halted_reason, state.halted_at)
+    assert FakeClock._live_jobs() == []
 
 
 @pytest.mark.asyncio

@@ -24,7 +24,6 @@ from corollary.api.fanout import Fanout, quote_sink
 from corollary.api.schemas import WsQuoteFrame
 import corollary.data.providers.alpaca as alpaca_provider
 from corollary.data.providers.alpaca import (
-    FATAL_STREAM_CODES,
     OPTION_STREAM_URL_TEMPLATE,
     QUOTES_CHANNEL,
     STOCK_STREAM_URL_TEMPLATE,
@@ -130,6 +129,8 @@ def build(
     on_quote: Any = None,
     hold_open: bool = False,
     now: Clock | None = None,
+    connect: Any = None,
+    sleep: SpySleep | None = None,
 ) -> tuple[AlpacaQuoteStream, FakeSocket, SpyActivity, list[Quote]]:
     recorder = activity or SpyActivity()
     received: list[Quote] = []
@@ -145,8 +146,8 @@ def build(
         plan=plan,
         activity=recorder,
         on_quote=sink,
-        connect=FakeConnect(socket),
-        sleep=SpySleep(),
+        connect=connect if connect is not None else FakeConnect(socket),
+        sleep=sleep if sleep is not None else SpySleep(),
         now=now if now is not None else Clock(),
     )
     return client, socket, recorder, received
@@ -380,7 +381,6 @@ async def test_fewer_symbols_acknowledged_than_subscribed_counts_as_not_streamed
         await client.run_session()
 
     assert client.not_streamed == 1
-    assert client.message == "1 symbol not streamed"
     ack = client.acknowledgement
     assert ack is not None
     assert ack.channel == QUOTES_CHANNEL
@@ -577,24 +577,9 @@ async def test_our_own_close_records_nothing() -> None:
     guessing at a close code.
     """
     plan = option_plan(CONTRACT)
-    activity = SpyActivity()
     closing: list[Any] = []
-    socket = FakeSocket(
-        [CONNECTED, AUTHENTICATED, subscription(CONTRACT)], codec=MSGPACK_CODEC
-    )
-    client = AlpacaQuoteStream(
-        credentials=AlpacaCredentials(
-            key_id=KEY, secret_key=SECRET, trading_base_url="https://paper", is_paper=True
-        ),
-        url="wss://stream.data.alpaca.markets/v1beta1/indicative",
-        codec=MSGPACK_CODEC,
-        stream=Stream.OPTION,
-        plan=plan,
-        activity=activity,
-        on_quote=lambda quote: None,
-        connect=FakeConnect(socket),
-        sleep=SpySleep(),
-        now=Clock(),
+    client, socket, activity, _ = build(
+        [CONNECTED, AUTHENTICATED, subscription(CONTRACT)], plan=plan
     )
     socket.push(lambda: closing.append(client.begin_close()))
     await client.run_session()
@@ -606,25 +591,11 @@ async def test_our_own_close_records_nothing() -> None:
 
 async def test_run_reconnects_after_a_vendor_close_and_backs_off() -> None:
     plan = option_plan(CONTRACT)
-    activity = SpyActivity()
     sleeper = SpySleep()
     first = FakeSocket([CONNECTED, AUTHENTICATED, SocketClosed("1006")], codec=MSGPACK_CODEC)
     second = FakeSocket([CONNECTED, AUTHENTICATED, SocketClosed("1006")], codec=MSGPACK_CODEC)
     connect = FakeConnect(first, second)
-    client = AlpacaQuoteStream(
-        credentials=AlpacaCredentials(
-            key_id=KEY, secret_key=SECRET, trading_base_url="https://paper", is_paper=True
-        ),
-        url="wss://stream.data.alpaca.markets/v1beta1/indicative",
-        codec=MSGPACK_CODEC,
-        stream=Stream.OPTION,
-        plan=plan,
-        activity=activity,
-        on_quote=lambda quote: None,
-        connect=connect,
-        sleep=sleeper,
-        now=Clock(),
-    )
+    client, _, activity, _ = build([], plan=plan, connect=connect, sleep=sleeper)
     with pytest.raises(NoMoreSockets):
         await client.run()
 
@@ -653,22 +624,7 @@ async def test_a_connection_that_cannot_be_opened_leaves_the_process_alive() -> 
                 raise NoMoreSockets(url)
             raise SocketClosed("could not connect: [Errno 111] refused")
 
-    sleeper = SpySleep()
-    activity = SpyActivity()
-    client = AlpacaQuoteStream(
-        credentials=AlpacaCredentials(
-            key_id=KEY, secret_key=SECRET, trading_base_url="https://paper", is_paper=True
-        ),
-        url="wss://stream.data.alpaca.markets/v1beta1/indicative",
-        codec=MSGPACK_CODEC,
-        stream=Stream.OPTION,
-        plan=plan,
-        activity=activity,
-        on_quote=lambda quote: None,
-        connect=RefusingConnect(),
-        sleep=sleeper,
-        now=Clock(),
-    )
+    client, _, activity, _ = build([], plan=plan, connect=RefusingConnect())
     with pytest.raises(NoMoreSockets):
         await client.run()
     assert len(activity.closes) == 2
@@ -898,7 +854,6 @@ async def test_a_refusal_that_recurs_on_reconnect_is_fatal(
     with pytest.raises(StreamProtocolError) as raised:
         await client.run_session()
     assert raised.value.code == code
-    assert code in FATAL_STREAM_CODES
     # Still a lost feed: rule 9's condition is recorded either way.
     assert len(recorder.closes) == 1
 
@@ -955,7 +910,6 @@ async def test_a_revised_plan_with_no_connection_waits_for_the_next_handshake() 
 
     assert revision.added == 1
     assert revision.removed == 0
-    assert revision.changed is True
     assert revision.dispatched is False
     assert client.plan.subscribed == ("AAPL", "NVDA")
 
@@ -979,7 +933,8 @@ async def test_a_revised_plan_that_changes_nothing_is_not_a_resubscribe() -> Non
     )
     revision = await client.apply_plan(equity_plan("AAPL"))
 
-    assert revision.changed is False
+    assert revision.added == 0
+    assert revision.removed == 0
     assert revision.dispatched is False
     # The plan in force is kept, so the correlation id on this socket's
     # records still names the decision that reached the vendor.
@@ -1421,7 +1376,6 @@ async def test_a_coalesced_reply_equal_to_the_interim_state_is_the_surviving_mut
             assert caplog.records == []
             assert client.acknowledgement is None
             assert client.not_streamed == 0
-            assert client.message is None
 
             # And it heals on the next word from the server, which is what
             # keeps it a mute rather than a hole: NVDA is named then.
@@ -1501,7 +1455,6 @@ async def test_a_revision_before_the_handshake_is_answered_is_not_dispatched() -
         )
         revision = await client.apply_plan(equity_plan("AAPL", "NVDA"))
 
-        assert revision.changed is True
         assert revision.dispatched is False
         # The auth frame, and nothing after it.
         assert socket.sent == [{"action": "auth", "key": KEY, "secret": SECRET}]
@@ -1572,11 +1525,6 @@ def stamped_quote(symbol: str = CONTRACT) -> dict[str, Any]:
 
 def records_for(caplog: pytest.LogCaptureFixture, event: str) -> list[Any]:
     return [r for r in caplog.records if getattr(r, "event", "") == event]
-
-
-async def test_the_synthetic_option_frame_is_labelled_as_synthetic() -> None:
-    assert TIMESTAMP_FRAME["synthetic"] is True
-    assert TIMESTAMP_FRAME["description"].startswith("SYNTHETIC")
 
 
 async def test_an_option_quote_stamped_with_a_msgpack_timestamp_is_published() -> None:
@@ -1811,16 +1759,8 @@ class _Hostile:
 async def test_the_fault_classifier_never_raises_on_a_hostile_value(field: str) -> None:
     """It runs inside ``_publish``'s except: a raise there would escape the
     session loop and kill the socket with no close recorded."""
-    from corollary.data.providers.alpaca import AlpacaQuoteStream
-
     message = {"S": "SPY260930C00500000", "bp": 1, "ap": 1, "bs": 1, "as": 1, "t": "x", field: _Hostile()}
-    assert AlpacaQuoteStream._unreadable_field(message) in {"symbol", "bp", "ap", "bs", "as", "t", "other"}
-
-
-async def test_the_classifier_covers_every_field_the_quote_reader_reads() -> None:
-    from corollary.data.providers.alpaca import AlpacaQuoteStream
-
-    assert [f for f, _ in AlpacaQuoteStream._QUOTE_FIELD_READERS] == ["bp", "ap", "bs", "as", "t"]
+    assert AlpacaQuoteStream._unreadable_field(message) == ("symbol" if field == "S" else field)
 
 
 @pytest.mark.parametrize(

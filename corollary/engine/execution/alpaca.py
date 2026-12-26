@@ -63,7 +63,6 @@ from corollary.sockets import (
     utcnow,
 )
 from corollary.wire import (
-    ERROR_BODY_MAX,
     as_date,
     as_datetime,
     as_decimal,
@@ -80,7 +79,7 @@ from corollary.wire import (
     vendor_detail,
 )
 
-__all__ = ["AlpacaBroker", "ERROR_BODY_MAX"]
+__all__ = ["AlpacaBroker"]
 
 logger = logging.getLogger(__name__)
 
@@ -628,8 +627,6 @@ class AlpacaBroker(BrokerAccount):
         """
         kind = "paper" if self._credentials.is_paper else "LIVE"
         return f"AlpacaBroker({kind}, host={self._host!r})"
-
-    __str__ = __repr__
 
     @property
     def base_url(self) -> str:

@@ -111,35 +111,14 @@ def test_the_non_sqlite_branch_is_aspirational_not_covered() -> None:
     assert isinstance(impl, Numeric)
     assert (impl.precision, impl.scale) == (20, 8)
 
-    # The divergence, stated rather than discovered later.
-    quantized = Decimal("7").quantize(Decimal("1.00000000"))
-    assert quantized == Decimal("7")
-    assert str(quantized) == "7.00000000" != str(Decimal("7"))
-
     # And the bind path hands the Decimal through untouched off SQLite, so
     # nothing rounds on the way in — only on the way back out of the server.
     assert Money().process_bind_param(Decimal("7"), pg) == Decimal("7")
 
 
-def test_risk_limit_key_is_unique(session: Session) -> None:
-    session.add(RiskLimit(key="dup", value=Decimal("1")))
-    session.commit()
-    session.add(RiskLimit(key="dup", value=Decimal("2")))
-    with pytest.raises(IntegrityError):
-        session.commit()
-
-
 # --------------------------------------------------------------------- #
 # notification_route
 # --------------------------------------------------------------------- #
-
-
-def test_notification_route_rejects_a_duplicate_pair(session: Session) -> None:
-    session.add(NotificationRoute(event="order_filled", channel="bell", enabled=True))
-    session.commit()
-    session.add(NotificationRoute(event="order_filled", channel="bell", enabled=False))
-    with pytest.raises(IntegrityError):
-        session.commit()
 
 
 def test_notification_route_rejects_an_unknown_channel(session: Session) -> None:

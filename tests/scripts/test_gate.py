@@ -12,7 +12,6 @@ from __future__ import annotations
 import ast
 import contextlib
 import functools
-import importlib.util
 import json
 import os
 import queue
@@ -31,18 +30,15 @@ from typing import Any
 
 import pytest
 
+from tests.scripts.loading import load_script
+
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 
 
 @pytest.fixture()
 def gate(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
     monkeypatch.syspath_prepend(str(SCRIPTS))
-    spec = importlib.util.spec_from_file_location("gate", SCRIPTS / "gate.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, "gate", module)
-    spec.loader.exec_module(module)
-    yield module
+    yield load_script("gate", monkeypatch)
 
 
 def _git(repo: Path, *args: str) -> str:

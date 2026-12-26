@@ -89,7 +89,6 @@ def add_rejection(
     activity_at: datetime | None = None,
     account: str = "paper",
     correlation_id: str = "corr-1",
-    fingerprint: str | None = None,
 ) -> None:
     """One stored refusal.
 
@@ -105,7 +104,7 @@ def add_rejection(
             account=account,
             source=source,
             rule=rule,
-            fingerprint=fingerprint or f"{source}|{rule}|{symbol}|{order_id}|{ids}",
+            fingerprint=f"{source}|{rule}|{symbol}|{order_id}|{ids}",
             symbol=symbol,
             order_id=order_id,
             activity_ids=list(ids),
@@ -123,9 +122,6 @@ def add_unbooked_close(
     session: Session,
     *,
     symbol: str = IWM,
-    qty: int = 1,
-    account: str = "paper",
-    when: datetime | None = None,
 ) -> None:
     """A closing fill with no ``realized_trade`` row behind it.
 
@@ -137,16 +133,16 @@ def add_unbooked_close(
     """
     session.add(
         Fill(
-            account=account,
-            activity_id=f"unbooked::{symbol}::{qty}",
+            account="paper",
+            activity_id=f"unbooked::{symbol}",
             order_id="ord-close",
             group_id=None,
             symbol=symbol,
             side="sell",
             position_intent="sell_to_close",
-            qty=qty,
+            qty=1,
             price=Decimal("8.14"),
-            at=when or at(0),
+            at=at(0),
         )
     )
 
@@ -155,13 +151,12 @@ def add_booked_close(
     session: Session,
     *,
     symbol: str = IWM,
-    account: str = "paper",
 ) -> None:
     """A closing fill the realized-trade table accounts for in full."""
     moment = at(0)
     session.add(
         Fill(
-            account=account,
+            account="paper",
             activity_id=f"booked::{symbol}",
             order_id="ord-booked",
             group_id=None,
@@ -175,7 +170,7 @@ def add_booked_close(
     )
     session.add(
         RealizedTrade(
-            account=account,
+            account="paper",
             symbol=symbol,
             opened_at=at(-10),
             closed_at=moment,
@@ -677,12 +672,6 @@ def test_input_money_is_served_verbatim_and_orders_as_decimal_not_as_text(
     # served, and why SQLite answering lexicographically with no raise would
     # be invisible.
     assert strikes == ["100", "9.5", "10"]
-    assert sorted(strikes) == ["10", "100", "9.5"]
-    assert [str(value) for value in sorted(Decimal(text) for text in strikes)] == [
-        "9.5",
-        "10",
-        "100",
-    ]
 
 
 def code_of(path: Path) -> str:

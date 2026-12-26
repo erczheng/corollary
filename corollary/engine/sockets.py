@@ -127,7 +127,6 @@ __all__ = [
     "EQUITY_SOCKET",
     "OPTION_SOCKET",
     "SESSION_CHECK_INTERVAL_SECONDS",
-    "STALENESS_SOCKETS",
     "TRADE_SOCKET",
     "SocketSupervisor",
     "subscription_units",
@@ -147,11 +146,6 @@ TRADE_SOCKET: Final = TRADE_UPDATES_STREAM
 #: first because it is the one that matters when something has to give: losing
 #: quotes costs marks, losing fills costs knowing what is held.
 _SOCKET_ORDER: Final[tuple[str, ...]] = (TRADE_SOCKET, OPTION_SOCKET, EQUITY_SOCKET)
-
-#: The sockets whose **silence** is evidence, when they are held open and
-#: carrying a subscription. ``trade_updates`` is deliberately absent; see the
-#: module docstring.
-STALENESS_SOCKETS: Final[tuple[str, ...]] = (OPTION_SOCKET, EQUITY_SOCKET)
 
 #: How often the session boundary is re-read. A calendar lookup is a dict hit
 #: on a cached build, so the cost is the coroutine, and five seconds matches

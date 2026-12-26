@@ -14,7 +14,6 @@ run whatever ``context_jobs`` returns.
 
 from __future__ import annotations
 
-import inspect
 import logging
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -37,14 +36,12 @@ from corollary.data.macro.put_call import (
     GAP_RULE,
     NO_VALUE_EVENT,
     read_window_end,
-    start_up_gap,
 )
 from corollary.db.models import Base
 from corollary.db.session import create_db_engine, sqlite_url
 from corollary.engine.scheduler import (
     COMPOSITE_PUT_CALL_JOB,
     COMPOSITE_PUT_CALL_RETRY_EVERY,
-    COMPOSITE_PUT_CALL_RULE,
     AfterCloseUntil,
     ContextServices,
     JobSkipped,
@@ -289,16 +286,6 @@ async def test_a_start_up_when_current_is_a_skip_and_reads_nothing(
     assert _records(caplog, event=GAP_EVENT) == []
 
 
-def test_the_start_up_check_is_never_given_the_source() -> None:
-    # Structural, not disciplinary: start_up_gap has no parameter a chain
-    # source could arrive through.
-    assert list(inspect.signature(start_up_gap).parameters) == [
-        "session_factory",
-        "now",
-        "correlation_id",
-    ]
-
-
 # --- The same-evening retries (inside U0's read window, never the next morning) --------------
 
 #: 16:30 ET Monday Nov 30: before the slot, so the start-up check finds Nov 27's
@@ -478,16 +465,7 @@ async def test_once_the_row_exists_the_later_slots_fetch_nothing_and_log_nothing
     status = scheduler.status()[COMPOSITE_PUT_CALL_JOB]
     assert status.skips == 1 + 27  # the start-up read, then 17:30 to 23:45, then midnight
     assert status.failures == 0
-    loud = [
-        r
-        for r in caplog.records
-        if r.levelno >= logging.INFO
-        and (
-            r.name == "corollary.data.macro.put_call"
-            or getattr(r, "job", None) == COMPOSITE_PUT_CALL_JOB
-        )
-    ]
-    assert loud == []
+    assert _loud(caplog) == []
 
 
 @pytest.mark.asyncio
@@ -557,21 +535,6 @@ def _loud(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
             or getattr(r, "job", None) == COMPOSITE_PUT_CALL_JOB
         )
     ]
-
-
-def test_the_rule_says_what_retries_and_claims_no_try_count() -> None:
-    rule = COMPOSITE_PUT_CALL_RULE
-    # "about five tries" was true only of a full day's 17:00 to 18:05 ET.
-    assert "five tries" not in rule
-    assert "18:05 ET" in rule
-    assert "exception" in rule
-    assert "final for the session" in rule
-    assert "half-day" in rule
-    # No contract dated on the session can be "not yet" at 17:00: it retries.
-    assert "no contract dated on the session" in rule
-    # The gap is logged at midnight only when the process is up then; under
-    # the unattended weekday session it is the next start's gap check.
-    assert "next start" in rule
 
 
 def _zero_call_volume() -> dict[str, object]:

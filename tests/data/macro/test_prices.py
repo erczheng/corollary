@@ -611,6 +611,13 @@ async def test_per_name_gaps_are_one_record_a_run_with_a_bounded_sample(
     assert on_gap[0].members == 40 - 12 - 15
 
 
+def _corrupt_bbb() -> list[Bar]:
+    span = [d for d in CALENDAR if d <= LATEST]
+    corrupt = [_bar("BBB", day, "split") for day in span]
+    corrupt.insert(len(corrupt) // 2, corrupt[len(corrupt) // 2])
+    return corrupt
+
+
 @pytest.mark.asyncio
 async def test_one_names_corrupt_bars_are_rejected_and_every_component_still_writes(
     factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
@@ -619,10 +626,7 @@ async def test_one_names_corrupt_bars_are_rejected_and_every_component_still_wri
     # BBB's feed repeats a session: U1 refuses the series with ValueError. Left
     # to raise, it would stop all four components on every run for as long as
     # the bar stays in strength's lookback (about a year).
-    span = [d for d in CALENDAR if d <= LATEST]
-    corrupt = [_bar("BBB", day, "split") for day in span]
-    corrupt.insert(len(corrupt) // 2, corrupt[len(corrupt) // 2])
-    source = FakeSource(prebuilt={("BBB", "split"): corrupt})
+    source = FakeSource(prebuilt={("BBB", "split"): _corrupt_bbb()})
 
     report = await _run(source, factory)
 
@@ -661,13 +665,6 @@ async def test_a_gaps_record_with_only_ineligible_names_is_info(
     }
     # Still emitted (rule 8), just not as a warning.
     assert record.levelno == logging.INFO
-
-
-def _corrupt_bbb() -> list[Bar]:
-    span = [d for d in CALENDAR if d <= LATEST]
-    corrupt = [_bar("BBB", day, "split") for day in span]
-    corrupt.insert(len(corrupt) // 2, corrupt[len(corrupt) // 2])
-    return corrupt
 
 
 @pytest.mark.asyncio
@@ -853,7 +850,6 @@ async def test_a_450_name_universe_goes_out_in_three_batches_and_adjustments_are
     assert [len(c.symbols) for c in universe] == [200, 200, 50]
     # ``_fetch`` calls, not HTTP requests: each call may page.
     assert report.fetch_calls == len(source.calls) == 5
-    assert not hasattr(report, "requests")
     assert all(len(c.symbols) <= UNIVERSE_BATCH for c in universe)
     assert sorted(s for c in universe for s in c.symbols) == names
     assert {c.adjustment for c in universe} == {"split"}
@@ -893,6 +889,10 @@ async def test_a_spy_or_tlt_fetch_failure_raises_logs_its_rule_and_writes_nothin
     assert "synthetic outage" not in failed[0].getMessage()
 
 
+def _second_universe_batch(call: Call) -> bool:
+    return "SPY" not in call.symbols and call.symbols[0] == "S200"
+
+
 @pytest.mark.asyncio
 async def test_a_universe_fetch_failure_still_writes_momentum_and_safe_haven_then_raises(
     factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
@@ -902,10 +902,7 @@ async def test_a_universe_fetch_failure_still_writes_momentum_and_safe_haven_the
     caplog.set_level(logging.INFO, logger=prices.__name__)
     names = [f"S{i:03d}" for i in range(250)]
 
-    def fail_on(call: Call) -> bool:
-        return "SPY" not in call.symbols and call.symbols[0] == names[200]
-
-    source = FakeSource(empty=set(names[5:]), fail_on=fail_on)
+    source = FakeSource(empty=set(names[5:]), fail_on=_second_universe_batch)
     with pytest.raises(ConnectionError):
         await _run(source, factory, seed=_seed_of(names), correlation_id="run-u")
 
@@ -937,14 +934,11 @@ async def test_a_write_failure_after_a_universe_failure_chains_to_it(
     raises, and the universe failure that started it stays on the chain."""
     names = [f"S{i:03d}" for i in range(250)]
 
-    def fail_on(call: Call) -> bool:
-        return "SPY" not in call.symbols and call.symbols[0] == names[200]
-
     def locked(*_args: Any, **_kwargs: Any) -> None:
         raise RuntimeError("database is locked")
 
     monkeypatch.setattr(prices, "_write", locked)
-    source = FakeSource(empty=set(names[5:]), fail_on=fail_on)
+    source = FakeSource(empty=set(names[5:]), fail_on=_second_universe_batch)
     with pytest.raises(RuntimeError) as raised:
         await _run(source, factory, seed=_seed_of(names))
     assert isinstance(raised.value.__cause__, ConnectionError)
@@ -960,10 +954,7 @@ async def test_a_universe_fetch_failure_leaves_strength_and_breadth_rows_untouch
     await _run(FakeSource(empty=set(names[5:])), factory, seed=_seed_of(names))
     before = _snapshot(factory)
 
-    def fail_on(call: Call) -> bool:
-        return "SPY" not in call.symbols and call.symbols[0] == names[200]
-
-    source = FakeSource(empty=set(names[5:]), fail_on=fail_on)
+    source = FakeSource(empty=set(names[5:]), fail_on=_second_universe_batch)
     with pytest.raises(ConnectionError):
         await _run(source, factory, now=LATER, seed=_seed_of(names))
     after = _snapshot(factory)

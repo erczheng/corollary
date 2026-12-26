@@ -332,10 +332,6 @@ class OpenFigiProvider:
         return cls(credentials=OpenFigiCredentials.from_env(env), **kwargs)
 
     @property
-    def limiter(self) -> HostRateLimiter:
-        return self._limiter
-
-    @property
     def jobs_per_request(self) -> int:
         """10 keyless, 100 keyed -- the documented caps."""
         if self._credentials.api_key:

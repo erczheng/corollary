@@ -1,8 +1,8 @@
 """Owner decision Q24a, backfilling a past session's verdict when none exists (audit.py's decision 27). All data here is SYNTHETIC."""
 
 import logging
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
@@ -15,13 +15,14 @@ from corollary.data.news.audit import (
     PRICE_UNAVAILABLE_AFTER,
     TRAILING_WINDOW,
     AuditLabel,
+    AuditPlan,
     SkipReason,
     plan_audit,
 )
 from corollary.data.news.audit_runner import SentimentAuditDeps, VerdictBackfill
-from corollary.data.news.labels import Direction
-from corollary.data.providers.interface import AssetDirectory, Bar, ProviderError
+from corollary.data.providers.interface import Bar, ProviderError
 from corollary.db.models import EngineState, TickerTradeability
+from tests.data.news.test_audit import BULL, label
 from tests.data.news.test_audit_runner import (
     MONDAY,
     MONDAY_10,
@@ -31,6 +32,7 @@ from tests.data.news.test_audit_runner import (
     FakeBars,
     Sink,
     TickingClock,
+    _events,
     _label,
     _outcomes_by_label,
     _run,
@@ -39,8 +41,8 @@ from tests.data.news.test_audit_runner import (
     _verdict,
     db_engine,
 )
-from tests.data.news.test_tradeability import bar, history, sessions_before
-from tests.data.news.test_tradeability_cache import directory
+from tests.data.news.test_tradeability import bar, sessions_before
+from tests.data.news.test_tradeability_cache import directory, liquid
 
 __all__ = ["db_engine"]  # the fixture, re-exported so pytest finds it here
 
@@ -48,11 +50,6 @@ WEDNESDAY = date(2026, 11, 18)
 
 
 # --------------------------------------------------------------------- fakes
-
-
-def _liquid(symbol: str, session_date: date) -> list[Bar]:
-    """25 sessions of 2,000,000 shares closing at $50 before ``session_date``: passes."""
-    return history(25, before=session_date, symbol=symbol)
 
 
 def _flips_on_monday(symbol: str, session_date: date) -> list[Bar]:
@@ -68,7 +65,7 @@ def _flips_on_monday(symbol: str, session_date: date) -> list[Bar]:
 class FakeInputs:
     """:class:`~corollary.data.news.tradeability.TradeabilityInputs`, recorded."""
 
-    bars: Callable[[str, date], list[Bar]] = _liquid
+    bars: Callable[[str, date], list[Bar]] = liquid
     bar_error: BaseException | None = None
     roots: Mapping[str, bool] = field(default_factory=dict)
     bar_calls: list[tuple[tuple[str, ...], date]] = field(default_factory=list)
@@ -91,10 +88,9 @@ def _deps(
     engine: Engine,
     *,
     inputs: FakeInputs | None,
-    assets: AssetDirectory | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> SentimentAuditDeps:
-    held = assets if assets is not None else directory("XBACK", "XA", "XB", "XOLD")
+    held = directory("XBACK", "XA", "XB", "XOLD")
     return SentimentAuditDeps(
         session_factory=_sessions(engine),
         bars=FakeBars(),
@@ -104,6 +100,23 @@ def _deps(
         backfill=None
         if inputs is None
         else VerdictBackfill(inputs=inputs, assets=lambda: held, ipo_dates=None),
+    )
+
+
+def _plan(
+    *labels: AuditLabel,
+    run_at: datetime = SATURDAY_10,
+    tradeable: Mapping[str, Sequence[tuple[date, bool | None]]] = {},
+    held: Collection[tuple[str, date]] = (),
+) -> AuditPlan:
+    return plan_audit(
+        labels,
+        watch_universe=(),
+        tradeable=tradeable,
+        written=(),
+        claimed_groups=(),
+        run_at=run_at,
+        verdict_held=held,
     )
 
 
@@ -216,14 +229,8 @@ def test_a_backfill_failure_keeps_the_label_pending_and_records_the_fault(
 def test_no_asset_directory_is_a_fault_not_a_verdict(db_engine: Engine) -> None:
     label_id = _monday_label(db_engine)
     inputs = FakeInputs()
-    deps = _deps(db_engine, inputs=inputs)
-    assert deps.backfill is not None
-    deps = SentimentAuditDeps(
-        session_factory=deps.session_factory,
-        bars=deps.bars,
-        watch_universe=deps.watch_universe,
-        emit=deps.emit,
-        clock=deps.clock,
+    deps = replace(
+        _deps(db_engine, inputs=inputs),
         backfill=VerdictBackfill(inputs=inputs, assets=lambda: None, ipo_dates=None),
     )
     result = _run(deps)
@@ -335,10 +342,6 @@ def _unreadable_verdict(session: Session, ticker: str, day: date) -> None:
     )
 
 
-def _events(caplog: pytest.LogCaptureFixture, event: str) -> list[logging.LogRecord]:
-    return [r for r in caplog.records if getattr(r, "event", None) == event]
-
-
 def test_an_unreadable_verdict_is_backfilled_never_graded_untradeable(
     db_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -404,13 +407,9 @@ def test_an_unreadable_verdict_with_no_backfill_waits_then_is_unverdicted(
 def test_the_plan_reads_an_unreadable_newest_verdict_as_none_not_an_older_one() -> None:
     """``None`` in a history is a row that could not be read: the label whose
     newest verdict it is has no verdict, rather than falling back to Friday's."""
-    plan = plan_audit(
-        [_label_at(1, "XA", MONDAY_10)],
-        watch_universe=(),
+    plan = _plan(
+        label(1, "XA", BULL, MONDAY_10),
         tradeable={"XA": [(FRIDAY, False), (MONDAY, None)]},
-        written=(),
-        claimed_groups=(),
-        run_at=SATURDAY_10,
     )
     assert plan.verdicts_needed == (("XA", MONDAY),)
     assert plan.skipped == () and plan.to_grade == ()
@@ -419,75 +418,28 @@ def test_the_plan_reads_an_unreadable_newest_verdict_as_none_not_an_older_one() 
 # ------------------------------------------------------------- the pure plan
 
 
-def _label_at(label_id: int, ticker: str, at: datetime) -> AuditLabel:
-    return AuditLabel(
-        label_id=label_id,
-        ticker=ticker,
-        source="rules",
-        direction=Direction.BULLISH,
-        published_at=at,
-        labeled_at=at,
-        group_id=label_id,
-        group_pick=True,
-    )
-
-
 def test_the_plan_lists_the_verdicts_it_needs_oldest_session_first() -> None:
-    plan = plan_audit(
-        [_label_at(1, "XB", MONDAY_10 + timedelta(days=1)), _label_at(2, "XA", MONDAY_10)],
-        watch_universe=(),
-        tradeable={},
-        written=(),
-        claimed_groups=(),
-        run_at=SATURDAY_10,
-    )
-    assert plan.verdicts_needed == (("XA", MONDAY), ("XB", TUESDAY))
+    plan = _plan(label(1, "XA", BULL, MONDAY_10 + timedelta(days=1)), label(2, "XB", BULL, MONDAY_10))
+    assert plan.verdicts_needed == (("XB", MONDAY), ("XA", TUESDAY))
     assert plan.skipped == ()
 
 
 def test_the_plan_never_writes_untradeable_without_a_verdict() -> None:
     last_end = datetime(2026, 11, 18, 15, 0, tzinfo=UTC)  # XB's 1d window ends Wednesday 10:00 ET
     just_past = last_end + PRICE_UNAVAILABLE_AFTER + timedelta(seconds=1)
-    plan = plan_audit(
-        [_label_at(2, "XB", MONDAY_10 + timedelta(days=1))],
-        watch_universe=(),
-        tradeable={},
-        written=(),
-        claimed_groups=(),
-        run_at=just_past,
-    )
+    tuesday = label(2, "XB", BULL, MONDAY_10 + timedelta(days=1))
+    plan = _plan(tuesday, run_at=just_past)
     assert {(r.label_id, r.window, r.skip_reason) for r in plan.skipped} == {
         (2, "1h", SkipReason.OFF_WATCH_UNVERDICTED),
         (2, "1d", SkipReason.OFF_WATCH_UNVERDICTED),
     }
-    held = plan_audit(
-        [_label_at(2, "XB", MONDAY_10 + timedelta(days=1))],
-        watch_universe=(),
-        tradeable={},
-        written=(),
-        claimed_groups=(),
-        run_at=just_past,
-        verdict_held=frozenset({("XB", TUESDAY)}),
-    )
+    hold = frozenset({("XB", TUESDAY)})
+    held = _plan(tuesday, run_at=just_past, held=hold)
     assert held.skipped == ()
     # Held only through the trailing window, measured like decision 3's.
-    released = plan_audit(
-        [_label_at(2, "XB", MONDAY_10 + timedelta(days=1))],
-        watch_universe=(),
-        tradeable={},
-        written=(),
-        claimed_groups=(),
-        run_at=last_end + TRAILING_WINDOW + timedelta(seconds=1),
-        verdict_held=frozenset({("XB", TUESDAY)}),
+    released = _plan(
+        tuesday, run_at=last_end + TRAILING_WINDOW + timedelta(seconds=1), held=hold
     )
     assert {r.skip_reason for r in released.skipped} == {SkipReason.OFF_WATCH_UNVERDICTED}
-    at_bound = plan_audit(
-        [_label_at(2, "XB", MONDAY_10 + timedelta(days=1))],
-        watch_universe=(),
-        tradeable={},
-        written=(),
-        claimed_groups=(),
-        run_at=last_end + TRAILING_WINDOW,
-        verdict_held=frozenset({("XB", TUESDAY)}),
-    )
+    at_bound = _plan(tuesday, run_at=last_end + TRAILING_WINDOW, held=hold)
     assert at_bound.skipped == ()

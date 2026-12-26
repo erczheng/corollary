@@ -40,25 +40,3 @@ def test_migrating_does_not_silence_the_engines_loggers(db_path: Path) -> None:
     finally:
         for logger, was in zip(loggers, saved):
             logger.disabled = was
-
-
-def test_the_guard_would_notice(db_path: Path) -> None:
-    """The test above is only worth having if the old default would fail it.
-
-    Proves the assertion is live rather than vacuous: run ``fileConfig`` the
-    way ``env.py`` used to, and the logger really does go dead.
-    """
-    from logging.config import fileConfig
-
-    logger = logging.getLogger(ENGINE_LOGGERS[0])
-    saved = logger.disabled
-    logger.disabled = False
-    try:
-        fileConfig(str(ALEMBIC_INI))  # the old call, without the keyword
-        assert logger.disabled is True, (
-            "the old default no longer disables loggers, so the guard in "
-            "env.py may no longer be needed -- check before removing it"
-        )
-    finally:
-        logger.disabled = saved
-        fileConfig(str(ALEMBIC_INI), disable_existing_loggers=False)

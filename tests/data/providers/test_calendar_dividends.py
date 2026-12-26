@@ -272,12 +272,6 @@ async def test_the_result_states_its_window(make_provider: Any) -> None:
     assert result.last_ex_date == date(2027, 1, 8)  # today + 90
 
 
-async def test_identical_inputs_give_identical_output(make_provider: Any) -> None:
-    first, _ = await fetch(make_provider)
-    second, _ = await fetch(make_provider)
-    assert first == second
-
-
 # --- width bounds, order-independent duplicates, foreign rows -------------------
 
 def _cash(vendor_id: str = "ca-1", **overrides: Any) -> CashDividend:

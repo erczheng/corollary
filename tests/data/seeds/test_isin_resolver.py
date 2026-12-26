@@ -41,15 +41,11 @@ from corollary.data.seeds.isin import (
     OpenFigiIsinResolver,
     accept_mapping,
 )
-from corollary.data.seeds.nport import (
-    BatchIsinResolver,
-    IsinResolver,
-    IsinSourceUnavailable,
-    NoIsinResolver,
-)
+from corollary.data.seeds.nport import IsinSourceUnavailable
 from corollary.db.models import Base, IsinTicker
 from corollary.db.session import create_db_engine, sqlite_url
 from corollary.ratelimit import HostRateLimiter
+from tests.data.providers.test_openfigi_provider import FakeClock
 
 OPENFIGI = Path(__file__).resolve().parents[2] / "fixtures" / "openfigi"
 NOW = datetime(2026, 10, 1, 14, 0, tzinfo=timezone.utc)
@@ -95,17 +91,6 @@ def directory_of(symbols: set[str] | frozenset[str]) -> AssetDirectory:
 
 
 ALL_LISTED = directory_of(set(LIVE_TICKERS.values()))
-
-
-class FakeClock:
-    def __init__(self) -> None:
-        self.now = 0.0
-
-    def __call__(self) -> float:
-        return self.now
-
-    async def sleep(self, seconds: float) -> None:
-        self.now += seconds
 
 
 class LiveOpenFigi:
@@ -160,21 +145,6 @@ async def resolve_all(
     """The builder's call pattern: one prefetch, then one resolve per ISIN."""
     await resolver.prefetch(list(isins))
     return {isin: await resolver.resolve(isin, fund=LIVE_FUND.get(isin, "XLB")) for isin in isins}
-
-
-# ------------------------------------------------------------------ seam shape
-
-
-def test_the_resolver_satisfies_both_seams_and_noisin_has_no_prefetch(
-    sessions: Callable[[], Session],
-) -> None:
-    resolver = OpenFigiIsinResolver(
-        provider_for(LiveOpenFigi()), sessions, directory=ALL_LISTED
-    )
-    assert isinstance(resolver, BatchIsinResolver)
-    seam: IsinResolver = resolver
-    assert seam is resolver
-    assert not isinstance(NoIsinResolver(), BatchIsinResolver)
 
 
 # --------------------------------------------------- acceptance: live fixtures

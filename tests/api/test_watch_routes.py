@@ -71,32 +71,23 @@ def watch(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]
 
 def audit_rows(engine: Engine) -> list[AuditLog]:
     with Session(engine) as session:
-        rows = list(session.scalars(select(AuditLog).order_by(AuditLog.id)))
-        for row in rows:
-            session.expunge(row)
-    return rows
+        return list(session.scalars(select(AuditLog).order_by(AuditLog.id)))
 
 
 def watch_notices(engine: Engine) -> list[NotificationRecord]:
     with Session(engine) as session:
-        rows = list(
+        return list(
             session.scalars(
                 select(NotificationRecord)
                 .where(NotificationRecord.event == "watchlist_changed")
                 .order_by(NotificationRecord.at)
             )
         )
-        for row in rows:
-            session.expunge(row)
-    return rows
 
 
 def watch_rows(engine: Engine) -> list[WatchSymbol]:
     with Session(engine) as session:
-        rows = list(session.scalars(select(WatchSymbol).order_by(WatchSymbol.id)))
-        for row in rows:
-            session.expunge(row)
-    return rows
+        return list(session.scalars(select(WatchSymbol).order_by(WatchSymbol.id)))
 
 
 def _state(engine: Engine) -> tuple[int, int, int]:

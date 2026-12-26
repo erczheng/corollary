@@ -680,10 +680,6 @@ class AcknowledgedSubscription:
         """The N the UI renders, counting every cause."""
         return self.plan.not_streamed + len(self.absent) + len(self.unanswered)
 
-    @property
-    def message(self) -> str | None:
-        return not_streamed_message(self.not_streamed)
-
 
 def reconcile_acknowledgement(
     plan: SubscriptionPlan,

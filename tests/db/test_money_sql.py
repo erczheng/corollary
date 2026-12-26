@@ -20,6 +20,7 @@ here proves the ORM refuses to ask the question at all.
 # neither asks anything about a value -- counting rows and testing for NULL
 # have no representation problem to get wrong.
 
+from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
 
@@ -75,18 +76,30 @@ def test_the_storage_layer_really_is_lexicographic(seeded: Session) -> None:
 # --------------------------------------------------------------------- #
 
 
-@pytest.mark.risk
-def test_greater_than_raises_instead_of_returning_every_row(seeded: Session) -> None:
-    with pytest.raises(MoneyComparisonError):
-        seeded.execute(select(RiskLimit.key).where(RiskLimit.value > Decimal("10")))
+_SEVEN = Decimal("7.0")  # equal to the stored ceiling, and different text
 
 
 @pytest.mark.risk
-def test_less_than_or_equal_raises_instead_of_returning_every_row(
-    seeded: Session,
-) -> None:
+@pytest.mark.parametrize(
+    "compare",
+    [
+        pytest.param(lambda c: c > _SEVEN, id="gt"),
+        pytest.param(lambda c: c >= _SEVEN, id="ge"),
+        pytest.param(lambda c: c <= _SEVEN, id="le"),
+        pytest.param(lambda c: c.between(_SEVEN, _SEVEN), id="between"),
+        pytest.param(lambda c: c == _SEVEN, id="eq"),
+        pytest.param(lambda c: c != _SEVEN, id="ne"),
+        pytest.param(lambda c: c.is_distinct_from(_SEVEN), id="is_distinct_from"),
+        pytest.param(lambda c: c.is_not_distinct_from(_SEVEN), id="is_not_distinct_from"),
+        pytest.param(lambda c: c.in_([_SEVEN]), id="in"),
+        pytest.param(lambda c: c.desc(), id="desc"),
+        # SQLite would coerce the text to a float.
+        pytest.param(lambda c: c + _SEVEN, id="add"),
+    ],
+)
+def test_a_comparison_raises(compare: Callable[[Any], object]) -> None:
     with pytest.raises(MoneyComparisonError):
-        seeded.execute(select(RiskLimit.key).where(RiskLimit.value <= Decimal("8")))
+        compare(RiskLimit.value)
 
 
 @pytest.mark.risk
@@ -97,55 +110,10 @@ def test_the_phase_six_ceiling_query_raises(seeded: Session) -> None:
         seeded.execute(select(RiskLimit).where(RiskLimit.value < computed_risk))
 
 
-@pytest.mark.risk
-def test_greater_than_or_equal_raises() -> None:
-    with pytest.raises(MoneyComparisonError):
-        RiskLimit.value >= Decimal("1")
-
-
-@pytest.mark.risk
-def test_between_raises() -> None:
-    with pytest.raises(MoneyComparisonError):
-        RiskLimit.value.between(Decimal("1"), Decimal("2"))
-
-
-@pytest.mark.risk
-def test_equality_raises_because_seven_is_different_text_from_seven_point_zero() -> None:
-    """The two Decimals are equal; the two strings are not."""
-    with pytest.raises(MoneyComparisonError):
-        RiskLimit.value == Decimal("7.0")
-
-
-@pytest.mark.risk
-def test_inequality_raises() -> None:
-    with pytest.raises(MoneyComparisonError):
-        RiskLimit.value != Decimal("7.0")
-
-
-@pytest.mark.risk
-def test_is_distinct_from_raises_for_the_reason_equality_does() -> None:
-    with pytest.raises(MoneyComparisonError):
-        RiskLimit.value.is_distinct_from(Decimal("7.0"))
-    with pytest.raises(MoneyComparisonError):
-        RiskLimit.value.is_not_distinct_from(Decimal("7.0"))
-
-
-@pytest.mark.risk
-def test_in_raises() -> None:
-    with pytest.raises(MoneyComparisonError):
-        RiskLimit.value.in_([Decimal("7"), Decimal("20")])
-
-
 def test_is_null_is_still_allowed() -> None:
     """NULL has no representation problem; only values do."""
     assert RiskLimit.value.is_(None) is not None
     assert (RiskLimit.value == None) is not None  # noqa: E711
-
-
-@pytest.mark.risk
-def test_arithmetic_raises_because_sqlite_would_coerce_to_a_float() -> None:
-    with pytest.raises(MoneyComparisonError):
-        RiskLimit.value + Decimal("1")
 
 
 # --------------------------------------------------------------------- #
@@ -157,12 +125,6 @@ def test_arithmetic_raises_because_sqlite_would_coerce_to_a_float() -> None:
 def test_order_by_the_bare_column_raises(seeded: Session) -> None:
     with pytest.raises(MoneyComparisonError):
         seeded.execute(select(RiskLimit.value).order_by(RiskLimit.value)).all()
-
-
-@pytest.mark.risk
-def test_order_by_desc_raises() -> None:
-    with pytest.raises(MoneyComparisonError):
-        RiskLimit.value.desc()
 
 
 @pytest.mark.risk
@@ -213,33 +175,12 @@ def test_ordering_by_another_column_is_still_allowed(seeded: Session) -> None:
 
 
 @pytest.mark.risk
-def test_max_raises_instead_of_answering_eight(seeded: Session) -> None:
+@pytest.mark.parametrize("name", ["max", "min", "sum", "avg"])
+def test_an_aggregate_raises(seeded: Session, name: str) -> None:
+    """SUM was only ever safe by accident: SQLite coerced the text to a number
+    and the result processor happened to reject the ``int`` it got back."""
     with pytest.raises(MoneyComparisonError):
-        seeded.execute(select(func.max(RiskLimit.value))).scalar_one()
-
-
-@pytest.mark.risk
-def test_min_raises_instead_of_answering_twenty(seeded: Session) -> None:
-    with pytest.raises(MoneyComparisonError):
-        seeded.execute(select(func.min(RiskLimit.value))).scalar_one()
-
-
-@pytest.mark.risk
-def test_sum_raises(seeded: Session) -> None:
-    """SUM was only ever safe by accident.
-
-    SQLite coerced the text to a number and the result processor happened to
-    reject the ``int`` it got back — an error, but for the wrong reason and
-    only for values that summed to a whole number.
-    """
-    with pytest.raises(MoneyComparisonError):
-        seeded.execute(select(func.sum(RiskLimit.value))).scalar_one()
-
-
-@pytest.mark.risk
-def test_avg_raises(seeded: Session) -> None:
-    with pytest.raises(MoneyComparisonError):
-        seeded.execute(select(func.avg(RiskLimit.value))).scalar_one()
+        seeded.execute(select(getattr(func, name)(RiskLimit.value))).scalar_one()
 
 
 def test_count_is_still_allowed(seeded: Session) -> None:

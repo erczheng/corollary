@@ -110,14 +110,6 @@ _LABEL_VALUE_MAX: Final = 80
 
 _TIMEOUT_SECONDS: Final = 15.0
 
-#: Every way the JSON decoder refuses a body. ``decode_json`` raises
-#: ``WireFormatError`` for all of them: not JSON, an integer past the digit
-#: limit, nesting past the recursion limit, an exponent past ``Decimal``'s
-#: range. Each is the vendor's malformed answer, so each becomes
-#: :class:`ShapeError` and none escapes ``stream()`` untyped (pr-reviewer, U1
-#: gate round; the exponent, PR #66 review).
-_UNDECODABLE: Final = (WireFormatError,)
-
 
 class Sentiment(StrEnum):
     """A message's self-applied label, ``entities.sentiment.basic``."""
@@ -314,9 +306,7 @@ class StockTwitsProvider:
 # --------------------------------------------------------------- reading
 
 
-def _check_symbol(symbol: object) -> None:
-    if not isinstance(symbol, str):
-        raise TypeError(f"symbol must be a str, got {type(symbol).__name__}")
+def _check_symbol(symbol: str) -> None:
     if len(symbol) > _SYMBOL_MAX or _SYMBOL.fullmatch(symbol) is None:
         raise ValueError(
             f"{symbol!r} is not an upper-case ticker (letters and digits, single "
@@ -372,7 +362,7 @@ def _read_response(symbol: str, response: httpx.Response) -> StreamPage:
 
     try:
         payload = decode_json(response.text)
-    except _UNDECODABLE:
+    except WireFormatError:
         # The decoder's message is not quoted: a JSON error can carry a
         # fragment of the document around the fault.
         raise fail(ShapeError, "the body is not valid JSON") from None
@@ -385,7 +375,7 @@ def _read_response(symbol: str, response: httpx.Response) -> StreamPage:
 def _says_symbol_not_found(text: str) -> bool:
     try:
         payload = decode_json(text)
-    except _UNDECODABLE:
+    except WireFormatError:
         return False
     if not isinstance(payload, Mapping):
         return False

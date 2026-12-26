@@ -28,7 +28,7 @@ the transport reports either way.
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -71,7 +71,7 @@ from corollary.engine.sockets import (
     SocketSupervisor,
 )
 from corollary.engine.stream import EQUITY_STREAM_SYMBOL_CAP
-from corollary.sockets import Codec, SocketClosed, VendorSocket
+from corollary.sockets import JSON_CODEC, MSGPACK_CODEC, Codec, SocketClosed, VendorSocket
 from tests.api.conftest import RecordedBroker
 
 # A session on a Monday, and an instant inside it: 10:00 ET.
@@ -173,10 +173,6 @@ class ScriptedSocket:
         self.closed = True
         if self._unblocks_on_close:
             self._released.set()
-
-    def push(self, *frames: Any) -> None:
-        self._frames.extend(frames)
-        self._released.set()
 
 
 class DroppingSocket:
@@ -304,23 +300,11 @@ def runtime(db_engine: Engine, clock: Clock) -> EngineRuntime:
 def scripted() -> ScriptedConnect:
     return ScriptedConnect(
         {
-            OPTION_SOCKET: ScriptedSocket(QUOTE_FRAMES, codec=_option_codec()),
-            EQUITY_SOCKET: ScriptedSocket(QUOTE_FRAMES, codec=_stock_codec()),
-            TRADE_SOCKET: ScriptedSocket(TRADE_FRAMES, codec=_stock_codec()),
+            OPTION_SOCKET: ScriptedSocket(QUOTE_FRAMES, codec=MSGPACK_CODEC),
+            EQUITY_SOCKET: ScriptedSocket(QUOTE_FRAMES, codec=JSON_CODEC),
+            TRADE_SOCKET: ScriptedSocket(TRADE_FRAMES, codec=JSON_CODEC),
         }
     )
-
-
-def _option_codec() -> Codec:
-    from corollary.sockets import MSGPACK_CODEC
-
-    return MSGPACK_CODEC
-
-
-def _stock_codec() -> Codec:
-    from corollary.sockets import JSON_CODEC
-
-    return JSON_CODEC
 
 
 @pytest.fixture
@@ -342,8 +326,6 @@ def make_supervisor(
         *,
         broker: Any = None,
         connect: Any = None,
-        session_open: Any = None,
-        session_close: Any = None,
         stream_sleep: Any = None,
     ) -> SocketSupervisor:
         supervisor = SocketSupervisor(
@@ -355,13 +337,16 @@ def make_supervisor(
             now=clock,
             connect=connect or scripted,
             stream_sleep=stream_sleep,
-            session_open=session_open or (lambda day: OPENS if day == SESSION_DAY else None),
-            session_close=session_close
-            or (lambda day: CLOSES if day == SESSION_DAY else None),
+            session_open=lambda day: OPENS if day == SESSION_DAY else None,
+            session_close=lambda day: CLOSES if day == SESSION_DAY else None,
         )
         return supervisor
 
     return build
+
+
+def _events(caplog: pytest.LogCaptureFixture, name: str) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if getattr(r, "event", "") == name]
 
 
 class EmptyBook(RecordedBroker):
@@ -456,10 +441,10 @@ async def test_a_reconnect_does_not_clear_a_halt(
     and the halt is exactly where it was. Reconnecting into an unverified
     position state is how a bot doubles a position it already holds.
     """
-    healthy = ScriptedSocket(QUOTE_FRAMES, codec=_stock_codec())
+    healthy = ScriptedSocket(QUOTE_FRAMES, codec=JSON_CODEC)
     connect = ScriptedConnect(
         {
-            OPTION_SOCKET: ScriptedSocket(QUOTE_FRAMES, codec=_option_codec()),
+            OPTION_SOCKET: ScriptedSocket(QUOTE_FRAMES, codec=MSGPACK_CODEC),
             EQUITY_SOCKET: healthy,
             TRADE_SOCKET: DroppingSocket(detail="1006"),
         }
@@ -519,8 +504,8 @@ async def test_a_socket_that_dies_before_its_first_frame_still_halts(
     connect = ScriptedConnect(
         {
             OPTION_SOCKET: doomed,
-            EQUITY_SOCKET: ScriptedSocket(QUOTE_FRAMES, codec=_stock_codec()),
-            TRADE_SOCKET: ScriptedSocket(TRADE_FRAMES, codec=_stock_codec()),
+            EQUITY_SOCKET: ScriptedSocket(QUOTE_FRAMES, codec=JSON_CODEC),
+            TRADE_SOCKET: ScriptedSocket(TRADE_FRAMES, codec=JSON_CODEC),
         }
     )
     supervisor = make_supervisor(connect=connect)
@@ -577,7 +562,7 @@ async def test_an_order_socket_whose_handshake_is_never_answered_halts(
     An empty book subscribes no quotes, so this is the fresh paper account as
     well as the failure: one socket, held open, confirming nothing.
     """
-    mute = ScriptedSocket((), codec=_stock_codec())
+    mute = ScriptedSocket((), codec=JSON_CODEC)
     supervisor = make_supervisor(
         broker=EmptyBook(label="empty"), connect=ScriptedConnect({TRADE_SOCKET: mute})
     )
@@ -729,8 +714,8 @@ async def test_a_resume_holds_after_a_session_that_ended_with_a_socket_down(
     """
     connect = ScriptedConnect(
         {
-            OPTION_SOCKET: ScriptedSocket(QUOTE_FRAMES, codec=_option_codec()),
-            EQUITY_SOCKET: ScriptedSocket(QUOTE_FRAMES, codec=_stock_codec()),
+            OPTION_SOCKET: ScriptedSocket(QUOTE_FRAMES, codec=MSGPACK_CODEC),
+            EQUITY_SOCKET: ScriptedSocket(QUOTE_FRAMES, codec=JSON_CODEC),
             TRADE_SOCKET: DroppingSocket(detail="1006"),
         }
     )
@@ -859,15 +844,15 @@ async def test_shutdown_ends_a_socket_that_stopped_answering(
     Cancelling the task is the only bound on the wait, which is why the owner
     cancels rather than trusting either method.
     """
-    deaf = ScriptedSocket(TRADE_FRAMES, codec=_stock_codec(), unblocks_on_close=False)
+    deaf = ScriptedSocket(TRADE_FRAMES, codec=JSON_CODEC, unblocks_on_close=False)
     connect = ScriptedConnect(
         {
             TRADE_SOCKET: deaf,
             OPTION_SOCKET: ScriptedSocket(
-                QUOTE_FRAMES, codec=_option_codec(), unblocks_on_close=False
+                QUOTE_FRAMES, codec=MSGPACK_CODEC, unblocks_on_close=False
             ),
             EQUITY_SOCKET: ScriptedSocket(
-                QUOTE_FRAMES, codec=_stock_codec(), unblocks_on_close=False
+                QUOTE_FRAMES, codec=JSON_CODEC, unblocks_on_close=False
             ),
         }
     )
@@ -1025,11 +1010,7 @@ async def test_a_book_that_cannot_be_read_is_stated_once_a_session(
                 await supervisor.tick()
                 await pump()
 
-        failures = [
-            record
-            for record in caplog.records
-            if getattr(record, "event", "") == "socket_plan_failed"
-        ]
+        failures = _events(caplog, "socket_plan_failed")
         assert len(failures) == 1
         # Retried all the same: the quote sockets are still shut, and the
         # order socket is up regardless.
@@ -1057,11 +1038,7 @@ async def test_being_correctly_idle_is_said_once_rather_than_never(
             for _ in range(5):
                 await supervisor.tick()
 
-        idle = [
-            record
-            for record in caplog.records
-            if getattr(record, "event", "") == "sockets_idle"
-        ]
+        idle = _events(caplog, "sockets_idle")
         assert len(idle) == 1
     finally:
         await supervisor.aclose()
@@ -1122,13 +1099,13 @@ def _quote_connect() -> tuple[ScriptedSocket, ScriptedSocket, ScriptedConnect]:
     these tests are about what goes *out* on the equity socket after the
     session's first subscribe, so they need the reference.
     """
-    option = ScriptedSocket(QUOTE_FRAMES, codec=_option_codec())
-    equity = ScriptedSocket(QUOTE_FRAMES, codec=_stock_codec())
+    option = ScriptedSocket(QUOTE_FRAMES, codec=MSGPACK_CODEC)
+    equity = ScriptedSocket(QUOTE_FRAMES, codec=JSON_CODEC)
     connect = ScriptedConnect(
         {
             OPTION_SOCKET: option,
             EQUITY_SOCKET: equity,
-            TRADE_SOCKET: ScriptedSocket(TRADE_FRAMES, codec=_stock_codec()),
+            TRADE_SOCKET: ScriptedSocket(TRADE_FRAMES, codec=JSON_CODEC),
         }
     )
     return option, equity, connect
@@ -1268,17 +1245,15 @@ async def test_a_cap_the_server_lowered_survives_a_viewport_scroll(
     runtime: EngineRuntime,
 ) -> None:
     """A 405 is the server's figure, and a browser scrolling must not unlearn it."""
-    # The 405 is scripted rather than pushed: ``ScriptedSocket.push`` wakes a
-    # reader already parked on the release event, which reads as a close.
     equity = ScriptedSocket(
         (*QUOTE_FRAMES, [{"T": "error", "code": 405, "msg": "over the limit"}]),
-        codec=_stock_codec(),
+        codec=JSON_CODEC,
     )
     connect = ScriptedConnect(
         {
-            OPTION_SOCKET: ScriptedSocket(QUOTE_FRAMES, codec=_option_codec()),
+            OPTION_SOCKET: ScriptedSocket(QUOTE_FRAMES, codec=MSGPACK_CODEC),
             EQUITY_SOCKET: equity,
-            TRADE_SOCKET: ScriptedSocket(TRADE_FRAMES, codec=_stock_codec()),
+            TRADE_SOCKET: ScriptedSocket(TRADE_FRAMES, codec=JSON_CODEC),
         }
     )
     supervisor = make_supervisor(connect=connect)
@@ -1370,11 +1345,7 @@ async def test_an_unchanged_or_refused_hint_replans_nothing(
         assert equity.sent[frames:] == []
         assert supervisor.plans is not None
         assert supervisor.plans.equity.subscribed[-1] == "ZZAA"
-        replans = [
-            record
-            for record in caplog.records
-            if getattr(record, "event", "") == "socket_replan"
-        ]
+        replans = _events(caplog, "socket_replan")
         assert replans == []
     finally:
         await supervisor.aclose()
@@ -1413,11 +1384,7 @@ async def test_a_replan_the_socket_cannot_carry_is_recorded_and_the_tick_survive
         # The client holds the revision, so this must too.
         assert plans.equity.subscribed[-1] == "ZZAA"
 
-        undelivered = next(
-            record
-            for record in caplog.records
-            if getattr(record, "event", "") == "socket_replan_undelivered"
-        )
+        undelivered = _events(caplog, "socket_replan_undelivered")[0]
         fields = undelivered.__dict__
         assert fields["error"] == "SocketClosed"
         assert fields["correlation_id"] == plans.equity.correlation_id
@@ -1431,11 +1398,7 @@ async def test_a_replan_the_socket_cannot_carry_is_recorded_and_the_tick_survive
         assert "sent 1011" not in rendered
         assert "internal error" not in rendered
 
-        replan = next(
-            record
-            for record in caplog.records
-            if getattr(record, "event", "") == "socket_replan"
-        )
+        replan = _events(caplog, "socket_replan")[0]
         assert replan.__dict__["dispatched"] is False
     finally:
         await supervisor.aclose()
@@ -1478,11 +1441,7 @@ async def test_viewport_churn_is_one_info_record_and_never_a_dropped_symbol_warn
         assert events.count("stream_subscription_dropped") == 0
         assert events.count("stream_subscription_budget_exceeded") == 0
 
-        replan = next(
-            record
-            for record in caplog.records
-            if getattr(record, "event", "") == "socket_replan"
-        )
+        replan = _events(caplog, "socket_replan")[0]
         # Counts, never keys. A shape filter is not a redactor, and these
         # strings came from a browser.
         assert "ZZ" not in repr(sorted(replan.__dict__.items(), key=str))
@@ -1510,11 +1469,7 @@ async def test_the_plan_records_survive_being_logged_at_info(
         assert events.count("socket_plan") == 1
         assert events.count("socket_replan") == 1
         assert supervisor.plans is not None
-        plan_record = next(
-            record
-            for record in caplog.records
-            if getattr(record, "event", "") == "socket_plan"
-        )
+        plan_record = _events(caplog, "socket_plan")[0]
         assert hasattr(plan_record, "banner")
     finally:
         await supervisor.aclose()

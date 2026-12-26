@@ -42,7 +42,6 @@ Discord is not a broker and not a market-data vendor; nothing here imports
 """
 
 import asyncio
-import json
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timezone
@@ -154,8 +153,8 @@ def _record_delivery(
     status: str,
     detail: str,
     at: datetime,
-) -> bool:
-    """Write one ``notification_delivery`` row. Never raises; says if it landed.
+) -> None:
+    """Write one ``notification_delivery`` row. Never raises.
 
     A write that fails is logged -- the one place a delivery outcome can still
     go unrecorded is a database that refuses every write, and then the log is
@@ -190,8 +189,6 @@ def _record_delivery(
                 **_log_fields(notification),
             },
         )
-        return False
-    return True
 
 
 # --------------------------------------------------------------------------
@@ -735,7 +732,7 @@ def _error_body(response: httpx.Response) -> object:
     """
     try:
         return response.json()
-    except (json.JSONDecodeError, UnicodeDecodeError, ValueError, RecursionError):
+    except (ValueError, RecursionError):
         return None
 
 
@@ -816,10 +813,6 @@ class FanoutNotifier:
 
     def __init__(self, sinks: Sequence[Notifier]) -> None:
         self._sinks: tuple[Notifier, ...] = tuple(sinks)
-
-    @property
-    def sinks(self) -> tuple[Notifier, ...]:
-        return self._sinks
 
     def emit(self, notification: Notification) -> None:
         for sink in self._sinks:

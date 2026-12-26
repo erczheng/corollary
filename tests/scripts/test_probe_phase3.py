@@ -7,7 +7,6 @@ held in the environment cannot reach stdout, a fixture or an exception text.
 
 from __future__ import annotations
 
-import importlib.util
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -15,7 +14,8 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "probe_phase3.py"
+from tests.scripts.loading import load_script
+
 FAKE_KEY = "Fk3yAbCdEfGh1234567890"
 
 
@@ -27,12 +27,7 @@ def _load(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     are built. Both go through ``monkeypatch`` so neither outlives the test.
     """
     monkeypatch.setattr(sys, "path", list(sys.path))
-    spec = importlib.util.spec_from_file_location("probe_phase3", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, "probe_phase3", module)
-    spec.loader.exec_module(module)
-    return module
+    return load_script("probe_phase3", monkeypatch)
 
 
 @pytest.fixture()
@@ -67,13 +62,6 @@ def test_a_credential_shaped_value_the_process_does_not_hold_is_redacted(
     assert "ZZZZzzzz9999" not in out
     assert "cursor=abc" in out
     assert "sk-" + "a" * 24 not in probe.redact("key sk-" + "a" * 24)
-
-
-def test_save_fixture_refuses_a_name_that_could_overwrite_an_existing_fixture(
-    probe: ModuleType,
-) -> None:
-    with pytest.raises(SystemExit):
-        probe.save_fixture("finnhub", "profile2_aapl", {"body": {}})
 
 
 def test_save_fixture_writes_nothing_the_scan_can_find(

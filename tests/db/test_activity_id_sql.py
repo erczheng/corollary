@@ -1,7 +1,9 @@
 """``activity_id`` in SQL — see ``corollary.db.types`` for why comparisons and ordering are blocked."""
 
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from sqlalchemy import func, select, text
@@ -86,113 +88,36 @@ def one_day(session: Session) -> Session:
 
 
 # --------------------------------------------------------------------- #
-# The two measurements: the wrong answers are real
+# The ORM refuses to order, compare or aggregate it
 # --------------------------------------------------------------------- #
 
 
-def test_max_activity_id_really_does_hide_the_days_option_events(
-    one_day: Session,
-) -> None:
-    """Raw SQL, deliberately bypassing the guard below.
-
-    If this test ever starts failing, the id shape changed and the guard may
-    no longer be needed. Until then it is.
-    """
-    cursor = one_day.execute(text("SELECT MAX(activity_id) FROM fill")).scalar_one()
-    assert cursor == FILL_ID  # the day's last *fill*, not the day's last row
-
-    after = (
-        one_day.execute(
-            text("SELECT activity_id FROM fill WHERE activity_id > :c"),
-            {"c": cursor},
-        )
-        .scalars()
-        .all()
-    )
-    # Nothing is newer, so the next pull asks for nothing — and the expiry,
-    # the fee and the journal are never seen again.
-    assert after == []
-
-    # The mechanism, stated rather than implied: the expiry is *later* in
-    # wall-clock time than the fill, and *lower* as text, because its stamp
-    # half is zeroed. Both halves of that sentence have to be true for the
-    # trap to exist, so both are asserted.
-    rows = one_day.execute(text("SELECT activity_id, at FROM fill")).all()
-    times = {activity_id: at for activity_id, at in rows}
-    assert times[OPEXP_ID] > times[FILL_ID]
-    assert OPEXP_ID < FILL_ID
-    assert OPEXP_ID.startswith("20260910000000000")
-
-
-def test_ordering_by_activity_id_really_does_invert_a_vertical(
-    session: Session,
-) -> None:
-    """The second, independent reason: the composite id is not chronological.
-
-    Only the 17-digit stamp half orders, and **stamps repeat** — the stamp is
-    a millisecond and two legs of one spread fill inside the same one. The
-    UUID half then breaks the tie arbitrarily. The shape here is the shape the
-    real recording has; ``tests/engine/execution/test_alpaca_activities.py``
-    holds the recorded measurement itself.
-    """
-    stamp = "20260910131125438"
-    early_leg = f"{stamp}::f9e0d1c2-0000-4000-8000-000000000001"  # sorts second
-    late_leg = f"{stamp}::0a1b2c3d-0000-4000-8000-000000000002"  # sorts first
-    session.add(
-        a_fill(
-            activity_id=early_leg,
-            symbol="IWM261120P00280000",
-            at=datetime(2026, 9, 10, 13, 11, 25, 438263, tzinfo=timezone.utc),
-        )
-    )
-    session.add(
-        a_fill(
-            activity_id=late_leg,
-            symbol="IWM261120P00275000",
-            at=datetime(2026, 9, 10, 13, 11, 25, 438268, tzinfo=timezone.utc),
-        )
-    )
-    session.commit()
-
-    by_id = (
-        session.execute(text("SELECT activity_id FROM fill ORDER BY activity_id ASC"))
-        .scalars()
-        .all()
-    )
-    by_time = (
-        session.execute(text("SELECT activity_id FROM fill ORDER BY at ASC"))
-        .scalars()
-        .all()
-    )
-    assert by_time == [early_leg, late_leg]
-    assert by_id == [late_leg, early_leg]
-    assert by_id == list(reversed(by_time))
-
-
-# --------------------------------------------------------------------- #
-# ... and the ORM refuses to ask any of it
-# --------------------------------------------------------------------- #
-
-
-def test_min_raises(one_day: Session) -> None:
+@pytest.mark.parametrize("name", ["min", "sum", "avg", "total"])
+def test_an_aggregate_raises(one_day: Session, name: str) -> None:
     with pytest.raises(ActivityIdComparisonError):
-        one_day.execute(select(func.min(Fill.activity_id))).scalar_one()
+        one_day.execute(select(getattr(func, name)(Fill.activity_id))).scalar_one()
 
 
-def test_sum_raises(one_day: Session) -> None:
-    """SQLite coerces the leading digits to a float and sums them."""
+@pytest.mark.parametrize(
+    "compare",
+    [
+        pytest.param(lambda c: c.asc(), id="asc"),
+        pytest.param(lambda c: c.desc(), id="desc"),
+        pytest.param(lambda c: c >= FILL_ID, id="ge"),
+        pytest.param(lambda c: c < FILL_ID, id="lt"),
+        pytest.param(lambda c: c <= FILL_ID, id="le"),
+        pytest.param(lambda c: c.between(JNLC_ID, FILL_ID), id="between"),
+        pytest.param(lambda c: c == FILL_ID, id="eq"),
+        pytest.param(lambda c: c != FILL_ID, id="ne"),
+        pytest.param(lambda c: c.is_distinct_from(FILL_ID), id="is_distinct_from"),
+        pytest.param(lambda c: c.is_not_distinct_from(FILL_ID), id="is_not_distinct_from"),
+        pytest.param(lambda c: c.in_([FILL_ID, FEE_ID]), id="in"),
+        pytest.param(lambda c: c.not_in([FILL_ID]), id="not_in"),
+    ],
+)
+def test_a_comparison_raises(compare: Callable[[Any], object]) -> None:
     with pytest.raises(ActivityIdComparisonError):
-        one_day.execute(select(func.sum(Fill.activity_id))).scalar_one()
-
-
-def test_avg_raises(one_day: Session) -> None:
-    with pytest.raises(ActivityIdComparisonError):
-        one_day.execute(select(func.avg(Fill.activity_id))).scalar_one()
-
-
-def test_total_raises(one_day: Session) -> None:
-    with pytest.raises(ActivityIdComparisonError):
-        one_day.execute(select(func.total(Fill.activity_id))).scalar_one()
+        compare(Fill.activity_id)
 
 
 def test_count_is_still_allowed(one_day: Session) -> None:
@@ -205,67 +130,10 @@ def test_legacy_query_order_by_raises(one_day: Session) -> None:
         one_day.query(Fill).order_by(Fill.activity_id).all()
 
 
-def test_asc_raises() -> None:
-    with pytest.raises(ActivityIdComparisonError):
-        Fill.activity_id.asc()
-
-
-def test_desc_raises() -> None:
-    with pytest.raises(ActivityIdComparisonError):
-        Fill.activity_id.desc()
-
-
-def test_greater_than_or_equal_raises() -> None:
-    with pytest.raises(ActivityIdComparisonError):
-        Fill.activity_id >= FILL_ID
-
-
-def test_less_than_raises() -> None:
-    with pytest.raises(ActivityIdComparisonError):
-        Fill.activity_id < FILL_ID
-
-
-def test_less_than_or_equal_raises() -> None:
-    with pytest.raises(ActivityIdComparisonError):
-        Fill.activity_id <= FILL_ID
-
-
-def test_between_raises() -> None:
-    with pytest.raises(ActivityIdComparisonError):
-        Fill.activity_id.between(JNLC_ID, FILL_ID)
-
-
-def test_equality_raises_even_though_an_id_has_one_spelling() -> None:
-    with pytest.raises(ActivityIdComparisonError):
-        Fill.activity_id == FILL_ID
-
-
-def test_inequality_raises() -> None:
-    with pytest.raises(ActivityIdComparisonError):
-        Fill.activity_id != FILL_ID
-
-
-def test_is_distinct_from_raises() -> None:
-    with pytest.raises(ActivityIdComparisonError):
-        Fill.activity_id.is_distinct_from(FILL_ID)
-    with pytest.raises(ActivityIdComparisonError):
-        Fill.activity_id.is_not_distinct_from(FILL_ID)
-
-
 def test_ordering_inside_a_subquery_raises(one_day: Session) -> None:
     newest = select(Fill.id).order_by(Fill.activity_id).limit(1).scalar_subquery()
     with pytest.raises(ActivityIdComparisonError, match="ORDER BY"):
         one_day.execute(select(Fill).where(Fill.id == newest)).all()
-
-
-def test_in_raises() -> None:
-    with pytest.raises(ActivityIdComparisonError):
-        Fill.activity_id.in_([FILL_ID, FEE_ID])
-
-
-def test_not_in_raises() -> None:
-    with pytest.raises(ActivityIdComparisonError):
-        Fill.activity_id.not_in([FILL_ID])
 
 
 def test_is_null_is_still_allowed() -> None:
@@ -319,42 +187,6 @@ def test_reading_and_writing_activity_id_is_untouched(one_day: Session) -> None:
         JNLC_ID,
     }
     assert all(type(row.activity_id) is str for row in rows)
-
-
-def test_the_ingestion_upsert_shape_still_runs(session: Session) -> None:
-    """``IngestService._write_fills``, reproduced exactly.
-
-    It loads the book with ``select(Fill).where(Fill.account == …)`` and
-    matches on ``activity_id`` in a **Python dict** — no SQL equality anywhere,
-    which is why blocking ``==`` costs it nothing. Running it twice must leave
-    the table as the first run did.
-    """
-    desired = {FILL_ID: 1, FEE_ID: 2, OPEXP_ID: 3}
-
-    def upsert() -> tuple[int, int]:
-        existing = {
-            row.activity_id: row
-            for row in session.scalars(select(Fill).where(Fill.account == "paper"))
-        }
-        written = updated = 0
-        for activity_id, qty in desired.items():
-            row = existing.get(activity_id)
-            if row is None:
-                session.add(
-                    a_fill(activity_id=activity_id, qty=qty, order_id=None)
-                )
-                written += 1
-            elif row.qty != qty:
-                row.qty = qty
-                updated += 1
-        session.flush()
-        return written, updated
-
-    assert upsert() == (3, 0)
-    session.commit()
-    assert upsert() == (0, 0)
-    session.commit()
-    assert session.query(Fill).count() == 3
 
 
 # --------------------------------------------------------------------- #

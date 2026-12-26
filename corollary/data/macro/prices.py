@@ -353,11 +353,6 @@ def needs_catch_up(newest: Mapping[ComponentKey, date], latest_completed: date) 
     return False
 
 
-def _session_date(at: datetime) -> date:
-    """A daily bar's session: its opening stamp's date in New York (midnight ET)."""
-    return at.astimezone(NYSE_TZ).date()
-
-
 def bar_series(
     symbol: str, bars: Sequence[Bar], adjustment: Adjustment, *, through: date
 ) -> BarSeries:
@@ -371,7 +366,7 @@ def bar_series(
     """
     mapped = []
     for bar in bars:
-        session = _session_date(bar.at)
+        session = bar.at.astimezone(NYSE_TZ).date()
         if session > through:
             continue
         mapped.append(

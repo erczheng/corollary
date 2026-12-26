@@ -172,7 +172,7 @@ def _run(
     seed: SpdrSeed | None = SEED,
     sleep: FakeSleep | None = None,
 ) -> ConsensusRunSummary | ConsensusNotRun:
-    clock = Clock(at)
+    clock = sleep.clock if sleep is not None else Clock(at)
     return asyncio.run(
         run_consensus(
             source=source,
@@ -332,12 +332,11 @@ def test_the_store_converts_a_fetch_time_to_utc(factory: sessionmaker[Session]) 
 
 
 def test_current_leaders_are_each_symbol_once_in_fund_order() -> None:
-    leaders = current_leaders(SEED)
-    assert leaders.count("AMZN") == 1
-    assert len(leaders) == len(set(leaders))
-    assert leaders == current_leaders(SEED)  # deterministic
     # XLK leads with AAPL then MSFT, heaviest first.
-    assert leaders.index("AAPL") < leaders.index("MSFT")
+    assert current_leaders(SEED) == (
+        "FXLB", "GOOGL", "GOOG", "AMZN", "FXLE", "FXLF", "FXLI",
+        "AAPL", "MSFT", "FXLP", "FXLRE", "FXLU", "FXLV", "TSLA",
+    )  # fmt: skip
 
 
 def _record(symbol: str, at: datetime, outcome: ConsensusOutcome = ConsensusOutcome.OK) -> FetchRecord:
@@ -652,17 +651,7 @@ def test_a_stop_partway_is_recorded_and_leaves_the_rest_due(
     sleep = FakeSleep(clock, stop_on=3)
     failures = ConsensusFailures()
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(
-            run_consensus(
-                source=source,
-                seed_loader=lambda: SEED,
-                session_factory=factory,
-                failures=failures,
-                phase="catch_up",
-                now=clock,
-                sleep=sleep,
-            )
-        )
+        _run(factory, source, MON_0700, failures=failures, sleep=sleep)
     assert source.calls == list(SEED_LEADERS[:3])
     (summary,) = _records(caplog, "analyst_consensus_run")
     assert summary.stopped is True  # type: ignore[attr-defined]
@@ -685,17 +674,7 @@ def test_requests_are_spaced_five_seconds_apart(factory: sessionmaker[Session]) 
             stamps.append(clock())
             return await super().recommendations(symbol)
 
-    asyncio.run(
-        run_consensus(
-            source=Stamped(),
-            seed_loader=lambda: SEED,
-            session_factory=factory,
-            failures=ConsensusFailures(),
-            phase="catch_up",
-            now=clock,
-            sleep=sleep,
-        )
-    )
+    _run(factory, Stamped(), MON_0700, sleep=sleep)
     assert PACING_SECONDS == 5
     assert sleep.waits == [PACING_SECONDS] * (len(SEED_LEADERS) - 1)
     gaps = {b - a for a, b in zip(stamps, stamps[1:])}
@@ -779,12 +758,7 @@ def test_any_exception_from_one_request_fails_that_symbol_and_the_run_goes_on(
     source = FakeSource({bad: error})
     failures = ConsensusFailures()
     with pytest.raises(ConsensusRunIncomplete) as raised:
-        asyncio.run(
-            run_consensus(
-                source=source, seed_loader=lambda: SEED, session_factory=factory,
-                failures=failures, phase="catch_up", now=clock, sleep=sleep,
-            )
-        )
+        _run(factory, source, MON_0700, failures=failures, sleep=sleep)
     summary = raised.value.summary
     assert source.calls == list(SEED_LEADERS)  # every one asked
     assert summary.failed == (bad,) and summary.stopped_by is None

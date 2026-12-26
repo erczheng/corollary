@@ -14,12 +14,10 @@ suites or GitHub.
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import os
 import shutil
 import subprocess
-import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
@@ -27,7 +25,8 @@ from typing import Any
 
 import pytest
 
-SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+from tests.scripts.loading import load_script
+
 BRANCH = "feat/unit"
 URL = "https://github.com/o/r/pull/7"
 SECRET = "sk-" + "A1b2C3d4E5f6G7h8I9j0K1l2" + "M3n4P5q6R7s8T9u0"
@@ -41,12 +40,7 @@ FAKE_BLOB = "aGVsbG8gd29ybGQgdGhpcyBp" + "cyBhIGxvbmcgYmFzZTY0IHN0cmluZw9"
 
 @pytest.fixture()
 def dq(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
-    spec = importlib.util.spec_from_file_location("drain_queue", SCRIPTS / "drain_queue.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, "drain_queue", module)
-    spec.loader.exec_module(module)
-    yield module
+    yield load_script("drain_queue", monkeypatch)
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -98,8 +92,7 @@ def repo(pushed_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 class Stub:
     """Records calls; answers from a table, or from a function."""
 
-    def __init__(self, dq: ModuleType, answer: Callable[[tuple[str, ...]], Any]) -> None:
-        self.dq = dq
+    def __init__(self, answer: Callable[[tuple[str, ...]], Any]) -> None:
         self.answer = answer
         self.calls: list[tuple[str, ...]] = []
 
@@ -114,7 +107,7 @@ def gate_stub(dq: ModuleType, code: int = 0) -> Stub:
             return dq.Result(0, "== gate: recorded abcdef123456 as reviewed at floor medium ==\n")
         return dq.Result(code, f"== gate: backend for tree f00: receipt f00.json -> exit {code} ==\n")
 
-    return Stub(dq, answer)
+    return Stub(answer)
 
 
 def gh_stub(dq: ModuleType, existing: list[dict[str, str]] | None = None) -> Stub:
@@ -125,7 +118,7 @@ def gh_stub(dq: ModuleType, existing: list[dict[str, str]] | None = None) -> Stu
             return dq.Result(0, f"{URL}\n")
         return dq.Result(1, "", "unexpected gh call")
 
-    return Stub(dq, answer)
+    return Stub(answer)
 
 
 def world(dq: ModuleType, gate: Stub | None = None, gh: Stub | None = None) -> Any:
@@ -218,7 +211,7 @@ def test_a_crash_releases_the_lock_and_unstages(dq: ModuleType, repo: Path, caps
     def boom(args: tuple[str, ...]) -> Any:
         raise RuntimeError("gate exploded")
 
-    code, out = run(dq, world(dq, gate=Stub(dq, boom)), capsys)
+    code, out = run(dq, world(dq, gate=Stub(boom)), capsys)
     assert code == dq.NO_VERDICT and "crashed: RuntimeError: gate exploded" in out
     assert not lock(repo).exists()
     assert staged(repo) == [] and entry.exists()
@@ -339,6 +332,28 @@ def test_the_example_env_file_is_expected(dq: ModuleType) -> None:
         'KEY_VAR = "ALPACA_PAPER_API_KEY"',
         'ALPACA_PAPER_API_KEY = "ALPACA_PAPER_API_KEY"',
         "corollary/engine/execution/alpaca/interface/really/long/path/name.py",
+        # Descriptions, obvious fakes and long names.
+        'monkeypatch.setenv("FRED_API_KEY", "not-a-real-secret-fred")',
+        '("FINNHUB_API_KEY", "News, sentiment, earnings calendar")',
+        '("FINNHUB_API_KEY", "MASSIVE_API_KEY")',
+        "def test_the_web_files_the_backend_reads_are_listed_in_the_gate() -> None:",
+        # The repo's own fakes.
+        'key_id="PKTESTTESTTESTTEST",',
+        'monkeypatch.setenv("ALPACA_PAPER_API_KEY", "PKFAKEFAKEFAKEFAKE")',
+        'FAKE_WEBHOOK = "https://discord.com/api/webhooks/1234/not-a-real-webhook-token"',
+        'WEBHOOK_URL = f"https://discord.com/api/webhooks/123456789012345678/{TOKEN}"',
+        '"https://discord.com/api/webhooks/1/short",',
+        '"sk-ant-api03-dummy-filler",',
+        '"sk-ant-api03-filler",',
+        '"AKFAKEKEYFORTESTSONLY000",',
+        'key_id = "PKWIREWIREWIREWIRE"',
+        'monkeypatch.setenv("MASSIVE_API_KEY", "98765432109876543210")',
+        'secret = "aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789abcd"',
+        'sentinel = "sk-live-SENTINEL-0123456789"',
+        '"integrity": "sha512-' + "6OzddxPio9UiWTCemp4N8cYLV2ZN1ncRnV1cV" + "Gtve7dhPOtRkleRyx32GQCYSwDYgaHU3US" + "Mm84tNsvKzRCa1Q==" + '",',
+        '"url": "https://cdn.example.org/files/' + "9Kq2Lm7Xv4Rt8Wp3Hn6Yj5Zb1Cd0Fg" + '-photo.jpg?width=250",',
+        'PAGE_TOKEN = "' + "QUJFVnwyMDI3LTAxLTExfDhkMGVhNzFkLT" + "UyZTktNGE1Yi05NTM2LTY0OGFhZWViMTQ5MQ==" + '"',
+        '"next_url": "https://api.example.org/v2/news?cursor=' + "YXA9MjAyNi0xMS0xOVQx" + "NDo1MDowMFomYXM9MTIz" + '"',
     ],
 )
 def test_ordinary_text_is_not_a_credential(dq: ModuleType, line: str) -> None:
@@ -382,7 +397,7 @@ def test_a_busy_machine_keeps_the_entry_for_the_next_interval(dq: ModuleType, re
     second = queue(repo, name="2026-12-08T11-00-00Z-next")
     holder = "gate.py in C:/work/other (pid 41, since 2026-12-08T09:00:00Z)"
     busy = f"== gate: BUSY: {holder} still has the machine after 0 s. Nothing ran; run it again -> exit 7 ==\n"
-    gate = Stub(dq, lambda args: dq.Result(7, busy))
+    gate = Stub(lambda args: dq.Result(7, busy))
     code, out = run(dq, world(dq, gate=gate), capsys)
     assert code == dq.DRAIN_BUSY
     (line,) = [line for line in out.splitlines() if line.startswith("GATE BUSY")]
@@ -613,44 +628,6 @@ def test_more_credential_shapes_are_found(dq: ModuleType, line: str) -> None:
     assert hits, line
 
 
-@pytest.mark.parametrize(
-    "line",
-    [
-        'monkeypatch.setenv("FRED_API_KEY", "not-a-real-secret-fred")',
-        '("FINNHUB_API_KEY", "News, sentiment, earnings calendar")',
-        '("FINNHUB_API_KEY", "MASSIVE_API_KEY")',
-        "def test_the_web_files_the_backend_reads_are_listed_in_the_gate() -> None:",
-    ],
-)
-def test_descriptions_obvious_fakes_and_long_names_are_not_credentials(dq: ModuleType, line: str) -> None:
-    assert dq.scan_diff(f"+++ b/x.py\n@@ -0,0 +1 @@\n+{line}\n") == []
-
-
-@pytest.mark.parametrize(
-    "line",
-    [
-        'key_id="PKTESTTESTTESTTEST",',
-        'monkeypatch.setenv("ALPACA_PAPER_API_KEY", "PKFAKEFAKEFAKEFAKE")',
-        'FAKE_WEBHOOK = "https://discord.com/api/webhooks/1234/not-a-real-webhook-token"',
-        'WEBHOOK_URL = f"https://discord.com/api/webhooks/123456789012345678/{TOKEN}"',
-        '"https://discord.com/api/webhooks/1/short",',
-        '"sk-ant-api03-dummy-filler",',
-        '"sk-ant-api03-filler",',
-        '"AKFAKEKEYFORTESTSONLY000",',
-        'key_id = "PKWIREWIREWIREWIRE"',
-        'monkeypatch.setenv("MASSIVE_API_KEY", "98765432109876543210")',
-        'secret = "aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789abcd"',
-        'sentinel = "sk-live-SENTINEL-0123456789"',
-        '"integrity": "sha512-' + "6OzddxPio9UiWTCemp4N8cYLV2ZN1ncRnV1cV" + "Gtve7dhPOtRkleRyx32GQCYSwDYgaHU3US" + "Mm84tNsvKzRCa1Q==" + '",',
-        '"url": "https://cdn.example.org/files/' + "9Kq2Lm7Xv4Rt8Wp3Hn6Yj5Zb1Cd0Fg" + '-photo.jpg?width=250",',
-        'PAGE_TOKEN = "' + "QUJFVnwyMDI3LTAxLTExfDhkMGVhNzFkLT" + "UyZTktNGE1Yi05NTM2LTY0OGFhZWViMTQ5MQ==" + '"',
-        '"next_url": "https://api.example.org/v2/news?cursor=' + "YXA9MjAyNi0xMS0xOVQx" + "NDo1MDowMFomYXM9MTIz" + '"',
-    ],
-)
-def test_the_repos_own_fakes_are_not_credentials(dq: ModuleType, line: str) -> None:
-    assert dq.scan_diff(f"+++ b/x.py\n@@ -0,0 +1 @@\n+{line}\n") == []
-
-
 # Random-looking, so they must still hit: the fake filters read how a value
 # is written, never where it is.
 FAKE_DISCORD_TOKEN = "Xq7Lm2Zv9Rt4Kp8Wd3Hn6Yj5Bc1Fg0Ns" + "Ta3Ue8Iw2Oy7Pk9Mz4Qr6Sv1Jx5Ld0Hb3G"
@@ -799,7 +776,7 @@ def test_a_crash_after_the_commit_still_pushes_it(dq: ModuleType, repo: Path, ca
 
     edit_a(repo)
     queue(repo)
-    code, out = run(dq, world(dq, gate=Stub(dq, answer)), capsys)
+    code, out = run(dq, world(dq, gate=Stub(answer)), capsys)
     assert code == dq.NO_VERDICT, out
     assert "COMMITTED" in out and "OSError: disk full" in out and f"PUSHED {BRANCH}" in out
     assert _git(repo, "rev-parse", "HEAD") == _git(repo, "rev-parse", f"origin/{BRANCH}")
@@ -825,7 +802,7 @@ def test_a_path_that_leaves_the_index_during_the_gate_is_named(dq: ModuleType, r
 
     edit_a(repo)
     entry = queue(repo)
-    code, out = run(dq, world(dq, gate=Stub(dq, unstages)), capsys)
+    code, out = run(dq, world(dq, gate=Stub(unstages)), capsys)
     assert code == dq.NO_VERDICT and entry.exists(), out
     assert "no longer holds corollary/a.py" in out and "outside the entry" not in out, out
 

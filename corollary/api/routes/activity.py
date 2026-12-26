@@ -85,7 +85,6 @@ __all__ = [
     "LedgerRow",
     "MAX_PAGE_SIZE",
     "RESPONSE_DETAIL_MAX",
-    "activity_items",
     "contract_label",
     "fills_query",
     "ledger_rows",
@@ -467,19 +466,6 @@ def _refuse(fill: Fill, correlation_id: str | None) -> None:
             "correlation_id": correlation_id,
         },
     )
-
-
-def activity_items(
-    fills: Sequence[Fill],
-    trades: Sequence[RealizedTrade],
-    *,
-    correlation_id: str | None = None,
-) -> list[ActivityItem]:
-    """:func:`ledger_rows` without the search fields. Deterministic."""
-    return [
-        row.item
-        for row in ledger_rows(fills, trades, correlation_id=correlation_id)
-    ]
 
 
 # --------------------------------------------------------------------------

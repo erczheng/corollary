@@ -8,7 +8,6 @@ one of those.
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import subprocess
 import sys
@@ -18,17 +17,14 @@ from types import ModuleType
 
 import pytest
 
+from tests.scripts.loading import load_script
+
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "run_tests.py"
 
 
 @pytest.fixture()
 def rt(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
-    spec = importlib.util.spec_from_file_location("run_tests", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, "run_tests", module)
-    spec.loader.exec_module(module)
-    yield module
+    yield load_script("run_tests", monkeypatch)
 
 
 # ------------------------------------------------------------- the markers

@@ -13,7 +13,7 @@ anchor argument needs.
 import asyncio
 import logging
 import uuid
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -23,7 +23,6 @@ import pytest
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
-from corollary.calendars import NYSE_TZ
 from corollary.data.news import social_store
 from corollary.data.news.social import (
     IncompleteReason,
@@ -58,12 +57,15 @@ from corollary.engine.scheduler import (
     SocialCadence,
     context_jobs,
 )
+from tests.engine.test_scheduler import (
+    FakeClock,
+    _et as et,
+    _events,
+    no_secrets,
+    run_until_parked,
+)
 
 PAGE = 30
-
-
-def et(y: int, mo: int, d: int, h: int, mi: int = 0, s: int = 0) -> datetime:
-    return datetime(y, mo, d, h, mi, s, tzinfo=NYSE_TZ).astimezone(UTC)
 
 
 # December 2026 is EST (UTC-5): Mon 14 .. Fri 18 are full sessions, Thu 24 a
@@ -200,7 +202,7 @@ def seed_walk(engine: Engine, ticker: str, *, front: datetime, cursor: int, more
 
 
 def seed_anchor(
-    engine: Engine, close: datetime, first_id: int, ticker: str = "ZZZ", *, lead: timedelta = timedelta(minutes=30)
+    engine: Engine, close: datetime, first_id: int, *, lead: timedelta = timedelta(minutes=30)
 ) -> None:
     """A bucket row starting ``lead`` before ``close``: S4's anchor is its ``first_id``.
 
@@ -210,7 +212,7 @@ def seed_anchor(
     with Session(engine) as session, session.begin():
         session.add(
             SocialBucket(
-                ticker=ticker,
+                ticker="ZZZ",
                 bucket_start=close - lead,
                 mentions=1,
                 bullish=0,
@@ -269,14 +271,14 @@ async def poll(walker: SocialWalker, clock: Clock, times: int, step: timedelta =
     return raised
 
 
-async def drain(walker: SocialWalker, clock: Clock, limit: int = 200, step: timedelta = SOCIAL_REQUEST_INTERVAL) -> int:
+async def drain(walker: SocialWalker, clock: Clock) -> int:
     """Poll until no walk is behind; the number of slots it took."""
-    for slot in range(1, limit + 1):
+    for slot in range(1, 201):
         await walker.run()
-        clock.advance(step)
+        clock.advance(SOCIAL_REQUEST_INTERVAL)
         if not walker.behind():
             return slot
-    raise AssertionError(f"still behind after {limit} slots")
+    raise AssertionError("still behind after 200 slots")
 
 
 # --------------------------------------------------------------------------
@@ -666,10 +668,6 @@ def _twin_page(symbol: str, since: int | None) -> StreamPage:
     return StreamPage(symbol, (twin, twin), StreamCursor(None, None, None), ())
 
 
-def _events(caplog: pytest.LogCaptureFixture, event: str) -> list[logging.LogRecord]:
-    return [r for r in caplog.records if getattr(r, "event", None) == event]
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["shape_error", "duplicate_id", "transport_error"])
 async def test_a_fresh_walk_that_keeps_failing_stalls_in_memory_at_the_fifth(
@@ -859,16 +857,10 @@ async def test_hd_stopped_tuesday_sends_the_anchor_of_the_close_before_its_front
 # --------------------------------------------------------------------------
 
 
-def _summaries(caplog: pytest.LogCaptureFixture, event: str) -> list[logging.LogRecord]:
-    return [r for r in caplog.records if getattr(r, "event", None) == event]
-
-
 @pytest.mark.asyncio
 async def test_stopped_between_two_pages_keeps_every_page_and_says_so(
     engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from tests.engine.test_scheduler import FakeClock, no_secrets, run_until_parked
-
     start = et(2026, 12, 19, 9, 45)  # the Saturday app
     clock = FakeClock(start, stop_at=start + timedelta(seconds=70), wait_for_threads=True)
     world = World(Clock(start))
@@ -884,7 +876,7 @@ async def test_stopped_between_two_pages_keeps_every_page_and_says_so(
 
     assert len(world.calls) == 3  # 09:45:20, :40, 09:46:00
     assert mentions(engine, "AAPL") == 3 * PAGE
-    (said,) = _summaries(caplog, "social_stopped_behind")
+    (said,) = _events(caplog, "social_stopped_behind")
     assert said.levelno == logging.INFO
     assert getattr(said, "requests") == 3
     assert getattr(said, "messages") == 3 * PAGE
@@ -924,7 +916,7 @@ async def test_stopped_during_a_request_writes_nothing_for_it(
 
     assert cursor_of(engine, "AAPL").last_id == after_one
     assert mentions(engine, "AAPL") == PAGE
-    (said,) = _summaries(caplog, "social_stopped_behind")
+    (said,) = _events(caplog, "social_stopped_behind")
     assert getattr(said, "requests") == 2
     world.block = None
     world.calls.clear()
@@ -949,11 +941,11 @@ async def test_a_drain_that_catches_up_logs_one_summary_and_a_caught_up_stop_log
     await poll(walker, clock, 3)
     walker.stopped()
 
-    (said,) = _summaries(caplog, "social_drain_caught_up")
+    (said,) = _events(caplog, "social_drain_caught_up")
     assert (getattr(said, "requests"), getattr(said, "messages")) == (2, 45)
     # Hyphenated: a bare 32-hex id is redacted from logs/app.log as a key's shape.
     assert str(uuid.UUID(getattr(said, "correlation_id"))) == getattr(said, "correlation_id")
-    assert not _summaries(caplog, "social_stopped_behind")
+    assert not _events(caplog, "social_stopped_behind")
 
 
 @pytest.mark.asyncio
@@ -971,7 +963,7 @@ async def test_a_session_that_closes_while_the_job_runs_logs_one_summary(
 
     await poll(walker, clock, 60)  # to 16:10 ET
 
-    (said,) = _summaries(caplog, "social_session_closed")
+    (said,) = _events(caplog, "social_session_closed")
     assert getattr(said, "session") == "2026-12-15"
     # Each walk's session window completed once inside this period.
     assert getattr(said, "windows_completed") == 2
@@ -1121,7 +1113,7 @@ def test_a_refusal_s_resume_time_is_the_next_run() -> None:
 # --------------------------------------------------------------------------
 
 
-def _services(engine: Engine, world: Any, *, markets: Sequence[str], **extra: Any) -> ContextServices:
+def _services(engine: Engine, world: Any, *, markets: Sequence[str]) -> ContextServices:
     async def no_positions() -> frozenset[str]:
         return frozenset()
 
@@ -1131,7 +1123,6 @@ def _services(engine: Engine, world: Any, *, markets: Sequence[str], **extra: An
         markets=tuple(markets),
         position_underlyings=no_positions,
         stocktwits=world,
-        **extra,
     )
 
 
@@ -1139,8 +1130,6 @@ def _services(engine: Engine, world: Any, *, markets: Sequence[str], **extra: An
 async def test_a_refusal_pauses_15_minutes_and_three_in_an_hour_stop_until_two_hours_on(
     engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from tests.engine.test_scheduler import FakeClock, no_secrets, run_until_parked
-
     start = et(2026, 12, 15, 14, 5)
     first = start + SOCIAL_REQUEST_INTERVAL
     clock = FakeClock(start, stop_at=first + timedelta(minutes=31), wait_for_threads=True)
@@ -1162,10 +1151,10 @@ async def test_a_refusal_pauses_15_minutes_and_three_in_an_hour_stop_until_two_h
     assert status.failing
     # The record is read after aclose, which clears nothing: the last answer stands.
     assert status.next_run == first + timedelta(hours=2)
-    refused = _summaries(caplog, "stocktwits_refused")
+    refused = _events(caplog, "stocktwits_refused")
     assert len(refused) == 3 and all(r.levelno == logging.WARNING for r in refused)
     assert (getattr(refused[0], "status"), getattr(refused[0], "content_type")) == (429, "application/json")
-    failed = _summaries(caplog, "context_job_failed")
+    failed = _events(caplog, "context_job_failed")
     assert failed and getattr(failed[0], "rule") and getattr(failed[0], "inputs")["host"] == "api.stocktwits.com"
 
 
@@ -1194,7 +1183,7 @@ async def test_a_404_symbol_is_dropped_published_and_logged_once(
 
     assert len(world.calls_for("ZZZQ")) == 1
     assert holder.current() == frozenset({"ZZZQ"})
-    (said,) = _summaries(caplog, "social_symbol_unknown")
+    (said,) = _events(caplog, "social_symbol_unknown")
     assert getattr(said, "rule") and getattr(said, "symbol") == "ZZZQ"
 
 

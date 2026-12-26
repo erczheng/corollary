@@ -1,4 +1,4 @@
-"""The news recorders read the process environment and never load ``.env``.
+"""The fixture recorders read the process environment and never load ``.env``.
 
 Rule 6: the key reaches a recorder through the launcher (``uv run --env-file
 <path> python ...``), the same way it reaches ``corollary/``. A recorder that
@@ -48,9 +48,15 @@ def dotenv_uses(path: Path) -> list[str]:
 
 @pytest.mark.parametrize(
     "recorder",
-    ["record_finnhub.py", "record_massive.py", "record_alpaca_news.py"],
+    [
+        "record_alpaca.py",
+        "record_alpaca_news.py",
+        "record_finnhub.py",
+        "record_massive.py",
+        "record_sec.py",
+    ],
 )
-def test_a_news_recorder_never_loads_the_env_file(recorder: str) -> None:
+def test_a_recorder_never_loads_the_env_file(recorder: str) -> None:
     path = FIXTURES / recorder
     assert path.exists(), f"{path} moved; this guard would pass over nothing"
     assert dotenv_uses(path) == [], (
@@ -59,15 +65,8 @@ def test_a_news_recorder_never_loads_the_env_file(recorder: str) -> None:
     )
 
 
-def test_the_alpaca_recorder_never_loads_the_env_file() -> None:
-    """Was a strict xfail until unit 4AL removed ``load_dotenv`` from it."""
-    assert dotenv_uses(FIXTURES / "record_alpaca.py") == []
-
-
-def test_the_detector_sees_every_form_it_claims_to() -> None:
+def test_the_detector_sees_every_form_it_claims_to(tmp_path: Path) -> None:
     """A guard that has never failed proves nothing: prove it fails."""
-    import tempfile
-
     source = (
         '"""mentions load_dotenv in prose, which must not count."""\n'
         "import dotenv\n"
@@ -75,12 +74,11 @@ def test_the_detector_sees_every_form_it_claims_to() -> None:
         "load_dotenv('.env')\n"
         "dotenv.dotenv_values('.env')\n"
     )
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "record_x.py"
-        path.write_text(source, encoding="utf-8")
-        assert dotenv_uses(path) == [
-            "line 2: import dotenv",
-            "line 3: from dotenv import ...",
-            "line 4: load_dotenv(...)",
-            "line 5: dotenv_values(...)",
-        ]
+    path = tmp_path / "record_x.py"
+    path.write_text(source, encoding="utf-8")
+    assert dotenv_uses(path) == [
+        "line 2: import dotenv",
+        "line 3: from dotenv import ...",
+        "line 4: load_dotenv(...)",
+        "line 5: dotenv_values(...)",
+    ]

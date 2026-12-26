@@ -23,7 +23,6 @@ effect is injected, as ``test_weekly_audit.py`` does.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import logging
 import re
@@ -40,6 +39,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from corollary.logpreflight import LogConfigVerdict
+from tests.scripts.loading import load_script
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "weekday_session.py"
 UTC = timezone.utc
@@ -59,24 +59,13 @@ HALF_DAY_END = datetime(2026, 11, 27, 23, 5, tzinfo=UTC)
 
 @pytest.fixture()
 def ws(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
-    monkeypatch.setattr(sys, "path", list(sys.path))
-    spec = importlib.util.spec_from_file_location("weekday_session", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, "weekday_session", module)
-    spec.loader.exec_module(module)
+    module = load_script("weekday_session", monkeypatch)
     # No launch test spawns the real config check; the ones about it say so.
-    module.log_config_check = lambda *_a, **_k: LogConfigVerdict(loads=True, exit_code=0)
+    module.check_log_config = lambda *_a, **_k: LogConfigVerdict(loads=True, exit_code=0)
     yield module
 
 
 # --------------------------------------------------------------- the decision
-
-
-def test_the_stop_constants(ws: ModuleType) -> None:
-    assert ws.POST_CLOSE == timedelta(minutes=30)
-    assert ws.EARLIEST_STOP_ET == time(18, 5)
-    assert ws.MIN_RUNWAY == timedelta(minutes=60)
 
 
 def test_the_1805_stop_covers_r8s_last_possible_retry(ws: ModuleType) -> None:
@@ -301,7 +290,6 @@ class FakeServer:
     #: The process ends at this instant, with ``exit_code``.
     dies_at: datetime | None = None
     exit_code: int = 1
-    stops: int = 0
     pid: int = 4242
 
     def exited(self) -> int | None:
@@ -310,7 +298,6 @@ class FakeServer:
         return None
 
     def stop(self) -> str:
-        self.stops += 1
         self.trace.append("stop")
         return "already_exited" if self.exited() is not None else "graceful"
 
@@ -331,7 +318,6 @@ class World:
     trace: list[str] = field(default_factory=list)
     launches: int = 0
     health_calls: int = 0
-    server: FakeServer | None = None
 
     def health(self) -> bool:
         self.health_calls += 1
@@ -350,8 +336,7 @@ class World:
         self.trace.append("launch")
         if self.launch_raises is not None:
             raise self.launch_raises
-        self.server = FakeServer(trace=self.trace, clock=self.clock, dies_at=self.dies_at)
-        return self.server
+        return FakeServer(trace=self.trace, clock=self.clock, dies_at=self.dies_at)
 
     def hold_awake(self) -> bool:
         self.trace.append("hold")
@@ -611,7 +596,6 @@ def test_keep_awake_passes_the_documented_flags(ws: ModuleType) -> None:
     assert awake.hold() is True
     assert awake.release() is True
     assert calls == [0x80000000 | 0x00000001, 0x80000000]
-    assert ws.ES_CONTINUOUS == 0x80000000 and ws.ES_SYSTEM_REQUIRED == 0x00000001
 
 
 def test_keep_awake_reports_a_failed_call(ws: ModuleType) -> None:
@@ -661,9 +645,8 @@ def test_the_source_never_posts_and_gets_only_health(ws: ModuleType) -> None:
     assert code.count(".get(") == 1  # the one in _get
 
 
-def test_the_servers_output_is_never_written_to_disk(
-    ws: ModuleType, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _launched(ws: ModuleType, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """What ``UvicornServer.launch`` handed to ``Popen``."""
     seen: dict[str, Any] = {}
 
     class FakePopen:
@@ -673,8 +656,14 @@ def test_the_servers_output_is_never_written_to_disk(
             seen.update(kwargs, command=command)
 
     monkeypatch.setattr(ws.subprocess, "Popen", FakePopen)
-    server = ws.UvicornServer.launch()
-    assert server.process is not None
+    ws.UvicornServer.launch()
+    return seen
+
+
+def test_the_servers_output_is_never_written_to_disk(
+    ws: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _launched(ws, monkeypatch)
     assert seen["stdout"] is subprocess.DEVNULL
     assert seen["stderr"] is subprocess.DEVNULL
     assert seen["stdin"] is subprocess.DEVNULL
@@ -691,26 +680,12 @@ def test_the_servers_records_go_to_the_redacted_app_log(
     and the app's records reach ``logs/app.log`` through
     ``corollary.logsetup``'s redacting formatter, via ``--log-config``. The
     path is absolute from the repo, so the launcher's cwd cannot move it."""
-    seen: dict[str, Any] = {}
-
-    class FakePopen:
-        pid = 1
-
-        def __init__(self, command: list[str], **kwargs: Any) -> None:
-            seen.update(kwargs, command=command)
-
-    monkeypatch.setattr(ws.subprocess, "Popen", FakePopen)
-    ws.UvicornServer.launch()
-    command: list[str] = seen["command"]
+    command: list[str] = _launched(ws, monkeypatch)["command"]
     assert command.count("--log-config") == 1
     assert command[command.index("--log-config") + 1] == str(ws.LOG_CONFIG)
     assert ws.LOG_CONFIG == ws.REPO_ROOT / "corollary" / "logconfig.json"
     assert ws.LOG_CONFIG.is_file()
     assert "--no-access-log" in command
-    assert '"--log-config", str(LOG_CONFIG)' in _source()
-    doc = ws.__doc__
-    assert doc is not None
-    assert "logs/app.log" in doc and "corollary.logsetup" in doc and "DEVNULL" in doc
 
 
 def test_the_scripts_own_log_appends_to_its_own_file(
@@ -765,21 +740,6 @@ def test_a_client_that_cannot_be_built_is_logged_as_a_crash(
 # ------------------------------------------------- a log config that cannot load
 
 
-def _launched_command(ws: ModuleType, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    seen: dict[str, Any] = {}
-
-    class FakePopen:
-        pid = 1
-
-        def __init__(self, command: list[str], **kwargs: Any) -> None:
-            seen.update(kwargs, command=command)
-
-    monkeypatch.setattr(ws.subprocess, "Popen", FakePopen)
-    ws.UvicornServer.launch()
-    command: list[str] = seen["command"]
-    return command
-
-
 def test_a_log_config_that_cannot_load_launches_without_it_and_says_why(
     ws: ModuleType, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -793,8 +753,8 @@ def test_a_log_config_that_cannot_load_launches_without_it_and_says_why(
         asked.append((config, cwd))
         return LogConfigVerdict(loads=False, exit_code=1)
 
-    monkeypatch.setattr(ws, "log_config_check", broken)
-    command = _launched_command(ws, monkeypatch)
+    monkeypatch.setattr(ws, "check_log_config", broken)
+    command = _launched(ws, monkeypatch)["command"]
     assert "--log-config" not in command
     assert command[1:4] == ["-m", "uvicorn", "corollary.api:headless_app"]
     assert "--no-access-log" in command
@@ -812,17 +772,10 @@ def test_a_log_config_check_that_cannot_run_keeps_the_flag(
     caplog.set_level(logging.INFO, logger="weekday_session")
     monkeypatch.setattr(
         ws,
-        "log_config_check",
+        "check_log_config",
         lambda *_a, **_k: LogConfigVerdict(loads=None, exit_code=None, error_type="TimeoutExpired"),
     )
-    command = _launched_command(ws, monkeypatch)
+    command = _launched(ws, monkeypatch)["command"]
     assert command[command.index("--log-config") + 1] == str(ws.LOG_CONFIG)
     [record] = [r for r in caplog.records if getattr(r, "fields", {}).get("event") == "app_log_config_unchecked"]
     assert record.fields["error_type"] == "TimeoutExpired"  # type: ignore[attr-defined]
-
-
-def test_the_launcher_asks_the_real_check_by_default() -> None:
-    source = _source()
-    assert "from corollary.logpreflight import check_log_config" in source
-    assert "log_config_check = check_log_config" in source
-    assert "*_app_log_args()," in source

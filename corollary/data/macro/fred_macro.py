@@ -186,11 +186,6 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _source(series_id: str) -> str:
-    """The stored ``source`` for a component computed from ``series_id``."""
-    return f"fred:{series_id}"
-
-
 # --------------------------------------------------------------------------
 # Results
 # --------------------------------------------------------------------------
@@ -233,8 +228,6 @@ class FredMacroRefreshed:
 
     #: *L*: the newest session computed may be, and no later.
     latest_completed_session: date
-    #: The time of the run: ``fetched_at``, ``computed_at`` and the log's.
-    at: datetime
     series: tuple[SeriesFetched, ...]
     components: tuple[ComponentRecomputed, ...]
 
@@ -467,7 +460,7 @@ def _store_and_recompute(
                         component=component,
                         session=day,
                         raw_value=result.value,
-                        source=_source(series_id),
+                        source=f"fred:{series_id}",
                         members=result.members,
                         universe_as_of=None,
                         computed_at=at,
@@ -541,7 +534,6 @@ async def refresh_fred_macro(
     )
     result = FredMacroRefreshed(
         latest_completed_session=latest,
-        at=at,
         series=tuple(
             SeriesFetched(
                 series_id=series_id,

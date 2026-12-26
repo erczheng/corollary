@@ -75,10 +75,6 @@ def _row(
     )
 
 
-def _sessions(start: date, end: date) -> tuple[date, ...]:
-    return nyse_sessions_between(start, end)
-
-
 def _write(engine: Engine, rows: Sequence[ComponentRow]) -> int:
     with Session(engine) as sess:
         written = upsert_values(sess, rows, newest_stored=newest_dates(sess))
@@ -97,7 +93,7 @@ def _stored(engine: Engine) -> dict[tuple[date, str], tuple[str, datetime]]:
 
 def _history(engine: Engine, component: ComponentKey = M) -> tuple[date, ...]:
     """Store one row per session, Nov 2 .. Nov 30, for ``component``; return the dates."""
-    days = _sessions(date(2026, 11, 2), NEWEST)
+    days = nyse_sessions_between(date(2026, 11, 2), NEWEST)
     assert _write(engine, [_row(component, d) for d in days]) == len(days)
     return days
 
@@ -106,7 +102,7 @@ def _history(engine: Engine, component: ComponentKey = M) -> tuple[date, ...]:
 
 
 def test_an_empty_table_accepts_the_whole_history(engine: Engine) -> None:
-    days = _sessions(date(2024, 2, 1), NEWEST)
+    days = nyse_sessions_between(date(2024, 2, 1), NEWEST)
     rows = [_row(M, d) for d in days] + [_row(BR, d, members=497) for d in days]
     # More rows than one INSERT carries, so the chunking is exercised.
     assert len(rows) > 1000
@@ -129,7 +125,7 @@ def test_a_component_with_no_rows_has_no_floor_even_when_others_do(engine: Engin
 def test_rows_inside_the_window_are_rewritten_and_older_ones_are_not(engine: Engine) -> None:
     days = _history(engine, M)
     before = _stored(engine)
-    window = _sessions(FLOOR, date(2026, 12, 1))
+    window = nyse_sessions_between(FLOOR, date(2026, 12, 1))
     assert _write(engine, [_row(M, d, "0.2000000000", at=LATER) for d in window]) == len(window)
     after = _stored(engine)
     for d in days:
@@ -226,7 +222,7 @@ def test_newest_stored_on_an_empty_component_still_bounds_it(engine: Engine) -> 
 def test_a_rerun_of_the_same_batch_is_idempotent(engine: Engine) -> None:
     days = _history(engine, M)
     first = _stored(engine)
-    batch = [_row(M, d) for d in _sessions(FLOOR, NEWEST)]
+    batch = [_row(M, d) for d in nyse_sessions_between(FLOOR, NEWEST)]
     assert _write(engine, batch) == len(batch)
     assert _write(engine, batch) == len(batch)
     assert _stored(engine) == first
@@ -337,7 +333,7 @@ def test_decimal_round_trips_exactly(engine: Engine, value: str) -> None:
 def test_load_window_returns_every_row_on_or_after_loaded_from_and_none_before(
     engine: Engine,
 ) -> None:
-    days = _sessions(date(2026, 11, 2), date(2026, 12, 4))
+    days = nyse_sessions_between(date(2026, 11, 2), date(2026, 12, 4))
     _write(engine, [_row(M, d) for d in days])
     _write(engine, [_row(BR, d, members=500) for d in days])
     _write(engine, [_row(PC, d, members=9) for d in days])
@@ -371,8 +367,8 @@ def test_load_window_on_a_non_session_bound_and_an_empty_component(engine: Engin
 def test_newest_dates_per_component(engine: Engine) -> None:
     with Session(engine) as sess:
         assert newest_dates(sess) == {}
-    _write(engine, [_row(M, d) for d in _sessions(date(2026, 11, 2), NEWEST)])
-    _write(engine, [_row(PC, d, members=3) for d in _sessions(date(2026, 11, 2), FLOOR)])
+    _write(engine, [_row(M, d) for d in nyse_sessions_between(date(2026, 11, 2), NEWEST)])
+    _write(engine, [_row(PC, d, members=3) for d in nyse_sessions_between(date(2026, 11, 2), FLOOR)])
     with Session(engine) as sess:
         newest = newest_dates(sess)
     assert newest == {M: NEWEST, PC: FLOOR}

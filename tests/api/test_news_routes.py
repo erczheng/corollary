@@ -9,23 +9,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
-from corollary.api import schemas
-from corollary.api.deps import (
-    broker_for_account,
-    fundamentals_data,
-    market_data,
-    service_registry,
-)
 from corollary.api.routes.news import request_now
 from corollary.api.routes.news import router as news_router
 from corollary.data.seeds import SeedError
 
-from .news_support import SEED_AS_OF, add_article, add_manual_watches, make_seed
-from .test_schema_contract import (
-    ts_interface_fields,
-    ts_union_members,
-    wire_fields,
-)
+from .news_support import SEED_AS_OF, VENDOR_DEPENDENCIES, add_article, add_manual_watches, calls, make_seed
 
 UTC = timezone.utc
 
@@ -421,10 +409,7 @@ def test_filters_combine(
     corpus: TestClient, params: dict[str, str], expected: list[str]
 ) -> None:
     got = [item["headline"] for item in _items(corpus, **params)]
-    if "sentiment" in params:
-        assert got == expected
-    else:
-        assert sorted(got) == sorted(expected)
+    assert got == expected
 
 
 def test_sort_newest_is_the_default_and_oldest_reverses_it(corpus: TestClient) -> None:
@@ -469,63 +454,14 @@ def test_a_limit_of_200_is_permitted(news: TestClient) -> None:
 
 
 # --------------------------------------------------------------------------
-# Structure: no broker, and the frontend's shape
+# Structure: no broker
 # --------------------------------------------------------------------------
-
-_VENDOR_DEPENDENCIES = {broker_for_account, market_data, fundamentals_data, service_registry}
-
-
-def _calls(dependant: Any) -> set[Any]:
-    found = {dependant.call}
-    for child in dependant.dependencies:
-        found |= _calls(child)
-    return found
 
 
 @pytest.mark.risk
-@pytest.mark.parametrize(
-    ("path", "method"),
-    [
-        ("/api/news", "GET"),
-        ("/api/news/movers", "GET"),
-        ("/api/news/watch", "GET"),
-        ("/api/news/watch/{ticker:path}", "POST"),
-        ("/api/news/watch/{ticker:path}", "DELETE"),
-    ],
-)
-def test_no_news_route_depends_on_a_broker_or_a_provider(path: str, method: str) -> None:
+@pytest.mark.parametrize("route", news_router.routes, ids=str)
+def test_no_news_route_depends_on_a_broker_or_a_provider(route: Any) -> None:
     # Read off the router: this FastAPI mounts an included router as one
     # opaque entry in ``app.routes``. That the app serves these paths at all
     # is every other test in this file and ``test_watch_routes.py``.
-    routes = [
-        route
-        for route in news_router.routes
-        if getattr(route, "path", None) == path and method in getattr(route, "methods", ())
-    ]
-    assert len(routes) == 1, path
-    dependant: Any = getattr(routes[0], "dependant")
-    assert not (_calls(dependant) & _VENDOR_DEPENDENCIES)
-
-
-def test_the_item_serves_every_field_of_the_frontends_news_item() -> None:
-    """Equal, both ways, with nothing listed.
-
-    Step 5 added ``sourceStatus``, ``otherLabel`` and ``attributedBy`` and
-    retired ``demoted`` (Q22) server-side first, listed in
-    ``test_schema_contract.py`` until the News frontend unit (5.F2) declared
-    them. It has, so the listings are gone and any difference is a drift.
-    """
-    ts = ts_interface_fields("NewsItem")
-    wire = wire_fields(schemas.NewsItem)
-
-    assert wire - ts == frozenset(), f"NewsItem sends {sorted(wire - ts)} undeclared"
-    assert ts - wire == frozenset(), (
-        f"types.ts declares {sorted(ts - wire)} the server does not send"
-    )
-
-
-def test_the_sentiment_and_tier_unions_match_types_ts() -> None:
-    import typing
-
-    assert ts_union_members("Sentiment") == set(typing.get_args(schemas.NewsSentiment))
-    assert ts_union_members("SentimentTier") == set(typing.get_args(schemas.NewsSentimentTier))
+    assert not (calls(route.dependant) & VENDOR_DEPENDENCIES)

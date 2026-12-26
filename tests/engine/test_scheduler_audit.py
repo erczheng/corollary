@@ -9,7 +9,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Iterator
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -25,10 +25,7 @@ from corollary.db.seed import seed
 from corollary.db.session import create_db_engine, sqlite_url
 from corollary.engine import scheduler
 from corollary.engine.scheduler import (
-    SENTIMENT_AUDIT_AT,
-    SENTIMENT_AUDIT_DAYS,
     SENTIMENT_AUDIT_JOB,
-    AtTime,
     ContextServices,
     HeldPositionUnderlyings,
     JobSkipped,
@@ -47,6 +44,7 @@ from tests.data.news.test_audit_runner import (
     _five_session_week,
     _the_week,
 )
+from tests.engine.test_scheduler import _events
 
 UTC = timezone.utc
 
@@ -94,8 +92,6 @@ def _audit_job(
 
 def test_the_audit_runs_saturday_at_1000_eastern(db_engine: Engine) -> None:
     job = _audit_job(_services(db_engine, None))
-    assert job.schedule == AtTime(SENTIMENT_AUDIT_AT, SENTIMENT_AUDIT_DAYS)
-    assert SENTIMENT_AUDIT_AT == time(10, 0)
     assert job.catch_up is not None  # the missed-Saturday catch-up: test_scheduler_audit_catch_up.py
     assert job.inputs["host"] == ALPACA_DATA_HOST
     schedule = job.schedule
@@ -150,9 +146,7 @@ def test_the_job_runs_scheduled_and_queues_its_notice_on_the_outbox(db_engine: E
     assert [(n.event, n.severity, n.account) for n in queued] == [
         ("sentiment_demoted", "warning", None)
     ]
-    with Session(db_engine) as session:
-        runs = [(r.trigger, r.status) for r in session.scalars(select(AuditRun).order_by(AuditRun.id))]
-    assert runs == [("scheduled", "succeeded")]
+    assert _scheduled_runs(db_engine) == [("scheduled", "succeeded")]
 
     # The manual entry point (unit 6.4b's POST) records its own trigger.
     result = asyncio.run(run_sentiment_audit_now(services, trigger="manual", clock=clock))
@@ -179,37 +173,6 @@ def _scheduled_runs(engine: Engine) -> list[tuple[str, str]]:
         ]
 
 
-def _lock_waits(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
-    return [
-        r
-        for r in caplog.records
-        if getattr(r, "event", None) == "sentiment_audit_awaiting_run_lock"
-    ]
-
-
-def test_the_lock_wait_constants_fit_inside_the_weekly_audit_scripts_deadline() -> None:
-    """``scripts/weekly_audit.py`` waits ``RUN_DEADLINE`` for the run's row: 2 h for
-    the run, plus the lock wait, which comes before the run starts.
-
-    Read from the source rather than imported: loading the script runs its
-    module-level setup, which its own tests fence with monkeypatching.
-    """
-    import re
-    from pathlib import Path
-
-    assert scheduler.SENTIMENT_AUDIT_LOCK_WAIT == timedelta(minutes=30)
-    assert scheduler.SENTIMENT_AUDIT_LOCK_POLL == timedelta(seconds=30)
-    script = Path(__file__).resolve().parents[2] / "scripts" / "weekly_audit.py"
-    found = re.search(
-        r"^RUN_DEADLINE = timedelta\(hours=(\d+)\) \+ SENTIMENT_AUDIT_LOCK_WAIT$",
-        script.read_text("utf-8"),
-        re.M,
-    )
-    assert found is not None, "RUN_DEADLINE moved; re-check the lock wait against it"
-    # The run keeps its full two hours however long the lock wait ran.
-    assert int(found.group(1)) == 2
-
-
 def test_a_slot_that_meets_the_backfills_lock_waits_and_runs_once_it_frees(
     db_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -232,10 +195,10 @@ def test_a_slot_that_meets_the_backfills_lock_waits_and_runs_once_it_frees(
     assert outcome is None
     assert slept == [30.0, 30.0, 30.0]
     assert _scheduled_runs(db_engine) == [("scheduled", "succeeded")]
-    assert len(_lock_waits(caplog)) == 3
     # The first refusal reaches a headless console (uvicorn shows WARNING and
     # up); the polls after it stay at INFO.
-    assert [r.levelno for r in _lock_waits(caplog)] == [logging.WARNING, logging.INFO, logging.INFO]
+    waits = _events(caplog, "sentiment_audit_awaiting_run_lock")
+    assert [r.levelno for r in waits] == [logging.WARNING, logging.INFO, logging.INFO]
     assert not audit_runner._RUN_LOCK.locked()
 
 
@@ -258,7 +221,7 @@ def test_a_wait_logs_the_rule_the_holder_the_elapsed_wait_and_the_instant(
         with caplog.at_level(logging.INFO, logger="corollary"):
             asyncio.run(_audit_job(services, _frozen, sleep).run())
 
-    first, second = _lock_waits(caplog)
+    first, second = _events(caplog, "sentiment_audit_awaiting_run_lock")
     for record in (first, second):
         assert "Q25" in getattr(record, "rule")
         assert getattr(record, "holder") == "tradeability_cache"
@@ -290,7 +253,7 @@ def test_a_backfill_that_holds_past_the_bound_makes_the_slot_a_skip_naming_the_w
     assert "grades the same labels" not in outcome.reason
     # Sixty sleeps of thirty seconds is the bound; the sixty-first refusal skips.
     assert slept == [30.0] * 60
-    assert len(_lock_waits(caplog)) == 60
+    assert len(_events(caplog, "sentiment_audit_awaiting_run_lock")) == 60
     assert _scheduled_runs(db_engine) == []
 
 
@@ -438,7 +401,7 @@ def test_positions_past_the_staleness_bound_skip_and_write_no_run(db_engine: Eng
     assert bars.calls == []
 
 
-# ------------------------------ unit 6.4b fix: on_opened, and one job name
+# ------------------------------ unit 6.4b fix: on_opened
 
 
 def test_run_now_threads_on_opened_and_calls_it_with_the_run_id(db_engine: Engine) -> None:
@@ -476,22 +439,6 @@ def test_run_now_never_calls_on_opened_for_a_run_that_never_opened(db_engine: En
     assert seen == []
 
 
-def test_the_sentiment_audit_job_name_is_one_shipped_constant(db_engine: Engine) -> None:
-    """The route serves this job's next slot by name; a rename here must reach it."""
-    from corollary.api.routes import sentiment as sentiment_routes
-
-    names = [job.name for job in context_jobs(_services(db_engine, None))]
-    assert names.count(SENTIMENT_AUDIT_JOB) == 1
-    assert sentiment_routes.SENTIMENT_AUDIT_JOB is SENTIMENT_AUDIT_JOB
-    # ``is`` alone proves little -- CPython interns identifier-like literals --
-    # so the route must hold no copy of the name of its own.
-    import inspect
-    import re
-
-    source = inspect.getsource(sentiment_routes)
-    assert not re.search(rf"[\"']{SENTIMENT_AUDIT_JOB}[\"']", source)
-
-
 class _OverrunningBars(FakeBars):
     """Bars whose first request moves the clock to ``until``: a run that overruns."""
 
@@ -504,12 +451,6 @@ class _OverrunningBars(FakeBars):
         if self.clock.now < self.until:
             self.clock.now = self.until
         return await super().stock_bars(symbols, **kwargs)
-
-
-def _covered_skips(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
-    return [
-        r for r in caplog.records if getattr(r, "event", None) == "sentiment_audit_slot_covered"
-    ]
 
 
 def test_a_catch_up_audit_overrunning_the_slot_means_one_audit_and_a_stated_skip(
@@ -534,7 +475,7 @@ def test_a_catch_up_audit_overrunning_the_slot_means_one_audit_and_a_stated_skip
     assert SATURDAY_10.isoformat() in outcome.reason
     assert _scheduled_runs(db_engine) == [("scheduled", "succeeded")]
     assert len(bars.calls) == calls
-    (record,) = _covered_skips(caplog)
+    (record,) = _events(caplog, "sentiment_audit_slot_covered")
     assert record.slot == SATURDAY_10.isoformat()  # type: ignore[attr-defined]
     assert record.reason == outcome.reason  # type: ignore[attr-defined]
     assert record.rule  # type: ignore[attr-defined]

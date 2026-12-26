@@ -9,17 +9,15 @@ test here, and so does each path a pack must never quote.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import subprocess
-import sys
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 
-SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+from tests.scripts.loading import load_script
 
 SPEC = """\
 # The spec
@@ -72,12 +70,7 @@ class Thing:
 
 @pytest.fixture()
 def cp(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
-    spec = importlib.util.spec_from_file_location("context_pack", SCRIPTS / "context_pack.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, "context_pack", module)
-    spec.loader.exec_module(module)
-    yield module
+    yield load_script("context_pack", monkeypatch)
 
 
 @pytest.fixture()

@@ -80,7 +80,6 @@ __all__ = [
     "STOCKTWITS_REQUESTS_PER_HOUR",
     "SEC_BUCKET",
     "SEC_DATA_HOST",
-    "SEC_HOSTS",
     "SEC_REQUESTS_PER_SECOND",
     "SEC_WWW_HOST",
     "SHARED_BUCKETS",
@@ -161,7 +160,6 @@ STOCKTWITS_REQUESTS_PER_HOUR = 200
 #: document on ``www.sec.gov``.
 SEC_DATA_HOST = "data.sec.gov"
 SEC_WWW_HOST = "www.sec.gov"
-SEC_HOSTS = (SEC_DATA_HOST, SEC_WWW_HOST)
 
 #: The one bucket both SEC hosts draw on. Not a hostname anyone requests; the
 #: key :data:`SHARED_BUCKETS` resolves both hosts to.
@@ -402,7 +400,7 @@ class HostRateLimiter:
         #: Alpaca hosts. It is not the bucket's size: :func:`ceiling_budget`
         #: derives a depth and refill that keep the worst rolling minute
         #: under it.
-        self._requests_per_minute = requests_per_minute
+        #:
         #: Validated here so an invalid ceiling raises ``ValueError`` at
         #: construction instead of inside ``_get``, where callers catch
         #: ``ProviderError``/``BrokerError``, not ``ValueError``.

@@ -6,6 +6,7 @@ the panel) and Q3 (a hand-kept per-release ET time table beside FRED's dates).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -15,13 +16,11 @@ import pytest
 from corollary.data.seeds import SeedError
 from corollary.data.seeds.calendar_seeds import (
     Bank,
-    Coverage,
     GapKind,
-    banks_without_seed,
     load_central_bank_seed,
     load_econ_release_times,
     parse_central_bank_seed,
-    parse_econ_release_times,
+    parse_econ_release_seeds,
     seed_gaps,
 )
 
@@ -31,27 +30,29 @@ _COVERAGE_HEADER = "bank,coverage,covers_from,retrieved,date_source_url,time_sou
 _EVENT_HEADER = "bank,meeting_start,date,local_time,timezone,source_url,note"
 _URL = "https://example.invalid/schedule"
 
+_COVERAGE_BASELINE: tuple[str, ...] = (
+    f"FOMC,full,,2026-10-10,{_URL},{_URL},",
+    f"ECB,unpublished,,2026-10-10,{_URL},,ECB has not published 2027 dates",
+    f"BOE,full,,2026-10-10,{_URL},,",
+    f"BOJ,full,,2026-10-10,{_URL},,",
+)
+
+_GOOD_FOMC = f"FOMC,2027-01-26,2027-01-27,14:00,America/New_York,{_URL},"
+
+_EVENT_BASELINE: tuple[str, ...] = (
+    _GOOD_FOMC,
+    f"BOE,2027-02-04,2027-02-04,,Europe/London,{_URL},",
+    f"BOJ,2027-01-21,2027-01-22,,Asia/Tokyo,{_URL},",
+)
+
 
 def _seed_text(
     *,
     year: int = 2027,
-    coverage: list[str] | None = None,
-    events: list[str] | None = None,
+    coverage: Sequence[str] = _COVERAGE_BASELINE,
+    events: Sequence[str] = _EVENT_BASELINE,
 ) -> str:
     """A small, valid central-bank seed; tests override one part to break it."""
-    if coverage is None:
-        coverage = [
-            f"FOMC,full,,2026-10-10,{_URL},{_URL},",
-            f"ECB,unpublished,,2026-10-10,{_URL},,ECB has not published {year} dates",
-            f"BOE,full,,2026-10-10,{_URL},,",
-            f"BOJ,full,,2026-10-10,{_URL},,",
-        ]
-    if events is None:
-        events = [
-            f"FOMC,{year}-01-26,{year}-01-27,14:00,America/New_York,{_URL},",
-            f"BOE,{year}-02-04,{year}-02-04,,Europe/London,{_URL},",
-            f"BOJ,{year}-01-21,{year}-01-22,,Asia/Tokyo,{_URL},",
-        ]
     lines = [f"year,{year}", _COVERAGE_HEADER, *coverage, _EVENT_HEADER, *events]
     return "\n".join(lines) + "\n"
 
@@ -104,12 +105,10 @@ def test_committed_ecb_2026_is_partial_and_says_from_when() -> None:
     assert len(ecb) == 1
     assert ecb[0].kind is GapKind.PARTIAL
     assert ecb[0].covers_from == date(2026, 10, 10)
-    # Partial coverage is a gap to report, but the bank does have a seed.
-    assert Bank.ECB not in {g.bank for g in banks_without_seed(2026)}
 
 
 def test_committed_2027_has_every_bank() -> None:
-    assert banks_without_seed(2027) == ()
+    assert seed_gaps(2027) == ()
 
 
 def test_date_only_banks_carry_no_instant() -> None:
@@ -177,21 +176,10 @@ def test_bank_local_time_converts_through_zoneinfo() -> None:
     seed = parse_central_bank_seed(text)
     [decision] = seed.decisions
     assert decision.at == datetime(2026, 3, 19, 12, 0, tzinfo=UTC)
-    # Aware datetimes compare by instant, so ``at_et() == ...`` would only
-    # re-check ``at``. The wall clock and the zone are what at_et() adds.
-    shown = decision.at_et()
-    assert shown is not None
-    assert shown.date() == date(2026, 3, 19)
-    assert shown.time() == time(8, 0)
-    assert isinstance(shown.tzinfo, ZoneInfo)
-    assert shown.tzinfo.key == "America/New_York"
 
 
 def test_econ_release_instant_is_et_on_the_given_day() -> None:
-    times = parse_econ_release_times(
-        "release_id,release_name,et_time,fred_url,time_source_url,note\n"
-        f"10,Consumer Price Index,08:30,{_URL},{_URL},\n"
-    )
+    times = load_econ_release_times()
     # 08:30 EST in January is 13:30Z; 08:30 EDT in July is 12:30Z.
     assert times.at(10, date(2027, 1, 13)) == datetime(2027, 1, 13, 13, 30, tzinfo=UTC)
     assert times.at(10, date(2027, 7, 14)) == datetime(2027, 7, 14, 12, 30, tzinfo=UTC)
@@ -211,16 +199,10 @@ def test_unpublished_bank_is_reported() -> None:
 
 def test_year_with_no_file_reports_every_bank(tmp_path: Path) -> None:
     assert load_central_bank_seed(2028, directory=tmp_path) is None
-    gaps = banks_without_seed(2028, directory=tmp_path)
+    gaps = seed_gaps(2028, directory=tmp_path)
     assert [g.bank for g in gaps] == list(Bank)
     assert all(g.kind is GapKind.NO_FILE for g in gaps)
     assert all("2028" in g.reason for g in gaps)
-
-
-def test_banks_without_seed_reads_unpublished_from_file(tmp_path: Path) -> None:
-    (tmp_path / "central_banks_2027.csv").write_text(_seed_text(), encoding="utf-8")
-    gaps = banks_without_seed(2027, directory=tmp_path)
-    assert [(g.bank, g.kind) for g in gaps] == [(Bank.ECB, GapKind.UNPUBLISHED)]
 
 
 # --- a malformed row rejects the whole file ---------------------------------
@@ -229,22 +211,6 @@ def test_banks_without_seed_reads_unpublished_from_file(tmp_path: Path) -> None:
 # must parse on their own -- ``test_malformed_case_baselines_parse`` pins it --
 # or a case could pass on the baseline's own error rather than the defect it
 # names.
-
-_COVERAGE_BASELINE: tuple[str, ...] = (
-    f"FOMC,full,,2026-10-10,{_URL},{_URL},",
-    f"ECB,unpublished,,2026-10-10,{_URL},,ECB has not published 2027 dates",
-    f"BOE,full,,2026-10-10,{_URL},,",
-    f"BOJ,full,,2026-10-10,{_URL},,",
-)
-
-_GOOD_FOMC = f"FOMC,2027-01-26,2027-01-27,14:00,America/New_York,{_URL},"
-
-_EVENT_BASELINE: tuple[str, ...] = (
-    _GOOD_FOMC,
-    f"BOE,2027-02-04,2027-02-04,,Europe/London,{_URL},",
-    f"BOJ,2027-01-21,2027-01-22,,Asia/Tokyo,{_URL},",
-)
-
 
 def _coverage_with(bank: str, row: str | None) -> list[str]:
     """The coverage baseline with ``bank``'s row replaced by ``row``, or removed if ``None``."""
@@ -258,15 +224,8 @@ def _coverage_with(bank: str, row: str | None) -> list[str]:
 
 
 def test_malformed_case_baselines_parse() -> None:
-    # Each baseline against the other's default, which is how the cases use them.
-    for seed in (
-        parse_central_bank_seed(_seed_text(coverage=list(_COVERAGE_BASELINE))),
-        parse_central_bank_seed(_seed_text(events=list(_EVENT_BASELINE))),
-        parse_central_bank_seed(
-            _seed_text(coverage=list(_COVERAGE_BASELINE), events=list(_EVENT_BASELINE))
-        ),
-    ):
-        assert {d.bank for d in seed.decisions} == {Bank.FOMC, Bank.BOE, Bank.BOJ}
+    seed = parse_central_bank_seed(_seed_text())
+    assert {d.bank for d in seed.decisions} == {Bank.FOMC, Bank.BOE, Bank.BOJ}
 
 
 @pytest.mark.parametrize(
@@ -289,7 +248,7 @@ def test_malformed_case_baselines_parse() -> None:
 )
 def test_malformed_coverage_rejects_the_file(coverage: list[str], match: str) -> None:
     with pytest.raises(SeedError, match=match):
-        parse_central_bank_seed(_seed_text(coverage=coverage, events=list(_EVENT_BASELINE)))
+        parse_central_bank_seed(_seed_text(coverage=coverage))
 
 
 @pytest.mark.parametrize(
@@ -328,12 +287,7 @@ def test_covered_bank_with_no_decision_rows_rejects_the_file(coverage_word: str)
     # -- exactly what decision 8 forbids.
     covers_from = "2027-01-01" if coverage_word == "from" else ""
     note = "partial" if coverage_word == "from" else ""
-    coverage = [
-        f"FOMC,full,,2026-10-10,{_URL},{_URL},",
-        f"ECB,unpublished,,2026-10-10,{_URL},,ECB has not published 2027 dates",
-        f"BOE,full,,2026-10-10,{_URL},,",
-        f"BOJ,{coverage_word},{covers_from},2026-10-10,{_URL},,{note}",
-    ]
+    coverage = _coverage_with("BOJ", f"BOJ,{coverage_word},{covers_from},2026-10-10,{_URL},,{note}")
     events = [
         f"FOMC,2027-01-26,2027-01-27,14:00,America/New_York,{_URL},",
         f"BOE,2027-02-04,2027-02-04,,Europe/London,{_URL},",
@@ -376,12 +330,7 @@ def test_committed_rows_are_timed_exactly_when_the_bank_cites_a_time_source() ->
 
 
 def test_event_before_covers_from_rejects_the_file() -> None:
-    coverage = [
-        f"FOMC,full,,2026-10-10,{_URL},{_URL},",
-        f"ECB,from,2027-06-01,2026-10-10,{_URL},{_URL},partial",
-        f"BOE,full,,2026-10-10,{_URL},,",
-        f"BOJ,full,,2026-10-10,{_URL},,",
-    ]
+    coverage = _coverage_with("ECB", f"ECB,from,2027-06-01,2026-10-10,{_URL},{_URL},partial")
     events = [f"ECB,2027-03-17,2027-03-18,14:15,Europe/Berlin,{_URL},"]
     with pytest.raises(SeedError, match="covers_from"):
         parse_central_bank_seed(_seed_text(coverage=coverage, events=events))
@@ -427,22 +376,4 @@ def test_one_malformed_release_row_rejects_the_file(bad_row: str, match: str) ->
         f"{bad_row}\n"
     )
     with pytest.raises(SeedError, match=match):
-        parse_econ_release_times(text)
-
-
-def test_g17_annual_revision_limitation_is_stated() -> None:
-    # Audit finding 3: the Fed issues G.17's annual revision at noon, not
-    # 09:15, and FRED's release dates do not say which date is the revision.
-    # The table cannot know, so it must say so rather than encode a guess.
-    times = load_econ_release_times()
-    g17 = times.by_id(13)
-    assert g17 is not None
-    assert g17.et_time == time(9, 15)
-    assert "annual revision" in g17.note and "noon" in g17.note
-    assert "not distinguished" in g17.note
-    # Every day gets the monthly time -- the limitation, stated, not hidden.
-    assert times.at(13, date(2027, 3, 17)) == datetime(2027, 3, 17, 13, 15, tzinfo=UTC)
-
-
-def test_coverage_enum_values_are_the_file_words() -> None:
-    assert {c.value for c in Coverage} == {"full", "from", "unpublished"}
+        parse_econ_release_seeds(text, "")

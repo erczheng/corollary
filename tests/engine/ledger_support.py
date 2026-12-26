@@ -27,17 +27,6 @@ from corollary.engine.execution.interface import (
 )
 from corollary.instruments import parse_occ_symbol
 
-__all__ = [
-    "SESSION",
-    "at",
-    "contract",
-    "equity_deliverable",
-    "fee",
-    "fill",
-    "option_event",
-    "optrd",
-]
-
 #: An arbitrary but fixed trading day. Fixed matters: a fixture tied to the
 #: wall clock silently changes what it is testing next week.
 SESSION = (2026, 9, 10)
@@ -65,14 +54,13 @@ def fill(
     when: datetime,
     order_id: str | None = None,
     activity_id: str | None = None,
-    activity_type: str = "FILL",
 ) -> TradeActivity:
     """A ``FILL`` row: unsigned ``qty``, direction in ``side``."""
     resolved = FillSide(side)
     tail = order_id or f"{symbol}-{resolved.value}-{price}"
     return TradeActivity(
         id=activity_id or _activity_id(when, tail),
-        activity_type=activity_type,
+        activity_type="FILL",
         order_id=order_id if order_id is not None else tail,
         order_status="filled",
         symbol=symbol,
@@ -89,14 +77,13 @@ def option_event(
     qty: str | int,
     *,
     when: datetime,
-    net_amount: str = "0",
     group_id: str | None = None,
     execution_id: str | None = None,
     activity_id: str | None = None,
 ) -> NonTradeActivity:
     """An ``OPEXP`` / ``OPEXC`` / ``OPASN`` row: **signed** ``qty``, no ``side``.
 
-    ``net_amount`` defaults to Alpaca's documented ``"0"`` — the whole point
+    ``net_amount`` is Alpaca's documented ``"0"`` — the whole point
     of the event branch is that the money is not on this row.
     """
     return NonTradeActivity(
@@ -104,7 +91,7 @@ def option_event(
         activity_type=activity_type,
         activity_date=when.date(),
         created_at=when,
-        net_amount=Decimal(net_amount),
+        net_amount=Decimal("0"),
         quantity=Decimal(qty),
         symbol=symbol,
         group_id=group_id,
@@ -154,7 +141,6 @@ def fee(
     execution_id: str | None = None,
     group_id: str | None = None,
     order_id: str | None = None,
-    activity_id: str | None = None,
 ) -> NonTradeActivity:
     """A ``FEE`` row.
 
@@ -170,7 +156,7 @@ def fee(
     fixture rather than a wait.
     """
     return NonTradeActivity(
-        id=activity_id or _activity_id(when, f"FEE-{sub_type}-{amount}"),
+        id=_activity_id(when, f"FEE-{sub_type}-{amount}"),
         activity_type="FEE",
         activity_sub_type=sub_type,
         activity_date=when.date(),

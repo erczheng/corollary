@@ -43,10 +43,11 @@ from corollary.calendars import nyse_session_close, nyse_sessions_between
 from corollary.data.news.social import overnight_window, session_window, sessions_before
 from corollary.data.providers.stocktwits import Refused
 from corollary.db.models import SocialBucket, SocialCoverage, SocialCursor
-from corollary.engine.scheduler import EveryInterval, JobStatus
+from corollary.engine.scheduler import JobStatus
 from corollary.logsetup import RedactingJsonFormatter
 
-from .test_schema_contract import ts_interface_fields, ts_union_members, wire_fields
+from .test_calendar_routes import job as job_status
+from .test_schema_contract import wire_fields
 
 UTC = timezone.utc
 ET = ZoneInfo("America/New_York")
@@ -65,7 +66,6 @@ WALK_START = datetime(2026, 9, 1, 0, 0, tzinfo=UTC)
 MON = date(2026, 12, 7)
 TUE = date(2026, 12, 8)
 WED = date(2026, 12, 9)
-THU = date(2026, 12, 10)
 FRI = date(2026, 12, 11)
 NEXT_MON = date(2026, 12, 14)
 
@@ -87,20 +87,15 @@ SOCIAL_JOB = "social_attention"
 Counts = tuple[int, int, int]
 
 
-def doubled(window_start: datetime, window_end: datetime, *, labelled: bool = False) -> Callable[[datetime], Counts | None]:
-    """Two mentions per bucket inside ``[start, end)``; one bull and one bear if ``labelled``."""
+def busier(
+    window_start: datetime, window_end: datetime, *, mentions: int = 2, labelled: bool = False
+) -> Callable[[datetime], Counts | None]:
+    """``mentions`` per bucket inside ``[start, end)``; one bull and one bear if ``labelled``."""
 
     def override(bucket: datetime) -> Counts | None:
         if window_start <= bucket < window_end:
-            return (2, 1, 1) if labelled else (2, 0, 0)
+            return (mentions, 1, 1) if labelled else (mentions, 0, 0)
         return None
-
-    return override
-
-
-def tripled(window_start: datetime, window_end: datetime) -> Callable[[datetime], Counts | None]:
-    def override(bucket: datetime) -> Counts | None:
-        return (3, 0, 0) if window_start <= bucket < window_end else None
 
     return override
 
@@ -166,31 +161,7 @@ def walk(engine: Engine, ticker: str, front: datetime, **kwargs: Any) -> None:
 
 def job(**fields: Any) -> JobStatus:
     """The ``social_attention`` record, healthy unless told otherwise."""
-    base: dict[str, Any] = {
-        "name": SOCIAL_JOB,
-        "rule": "test",
-        "schedule": "test",
-        "cadence": EveryInterval(timedelta(seconds=20)),
-        "next_run": None,
-        "last_started": None,
-        "last_success": None,
-        "last_failure": None,
-        "last_error_type": None,
-        "runs": 1,
-        "failures": 0,
-    }
-    base.update(fields)
-    return JobStatus(**base)
-
-
-class Holder:
-    """What U4 hangs on ``app.state.social_unknown_symbols``."""
-
-    def __init__(self, symbols: Iterable[str]) -> None:
-        self._symbols = frozenset(symbols)
-
-    def current(self) -> frozenset[str]:
-        return self._symbols
+    return job_status(SOCIAL_JOB, **({"runs": 1} | fields))
 
 
 ClientFactory = Callable[..., TestClient]
@@ -205,7 +176,7 @@ def make_client(app: FastAPI) -> Iterator[ClientFactory]:
         *,
         status: Mapping[str, JobStatus] | None = None,
         no_job: bool = False,
-        unknown: Iterable[str] | None = None,
+        unknown: Iterable[str] = (),
         positions: Iterable[str] | None = None,
     ) -> TestClient:
         records: Mapping[str, JobStatus] | None
@@ -225,8 +196,8 @@ def make_client(app: FastAPI) -> Iterator[ClientFactory]:
         client = TestClient(app)
         client.__enter__()
         clients.append(client)
-        if unknown is not None:
-            app.state.social_unknown_symbols = Holder(unknown)
+        for symbol in unknown:
+            app.state.social_unknown_symbols.add(symbol)
         return client
 
     yield build
@@ -275,7 +246,7 @@ def test_populated_store_serves_both_velocities_and_their_baselines(
     make_client: ClientFactory, db_engine: Engine
 ) -> None:
     shown = session_window(TUE)
-    walk(db_engine, "AAPL", EVENING_FRONT, override=doubled(shown.start, shown.end, labelled=True))
+    walk(db_engine, "AAPL", EVENING_FRONT, override=busier(shown.start, shown.end, labelled=True))
     walk(db_engine, "HD", EVENING_FRONT)
     client = make_client(EVENING)
 
@@ -740,8 +711,8 @@ def test_rows_come_back_in_the_server_order(
     make_client: ClientFactory, db_engine: Engine
 ) -> None:
     shown = session_window(TUE)
-    walk(db_engine, "MSFT", EVENING_FRONT, override=tripled(shown.start, shown.end))
-    walk(db_engine, "AAPL", EVENING_FRONT, override=doubled(shown.start, shown.end))
+    walk(db_engine, "MSFT", EVENING_FRONT, override=busier(shown.start, shown.end, mentions=3))
+    walk(db_engine, "AAPL", EVENING_FRONT, override=busier(shown.start, shown.end))
     walk(db_engine, "HD", EVENING_FRONT)
     walk(db_engine, "COST", EVENING_FRONT)
     # Formed baselines with no velocity: counting, and stalled.
@@ -803,35 +774,6 @@ def test_no_route_serves_a_social_history(make_client: ClientFactory) -> None:
 # --------------------------------------------------------------------------
 # The contract against types.ts
 # --------------------------------------------------------------------------
-
-
-SOCIAL_INTERFACES = {
-    "SocialAttention": schemas.SocialAttention,
-    "SocialRow": schemas.SocialRow,
-    "SocialWindow": schemas.SocialWindow,
-    "SocialBaseline": schemas.SocialBaseline,
-    "SocialOvernight": schemas.SocialOvernight,
-    "SocialToday": schemas.SocialToday,
-}
-
-SOCIAL_UNIONS = {
-    "SocialWindowStatus": schemas.SocialWindowStatus,
-    "SocialIncompleteReason": schemas.SocialIncompleteReason,
-    "SocialWindowUnit": schemas.SocialWindowUnit,
-    "SocialReason": schemas.SocialReason,
-}
-
-
-@pytest.mark.parametrize("name", sorted(SOCIAL_INTERFACES))
-def test_types_ts_declares_exactly_what_the_route_serves(name: str) -> None:
-    assert ts_interface_fields(name) == wire_fields(SOCIAL_INTERFACES[name])
-
-
-@pytest.mark.parametrize("name", sorted(SOCIAL_UNIONS))
-def test_types_ts_unions_match(name: str) -> None:
-    from typing import get_args
-
-    assert ts_union_members(name) == frozenset(get_args(SOCIAL_UNIONS[name]))
 
 
 def test_the_api_block_shape_and_nothing_more() -> None:

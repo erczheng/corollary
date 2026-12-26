@@ -50,7 +50,7 @@ import re
 import statistics
 import sys
 import time
-from collections import Counter, defaultdict
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -263,7 +263,6 @@ class Reply:
     status: int
     content_type: str
     url: str  # already redacted
-    headers: dict[str, str]
     text: str
     body: Any  # parsed JSON, or None
 
@@ -338,7 +337,6 @@ class Http:
                 status=r.status_code,
                 content_type=ctype,
                 url=safe_url(str(r.url)),
-                headers={k.lower(): v for k, v in r.headers.items()},
                 text=r.text,
                 body=body,
             )
@@ -553,7 +551,7 @@ def probe_finnhub(http: Http, today: date, results: dict[str, Any], *, overwrite
             premium[path] = "transport error"
             continue
         premium[path] = {"status": r.status, "content_type": r.content_type, "head": r.text[:120]}
-        body, cut = truncate(r.body) if r.body is not None else (None, {})
+        body, cut = truncate(r.body)
         name = "p3_premium_" + path.strip("/").replace("/", "_")
         save_fixture("finnhub", name, r.envelope(body, truncated=cut), overwrite=overwrite)
     results["finnhub_premium"] = premium
@@ -586,7 +584,7 @@ def probe_finnhub(http: Http, today: date, results: dict[str, Any], *, overwrite
     # 3. recommendation trends
     r = http.get(FINNHUB + "/stock/recommendation", {"symbol": "AAPL"}, h)
     if r is not None:
-        body, cut = truncate(r.body, keep=4) if r.body is not None else (None, {})
+        body, cut = truncate(r.body, keep=4)
         save_fixture("finnhub", "p3_stock_recommendation_aapl", r.envelope(body, truncated=cut), overwrite=overwrite)
         keys = sorted(r.body[0].keys()) if isinstance(r.body, list) and r.body else []
         n = len(r.body) if isinstance(r.body, list) else 0
@@ -605,7 +603,7 @@ def probe_finnhub(http: Http, today: date, results: dict[str, Any], *, overwrite
     one_line("4 finnhub index quote", "; ".join(f"{s} -> {v['status']} {v['body']}" for s, v in quotes.items()), results)
 
 
-def probe_alpaca(http: Http, today: date, now: datetime, results: dict[str, Any], *, overwrite: bool) -> None:
+def probe_alpaca(http: Http, today: date, results: dict[str, Any], *, overwrite: bool) -> None:
     h = alpaca_headers()
     # 5. news shape
     r = http.get(ALPACA_DATA + "/v1beta1/news", {"limit": 5, "symbols": "AAPL"}, h)
@@ -780,7 +778,7 @@ def run_probes(only: str | None = None, *, overwrite: bool) -> None:
     try:
         probe_finnhub(http, today, results, overwrite=overwrite)
         probe_fred(http, today, results, overwrite=overwrite)
-        probe_alpaca(http, today, now, results, overwrite=overwrite)
+        probe_alpaca(http, today, results, overwrite=overwrite)
         tickers = probe_massive_single(http, results, overwrite=overwrite)
         pool = sorted(set(tickers) | WATCH_TICKERS)
         probe_stock_snapshot_cap(http, [t for t in pool if re.fullmatch(r"[A-Z]{1,5}", t)], results)

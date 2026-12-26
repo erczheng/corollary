@@ -39,31 +39,21 @@ from corollary.engine.scheduler import (
 )
 from tests.api.conftest import FakeProvider, RecordedBroker
 from tests.api.test_news_wiring import NOW, Clock, PositionsOnly, _capturing, _held
+from tests.engine.test_calendar_cash_scope import _record_fields
 from tests.engine.test_scheduler import FakeClock
-
-
-#: The LogRecord's own counters: timing, ids, the asyncio task name
-#: (``Task-N``, a process-wide counter) and the source line. A
-#: digit sentinel ("1234", "25000") can turn up in them by chance -- a
-#: ``relativeCreated`` of 67998.1234 once failed this check -- so the leak
-#: check reads every other field, the caller's ``extra`` included.
-_RECORD_NUMBERS = frozenset(
-    {"created", "msecs", "relativeCreated", "thread", "process", "taskName", "lineno"}
-)
-
-
-def _record_fields(record: logging.LogRecord) -> str:
-    """``repr`` of the record's fields, without its own numeric ones."""
-    return repr({k: v for k, v in vars(record).items() if k not in _RECORD_NUMBERS})
 
 MASK = "••••1234"
 
 
-def _confirm(sessions: CashSessionHolder, correlation_id: str = "cid-confirm") -> None:
+def _confirm(
+    sessions: CashSessionHolder,
+    at: datetime = NOW - timedelta(minutes=1),
+    correlation_id: str = "cid-confirm",
+) -> None:
     sessions.confirm(
         account_number_masked=MASK,
         balance=Decimal("25000.00"),
-        at=NOW - timedelta(minutes=1),
+        at=at,
         correlation_id=correlation_id,
         generation=sessions.generation,
     )
@@ -99,7 +89,7 @@ def _refresher(
     return refresher, holder
 
 
-def _prefill(holder: CashPositionUnderlyings, sessions: CashSessionHolder) -> None:
+def _prefill(holder: CashPositionUnderlyings) -> None:
     """A read left over from an earlier session -- what a clear must remove."""
     earlier = CashSessionHolder()
     _confirm(earlier, correlation_id="cid-earlier")
@@ -120,7 +110,7 @@ async def test_without_a_session_nothing_is_read_and_the_holder_is_cleared() -> 
     paper = PositionsOnly([_held("AAPL", "us_equity")])
     sessions = CashSessionHolder()
     refresher, holder = _refresher(_registry(cash, paper), sessions)
-    _prefill(holder, sessions)
+    _prefill(holder)
 
     assert await refresher.refresh() is False
     assert cash.calls == 0 and paper.calls == 0  # neither book: never a substitute
@@ -135,7 +125,7 @@ async def test_a_session_without_live_keys_reads_nothing_and_clears() -> None:
     sessions = CashSessionHolder()
     _confirm(sessions)
     refresher, holder = _refresher(_registry(None, paper), sessions)
-    _prefill(holder, sessions)
+    _prefill(holder)
 
     assert await refresher.refresh() is False
     assert paper.calls == 0  # never paper in Cash's place
@@ -243,7 +233,7 @@ async def test_a_naive_clock_is_a_logged_failure_that_clears_never_a_raise(
     sessions = CashSessionHolder()
     _confirm(sessions)
     refresher, holder = _refresher(_registry(cash), sessions, lambda: NOW.replace(tzinfo=None))
-    _prefill(holder, sessions)
+    _prefill(holder)
     with caplog.at_level(logging.ERROR):
         assert await refresher.refresh() is False
     assert holder.as_of is None
@@ -299,7 +289,6 @@ async def test_the_loop_reads_once_per_interval_and_close_clears_the_holder() ->
 @pytest.mark.asyncio
 async def test_the_lifespan_reads_cash_only_once_confirmed_and_clears_at_shutdown(
     make_registry: Callable[..., ServiceRegistry],
-    paper_broker: RecordedBroker,
     cash_broker: RecordedBroker,
     db_engine: Engine,
 ) -> None:

@@ -7,10 +7,8 @@ The store is seeded through U8's :func:`store_recommendations`. Every test
 checks the route over HTTP with a fixed clock and explicit environment mapping.
 """
 
-from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -26,16 +24,8 @@ from corollary.api.consensus import (
     STALE_AFTER_DAYS,
     refused_reason,
 )
-from corollary.api.deps import (
-    AccountMode,
-    ServiceRegistry,
-    broker_for_account,
-    fundamentals_data,
-    market_data,
-    service_registry,
-)
+from corollary.api.deps import AccountMode, ServiceRegistry
 from corollary.api.routes.news import request_now
-from corollary.api.routes.news import router as news_router
 from corollary.api.routes.settings import environment
 from corollary.calendars import NYSE_TZ
 from corollary.data.consensus import ConsensusOutcome, RecommendationPeriod
@@ -43,29 +33,14 @@ from corollary.data.consensus_store import ConsensusRefusal, store_recommendatio
 from corollary.data.providers.finnhub import FINNHUB_API_KEY_ENV, Recommendations
 from corollary.data.seeds import SPDR_FUNDS, SPDR_SECTORS, SpdrHolding, SpdrSeed
 from corollary.db.session import take_write_lock
-from corollary.engine.scheduler import ContextServices, Scheduler, build_context_scheduler
+from corollary.engine.scheduler import ContextServices
 from tests.api.conftest import FakeProvider, RecordedBroker
-from tests.engine.test_scheduler import FakeClock
+from tests.api.test_news_wiring import _refusing_scheduler
 
 #: Mon 2026-12-21, 10:00 ET (EST, UTC-5).
 NOW = datetime(2026, 12, 21, 10, 0, tzinfo=NYSE_TZ).astimezone(UTC)
 FRESH_AT = NOW - timedelta(hours=2)
 KEY_ENV = {FINNHUB_API_KEY_ENV: "not-a-real-secret-consensus-key"}
-
-_VENDOR_DEPENDENCIES = {
-    broker_for_account,
-    market_data,
-    fundamentals_data,
-    service_registry,
-}
-
-
-def _calls(dependant: Any) -> set[Any]:
-    found = {dependant.call}
-    for child in dependant.dependencies:
-        found |= _calls(child)
-    return found
-
 
 def _make_seed(
     overrides: dict[str, list[tuple[str, str]]] | None = None,
@@ -547,19 +522,6 @@ def test_a_leaders_analysts_count_every_rating(
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.risk
-def test_consensus_route_depends_on_no_broker_or_provider() -> None:
-    routes = [
-        route
-        for route in news_router.routes
-        if getattr(route, "path", None) == "/api/news/consensus"
-        and "GET" in getattr(route, "methods", ())
-    ]
-    assert len(routes) == 1
-    dependant: Any = getattr(routes[0], "dependant")
-    assert not (_calls(dependant) & _VENDOR_DEPENDENCIES)
-
-
 @pytest.mark.asyncio
 async def test_the_lifespan_hands_the_consensus_job_the_routes_refusal_holder(
     paper_broker: RecordedBroker, provider: FakeProvider, db_engine: Engine
@@ -569,15 +531,7 @@ async def test_the_lifespan_hands_the_consensus_job_the_routes_refusal_holder(
         provider=lambda: provider,
     )
     captured: list[ContextServices] = []
-    clock = FakeClock(NOW, stop_at=NOW)
-
-    def factory(
-        services: ContextServices, secrets: Callable[[], Sequence[str]]
-    ) -> Scheduler:
-        captured.append(services)
-        return build_context_scheduler(services, secrets, clock=clock, sleep=clock.sleep)
-
-    app = create_app(registry=registry, db_engine=db_engine, scheduler=factory)
+    app = create_app(registry=registry, db_engine=db_engine, scheduler=_refusing_scheduler(captured))
     assert isinstance(app.state.consensus_refusal, ConsensusRefusal)
     async with app.router.lifespan_context(app):
         (services,) = captured

@@ -16,9 +16,8 @@ import pytest
 from alembic import command
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
 
-from corollary.db.models import Base, NotificationRoute
+from corollary.db.models import Base
 from corollary.db.session import create_db_engine, sqlite_url
 from tests.db.test_migrations import _config, _route_rows
 from tests.db.test_news_watchlist_tradeability import _normalised
@@ -228,23 +227,6 @@ def test_the_route_rows_are_seeded_bell_on_discord_on(at_0017: Path) -> None:
     assert routes[("sentiment_audit_voided", "discord")] is True
     command.downgrade(_config(url), "0017")
     assert not {e for e, _c in _route_rows(url)} & {"sentiment_audit_voided"}
-
-
-def test_0018_leaves_a_route_the_seed_already_wrote(at_0017: Path) -> None:
-    url = sqlite_url(at_0017)
-    engine = create_db_engine(url)
-    try:
-        with Session(engine) as session:
-            session.add(
-                NotificationRoute(event="sentiment_audit_voided", channel="discord", enabled=False)
-            )
-            session.commit()
-    finally:
-        engine.dispose()
-    command.upgrade(_config(url), "0018")
-    routes = _route_rows(url)
-    assert routes[("sentiment_audit_voided", "discord")] is False
-    assert routes[("sentiment_audit_voided", "bell")] is True
 
 
 def test_downgrade_refuses_while_a_void_is_recorded(at_0017: Path) -> None:

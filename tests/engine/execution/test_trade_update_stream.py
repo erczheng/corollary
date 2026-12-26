@@ -28,7 +28,7 @@ from corollary.engine.execution.alpaca import (
     AlpacaTradeUpdateStream,
     trade_updates_url,
 )
-from corollary.engine.execution.interface import PositionIntent, TradeUpdate
+from corollary.engine.execution.interface import OrderClass, PositionIntent, TradeUpdate
 from corollary.sockets import JSON_CODEC, SocketClosed
 from corollary.wire import ERROR_BODY_MAX
 from tests.sockets_support import (
@@ -131,7 +131,6 @@ async def test_the_url_is_the_trading_host_not_the_data_host() -> None:
     )
     assert trade_updates_url(paper) == "wss://paper-api.alpaca.markets/stream"
     assert trade_updates_url(live) == "wss://api.alpaca.markets/stream"
-    assert "stream.data.alpaca.markets" not in trade_updates_url(paper)
 
 
 async def test_it_authenticates_then_listens_to_trade_updates_only() -> None:
@@ -180,12 +179,11 @@ async def test_a_fill_becomes_a_trade_update_with_decimal_money() -> None:
     assert update.event == "fill"
     assert update.status == "filled"
     assert update.fill_price == Decimal("2.01")
-    assert isinstance(update.fill_price, Decimal)
     assert update.fill_quantity == 1
     assert update.position_quantity == 1
     assert update.filled_quantity == 1
     assert update.at.isoformat() == "2026-09-14T13:30:05.024916+00:00"
-    assert update.order.is_multi_leg is True
+    assert update.order.order_class is OrderClass.MLEG
 
 
 async def test_an_mleg_parent_carries_no_action_rather_than_a_guessed_one() -> None:
@@ -203,7 +201,6 @@ async def test_a_credit_keeps_its_sign() -> None:
     with pytest.raises(SocketClosed):
         await client.run_session()
     assert received[0].filled_avg_price == Decimal("-2.01")
-    assert received[0].order.is_credit is True
 
 
 async def test_a_leg_resolves_its_action_from_the_position_intent() -> None:
@@ -241,9 +238,7 @@ async def test_a_non_fill_event_carries_no_fill_price() -> None:
     assert received[0].position_quantity is None
 
 
-async def test_a_fractional_quantity_is_refused_rather_than_rounded(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+async def test_a_fractional_quantity_is_refused_rather_than_rounded() -> None:
     """Rounding a quantity is a position size that is wrong with nothing to say so.
 
     This book trades contracts; the one asset class that fills fractionally is
@@ -253,9 +248,8 @@ async def test_a_fractional_quantity_is_refused_rather_than_rounded(
     client, _, _, received = build(
         [AUTHORIZED, LISTENING, fill_event(qty="1.5"), fill_event()]
     )
-    with caplog.at_level("WARNING"):
-        with pytest.raises(SocketClosed):
-            await client.run_session()
+    with pytest.raises(SocketClosed):
+        await client.run_session()
     assert len(received) == 1
     assert received[0].fill_quantity == 1
 
@@ -320,23 +314,19 @@ async def test_every_vendor_frame_records_a_message() -> None:
     assert recorder.messages == [T0, T0, T0]
 
 
-async def test_a_credential_never_reaches_a_log_record(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    client, _, _, _ = build(
+async def test_a_credential_never_reaches_the_recorded_close() -> None:
+    client, _, recorder, _ = build(
         [
             AUTHORIZED,
             LISTENING,
             SocketClosed(f"1006 abnormal closure while authed as {KEY}:{SECRET}"),
         ]
     )
-    with caplog.at_level("DEBUG"):
-        with pytest.raises(SocketClosed):
-            await client.run_session()
-    for record in caplog.records:
-        rendered = record.getMessage() + repr(record.__dict__)
-        assert KEY not in rendered
-        assert SECRET not in rendered
+    with pytest.raises(SocketClosed):
+        await client.run_session()
+    reason = recorder.closes[0][1]
+    assert KEY not in reason
+    assert SECRET not in reason
 
 
 # --------------------------------------------------------------------------

@@ -21,7 +21,6 @@ from pydantic import BaseModel, TypeAdapter
 from corollary.api import routes, schemas
 from corollary.api.schemas import (
     AccountMode,
-    ActivityItem,
     ApiModel,
     EngineStateResponse,
     JsonMoney,
@@ -160,16 +159,6 @@ def test_snake_case_fields_go_out_as_camel_case() -> None:
     assert set(payload) == {"halted", "haltedReason", "haltedAt", "t0"}
 
 
-def test_construction_still_uses_python_names() -> None:
-    """``populate_by_name`` -- routes build these in snake_case."""
-    point = PricePoint(date=date(2026, 9, 11), value=Decimal("99728.08"))
-
-    assert json.loads(point.model_dump_json()) == {
-        "date": "2026-09-11",
-        "value": 99728.08,
-    }
-
-
 def test_page_is_generic_over_its_items() -> None:
     page: Page[PricePoint] = Page(
         items=[PricePoint(date=date(2026, 9, 11), value=Decimal("1.50"))],
@@ -191,21 +180,3 @@ def test_page_is_generic_over_its_items() -> None:
 def test_account_mode_matches_the_database_spelling() -> None:
     """One vocabulary. ``fill.account`` stores exactly what the query says."""
     assert tuple(mode.value for mode in AccountMode) == ACCOUNT_MODES
-
-
-def test_rejection_reason_defaults_to_none() -> None:
-    """``types.ts`` has it optional; this model always emits the key."""
-    item = ActivityItem(
-        id="20260910131125598::68cda3e9",
-        time=datetime(2026, 9, 10, 17, 11, 25, tzinfo=timezone.utc),
-        contract="IWM 280P",
-        action="BTO",
-        price=Decimal("8.21"),
-        quantity=1,
-        pnl=None,
-        pnl_pct=None,
-        amount=None,
-        status="filled",
-    )
-
-    assert json.loads(item.model_dump_json())["rejectionReason"] is None

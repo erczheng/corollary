@@ -33,7 +33,6 @@ from corollary.api.app import create_app
 from corollary.api.deps import ServiceRegistry
 from corollary.db.models import ENGINE_STATE_ID, EngineState
 
-ENGINE_ROUTES = Path(__file__).resolve().parents[2] / "corollary" / "api" / "routes"
 PACKAGE = Path(__file__).resolve().parents[2] / "corollary"
 
 

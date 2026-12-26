@@ -566,10 +566,6 @@ class KeepAwake:
         return self.call(flags) != 0
 
 
-#: Whether the app's log config loads; a test replaces it.
-log_config_check = check_log_config
-
-
 def _app_log_args() -> list[str]:
     """``--log-config`` for the app's records, unless that config cannot load.
 
@@ -581,7 +577,7 @@ def _app_log_args() -> list[str]:
     log says why. The next launch checks again, so a fixed config is picked
     back up with nobody involved. A check that cannot run keeps the flag.
     """
-    verdict = log_config_check(LOG_CONFIG, cwd=REPO_ROOT)
+    verdict = check_log_config(LOG_CONFIG, cwd=REPO_ROOT)
     if verdict.loads is False:
         _log("app_log_config_unloadable",
              "the app's log config does not load; launching without it so the server "

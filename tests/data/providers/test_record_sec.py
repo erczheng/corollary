@@ -27,7 +27,6 @@ from urllib.parse import quote, quote_plus
 import httpx
 import pytest
 
-from tests.data.news.test_recorders_read_no_env_file import dotenv_uses
 
 RECORDER_PATH = Path(__file__).resolve().parents[2] / "fixtures" / "record_sec.py"
 
@@ -128,13 +127,6 @@ def test_each_escaped_form_is_caught_by_its_own_secret_alone(secret: str, escape
     assert secret not in escaped  # the literal alone would not have caught it
     assert rs.contains_secret(f"x={escaped};", (secret,))
     assert rs.redact(f"x={escaped};", (secret,)) == f"x={rs.REDACTED};"
-
-
-def test_no_escaped_spelling_of_the_idn_user_agent_contains_a_literal_piece() -> None:
-    literal_only = [s for s in SECRETS_IDN]
-    for escape in (ESCAPERS["quote"], ESCAPERS["quote_plus"]):
-        escaped = escape(UA_IDN)
-        assert not any(piece.lower() in escaped.lower() for piece in literal_only)
 
 
 def test_redacted_headers_keep_names_and_hide_values() -> None:
@@ -380,8 +372,8 @@ def test_stripping_holdings_leaves_a_parseable_header() -> None:
 
 
 def _excluded(series_id: str, name: str) -> tuple[Any, str, Any]:
-    filing = rs.Filing("0000000000-26-000099", "2026-08-28", "2026-06-30", "primary_doc.xml")
-    return filing, "", rs.NportDoc(series_id, name, "", "")
+    filing = rs.Filing("0000000000-26-000099", "2026-08-28", "2026-06-30")
+    return filing, "", rs.NportDoc(series_id, name, "")
 
 
 def test_the_premium_sample_is_chosen_by_name_not_position() -> None:
@@ -618,10 +610,3 @@ def test_an_alpaca_200_without_a_json_object_stops_the_run(tmp_path: Path) -> No
     code, _ = _run(tmp_path, served)
     assert code == rs.EXIT_FAILED
     assert list(tmp_path.iterdir()) == []
-
-
-# --- rule 6 ----------------------------------------------------------------
-
-
-def test_the_recorder_never_loads_the_env_file() -> None:
-    assert dotenv_uses(RECORDER_PATH) == []

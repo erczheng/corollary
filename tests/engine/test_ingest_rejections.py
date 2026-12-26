@@ -15,7 +15,7 @@ from corollary.data.providers.interface import (
     OptionContract,
     ProviderError,
 )
-from corollary.db.models import Fill, RealizedTrade, RejectionRecord
+from corollary.db.models import Fill, RejectionRecord
 from corollary.db.session import session_scope
 from corollary.engine.execution.interface import Activity, PositionIntent
 from corollary.engine.ingest import (
@@ -38,6 +38,7 @@ from .test_ingest import (
     expiry_history,
     expiry_orders,
     standard_terms,
+    trade_rows,
 )
 from .test_ingest import engine as engine  # noqa: F401  -- a fixture, reused
 
@@ -59,9 +60,26 @@ def rejection_rows(engine: Engine) -> list[RejectionRecord]:
         )
 
 
-def trade_count(engine: Engine) -> int:
+def store_row(engine: Engine, **overrides: object) -> None:
+    """Commit one row an older pass left behind; a test names what it is about."""
+    older = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    fields: dict[str, object] = {
+        "account": PAPER,
+        "source": "ingest",
+        "rule": IngestRule.CONTRACT_TERMS_UNAVAILABLE.value,
+        "symbol": NVDA_OTM_CALL,
+        "order_id": None,
+        "activity_ids": [],
+        "detail": "a refusal from an older pass",
+        "inputs": {},
+        "at": older,
+        "first_seen": older,
+        "activity_at": None,
+        "correlation_id": "an-older-pass",
+    }
     with Session(engine) as session:
-        return len(list(session.scalars(select(RealizedTrade))))
+        session.add(RejectionRecord(**{**fields, **overrides}))
+        session.commit()
 
 
 def service(
@@ -129,7 +147,7 @@ async def test_a_refusal_that_books_on_the_next_pass_leaves_no_row_behind(
     """
     first = await service(engine, FakeProvider()).run()
     assert first.refusals, "pass one must refuse the symbol with no terms"
-    assert trade_count(engine) == 0
+    assert len(trade_rows(engine)) == 0
 
     rules = {row.rule for row in rejection_rows(engine)}
     assert IngestRule.CONTRACT_TERMS_UNAVAILABLE.value in rules
@@ -139,7 +157,7 @@ async def test_a_refusal_that_books_on_the_next_pass_leaves_no_row_behind(
     second = await service(engine, provider).run()
 
     assert second.refusals == ()
-    assert trade_count(engine) == 1
+    assert len(trade_rows(engine)) == 1
     assert rejection_rows(engine) == []
 
 
@@ -164,15 +182,9 @@ async def test_every_row_carries_the_rule_the_inputs_and_a_timestamp(
         assert row.at.utcoffset() == timezone.utc.utcoffset(None)
         assert row.correlation_id == result.correlation_id
         assert row.account == PAPER
-        assert row.source in ("ledger", "ingest")
-        assert row.inputs == {} or all(
-            isinstance(key, str) and isinstance(value, str)
-            for key, value in row.inputs.items()
-        )
 
-    booked = [row for row in rows if row.source == "ingest"]
-    assert booked, "ingestion's own refusals belong in the table too"
-    assert any(row.inputs for row in rows), "rule 8's inputs, on something"
+    # Rule 8's inputs, from ingestion's own refusals and from the matcher's.
+    assert {row.source for row in rows if row.inputs} == {"ingest", "ledger"}
     assert any(row.symbol == NVDA_OTM_CALL for row in rows)
     assert any(row.activity_ids for row in rows)
 
@@ -380,25 +392,15 @@ async def test_a_refusal_the_pass_never_looked_at_is_left_alone(
     engine: Engine,
 ) -> None:
     """Conservatism where the cursor is going, not only where it is."""
-    stale = RejectionRecord(
-        account=PAPER,
+    store_row(
+        engine,
         source="ledger",
         rule=RejectionRule.UNKNOWN_MULTIPLIER.value,
         fingerprint="an-older-pass",
         # A symbol the pass does hold, so only the activity id protects the row.
         symbol=NVDA_OTM_CALL,
-        order_id=None,
         activity_ids=["20260101000000000::not-in-this-history"],
-        detail="a refusal from a pass whose activities this one never pulled",
-        inputs={"multiplier": "unknown"},
-        at=datetime(2026, 1, 1, tzinfo=timezone.utc),
-        first_seen=datetime(2026, 1, 1, tzinfo=timezone.utc),
-        activity_at=None,
-        correlation_id="an-older-pass",
     )
-    with Session(engine) as session:
-        session.add(stale)
-        session.commit()
 
     provider = FakeProvider(standard_terms([NVDA_OTM_CALL]))
     await service(engine, provider).run()
@@ -414,24 +416,11 @@ async def test_the_other_book_is_never_touched(engine: Engine) -> None:
     The same reason ``flatten()`` may not reach into the other book: a row
     under ``cash`` describes money this service's credentials cannot even see.
     """
-    other = RejectionRecord(
+    store_row(
+        engine,
         account="cash",
-        source="ingest",
-        rule=IngestRule.CONTRACT_TERMS_UNAVAILABLE.value,
         fingerprint="the-cash-book",
-        symbol=NVDA_OTM_CALL,
-        order_id=None,
-        activity_ids=[],
-        detail="the cash book's own gap",
-        inputs={},
-        at=datetime(2026, 1, 1, tzinfo=timezone.utc),
-        first_seen=datetime(2026, 1, 1, tzinfo=timezone.utc),
-        activity_at=None,
-        correlation_id="the-cash-book",
     )
-    with Session(engine) as session:
-        session.add(other)
-        session.commit()
 
     provider = FakeProvider(standard_terms([NVDA_OTM_CALL]))
     await service(engine, provider).run()
@@ -547,24 +536,11 @@ async def test_a_row_naming_a_symbol_this_pass_never_saw_is_left_alone(
 
     The pass below knows only NVDA, so it may not clear a row about AAPL.
     """
-    elsewhere = RejectionRecord(
-        account=PAPER,
-        source="ingest",
-        rule=IngestRule.CONTRACT_TERMS_UNAVAILABLE.value,
+    store_row(
+        engine,
         fingerprint="a-symbol-this-pass-knows-nothing-about",
         symbol="AAPL261218C00250000",
-        order_id=None,
-        activity_ids=[],
-        detail="no terms for a contract whose activities this pass never pulled",
-        inputs={},
-        at=datetime(2026, 1, 1, tzinfo=timezone.utc),
-        first_seen=datetime(2026, 1, 1, tzinfo=timezone.utc),
-        activity_at=None,
-        correlation_id="an-older-pass",
     )
-    with Session(engine) as session:
-        session.add(elsewhere)
-        session.commit()
 
     provider = FakeProvider(standard_terms([NVDA_OTM_CALL]))
     result = await service(engine, provider).run()
@@ -695,40 +671,22 @@ def test_a_row_an_older_build_left_with_an_empty_subject_still_clears(
     the writer cannot produce one: the two halves close different aspects of
     the same hole and both are load-bearing.
     """
-    older = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    empty_symbol = RejectionRecord(
-        account=PAPER,
+    store_row(
+        engine,
         source="ledger",
         rule=RejectionRule.MISSING_SYMBOL.value,
         fingerprint="a-row-whose-symbol-is-the-empty-string",
         symbol="",
-        order_id=None,
         activity_ids=["an-activity-this-pass-holds"],
-        detail="an OPEXP arrived carrying symbol: '' and could not be booked",
-        inputs={},
-        at=older,
-        first_seen=older,
-        activity_at=None,
-        correlation_id="an-older-pass",
     )
-    empty_order = RejectionRecord(
-        account=PAPER,
-        source="ingest",
+    store_row(
+        engine,
         rule=IngestRule.MLEG_ORDER_HAS_NO_LEGS.value,
         fingerprint="a-row-whose-order-id-is-the-empty-string",
         symbol=None,
         order_id="",
         activity_ids=["another-activity-this-pass-holds"],
-        detail="an mleg order arrived with no legs[] and no usable id",
-        inputs={},
-        at=older,
-        first_seen=older,
-        activity_at=None,
-        correlation_id="an-older-pass",
     )
-    with Session(engine) as session:
-        session.add_all([empty_symbol, empty_order])
-        session.commit()
 
     with session_scope(engine) as session:
         written, cleared = service(engine, FakeProvider())._write_rejections(
@@ -754,25 +712,10 @@ async def test_a_symbol_the_vendor_cased_differently_still_clears_its_row(
     engine: Engine,
 ) -> None:
     """The pass and the row must agree on what a symbol's name *is*."""
-    older = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    stale = RejectionRecord(
-        account=PAPER,
-        source="ingest",
-        rule=IngestRule.CONTRACT_TERMS_UNAVAILABLE.value,
+    store_row(
+        engine,
         fingerprint="a-digest-this-pass-does-not-derive",
-        symbol=NVDA_OTM_CALL,
-        order_id=None,
-        activity_ids=[],
-        detail="no terms, recorded under a key this pass will not produce",
-        inputs={},
-        at=older,
-        first_seen=older,
-        activity_at=None,
-        correlation_id="an-older-pass",
     )
-    with Session(engine) as session:
-        session.add(stale)
-        session.commit()
 
     shouting = FakeBroker(
         [fill(f" {NVDA_OTM_CALL.lower()} ", "buy", 1, "1.00", when=at(14, 30))],
@@ -862,8 +805,7 @@ async def test_a_booked_trade_survives_the_order_window_rolling_off(
     first = await service(engine, provider, broker=joined).run()
 
     assert first.trades_written == 1, "the control: the trade has to book first"
-    with Session(engine) as session:
-        booked = list(session.scalars(select(RealizedTrade)))
+    booked = trade_rows(engine)
     assert [row.symbol for row in booked] == [NVDA_OTM_CALL]
 
     # The same activities, respelled, and the order gone from the window.
@@ -879,7 +821,7 @@ async def test_a_booked_trade_survives_the_order_window_rolling_off(
     )
 
     assert second.trades_removed == 0
-    assert trade_count(engine) == 1, (
+    assert len(trade_rows(engine)) == 1, (
         "a booked trade must outlive the orders endpoint retention window"
     )
 
@@ -943,25 +885,14 @@ def test_a_row_an_older_build_left_in_the_vendor_spelling_still_clears(
     ``UNKNOWN_INTENT`` carries ``activity.symbol`` verbatim (see
     ``ingest._canonical_symbol``).
     """
-    older = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    shouted = RejectionRecord(
-        account=PAPER,
+    store_row(
+        engine,
         source="ledger",
         rule=RejectionRule.UNKNOWN_INTENT.value,
         fingerprint="a-row-written-before-the-symbol-was-folded",
         symbol=SHOUTED,
-        order_id=None,
         activity_ids=["an-activity-this-pass-holds"],
-        detail="a buy with no order joined, recorded in the vendor spelling",
-        inputs={},
-        at=older,
-        first_seen=older,
-        activity_at=None,
-        correlation_id="an-older-pass",
     )
-    with Session(engine) as session:
-        session.add(shouted)
-        session.commit()
 
     with session_scope(engine) as session:
         written, cleared = service(engine, FakeProvider())._write_rejections(

@@ -428,11 +428,27 @@ async def test_sessions_are_empty_only_when_the_newest_row_is_past_the_recheck_w
 
 
 @pytest.mark.asyncio
-async def test_junk_not_yet_posted_for_l_logs_at_info_and_volatility_still_writes(
-    sessions: Callable[[], Session], caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize(
+    ("series", "missing", "other"),
+    [
+        (JUNK_SERIES, ComponentKey.JUNK_BOND, ComponentKey.VOLATILITY),
+        # VIX usually posts earlier than junk (09:38 ET in the one sample), so
+        # a VIX still missing at 11:15 is later than usual. The owner's rule
+        # (2026-12-07) is about the session, not the series: any absence on L,
+        # judged by the clock, is not yet due. The after-close run is what
+        # escalates it to WARNING if it is still missing then.
+        (VIX_SERIES, ComponentKey.VOLATILITY, ComponentKey.JUNK_BOND),
+    ],
+)
+async def test_a_series_not_yet_posted_for_l_logs_at_info_and_the_other_still_writes(
+    sessions: Callable[[], Session],
+    caplog: pytest.LogCaptureFixture,
+    series: str,
+    missing: ComponentKey,
+    other: ComponentKey,
 ) -> None:
     histories = _histories()
-    histories[JUNK_SERIES] = _without(histories[JUNK_SERIES], L)
+    histories[series] = _without(histories[series], L)
     caplog.set_level(logging.INFO, logger=fred_macro.__name__)
 
     result = await refresh_fred_macro(
@@ -440,51 +456,23 @@ async def test_junk_not_yet_posted_for_l_logs_at_info_and_volatility_still_write
     )
 
     rows = _components(sessions)
-    assert (ComponentKey.VOLATILITY.value, L) in rows
-    assert (ComponentKey.JUNK_BOND.value, L) not in rows
-    assert len(_dates(rows, ComponentKey.JUNK_BOND)) == WINDOW_SESSIONS
+    assert (other.value, L) in rows
+    assert (missing.value, L) not in rows
+    assert len(_dates(rows, missing)) == WINDOW_SESSIONS
     [record] = _no_value_records(caplog)
     # 11:15 ET on D: L is the previous NYSE session, whose junk FRED posts
     # the next morning, so its absence is not yet due -- INFO, still logged
     # (owner, 2026-12-07).
     _assert_not_yet_due(record)
     assert record.rule == NoValueRule.NO_OBSERVATION_ON_SESSION.value  # type: ignore[attr-defined]
-    assert record.series_id == JUNK_SERIES  # type: ignore[attr-defined]
-    assert record.component == ComponentKey.JUNK_BOND.value  # type: ignore[attr-defined]
+    assert record.series_id == series  # type: ignore[attr-defined]
+    assert record.component == missing.value  # type: ignore[attr-defined]
     assert record.session == L.isoformat()  # type: ignore[attr-defined]
     assert record.at == NOW.isoformat()  # type: ignore[attr-defined]
     assert record.stored_row_kept is False  # type: ignore[attr-defined]
     assert isinstance(result, FredMacroRefreshed)
-    junk = next(c for c in result.components if c.component is ComponentKey.JUNK_BOND)
-    assert junk.no_value == (L,)
-
-
-@pytest.mark.asyncio
-async def test_vix_missing_for_l_at_11_15_is_info_like_junk(
-    sessions: Callable[[], Session], caplog: pytest.LogCaptureFixture
-) -> None:
-    # VIX usually posts earlier than junk (09:38 ET in the one sample), so a
-    # VIX still missing at 11:15 is later than usual. The owner's rule
-    # (2026-12-07) is about the session, not the series: any absence on L,
-    # judged by the clock, is not yet due. The after-close run is what
-    # escalates it to WARNING if it is still missing then.
-    histories = _histories()
-    histories[VIX_SERIES] = _without(histories[VIX_SERIES], L)
-    caplog.set_level(logging.INFO, logger=fred_macro.__name__)
-
-    await refresh_fred_macro(
-        fred=FakeFred(histories), session_factory=sessions, now=_clock(NOW)
-    )
-
-    rows = _components(sessions)
-    assert (ComponentKey.VOLATILITY.value, L) not in rows
-    assert (ComponentKey.JUNK_BOND.value, L) in rows
-    [record] = _no_value_records(caplog)
-    _assert_not_yet_due(record)
-    assert record.rule == NoValueRule.NO_OBSERVATION_ON_SESSION.value  # type: ignore[attr-defined]
-    assert record.series_id == VIX_SERIES  # type: ignore[attr-defined]
-    assert record.component == ComponentKey.VOLATILITY.value  # type: ignore[attr-defined]
-    assert record.session == L.isoformat()  # type: ignore[attr-defined]
+    absent = next(c for c in result.components if c.component is missing)
+    assert absent.no_value == (L,)
 
 
 @pytest.mark.asyncio
@@ -880,7 +868,7 @@ def test_the_latest_completed_session(instant: datetime, expected: date) -> None
 
 
 def test_the_latest_completed_session_refuses_a_naive_instant() -> None:
-    with pytest.raises((TypeError, ValueError)):
+    with pytest.raises(ValueError, match="timezone-aware"):
         latest_completed_session(datetime(2026, 12, 7, 11, 15))
 
 

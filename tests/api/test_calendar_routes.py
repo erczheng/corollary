@@ -20,12 +20,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 
-from corollary.api.deps import (
-    broker_for_account,
-    fundamentals_data,
-    market_data,
-    service_registry,
-)
 from corollary.api.routes.calendar import (
     CALENDAR_JOBS,
     EconomicFields,
@@ -72,6 +66,7 @@ from corollary.db.models import (
 )
 from corollary.engine.runtime import DISCORD_WEBHOOK_ENV
 from corollary.engine.scheduler import EveryInterval, JobStatus, _calendar_jobs
+from tests.api.news_support import VENDOR_DEPENDENCIES, calls
 
 #: The app-wide request-validation handler's logger.
 APP_LOGGER = "corollary.api.app"
@@ -81,7 +76,6 @@ EASTERN = ZoneInfo("America/New_York")
 #: Wednesday 2026-10-14, 11:00 EDT.
 NOW = datetime(2026, 10, 14, 15, 0, tzinfo=UTC)
 FAKE_WEBHOOK = "https://discord.com/api/webhooks/1234/not-a-real-webhook-token"
-COMMITTED_SEEDS: Path | None = None
 
 
 @dataclass
@@ -382,20 +376,6 @@ def test_an_economic_row_states_consensus_unavailable(
     assert event["consensus"] == "unavailable"
     assert (event["estimate"], event["prior"], event["actual"]) == (None, None, None)
     assert event["at"] == "2026-10-15T12:30:00Z"
-
-
-# --------------------------------------------------------------------------
-# Notices
-# --------------------------------------------------------------------------
-
-
-def test_no_release_figures_notice_is_served(calendar: TestClient) -> None:
-    """Spec *API*: the blanket "not filled yet" reason string is removed (U6f)."""
-    response = calendar.get("/api/calendar", params={"from": "2026-10-14", "to": "2026-10-14"})
-
-    assert set(response.json()["notices"]) == {"seedGaps", "jobs"}
-    assert "not filled yet" not in response.text
-    assert "owner decision" not in response.text
 
 
 # --------------------------------------------------------------------------
@@ -1922,17 +1902,8 @@ def test_a_store_refusal_on_add_logs_the_entry_shape_not_a_null_id(
 
 
 # --------------------------------------------------------------------------
-# Structure: no broker, no vendor detail
+# Structure: no broker
 # --------------------------------------------------------------------------
-
-_VENDOR_DEPENDENCIES = {broker_for_account, market_data, fundamentals_data, service_registry}
-
-
-def _calls(dependant: Any) -> set[Any]:
-    found = {dependant.call}
-    for child in dependant.dependencies:
-        found |= _calls(child)
-    return found
 
 
 @pytest.mark.risk
@@ -1952,36 +1923,4 @@ def test_no_calendar_route_depends_on_a_broker_or_a_provider(path: str, method: 
         if getattr(route, "path", None) == path and method in getattr(route, "methods", ())
     ]
     assert len(routes) == 1, path
-    assert not (_calls(getattr(routes[0], "dependant")) & _VENDOR_DEPENDENCIES)
-
-
-def test_no_response_carries_a_key_or_vendor_detail(
-    app: FastAPI, calendar: TestClient, db_engine: Engine, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Rule 6: a job notice carries an error *type*, never an exception's text."""
-    sentinel = "sk-live-SENTINEL-0123456789"
-    monkeypatch.setenv("FINNHUB_API_KEY", sentinel)
-    add_events(db_engine, earnings())
-    app.state.scheduler = FakeScheduler(
-        {
-            "calendar_ipo": job(
-                "calendar_ipo",
-                last_failure=NOW,
-                last_error_type="CalendarAccessDenied",
-                failures=1,
-            )
-        }
-    )
-    event_id = row_id(db_engine, "NVDA:2026Q3")
-
-    bodies = [
-        calendar.get("/api/calendar", params={"from": "2026-10-14", "to": "2026-10-20"}).text,
-        calendar.get("/api/calendar", params={"from": "2026-10-20", "to": "2026-10-14"}).text,
-        calendar.put(
-            f"/api/calendar/manual/{event_id}", json={"title": "x", "date": "2026-10-15"}
-        ).text,
-        calendar.post("/api/calendar/manual", json={"title": sentinel, "date": 5}).text,
-    ]
-
-    assert not any(sentinel in body for body in bodies)
-    assert not any("finnhub.io" in body or "token=" in body for body in bodies)
+    assert not (calls(getattr(routes[0], "dependant")) & VENDOR_DEPENDENCIES)

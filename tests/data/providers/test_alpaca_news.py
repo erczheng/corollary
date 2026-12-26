@@ -37,6 +37,7 @@ from corollary.ratelimit import ALPACA_DATA_HOST
 from tests.data.providers.conftest import (
     TEST_CREDENTIALS,
     Served,
+    literal,
     load_fixture,
     sequence,
 )
@@ -72,11 +73,6 @@ def events(caplog: pytest.LogCaptureFixture, name: str) -> list[logging.LogRecor
 def body_of(name: str) -> dict[str, Any]:
     body: dict[str, Any] = load_fixture(name)["body"]
     return body
-
-
-def literal(body: Any, status: int = 200) -> tuple[int, str]:
-    """A synthesised response. Every number in these bodies is an int or a string."""
-    return (status, json.dumps(body))
 
 
 def terminal(name: str) -> tuple[int, str]:
@@ -196,7 +192,6 @@ async def test_crypto_tags_pass_through_and_an_untagged_article_is_market(make_p
     # Recorded: dropping non-equity tags is the ingest's job, not the provider's.
     assert by_id["61945438"].tickers == ("BTCUSD", "SOLUSD")
     assert by_id["61945779"].tickers == ()
-    assert by_id["61945779"].is_market
 
 
 async def test_articles_are_newest_first_and_ties_break_by_id(make_provider):

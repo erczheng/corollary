@@ -18,15 +18,15 @@ Two budgets, and why anything is cached
 
 ``data.alpaca.markets`` and ``paper-api.alpaca.markets`` carry **separate**
 200/min buckets (steady 180/min per host in ``corollary/ratelimit.py``). The
-Markets page polls ``/stocks`` at :data:`MARKETS_FOREGROUND_POLL_MS` --
-**400ms, so 150 requests a minute** -- while it is the open page and visible;
+Markets page polls ``/stocks`` every :data:`MARKETS_FOREGROUND_POLL_MS`
+while it is the open page and visible;
 5 seconds when it is visible but not the open page, and **not at all while the
 tab is hidden**. A chain is on demand on top of that, costing one request
 against each bucket plus one for spot.
 
-That is the budget, and it is close: 150 of 180 steady requests a minute leaves
-roughly 30/min for every on-demand chain, snapshot and series the session asks
-for. Which is why the interval is a named constant on both sides of the wire
+That is the budget, and it is close: the poll takes most of it, and every
+on-demand chain, snapshot and series the session asks for shares the rest.
+Which is why the interval is a named constant on both sides of the wire
 rather than a number in a hook, why the snapshot is coalesced so the rate
 cannot scale with the client count, and why a hidden tab stops instead of
 slowing down.
@@ -54,10 +54,6 @@ PRD 8.2 deferred greeks in the ticket, and a delayed greek is a display value
 rather than a sizing input. The IV column is the one piece decision 10 asks
 for, and it arrives labelled.
 
-**``ChainSpec``.** Mirrored in ``schemas.py`` for contract completeness, and it
-has no server-side meaning -- ``baseIv``, ``liquidity`` and ``seed`` are Phase 1
-fixture-generator parameters. Serving them would be inventing values in the
-most literal sense available.
 """
 
 import asyncio
@@ -68,7 +64,6 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_EVEN, Decimal
 from typing import Annotated, Final, Generic, TypeVar
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Path, Query, Request
 from sqlalchemy import select
@@ -99,7 +94,8 @@ from corollary.api.schemas import (
     StockQuote,
     UnderlyingQuote,
 )
-from corollary.calendars import nyse_session_close, nyse_session_open
+from corollary.calendars import NYSE_TZ as EASTERN, nyse_session_close, nyse_session_open
+from corollary.data.macro.fred_macro import VIX_SERIES
 from corollary.data.providers.interface import (
     AnalyticsSource as ProviderAnalyticsSource,
 )
@@ -248,7 +244,6 @@ UNDERLYING_SYMBOLS: Final[tuple[str, ...]] = (
 # Windows, bands and precision
 # --------------------------------------------------------------------------
 
-EASTERN: Final = ZoneInfo("America/New_York")
 
 #: Sessions in the average-volume window. The denominator of relative volume,
 #: which is what "trending" means -- a different question from "most active",
@@ -323,9 +318,6 @@ SECTOR_SNAPSHOT_TTL: Final = timedelta(seconds=60)
 #: How many calendar days back :func:`_latest_session` looks. The longest
 #: gap between NYSE sessions is four days.
 LATEST_SESSION_SEARCH_DAYS: Final = 10
-
-#: FRED's VIX close (C11). A series id, not a feed name.
-VIX_SERIES: Final = "VIXCLS"
 
 #: C11's label: VIX on this plan is the previous close, never intraday.
 VIX_SOURCE: Final = "last close, FRED (CBOE)"

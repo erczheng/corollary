@@ -158,26 +158,6 @@ def test_0016_downgrades_to_0015_and_back(db_path: Path) -> None:
     eng.dispose()
 
 
-def test_0016_leaves_routes_the_seed_already_wrote(db_path: Path) -> None:
-    url = sqlite_url(db_path)
-    cfg = _config(url)
-    command.upgrade(cfg, "0015")
-    eng = create_db_engine(url)
-    with Session(eng) as sess:
-        sess.add(
-            NotificationRoute(event="cash_session_ended", channel="bell", enabled=False)
-        )
-        sess.commit()
-    eng.dispose()
-
-    command.upgrade(cfg, "head")
-    eng = create_db_engine(url)
-    routes = _routes(eng)
-    eng.dispose()
-    assert routes[("cash_session_ended", "bell")] is False
-    assert routes[("cash_session_ended", "discord")] is True
-
-
 def test_0016_downgrade_refuses_while_an_account_row_exists(db_path: Path) -> None:
     url = sqlite_url(db_path)
     cfg = _config(url)

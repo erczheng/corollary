@@ -47,9 +47,7 @@ DISABLING_VALUES = [
 
 @pytest.mark.risk
 @pytest.mark.parametrize("bad", DISABLING_VALUES, ids=str)
-def test_the_orm_refuses_a_value_that_would_disable_the_risk_manager(
-    session: Session, bad: Decimal
-) -> None:
+def test_the_orm_refuses_a_value_that_would_disable_the_risk_manager(bad: Decimal) -> None:
     with pytest.raises(ValueError):
         RiskLimit(key="max_risk_per_trade_pct", value=bad)
 

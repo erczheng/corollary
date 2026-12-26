@@ -181,9 +181,3 @@ async def test_staleness_is_measured_from_the_last_good_fetch_inclusive_at_the_b
 
     clock.now = T0 + MAX_DIRECTORY_AGE + timedelta(seconds=1)
     assert holder.is_stale() is True
-
-
-async def test_the_default_staleness_ceiling_is_one_day_plus_slack():
-    # Refreshed daily at 07:30 ET: a directory is due a replacement every 24h,
-    # so 26h is "the last refresh ran and a little slack", not "one was missed".
-    assert MAX_DIRECTORY_AGE == timedelta(hours=26)

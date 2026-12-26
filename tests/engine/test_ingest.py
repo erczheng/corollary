@@ -195,8 +195,6 @@ class FakeBroker(BrokerAccount):
         if since_id is None or not self.honour_since_id:
             return list(self._activities)
         ids = [row.id for row in self._activities]
-        if since_id not in ids:
-            return list(self._activities)
         return self._activities[ids.index(since_id) + 1 :]
 
     async def orders(
@@ -942,6 +940,27 @@ def nvda_bars() -> dict[tuple[str, date], str]:
     }
 
 
+def itm_exercise_service(
+    engine: Engine, provider: FakeProvider, *, posted: datetime = at(21, 0, day=11)
+) -> IngestService:
+    """A service over ``NVDA_ITM_CALL`` bought at 14.20 and exercised at ``posted``."""
+    return IngestService(
+        broker=FakeBroker(
+            [
+                fill(
+                    NVDA_ITM_CALL, "buy", 1, "14.20", when=at(17, 37), order_id="o-itm"
+                ),
+                option_event("OPEXC", NVDA_ITM_CALL, -1, when=posted),
+            ],
+            [an_order("o-itm", NVDA_ITM_CALL, PositionIntent.BUY_TO_OPEN, "14.20")],
+        ),
+        provider=provider,
+        engine=engine,
+        account=PAPER,
+        correlation_id=lambda: "run-under-test",
+    )
+
+
 @pytest.mark.asyncio
 async def test_an_exercise_books_at_intrinsic_against_the_settlement_close(
     engine: Engine,
@@ -956,20 +975,7 @@ async def test_an_exercise_books_at_intrinsic_against_the_settlement_close(
     provider = FakeProvider(
         standard_terms([NVDA_ITM_CALL]), bars=nvda_bars()
     )
-    service = IngestService(
-        broker=FakeBroker(
-            [
-                fill(
-                    NVDA_ITM_CALL, "buy", 1, "14.20", when=at(17, 37), order_id="o-itm"
-                ),
-                option_event("OPEXC", NVDA_ITM_CALL, -1, when=at(21, 0, day=11)),
-            ],
-            [an_order("o-itm", NVDA_ITM_CALL, PositionIntent.BUY_TO_OPEN, "14.20")],
-        ),
-        provider=provider,
-        engine=engine,
-        account=PAPER,
-    )
+    service = itm_exercise_service(engine, provider)
     result = await service.run()
 
     (trade,) = trade_rows(engine)
@@ -1090,21 +1096,7 @@ async def test_a_missing_settlement_bar_refuses_rather_than_booking(
 ) -> None:
     """No settlement price, no trade -- and never a substituted one."""
     provider = FakeProvider(standard_terms([NVDA_ITM_CALL]))  # terms, no bars
-    service = IngestService(
-        broker=FakeBroker(
-            [
-                fill(
-                    NVDA_ITM_CALL, "buy", 1, "14.20", when=at(17, 37), order_id="o-itm"
-                ),
-                option_event("OPEXC", NVDA_ITM_CALL, -1, when=at(21, 0, day=11)),
-            ],
-            [an_order("o-itm", NVDA_ITM_CALL, PositionIntent.BUY_TO_OPEN, "14.20")],
-        ),
-        provider=provider,
-        engine=engine,
-        account=PAPER,
-        correlation_id=lambda: "run-under-test",
-    )
+    service = itm_exercise_service(engine, provider)
 
     with caplog.at_level(logging.INFO, logger="corollary.engine.ingest"):
         result = await service.run()
@@ -1145,20 +1137,7 @@ async def test_a_failed_bars_fetch_is_its_own_rule(engine: Engine) -> None:
     provider = FakeProvider(
         standard_terms([NVDA_ITM_CALL]), bars_fail_for=["NVDA"]
     )
-    service = IngestService(
-        broker=FakeBroker(
-            [
-                fill(
-                    NVDA_ITM_CALL, "buy", 1, "14.20", when=at(17, 37), order_id="o-itm"
-                ),
-                option_event("OPEXC", NVDA_ITM_CALL, -1, when=at(21, 0, day=11)),
-            ],
-            [an_order("o-itm", NVDA_ITM_CALL, PositionIntent.BUY_TO_OPEN, "14.20")],
-        ),
-        provider=provider,
-        engine=engine,
-        account=PAPER,
-    )
+    service = itm_exercise_service(engine, provider)
     result = await service.run()
 
     assert trade_rows(engine) == []
@@ -1177,20 +1156,7 @@ async def test_the_settlement_cache_survives_a_second_run(engine: Engine) -> Non
     provider = FakeProvider(
         standard_terms([NVDA_ITM_CALL]), bars=nvda_bars()
     )
-    service = IngestService(
-        broker=FakeBroker(
-            [
-                fill(
-                    NVDA_ITM_CALL, "buy", 1, "14.20", when=at(17, 37), order_id="o-itm"
-                ),
-                option_event("OPEXC", NVDA_ITM_CALL, -1, when=at(21, 0, day=11)),
-            ],
-            [an_order("o-itm", NVDA_ITM_CALL, PositionIntent.BUY_TO_OPEN, "14.20")],
-        ),
-        provider=provider,
-        engine=engine,
-        account=PAPER,
-    )
+    service = itm_exercise_service(engine, provider)
     await service.run()
     before = table_snapshot(engine)
     assert len(provider.bar_calls) == 1
@@ -1213,20 +1179,7 @@ async def test_a_supplied_settlement_is_authoritative_and_is_not_refetched(
     no longer covers would use.
     """
     provider = FakeProvider(standard_terms([NVDA_ITM_CALL]))  # no bars at all
-    service = IngestService(
-        broker=FakeBroker(
-            [
-                fill(
-                    NVDA_ITM_CALL, "buy", 1, "14.20", when=at(17, 37), order_id="o-itm"
-                ),
-                option_event("OPEXC", NVDA_ITM_CALL, -1, when=at(21, 0, day=11)),
-            ],
-            [an_order("o-itm", NVDA_ITM_CALL, PositionIntent.BUY_TO_OPEN, "14.20")],
-        ),
-        provider=provider,
-        engine=engine,
-        account=PAPER,
-    )
+    service = itm_exercise_service(engine, provider)
     result = await service.run(
         settlements={NVDA_ITM_CALL: Decimal(NVDA_SETTLEMENT_CLOSE)}
     )
@@ -1337,21 +1290,8 @@ async def test_a_friday_expiry_posted_on_monday_still_prices_against_friday(
     the fix for the early-exercise case is a cap rather than a swap.
     """
     provider = FakeProvider(standard_terms([NVDA_ITM_CALL]), bars=nvda_bars())
-    service = IngestService(
-        broker=FakeBroker(
-            [
-                fill(
-                    NVDA_ITM_CALL, "buy", 1, "14.20", when=at(17, 37), order_id="o-itm"
-                ),
-                # Friday's expiry, posted Monday.
-                option_event("OPEXC", NVDA_ITM_CALL, -1, when=at(13, 30, day=14)),
-            ],
-            [an_order("o-itm", NVDA_ITM_CALL, PositionIntent.BUY_TO_OPEN, "14.20")],
-        ),
-        provider=provider,
-        engine=engine,
-        account=PAPER,
-    )
+    # Friday's expiry, posted Monday.
+    service = itm_exercise_service(engine, provider, posted=at(13, 30, day=14))
     result = await service.run()
 
     (trade,) = trade_rows(engine)

@@ -1,48 +1,11 @@
-"""The lifespan hands ``composite_prices`` the same market-data provider as every Alpaca job.
-
-Step 8, U5. Decision 15: one bucket per host. ``macro_prices`` holding a
-*second* Alpaca client would spend ``data.``'s budget twice, so the services
-the real lifespan builds must carry the very object ``alpaca`` holds -- or
-``None`` without the paper keys, and the job skips its prices part. The
-object-graph walk in ``test_news_wiring.py`` covers the field too: it walks
-every field.
-"""
+"""``composite_prices`` takes a market-data provider only if it has all the job needs."""
 
 import logging
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import Engine
 
-from corollary.api.app import _macro_prices_source, create_app
-from corollary.api.deps import ServiceRegistry
-from corollary.engine.scheduler import ContextServices
-from tests.api.test_news_wiring import _PLACEHOLDER_ENV, _refusing_scheduler
-
-
-@pytest.mark.asyncio
-async def test_macro_prices_is_the_alpaca_jobs_provider(db_engine: Engine) -> None:
-    registry = ServiceRegistry.from_env(_PLACEHOLDER_ENV)
-    captured: list[ContextServices] = []
-    app = create_app(registry=registry, db_engine=db_engine, scheduler=_refusing_scheduler(captured))
-    async with app.router.lifespan_context(app):
-        (services,) = captured
-        assert services.alpaca is not None
-        assert services.macro_prices is services.alpaca
-        # The feed is the provider's configuration, read off the provider.
-        assert services.macro_prices.feeds.stock_historical
-    await registry.aclose()
-
-
-@pytest.mark.asyncio
-async def test_without_the_paper_keys_macro_prices_is_absent(db_engine: Engine) -> None:
-    registry = ServiceRegistry.from_env({})
-    captured: list[ContextServices] = []
-    app = create_app(registry=registry, db_engine=db_engine, scheduler=_refusing_scheduler(captured))
-    async with app.router.lifespan_context(app):
-        (services,) = captured
-        assert services.macro_prices is None
-    await registry.aclose()
+from corollary.api.app import _macro_prices_source
 
 
 class _BarsOnly:

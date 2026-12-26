@@ -33,7 +33,7 @@ credentials surface where they are used, as a stated condition.
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Final
 
@@ -753,10 +753,6 @@ class PaperPositionsRefresher:
         self._sleep = sleep
         self._task: asyncio.Task[None] | None = None
 
-    @property
-    def holder(self) -> PositionUnderlyings:
-        return self._holder
-
     async def refresh(self) -> bool:
         """One read. ``True`` if the holder was replaced. Never raises an ``Exception``.
 
@@ -911,10 +907,6 @@ class CashPositionsRefresher:
         #: The session the calendar was last woken for; never woken twice for one.
         self._woken_for: CashSession | None = None
         self._task: asyncio.Task[None] | None = None
-
-    @property
-    def holder(self) -> CashPositionUnderlyings:
-        return self._holder
 
     async def refresh(self) -> bool:
         """One read. ``True`` if the holder was replaced. Never raises an ``Exception``."""

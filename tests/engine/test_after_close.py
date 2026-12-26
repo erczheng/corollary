@@ -219,13 +219,6 @@ def test_describe_names_the_offset_and_the_day_rule() -> None:
     )
 
 
-def test_two_equal_schedules_compare_equal() -> None:
-    """A job list asserts its schedule by equality, as it does for AtTime."""
-    assert AfterClose(ONE_HOUR, trading_days) == AfterClose(
-        timedelta(hours=1), trading_days
-    )
-
-
 def test_a_weekday_schedule_names_its_days() -> None:
     assert AtTime(time(10), on_weekdays(5)).describe() == "at 10:00 ET on Saturday"
     assert AfterClose(ONE_HOUR, on_weekdays(4, 0)).describe() == (

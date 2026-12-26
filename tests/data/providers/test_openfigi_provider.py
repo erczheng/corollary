@@ -163,15 +163,6 @@ async def test_a_redirect_is_never_followed_and_the_key_goes_nowhere_else() -> N
     assert FAKE_KEY not in str(raised.value)
 
 
-def test_the_provider_takes_a_transport_never_a_client() -> None:
-    """Spec Q21 / finding 3: there is no way to hand the provider a client."""
-    with pytest.raises(TypeError):
-        OpenFigiProvider(  # type: ignore[call-arg]
-            credentials=OpenFigiCredentials(),
-            client=None,
-        )
-
-
 class _ForwardingMock(httpx.MockTransport):
     """A MockTransport subclass -- which could override ``handle_async_request``."""
 

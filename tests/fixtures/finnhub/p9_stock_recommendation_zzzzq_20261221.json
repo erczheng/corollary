@@ -1,8 +1,0 @@
-{
-  "recorded_at": "2026-12-21T23:55:25+00:00",
-  "request": "https://finnhub.io/api/v1/stock/recommendation?symbol=ZZZZQ",
-  "status_code": 200,
-  "content_type": "application/json; charset=utf-8",
-  "truncated": {},
-  "body": []
-}

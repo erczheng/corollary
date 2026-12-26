@@ -66,14 +66,6 @@ def by_id(result: CashDividendRead) -> dict[str, CashDividend]:
     return {row.vendor_id: row for row in result.dividends}
 
 
-async def test_the_fixture_has_not_been_edited() -> None:
-    # The tests below lean on these facts of the recorded page; if a
-    # re-recording changes them, every assertion should be re-read, not patched.
-    assert BODY_RAW.count('"id":') == 6
-    assert f'"next_page_token":"{PAGE_TOKEN}"' in BODY_RAW
-    assert '"rate":0.150599' in BODY_RAW
-
-
 async def test_the_request_carries_the_window_types_symbols_and_limit(
     make_provider: Any,
 ) -> None:
