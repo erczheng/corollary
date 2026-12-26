@@ -209,6 +209,22 @@ def test_a_socket_that_stays_down_does_not_hide_a_later_close() -> None:
     assert ongoing.inputs["socket"] == QUOTES
 
 
+def test_a_failed_reconnect_does_not_move_the_time_of_the_drop() -> None:
+    watchdog = Watchdog(started_at=T0)
+    watchdog.record_stream_closed(T0 + seconds(1), socket=TRADES, detail="1006")
+    watchdog.record_stream_closed(T0 + seconds(31), socket=TRADES, detail="refused")
+    down = watchdog.evaluate(T0 + seconds(35))
+    assert down is not None
+    assert down.inputs["closed_at"] == (T0 + seconds(1)).isoformat()
+    assert down.inputs["detail"] == "refused"
+
+    watchdog.record_stream_open(T0 + seconds(40), socket=TRADES)
+    watchdog.record_stream_closed(T0 + seconds(50), socket=TRADES, detail="1006")
+    again = watchdog.evaluate(T0 + seconds(55))
+    assert again is not None
+    assert again.inputs["closed_at"] == (T0 + seconds(50)).isoformat()
+
+
 def test_a_socket_still_shut_keeps_being_reported() -> None:
     """No latch, and no forgetting either. The fault is present until it is not."""
     watchdog = Watchdog(started_at=T0)
