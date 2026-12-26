@@ -68,11 +68,11 @@ What stops a halt being announced twice
 
 The watchdog answers *"what is wrong right now"*, freshly, every time it is
 asked. It does not hold back what it has already reported; all it notes is
-which closes were announced, to know what the bell may end. The gate that stops
-a five-second supervisor re-notifying eighteen times a minute lives in
-:meth:`EngineRuntime.check_watchdog`, and it reads **``engine_state``** --
-the row ``POST /api/engine/resume`` clears, and the only source of truth about
-whether this engine is halted. It reads ``halted_reason`` alongside ``halted``,
+which closes somebody was told of, to know which a reconnect or the bell may
+end. The gate that stops a five-second supervisor re-notifying twelve times a
+minute lives in :meth:`EngineRuntime.check_watchdog`, and it reads
+**``engine_state``** -- the row ``POST /api/engine/resume`` clears, and the only
+source of truth about whether this engine is halted. It reads ``halted_reason`` alongside ``halted``,
 because a cold start is halted with no reason at all and a fault during one is
 still news; :meth:`EngineRuntime._halt_is_recorded` states that in full.
 
@@ -845,6 +845,17 @@ def _abandoned_body(decision: HaltDecision, *, attempts: int) -> str:
     )
 
 
+def _another_close_body(decision: HaltDecision) -> str:
+    """What the owner reads for a close behind a halt they already know of."""
+    socket = decision.inputs["socket"]
+    label = f"The {socket} stream" if socket else "The market data stream"
+    back = " and has since reconnected" if decision.inputs["reconnected"] else ""
+    return _bounded(
+        f"{label} closed too ({decision.inputs['detail']}){back}. The engine was "
+        "already halted, and the resume it is waiting for covers this as well."
+    )
+
+
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -869,26 +880,21 @@ class _SocketLiveness:
     last_activity_source: str = "none"
     closed_at: datetime | None = None
     closed_detail: str = ""
-    #: Whether an ``evaluate`` has seen the close in :attr:`closed_at`. A
-    #: close nothing has evaluated outlives a reopen -- see
-    #: :meth:`Watchdog.record_stream_open`.
-    close_observed: bool = False
-    #: Whether **this** socket came back while that close was still pending.
-    close_reopened: bool = False
-    #: Whether the engine has halted for this loss of the connection. Seen by
-    #: an ``evaluate`` is not enough: behind somebody else's halt, a close is
-    #: seen on every tick and nobody is told.
+    #: Whether anyone has been told of this loss of the connection. Seen by an
+    #: ``evaluate`` is not enough: behind somebody else's halt, a close is seen
+    #: on every tick and nobody is told.
     close_announced: bool = False
-    #: Whether the socket was given up before the engine halted for the close.
+    #: Whether **this** socket came back before anyone was told of the close.
+    close_reopened: bool = False
+    #: Whether the socket was given up before anyone was told of the close.
     close_released: bool = False
 
     def clear_close(self) -> None:
-        """Forget the close: reported and reopened, or announced and released."""
+        """Forget the close: told, and the socket is back or given up."""
         self.closed_at = None
         self.closed_detail = ""
-        self.close_observed = False
-        self.close_reopened = False
         self.close_announced = False
+        self.close_reopened = False
         self.close_released = False
 
 
@@ -940,10 +946,8 @@ class Watchdog:
     :attr:`HaltRule.HEARTBEAT_STALE`. A poll arriving while the socket is
     still shut ends nothing, because the socket is still shut.
 
-    Two exceptions: a close no ``evaluate`` has seen outlives its own reopen
-    until the first one reports it, and a close the engine has not halted for
-    outlives its socket's release until it has, or until the socket reopens.
-    See :meth:`record_stream_open` and :meth:`release_socket`.
+    One exception: a close nobody has been told of outlives both its socket's
+    reopen and its release, until :meth:`record_announced` says somebody has.
 
     Not re-announcing an ongoing fault is
     :meth:`EngineRuntime.check_watchdog`'s job, and it does it by reading
@@ -1056,25 +1060,21 @@ class Watchdog:
     ) -> None:
         """The socket is up again.
 
-        Ends the *close* this class reports -- **once something has evaluated
-        it** -- and nothing else. The halt in ``engine_state`` is untouched:
+        Ends the *close* this class reports -- **once somebody has been told
+        of it** -- and nothing else. The halt in ``engine_state`` is untouched:
         rule 9's whole point is that the socket coming back is not evidence
         that the position state is verified, and this class could not end a
         halt if it wanted to -- it has no database and no opinion about one.
 
-        **A close no tick has seen yet outlives the reopen.** Clearing it
-        here unconditionally was rule 9's connection condition failing to
-        fire for the ordinary case: ``reconnect_delay(1)`` is one second and
-        the open is recorded the moment the new session authenticates, so a
-        1006 closes and reopens inside about 1.0-1.5s, entirely between two
-        ticks of the 5.0s supervisor -- and the condition was gone before
-        anything asked. The connection was lost all the same, neither socket
+        **A close nobody has been told of outlives the reopen.** A 1006 closes
+        and reopens inside about 1.0-1.5s, entirely between two ticks of the
+        5.0s supervisor, and one behind the owner's own halt can come and go
+        without a word. The connection was lost all the same, neither socket
         replays, and on ``trade_updates`` that is precisely the unverified
         position state rule 9 names.
 
-        So the close is held until :meth:`evaluate` reports it, and cleared
-        **on that observation** rather than on this call. Not a latch: one
-        close, one halt, and :meth:`evaluate` is where the clearing happens.
+        So the close is held until :meth:`record_announced`, and cleared
+        there. Not a latch: one close is told once.
 
         **It ends only this socket's close.** One shared slot meant a reopen
         here cleared -- or worse, marked *"has since reconnected"* -- a close
@@ -1083,7 +1083,7 @@ class Watchdog:
         """
         moment = _utc(at)
         state = self._state(socket)
-        if state.closed_at is not None and not state.close_observed:
+        if state.closed_at is not None and not state.close_announced:
             state.close_reopened = True
         else:
             state.clear_close()
@@ -1094,35 +1094,30 @@ class Watchdog:
     ) -> None:
         """The websocket closed, for the stated reason if the transport gave one.
 
-        A second close on **the same socket** inside one unobserved window
-        replaces the first: the condition is *that socket dropped*, the latest
-        drop is the one to report, and it is pending again whatever the
-        previous one's state was. A close on a *different* socket is a
-        different close and is kept beside it, so two feeds dropping at once
-        are two halts rather than one report attributed to whichever arrived
-        last.
+        A second close on **the same socket** before anyone is told of the
+        first replaces it: the condition is *that socket dropped*, and the
+        latest drop is the one to report. A close on a *different* socket is a
+        different close and is kept beside it, so each is told under its own
+        name.
 
         A failed reconnect lands here too. The socket never came back, so it is
         the same lost connection, announced if the first close was.
         """
         state = self._state(socket)
-        if state.close_reopened:
-            state.close_announced = False
         state.closed_at = _utc(at)
         state.closed_detail = detail or "no reason given"
-        state.close_observed = False
         state.close_reopened = False
         state.close_released = False
 
     def release_socket(self, *, socket: str) -> None:
         """The engine gave this socket up, at the bell or at shutdown.
 
-        A close the engine has halted for ends here. Nothing is trying to
+        A close somebody has been told of ends here. Nothing is trying to
         reopen a socket the engine is deliberately not holding, so reporting it
         again on every tick would undo each resume until the next open. Any
-        other close is kept until the engine has halted for it, once, or the
-        socket reopens: one no tick has seen yet, and one hidden behind a halt
-        that says nothing about it, such as the owner's own.
+        other close is kept until somebody has been told, once: one no tick
+        has seen yet, and one hidden behind a halt that says nothing about it,
+        such as the owner's own.
 
         **This is not a resume.** The halt that close caused stands until a
         human ends it.
@@ -1135,19 +1130,21 @@ class Watchdog:
         else:
             state.close_released = True
 
-    def record_announced(self, decision: HaltDecision) -> None:
-        """The engine halted for ``decision``, so its close has been told.
+    def record_announced(self, decision: HaltDecision) -> bool:
+        """``decision``'s close is told now. True when it had not been before.
 
-        Only a close cares: see :meth:`release_socket`.
+        Only a close cares: see :meth:`record_stream_open` and
+        :meth:`release_socket`.
         """
         if decision.rule is not HaltRule.STREAM_CLOSED:
-            return
+            return False
         state = self._sockets.get(decision.inputs["socket"])
-        if state is None or state.closed_at is None:
-            return
+        if state is None or state.closed_at is None or state.close_announced:
+            return False
         state.close_announced = True
-        if state.close_released:
+        if state.close_reopened or state.close_released:
             state.clear_close()
+        return True
 
     def _state(self, socket: str | None) -> _SocketLiveness:
         """This socket's record, created on first sight.
@@ -1339,7 +1336,7 @@ class Watchdog:
                     "The engine halted itself; the socket may reconnect but the "
                     "halt does not clear without an explicit resume."
                 )
-            decision = self._decide(
+            return self._decide(
                 HaltRule.STREAM_CLOSED,
                 _bounded(reason),
                 {
@@ -1359,14 +1356,6 @@ class Watchdog:
                 },
                 moment,
             )
-            # Observed. That is what ends a close the socket has recovered
-            # from -- see `record_stream_open`. A socket still shut keeps
-            # being reported, because nothing here latches and the fault is
-            # still present; `release_socket` is what ends that one.
-            state.close_observed = True
-            if reconnected:
-                state.clear_close()
-            return decision
 
         # After the close and before staleness. A socket that dropped mid
         # handshake is both, and the close is the cause; a socket that never
@@ -1478,23 +1467,24 @@ class Watchdog:
         return None
 
     def _pending_close(self) -> tuple[str | None, _SocketLiveness] | None:
-        """The oldest close no ``evaluate`` has retired yet, if there is one.
+        """The close to report next, if there is one.
 
-        Oldest first, and the socket name breaks a tie, so two feeds dropping
-        in the same instant are reported in a fixed order rather than in
-        whatever order the dict happens to hold. One decision per tick: the
-        next tick reports the next close, and no lost connection is forgotten
-        without having been reported at least once.
+        One nobody has been told of comes first, or a socket that stays down
+        would hide every later close. Then oldest first, and the socket name
+        breaks a tie, so two feeds dropping in the same instant are reported in
+        a fixed order. One decision per tick: the next tick reports the next
+        close.
         """
-        pending: list[tuple[datetime, str, str | None, _SocketLiveness]] = []
+        pending: list[tuple[bool, datetime, str, str | None, _SocketLiveness]] = []
         for name, state in self._sockets.items():
-            closed_at = state.closed_at
-            if closed_at is not None:
-                pending.append((closed_at, name or "", name, state))
+            if state.closed_at is not None:
+                pending.append(
+                    (state.close_announced, state.closed_at, name or "", name, state)
+                )
         if not pending:
             return None
-        chosen = min(pending, key=lambda item: (item[0], item[1]))
-        return chosen[2], chosen[3]
+        chosen = min(pending, key=lambda item: item[:3])
+        return chosen[3], chosen[4]
 
     def _judged_names(self) -> list[str]:
         """Every named socket staleness could be asked about, in a fixed order.
@@ -1753,6 +1743,12 @@ class EngineRuntime:
         #: process wrote. Already truncated through :func:`_bounded`, so it
         #: compares equal to what a read brings back.
         self._recorded_reason: str | None = None
+        #: The sockets this engine's own halt has already named to the owner,
+        #: so one that keeps dropping is told once per halt.
+        self._sockets_named: set[str | None] = set()
+        #: The fault :meth:`_log_ongoing` last logged as masked, so a halt
+        #: that hides one for hours logs it once.
+        self._masked_logged: tuple[HaltRule, str | None, str | None] | None = None
 
     # -- state a caller can read ------------------------------------------
 
@@ -2093,7 +2089,7 @@ class EngineRuntime:
                 inputs={"asked": len(asked), "refused": contracts},
             )
 
-        malformed = sum(1 for symbol in asked if not _EQUITY_TICKER.match(symbol))
+        malformed = sum(1 for symbol in asked if not _EQUITY_TICKER.fullmatch(symbol))
         if malformed:
             return self._refuse_markets_visible(
                 rule=(
@@ -2421,9 +2417,17 @@ class EngineRuntime:
         :meth:`_repair_unrecorded_halt` writes the halt that was announced,
         and the engine ends up genuinely halted, awaiting the explicit resume
         rule 9 requires.
+
+        **A stream that closes while the engine is halted is told either way,
+        and when depends on whose halt it is.** Behind this engine's own halt
+        it is told at once, and the resume that halt already needs covers it.
+        Behind anybody else's it waits, reconnected or not, and halts the
+        engine once after their resume: that halt was not about a lost
+        connection, and nor was the resume.
         """
         decision = self._watchdog.evaluate(self._now())
         if decision is None:
+            self._masked_logged = None
             # The fault ended, and any announcement belonged to that episode,
             # so clear it: see `_announced`. `_recorded` describes the row and
             # is left alone.
@@ -2452,10 +2456,53 @@ class EngineRuntime:
             if not recorded and self._retry_persist(decision):
                 recorded = True
             self._log_ongoing(decision, recorded=recorded)
-            return None
+            if not self._tell_another_close(decision):
+                return None
+            if self._halt_is_recorded() or self._announced is not None:
+                return None
+            # A resume landed before that was told, so it did not cover it.
         self.halt(decision)
         self._watchdog.record_announced(decision)
         return decision
+
+    def _tell_another_close(self, decision: HaltDecision) -> bool:
+        """Tell the owner of a close behind this engine's own halt, if it is news.
+
+        True when a notification went out. Once per socket per halt: one that
+        keeps dropping while the halt stands is one fault, and the halt or an
+        earlier notice has named it.
+        """
+        if self._recorded is None and self._announced is None:
+            return False
+        if not self._watchdog.record_announced(decision):
+            return False
+        socket = decision.inputs["socket"]
+        if socket in self._sockets_named:
+            return False
+        self._sockets_named.add(socket)
+        correlation_id = self._correlation_ids()
+        channels = self._channels_for(HALT_EVENT)
+        logger.warning(
+            "another stream closed while the engine was halted: %s",
+            decision.reason,
+            extra={
+                "event": "engine_halt_another_close",
+                "rule": decision.rule.value,
+                "reason": decision.reason,
+                "inputs": dict(decision.inputs),
+                "channels": list(channels),
+                "at": decision.at.isoformat(),
+                "correlation_id": correlation_id,
+            },
+        )
+        self._emit(
+            title="Another stream closed",
+            body=_another_close_body(decision),
+            at=decision.at,
+            channels=channels,
+            correlation_id=correlation_id,
+        )
+        return True
 
     def _log_ongoing(self, decision: HaltDecision, *, recorded: bool) -> None:
         """One line for a fault that is real but not news. The level says why.
@@ -2473,7 +2520,8 @@ class EngineRuntime:
         states a reason that is no longer the whole truth, and at DEBUG a
         post-incident reader asking *"when did the feed die?"* has nothing at
         all. The same line covers a halt no row took: an announcement with no
-        record is a gap in the record by definition.
+        record is a gap in the record by definition. Once per fault, because
+        the first line answers that question and a halt can stand for days.
 
         The comparison is against :attr:`_recorded`, which
         :meth:`_halt_is_recorded` holds only while the row still carries the
@@ -2483,8 +2531,15 @@ class EngineRuntime:
         that may not describe the fault.
         """
         masked = self._recorded is not decision.rule
+        fault = (
+            decision.rule,
+            decision.inputs.get("socket"),
+            decision.inputs.get("closed_at"),
+        )
+        news = masked and fault != self._masked_logged
+        self._masked_logged = fault if masked else None
         logger.log(
-            logging.WARNING if masked else logging.DEBUG,
+            logging.WARNING if news else logging.DEBUG,
             (
                 "the watchdog reports %s, and the halt in force does not "
                 "describe it"
@@ -2508,8 +2563,8 @@ class EngineRuntime:
                 "policy": (
                     "an ongoing fault is not announced again while a halt is "
                     "in force; a record that does not describe the fault is "
-                    "logged at WARNING, because the record is what rule 8 is "
-                    "about"
+                    "logged once at WARNING, because the record is what rule 8 "
+                    "is about"
                 ),
                 "at": decision.at.isoformat(),
             },
@@ -2683,6 +2738,7 @@ class EngineRuntime:
         # the record whatever rule caused it.
         self._recorded = decision.rule if persisted else None
         self._recorded_reason = _bounded(decision.reason) if persisted else None
+        self._sockets_named = {decision.inputs.get("socket")}
 
     def _retry_persist(self, decision: HaltDecision) -> bool:
         """Write a halt this process announced and the database refused. Again.
