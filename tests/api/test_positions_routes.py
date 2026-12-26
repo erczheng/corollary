@@ -202,7 +202,12 @@ class StubProvider(MarketDataProvider):
         self.bar_queries.append((tuple(symbols), start))
         if self.fail_bars:
             raise ProviderError("the options bar endpoint is unavailable")
-        return {s: self.bars[s] for s in symbols if s in self.bars}
+        # The vendor leaves out a bar stamped before ``start``.
+        return {
+            s: [bar for bar in self.bars[s] if start is None or bar.at >= start]
+            for s in symbols
+            if s in self.bars
+        }
 
     async def option_chain(
         self,
@@ -849,7 +854,9 @@ def test_value_history_starts_at_the_opening_fill_not_the_position(
     ]
     assert [point["value"] for point in aapl["valueHistory"]] == [1255.0, 1400.0]
     asked = {symbols: start for symbols, start in stub_provider.bar_queries}
-    assert any(start == entry for start in asked.values())
+    # A daily bar is stamped at midnight New York, before the fill.
+    midnight = datetime(2026, 9, 8, 4, 0, tzinfo=timezone.utc)
+    assert any(start == midnight for start in asked.values())
 
 
 def test_a_re_entered_symbol_measures_from_the_latest_entry(
@@ -868,7 +875,8 @@ def test_a_re_entered_symbol_measures_from_the_latest_entry(
     ) as client:
         positions_of(client)
 
-    assert any(start == reentry for _, start in stub_provider.bar_queries)
+    midnight = reentry.replace(hour=4, minute=0, second=0)
+    assert any(start == midnight for _, start in stub_provider.bar_queries)
 
 
 def test_no_fill_row_means_an_empty_series_rather_than_a_made_up_one(
@@ -916,13 +924,18 @@ def test_a_bar_outage_does_not_blank_the_book(
     with TestClient(
         build_app(broker=paper_broker, provider=provider, db_engine=db_engine)
     ) as client:
-        with caplog.at_level(logging.WARNING):
+        with caplog.at_level(logging.INFO):
             rows = positions_of(client)
 
     assert len(rows) == 9
     assert any(
         getattr(r, "event", "") == "position_bars_unavailable" for r in caplog.records
     )
+    # The one position whose fill is stored is missing its bars, not its fill.
+    (assembled,) = [
+        r for r in caplog.records if getattr(r, "event", "") == "positions_assembled"
+    ]
+    assert getattr(assembled, "without_entry_fill") == 8
 
 
 def test_the_fill_lookup_is_scoped_to_the_book(
@@ -1494,6 +1507,77 @@ def test_an_mleg_working_order_reads_its_action_from_legs_and_price(
     assert rows[0]["positionId"] is None
 
 
+@pytest.mark.parametrize(
+    ("limit_price", "side", "contract"),
+    [
+        ("3.50", "BTC", "$470/$460 Put Credit Spread Jan 15"),
+        ("-3.50", "STC", "$470/$460 Put Debit Spread Jan 15"),
+    ],
+)
+def test_a_closing_mleg_order_is_named_for_the_structure_it_closes(
+    stub_provider: StubProvider,
+    db_engine: Engine,
+    limit_price: str,
+    side: str,
+    contract: str,
+) -> None:
+    """Paying a debit to close ends a credit spread, and the other way round."""
+    rows = working_of(
+        [
+            mleg_order(
+                "w-close",
+                "AMD270115P00470000",
+                "AMD270115P00460000",
+                shorts=(0,) if side == "BTC" else (1,),
+                status="new",
+                order_type="limit",
+                limit_price=Decimal(limit_price),
+                closing=(0, 1),
+            )
+        ],
+        stub_provider,
+        db_engine,
+    )
+
+    assert rows[0]["side"] == side
+    assert rows[0]["contract"] == contract
+
+
+def refused_because(caplog: pytest.LogCaptureFixture) -> str:
+    (record,) = [
+        r
+        for r in caplog.records
+        if getattr(r, "event", "") == "working_order_unrepresentable"
+    ]
+    return str(getattr(record, "detail"))
+
+
+@pytest.mark.parametrize(
+    ("order_type", "limit_price", "reason"),
+    [("market", None, "order type 'market'"), ("limit", Decimal(0), "net price")],
+)
+def test_a_refused_mleg_order_is_logged_with_its_own_reason(
+    stub_provider: StubProvider,
+    db_engine: Engine,
+    caplog: pytest.LogCaptureFixture,
+    order_type: str,
+    limit_price: Decimal | None,
+    reason: str,
+) -> None:
+    order = mleg_order(
+        "w-priceless",
+        "NVDA261218P00215000",
+        "NVDA261218P00210000",
+        status="new",
+        order_type=order_type,
+        limit_price=limit_price,
+    )
+    with caplog.at_level(logging.WARNING):
+        assert working_of([order], stub_provider, db_engine) == []
+
+    assert reason in refused_because(caplog)
+
+
 def test_a_roll_has_no_single_action_and_is_refused(
     stub_provider: StubProvider, db_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1518,10 +1602,7 @@ def test_a_roll_has_no_single_action_and_is_refused(
         )
 
     assert rows == []
-    assert any(
-        getattr(r, "event", "") == "working_order_unrepresentable"
-        for r in caplog.records
-    )
+    assert "roll" in refused_because(caplog)
 
 
 def test_an_unrecognised_status_is_reported_rather_than_assumed_live(
