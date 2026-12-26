@@ -478,7 +478,10 @@ describe('the chain is fetched for one underlying at a time', () => {
     expect(chains.getByText('Page 2 of 3')).toBeInTheDocument()
   })
 
-  it('stays put when the open row has no quote and so no ticket', async () => {
+  it.each([
+    ['before it moves', 3],
+    ['as it moves', 2],
+  ])('stays put when the open row loses its quote, and so its ticket, %s', async (_, movesAt) => {
     let read = 1
     const ladder = () =>
       Array.from({ length: 40 }, (_, i) => ({
@@ -486,7 +489,7 @@ describe('the chain is fetched for one underlying at a time', () => {
         symbol: `NVDA260914C00${200 + i}000`,
         strike: 200 + i,
         bid: i === 0 && read > 1 ? null : CHAIN[0].bid,
-        volume: i === 0 && read > 2 ? 1 : 1_000 - i,
+        volume: i === 0 && read >= movesAt ? 1 : 1_000 - i,
       }))
     serve({ chain: () => jsonResponse(200, ladder()) })
     render(<App />)
