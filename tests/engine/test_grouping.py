@@ -906,6 +906,106 @@ def test_a_spread_with_one_leg_closed_and_bought_back_stays_grouped() -> None:
     assert [group.order_id for group in result.groups] == ["spread"]
 
 
+PUT_680 = "SPY270115P00680000"
+
+OPEN_WIDE_CONDOR = [
+    (PUT_680, PositionIntent.BUY_TO_OPEN, 1),
+    (PUT_700, PositionIntent.SELL_TO_OPEN, 1),
+    (CALL_760, PositionIntent.SELL_TO_OPEN, 1),
+    (CALL_770, PositionIntent.BUY_TO_OPEN, 1),
+]
+
+
+def leg_order(order_id: str, leg: tuple[str, PositionIntent, int], *, hour: int) -> Order:
+    """One leg traded on its own, as a simple order."""
+    (nested,) = spread_order(order_id, [leg], hour=hour).legs
+    return replace(nested, id=order_id, order_class=OrderClass.SIMPLE)
+
+
+def wide_condor_history() -> list[Order]:
+    """The spread's short put is bought back, and a condor sells it again."""
+    return [
+        spread_order("old", OPEN_SPREAD, hour=16),
+        leg_order("buy-back", CLOSE_SPREAD[1], hour=17),
+        spread_order("condor", OPEN_WIDE_CONDOR, hour=18),
+    ]
+
+
+@pytest.mark.risk
+def test_a_half_closed_spread_does_not_claim_the_leg_a_later_condor_opened() -> None:
+    """Claimed by the old spread, the condor's call wing reads as a naked short."""
+    result = group_positions(
+        (
+            make_position(PUT_680, 1),
+            make_position(PUT_690, 1),
+            make_position(PUT_700, -1),
+            make_position(CALL_760, -1),
+            make_position(CALL_770, 1),
+        ),
+        wide_condor_history(),
+    )
+
+    assert {p.id: p.risk_class for p in result.positions} == {
+        "condor": RiskClass.DEFINED,
+        PUT_690: RiskClass.LONG_PREMIUM,
+    }
+    (decline,) = result.declined
+    assert (decline.order_id, decline.rule) == ("old", DeclineRule.CLOSED_SINCE)
+
+
+@pytest.mark.risk
+def test_a_spread_whose_other_leg_closes_after_the_condor_opens_does_not_claim_it() -> None:
+    """The short put is never at zero: the condor sells a second one first."""
+    result = group_positions(
+        condor_positions(),
+        [
+            spread_order("old", OPEN_SPREAD, hour=16),
+            leg_order("sell-out", CLOSE_SPREAD[0], hour=17),
+            spread_order("condor", OPEN_CONDOR, hour=18),
+            leg_order("buy-back", CLOSE_SPREAD[1], hour=19),
+        ],
+    )
+
+    (condor,) = result.positions
+    assert (condor.id, condor.risk_class) == ("condor", RiskClass.DEFINED)
+
+
+@pytest.mark.risk
+def test_the_older_spread_keeps_its_legs_once_the_later_condor_is_gone() -> None:
+    """Nothing newer can use the short put, so it stays beside its long."""
+    result = group_positions(
+        (make_position(PUT_690, 1), make_position(PUT_700, -1)),
+        [
+            *wide_condor_history(),
+            leg_order("out-680", (PUT_680, PositionIntent.SELL_TO_CLOSE, 1), hour=19),
+            leg_order("out-760", (CALL_760, PositionIntent.BUY_TO_CLOSE, 1), hour=19),
+            leg_order("out-770", (CALL_770, PositionIntent.SELL_TO_CLOSE, 1), hour=19),
+        ],
+    )
+
+    assert [(p.id, p.risk_class) for p in result.positions] == [("old", RiskClass.DEFINED)]
+
+
+def test_declines_stay_oldest_first_when_a_newer_order_is_read_first() -> None:
+    unfilled = spread_order("cancelled", OPEN_SPREAD, hour=17)
+    cancelled = replace(
+        unfilled,
+        filled_quantity=Decimal(0),
+        legs=tuple(replace(leg, filled_quantity=Decimal(0)) for leg in unfilled.legs),
+    )
+    result = group_positions(
+        (
+            make_position(PUT_680, 1),
+            make_position(PUT_690, 1),
+            make_position(PUT_700, -1),
+            make_position(CALL_760, -1),
+            make_position(CALL_770, 1),
+        ),
+        [*wide_condor_history(), cancelled],
+    )
+    assert [d.order_id for d in result.declined] == ["old", "cancelled"]
+
+
 # --------------------------------------------------------------------------
 # Hand-authored structures the account does not hold
 # --------------------------------------------------------------------------

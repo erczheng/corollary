@@ -68,7 +68,9 @@ broker aggregates per OCC symbol and does not split by order, so splitting a
 row across two groups would mean pro-rating a cost basis nobody sent. When two
 proposals want the same symbol the older one takes it and the later is declined
 with :attr:`DeclineRule.LEG_ALREADY_GROUPED` — visibly, not silently. An older
-one that later orders closed is no longer a proposal: see :func:`_last_flat`.
+one that later orders closed is no longer a proposal, and one that lost a leg
+to a later ``mleg`` order goes last: see :func:`_last_flat` and
+:func:`_reopened`.
 
 **Corollary's own five ``Position`` fields are absent, and in this phase that
 is correct rather than a gap.** Nothing Corollary opened exists, so
@@ -209,8 +211,9 @@ class DeclineRule(StrEnum):
     #: The held quantities are not a whole multiple of the ratios, or the
     #: legs disagree on how many copies of the structure are held.
     RATIO_MISMATCH = "ratio_mismatch"
-    #: Every leg has been at zero contracts since this order filled, so what is
-    #: held now was opened by later orders.
+    #: Every leg has been at zero contracts since this order filled, or one has
+    #: and a later ``mleg`` order's group holds it now. What is held there was
+    #: opened by later orders.
     CLOSED_SINCE = "closed_since"
     #: An older proposal already claimed one of these symbols.
     LEG_ALREADY_GROUPED = "leg_already_grouped"
@@ -518,7 +521,17 @@ def group_positions(
     claimed: set[str] = set()
     last_flat = _last_flat(held, orders)
 
-    for order in proposals:
+    # An order that lost a leg to a later mleg order goes last: it groups only
+    # if nothing newer can. The sort is stable, so the rest stay oldest first.
+    reopened = _reopened(proposals, last_flat)
+    by_claim = sorted(
+        proposals,
+        key=lambda order: any(
+            leg.symbol in reopened and _flat_since(leg, last_flat) for leg in order.legs
+        ),
+    )
+
+    for order in by_claim:
         outcome = _evaluate(order, held, occ_by_symbol, claimed, terms, last_flat)
         if isinstance(outcome, ProposalDeclined):
             declined.append(outcome)
@@ -533,6 +546,7 @@ def group_positions(
         logical.append(_single(position, occ_by_symbol[symbol], terms))
 
     logical.sort(key=lambda item: min(row_order[leg.symbol] for leg in item.legs))
+    declined.sort(key=lambda decision: (decision.at, decision.order_id))
 
     every_leg = [leg for item in logical for leg in item.legs]
     unknown = tuple(leg.symbol for leg in every_leg if leg.multiplier is None)
@@ -588,6 +602,23 @@ def _last_flat(
 def _flat_since(leg: Order, last_flat: Mapping[str, datetime]) -> bool:
     flat_at = last_flat.get(leg.symbol)
     return flat_at is not None and leg.filled_at is not None and flat_at >= leg.filled_at
+
+
+def _reopened(proposals: Sequence[Order], last_flat: Mapping[str, datetime]) -> set[str]:
+    """The held symbols an ``mleg`` order opened again after they were at zero.
+
+    A plain order that buys one leg back is left out on purpose: it opened no
+    structure of its own, so the spread it completes keeps its legs.
+    """
+    return {
+        leg.symbol
+        for order in proposals
+        for leg in order.legs
+        if leg.position_intent in _OPENING_SIDE
+        and leg.symbol in last_flat
+        and leg.filled_at is not None
+        and leg.filled_at > last_flat[leg.symbol]
+    }
 
 
 def _evaluate(
@@ -683,10 +714,18 @@ def _evaluate(
             ratios=":".join(str(ratio) for ratio in ratios),
         )
 
+    closed = [leg.symbol for leg in order.legs if _flat_since(leg, last_flat)]
     unit_counts: list[int] = []
     legs: list[PositionLeg] = []
     for leg, expected, ratio in zip(order.legs, expected_sides, ratios, strict=True):
         if leg.symbol in claimed:
+            if closed:
+                return decline(
+                    DeclineRule.CLOSED_SINCE,
+                    "a leg was closed after this order filled, and another "
+                    "mleg order's group holds a leg now",
+                    symbols=",".join(closed),
+                )
             return decline(
                 DeclineRule.LEG_ALREADY_GROUPED,
                 "an older mleg order already claimed this symbol; a broker "
@@ -734,7 +773,7 @@ def _evaluate(
             )
         )
 
-    if all(_flat_since(leg, last_flat) for leg in order.legs):
+    if len(closed) == len(order.legs):
         return decline(
             DeclineRule.CLOSED_SINCE,
             "every leg was closed after this order filled; what is held now "
