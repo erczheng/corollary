@@ -513,8 +513,8 @@ export function Settings() {
                       </select>
                     </div>
                     {/* The engine composes this: it is the static help plus
-                        whatever the *running process* disagrees about, since a
-                        stored feed only takes effect on restart. A page that
+                        whatever the *running process* disagrees about, since
+                        the provider never reads the stored feed. A page that
                         showed the stored value with no such sentence would be
                         claiming the engine is doing something it is not. */}
                     <p className="mt-1 max-w-prose text-caption text-on-surface-variant">
