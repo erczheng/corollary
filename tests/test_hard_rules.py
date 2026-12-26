@@ -113,12 +113,10 @@ FIXTURES = REPO_ROOT / "tests" / "fixtures"
 #: yields a path that does not exist, so its staleness raise sees nothing
 #: wrong with a scope that has quietly emptied.
 #:
-#: **The glob is deliberately non-recursive.** A future
-#: ``tests/fixtures/recorders/record_x.py`` would fall outside it, and so
-#: outside every guard below -- a recorder lives beside the existing ones or
-#: the pattern changes with it. What ``KNOWN_RECORDERS`` catches is a move
-#: of the known ones, which is where written credentials would lose their
-#: guard.
+#: **The glob is deliberately non-recursive**: a recorder lives beside the
+#: existing ones, or the pattern changes with it. One moved or written
+#: anywhere else under ``tests/`` would be outside every guard below, so
+#: :func:`test_every_fixture_recorder_is_inside_the_vendor_surface` fails on it.
 RECORDER_GLOB = "record_*.py"
 RECORDERS = tuple(sorted(FIXTURES.glob(RECORDER_GLOB)))
 
@@ -238,6 +236,11 @@ def scripts() -> tuple[Path, ...]:
             "in this one."
         )
     return SCRIPT_FILES
+
+
+def _outside_the_glob(root: Path, pattern: str, found: tuple[Path, ...]) -> list[str]:
+    """Files under ``root``, at any depth, that match ``pattern`` but no guard walks."""
+    return sorted(p.relative_to(root).as_posix() for p in set(root.rglob(pattern)) - set(found))
 
 
 def vendor_surface() -> tuple[Path, ...]:
@@ -702,6 +705,7 @@ def test_every_fixture_recorder_is_inside_the_vendor_surface() -> None:
         "calls a live vendor is in no guard's scope until it is in this one."
     )
     assert set(recorders()) <= set(vendor_surface())
+    assert _outside_the_glob(REPO_ROOT / "tests", RECORDER_GLOB, recorders()) == []
 
 
 @pytest.mark.risk
@@ -719,6 +723,17 @@ def test_every_script_is_inside_the_vendor_surface() -> None:
         f"{sorted(KNOWN_SCRIPTS - found)}."
     )
     assert set(scripts()) <= set(vendor_surface())
+    assert _outside_the_glob(SCRIPTS, SCRIPT_GLOB, scripts()) == []
+
+
+@pytest.mark.risk
+def test_a_recorder_moved_into_a_subfolder_is_noticed(tmp_path: Path) -> None:
+    kept = tmp_path / "record_a.py"
+    moved = tmp_path / "recorders" / "record_b.py"
+    moved.parent.mkdir()
+    kept.write_text("", encoding="utf-8")
+    moved.write_text("", encoding="utf-8")
+    assert _outside_the_glob(tmp_path, RECORDER_GLOB, (kept,)) == ["recorders/record_b.py"]
 
 
 @pytest.mark.risk
@@ -1092,7 +1107,7 @@ def _openfigi_mapping_posts(rel: str, tree: ast.Module) -> set[int]:
 def _is_websocket_frame_write(path: PurePath, func: ast.Attribute) -> bool:
     """``self._connection.send(...)`` in ``corollary/sockets.py``, and nothing else."""
     return (
-        path.name == "sockets.py"
+        path == PurePosixPath("corollary/sockets.py")
         and func.attr == "send"
         and isinstance(func.value, ast.Attribute)
         and func.value.attr == "_connection"
@@ -1550,6 +1565,14 @@ def test_a_read_or_a_literal_non_write_lookup_does_not_trip(source: str) -> None
 
 
 @pytest.mark.risk
+@pytest.mark.parametrize("rel", ["corollary/data/providers/sockets.py", "scripts/sockets.py"])
+def test_the_websocket_exemption_holds_in_exactly_one_file(rel: str) -> None:
+    source = "async def f(self, r):\n    await self._connection.send(r)\n"
+    assert _write_verb_offenders("corollary/sockets.py", source) == []
+    assert _write_verb_offenders(rel, source) != []
+
+
+@pytest.mark.risk
 @pytest.mark.parametrize(
     "rel",
     [
@@ -1691,15 +1714,17 @@ def _module_file(module: str) -> Path | None:
     return None
 
 
-def _transitive_corollary_imports(module: str) -> dict[str, set[str]]:
+def _transitive_corollary_imports(module: str) -> tuple[dict[str, set[str]], list[str]]:
     """Every module reachable from ``module`` through ``corollary.*`` imports.
 
     Keyed by importing module, valued by what it imports (including
     third-party names, so the SDK is seen wherever it is imported). Parent
     packages are walked too, because importing ``a.b.c`` executes
-    ``a/__init__.py`` and ``a/b/__init__.py``.
+    ``a/__init__.py`` and ``a/b/__init__.py``. The second value is every
+    dynamic import on the way whose target is not a literal.
     """
     seen: dict[str, set[str]] = {}
+    unknown: list[str] = []
     queue = [module]
     while queue:
         current = queue.pop()
@@ -1708,14 +1733,15 @@ def _transitive_corollary_imports(module: str) -> dict[str, set[str]]:
         path = _module_file(current)
         if path is None:
             continue
-        names, _ = _module_imports(
+        names, dynamic = _module_imports(
             current, _tree(path), is_package=path.name == "__init__.py"
         )
         seen[current] = names
+        unknown += dynamic
         parts = current.split(".")
         parents = [".".join(parts[:i]) for i in range(1, len(parts))]
         queue.extend(n for n in names | set(parents) if n.startswith("corollary"))
-    return seen
+    return seen, unknown
 
 
 @pytest.mark.risk
@@ -1737,8 +1763,9 @@ def test_the_openfigi_provider_cannot_reach_the_broker() -> None:
     direct = _broker_reach_offenders(module, path.read_text(encoding="utf-8"))
     assert direct == [], f"{OPENFIGI_EXEMPT_PATH} can reach the broker: {direct}"
 
-    closure = _transitive_corollary_imports(module)
+    closure, dynamic = _transitive_corollary_imports(module)
     assert module in closure, "the closure walk did not start from the file"
+    assert dynamic == [], f"{OPENFIGI_EXEMPT_PATH} reaches an import it cannot name: {dynamic}"
     reached = sorted(
         f"{importer} -> {name}"
         for importer, names in closure.items()
@@ -1852,7 +1879,7 @@ def test_the_closure_walk_sees_a_relative_import_in_a_parent_package_init(
     (providers / "openfigi.py").write_text("import httpx\n", encoding="utf-8")
     monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
 
-    closure = _transitive_corollary_imports("corollary.data.providers.openfigi")
+    closure, _ = _transitive_corollary_imports("corollary.data.providers.openfigi")
     reached = sorted(
         f"{importer} -> {name}"
         for importer, names in closure.items()
@@ -1861,6 +1888,23 @@ def test_the_closure_walk_sees_a_relative_import_in_a_parent_package_init(
     )
     assert "corollary.data.providers -> corollary.data.providers.alpaca" in reached, reached
     assert all(r.startswith("corollary.data.providers -> ") for r in reached), reached
+
+
+@pytest.mark.risk
+def test_the_closure_walk_reports_a_dynamic_import_in_a_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = tmp_path / "corollary"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "openfigi.py").write_text("import corollary.helper\n", encoding="utf-8")
+    (package / "helper.py").write_text(
+        "import importlib\nimportlib.import_module(name)\n", encoding="utf-8"
+    )
+    monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
+
+    _, dynamic = _transitive_corollary_imports("corollary.openfigi")
+    assert dynamic == ["corollary.helper:2 import_module(<non-literal>)"]
 
 
 #: What ``self._client`` in the exempted file may be constructed with.
