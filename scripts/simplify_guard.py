@@ -73,7 +73,6 @@ from __future__ import annotations
 import argparse
 import ast
 import datetime as dt
-import hashlib
 import json
 import shutil
 import subprocess
@@ -229,7 +228,7 @@ def _public_signatures(body: Iterable[ast.stmt], prefix: str, out: dict[str, str
             # Handlers first, so a name the body also binds keeps the body's signature.
             for handler in getattr(stmt, "handlers", []):
                 _public_signatures(handler.body, prefix, out)
-            for block in (getattr(stmt, "body", []), getattr(stmt, "orelse", []), getattr(stmt, "finalbody", [])):
+            for block in (stmt.body, stmt.orelse, getattr(stmt, "finalbody", [])):
                 _public_signatures(block, prefix, out)
 
 
@@ -321,7 +320,6 @@ def python_surface(source: str, filename: str = "<file>") -> Surface:
             for name in node.names:
                 counts[f"{word} {name}"] += 1
 
-    assert isinstance(tree, ast.Module)
     _public_signatures(tree.body, "", surface.signatures)
     return surface
 
@@ -449,10 +447,6 @@ def _relative(root: Path, cwd: Path, raw: str) -> str | None:
         return None
 
 
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def snapshot(
     root: Path, cwd: Path, files: Sequence[str], now: Callable[[], dt.datetime] | None = None
 ) -> tuple[Path | None, list[str]]:
@@ -476,13 +470,12 @@ def snapshot(
     while directory.exists():
         n += 1
         directory = base.with_name(f"{stamp}-{n}")
-    manifest: dict[str, str] = {}
     for rel in rels:
         target = directory / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(root / rel, target)
-        manifest[rel] = _sha256(target)
-    (directory / MANIFEST).write_text(json.dumps({"files": manifest}, indent=2) + "\n", encoding="utf-8")
+    manifest = {"files": list(dict.fromkeys(rels))}
+    (directory / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return directory, []
 
 
@@ -581,7 +574,7 @@ def overall(verdicts: Sequence[Verdict]) -> int:
 # ----------------------------------------------------------------- main
 
 
-def main(argv: Sequence[str], cwd: Path | None = None, node: str | None = None) -> int:
+def main(argv: Sequence[str], cwd: Path | None = None) -> int:
     parser = argparse.ArgumentParser(prog="simplify_guard.py", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     snap = sub.add_parser("snapshot", help="copy files before a cleanup; print the snapshot directory")
@@ -608,7 +601,7 @@ def main(argv: Sequence[str], cwd: Path | None = None, node: str | None = None) 
     snapshot_dir = Path(args.snapshot)
     if not snapshot_dir.is_absolute():
         snapshot_dir = here / snapshot_dir
-    verdicts = check(root, here, snapshot_dir.resolve(), args.files, node=node)
+    verdicts = check(root, here, snapshot_dir.resolve(), args.files)
     for verdict in verdicts:
         for line in verdict.lines:
             print(line)
