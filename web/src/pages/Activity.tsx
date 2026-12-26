@@ -561,12 +561,29 @@ function Ledger({
 
 /** Exports **every row matching the current search and filter**, not the
  * fifteen on screen.
+/** The most rows `GET /api/activity` serves in one page. */
+const MAX_PAGE_SIZE = 200
+
+/** Every row matching a query. Throws if the ledger moves between pages: the
+ * offsets move with it, so a row would be repeated or missed. */
+async function fetchEveryRow(mode: AccountMode, query: ActivityQuery): Promise<ActivityItem[]> {
+  const items: ActivityItem[] = []
+  let total: number | null = null
+  for (let page = 0; ; page += 1) {
+    const read = await fetchActivity(mode, { ...query, page, pageSize: MAX_PAGE_SIZE })
+    if (total !== null && read.total !== total) throw new Error('The ledger changed mid-export.')
+    total = read.total
+    items.push(...read.items)
+    if (!read.hasMore) return items
+  }
+}
+
  *
  * A CSV is for reconciling against the broker, so exporting one page of a
  * server-paginated ledger and naming it `activity-paper.csv` would be a file
- * that is quietly wrong about how much you traded. It therefore refetches
- * with the page size opened out rather than reusing the page in hand, and
- * says so if that request fails rather than writing a short file. */
+ * that is quietly wrong about how much you traded. It therefore reads every
+ * page again rather than reusing the page in hand, and says so if a request
+ * fails rather than writing a short file. */
 function ExportCsvButton({
   accountMode,
   query,
@@ -587,9 +604,9 @@ function ExportCsvButton({
         onClick={() => {
           setBusy(true)
           setFailed(false)
-          fetchActivity(accountMode, { ...query, page: 0, pageSize: Math.max(total, 1) })
-            .then((full) => {
-              downloadCsv(`activity-${accountMode}.csv`, activityCsvRows(full.items))
+          fetchEveryRow(accountMode, query)
+            .then((items) => {
+              downloadCsv(`activity-${accountMode}.csv`, activityCsvRows(items))
             })
             .catch(() => setFailed(true))
             .finally(() => setBusy(false))

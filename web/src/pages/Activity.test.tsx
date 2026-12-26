@@ -1090,6 +1090,77 @@ describe('A live credit spread', () => {
 })
 
 describe('The ticket draft', () => {
+describe('Export CSV', () => {
+  /** The most rows the API serves in one page. */
+  const MAX_PAGE_SIZE = 200
+
+  /** A ledger behind the API's own page limit. `total` can move between
+   * requests, as it does when a fill lands during an export. */
+  function serveLedger(total: (request: number) => number) {
+    let exportRequests = 0
+    return (params: URLSearchParams): Response => {
+      const page = Number(params.get('page'))
+      const pageSize = Number(params.get('pageSize'))
+      if (pageSize > MAX_PAGE_SIZE) return jsonResponse(422, {})
+      const rows = total(pageSize === MAX_PAGE_SIZE ? exportRequests++ : 0)
+      const items = Array.from({ length: rows }, (_, i) => ({
+        ...FILL_LOSS,
+        id: `row-${i}`,
+        contract: i === 0 ? FILL_LOSS.contract : `AAPL $${i} Call Dec 18`,
+      }))
+      return jsonResponse(200, {
+        items: items.slice(page * pageSize, (page + 1) * pageSize),
+        total: rows,
+        page,
+        pageSize,
+        hasMore: (page + 1) * pageSize < rows,
+      })
+    }
+  }
+
+  let files: string[]
+
+  beforeEach(() => {
+    files = []
+    vi.stubGlobal(
+      'Blob',
+      class {
+        constructor(parts: string[]) {
+          files.push(parts.join(''))
+        }
+      },
+    )
+    URL.createObjectURL = vi.fn(() => 'blob:corollary/1')
+    URL.revokeObjectURL = vi.fn()
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('writes every row of a ledger longer than one page', async () => {
+    stubFetch({ activity: serveLedger(() => 201) })
+    await renderActivity()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }))
+
+    await waitFor(() => expect(files).toHaveLength(1))
+    // A header, then the rows.
+    expect(files[0].split('\n')).toHaveLength(202)
+  })
+
+  it('writes nothing when the ledger moves during the export', async () => {
+    stubFetch({ activity: serveLedger((request) => 201 + request) })
+    await renderActivity()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }))
+
+    expect(await screen.findByText(/Nothing was written/)).toBeInTheDocument()
+    expect(files).toEqual([])
+  })
+})
+
   const TEN: Position = { ...LONG_CALL, quantity: 10 }
   const MOVED: Position = { ...TEN, bid: 17.0, ask: 17.2, last: 17.1, value: 17100 }
 
