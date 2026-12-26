@@ -224,7 +224,7 @@ describe('the command list', () => {
     const palette = await openPalette()
 
     expect(
-      within(palette).queryByRole('option', { name: new RegExp(`Execute ${target.symbol}`) }),
+      within(palette).queryByRole('option', { name: new RegExp(`Dismiss ${target.symbol}`) }),
     ).not.toBeInTheDocument()
   })
 

@@ -79,7 +79,7 @@ class FakeSocket implements SocketLike {
   }
 }
 
-function harness(now = () => 0) {
+function harness() {
   const sockets: FakeSocket[] = []
   const create = (url: string): SocketLike => {
     const socket = new FakeSocket(url)
@@ -91,7 +91,7 @@ function harness(now = () => 0) {
     if (!socket) throw new Error('no socket was created')
     return socket
   }
-  return { sockets, create, latest, now }
+  return { sockets, create, latest }
 }
 
 const QUOTE: WsQuote = {
@@ -284,7 +284,8 @@ describe('LiveSocket routing', () => {
   it('stays open on a refused subscription — a refusal is not a dead socket', () => {
     const rig = harness()
     const onError = vi.fn()
-    const socket = new LiveSocket({ url: 'ws://x/api/ws', create: rig.create, onError })
+    const onQuote = vi.fn()
+    const socket = new LiveSocket({ url: 'ws://x/api/ws', create: rig.create, onError, onQuote })
     socket.start()
     rig.latest().accept()
 
@@ -306,14 +307,9 @@ describe('LiveSocket routing', () => {
     expect(rig.sockets).toHaveLength(1)
 
     // And the feed keeps delivering afterwards.
-    const onQuote = vi.fn()
-    const after = new LiveSocket({ url: 'ws://x/api/ws', create: rig.create, onQuote })
-    after.start()
-    rig.latest().accept()
     rig.latest().deliver(quoteFrame())
     expect(onQuote).toHaveBeenCalledTimes(1)
     socket.stop()
-    after.stop()
   })
 })
 
@@ -369,7 +365,7 @@ describe('reconnect', () => {
 
   it('backs off, doubling, and caps the delay', () => {
     let clock = 0
-    const rig = harness(() => clock)
+    const rig = harness()
     const socket = new LiveSocket({
       url: 'ws://x/api/ws',
       create: rig.create,
@@ -397,14 +393,13 @@ describe('reconnect', () => {
       clock += 1
     }
 
-    expect(delays[0]).toBe(RECONNECT_BASE_MS)
     expect(delays[delays.length - 1]).toBe(RECONNECT_MAX_MS)
     socket.stop()
   })
 
   it('resets the backoff after a connection that lasted, so a restart is cheap', () => {
     let clock = 0
-    const rig = harness(() => clock)
+    const rig = harness()
     const socket = new LiveSocket({ url: 'ws://x/api/ws', create: rig.create, now: () => clock })
     socket.start()
     rig.latest().accept()

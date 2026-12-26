@@ -11,7 +11,6 @@ import type {
   AccountSnapshot,
   ActivityAction,
   ActivityItem,
-  ActivityStats,
   ActivityStatus,
   ApiKeyPresence,
   ArchivedChat,
@@ -20,7 +19,6 @@ import type {
   ChatScript,
   DataFeed,
   DataPlan,
-  DataSourceStatus,
   NewsItem,
   NewsLabel,
   Notification,
@@ -90,8 +88,7 @@ export const MARKET_QUOTE_AT = `${MARKET_TODAY}T19:45:00Z`
 
 /** One year of daily closes. `next` is the PRNG draw, passed in so a series
  * can either share the module-level stream or run on its own seed. The
- * paper and benchmark series must keep drawing from `rand` in this order or
- * their values shift. First run was 2025-08-08 per Corollary's rule of
+ * paper series must keep drawing from `rand` first or its values shift. First run was 2025-08-08 per Corollary's rule of
  * seeding at t0 — no pre-Corollary reconstruction. */
 function buildSeries(
   next: () => number,
@@ -115,11 +112,7 @@ function buildSeries(
   return points
 }
 
-/** Paper and the SPY benchmark are indexed to the same starting value so
- * the overlay is visually comparable. */
 const PAPER_HISTORY = buildSeries(rand, 25_000, 0.0006, 0.018, 0.48)
-
-export const BENCHMARK_HISTORY: PricePoint[] = buildSeries(rand, 25_000, 0.00035, 0.01, 0.5)
 
 /** Cash runs on its own seed so that adding it left the paper series
  * byte-identical. Smaller and calmer than paper — it's real money, sized
@@ -341,46 +334,6 @@ const CASH_ACTIVITY: ActivityItem[] = [
   ...CASH_ACTIVITY_HEAD,
   ...buildActivityTail(20260810, 20, 'cash-act-t', '2026-08-05', 2, 2.8),
 ]
-
-/** The Activity header stats (PRD.md §8.2), computed from the feed rather
- * than stored as separate numbers — a header that disagrees with the rows
- * underneath it is worse than no header at all.
- *
- * Only rows with a realized P&L count. An opening fill, a rejection, and a
- * cash movement each have nothing to contribute to an average return.
- * `amount` is excluded from lifetime P&L for the same reason it is kept off
- * `pnl`: money you moved into the account is not money the account made. */
-export function activityStats(items: ActivityItem[]): ActivityStats {
-  const realized = items.flatMap((a) =>
-    a.pnl !== null && a.pnlPct !== null ? [{ pnl: a.pnl, pnlPct: a.pnlPct }] : [],
-  )
-  const wins = realized.filter((r) => r.pnl > 0)
-  const losses = realized.filter((r) => r.pnl < 0)
-  const mean = (xs: number[]) => (xs.length === 0 ? null : xs.reduce((t, x) => t + x, 0) / xs.length)
-
-  // A closing that booked no realized P&L — the same arithmetic the server
-  // does across `fill` and `realized_trade`, stated over the one feed this
-  // file has. Derived rather than stored for the reason the whole function
-  // is: a count that disagrees with the rows beneath it is worse than none.
-  // A *rejected* close is excluded deliberately — it closed nothing, so it
-  // is not a gap in the ledger, and counting it would report a shortfall
-  // where there is not one.
-  const unbooked = items.filter(
-    (a) => (a.action === 'STC' || a.action === 'BTC') && a.status === 'filled' && a.pnl === null,
-  )
-
-  return {
-    avgWin: mean(wins.map((r) => r.pnl)),
-    avgWinPct: mean(wins.map((r) => r.pnlPct)),
-    avgLoss: mean(losses.map((r) => r.pnl)),
-    avgLossPct: mean(losses.map((r) => r.pnlPct)),
-    lifetimePnl: round2(realized.reduce((t, r) => t + r.pnl, 0)),
-    wins: wins.length,
-    losses: losses.length,
-    notBooked: unbooked.length,
-    notBookedSymbols: [...new Set(unbooked.map((a) => a.contract))].sort(),
-  }
-}
 
 // ---------------------------------------------------------------------- //
 // Open positions (Activity page)
@@ -1653,7 +1606,7 @@ export const RISK_LIMITS: RiskLimit[] = [
 export const AUDIT_LOG: AuditLogEntry[] = [
   { id: 'audit-1', time: '2026-07-15T14:00:00Z', category: 'risk', field: 'max_risk_per_trade_pct', previousValue: '5', newValue: '7' },
   { id: 'audit-2', time: '2026-06-02T09:30:00Z', category: 'risk', field: 'max_concurrent_positions', previousValue: '6', newValue: '8' },
-  { id: 'audit-3', time: '2026-05-18T11:05:00Z', category: 'feed', field: 'stockHistorical', previousValue: 'iex', newValue: 'sip' },
+  { id: 'audit-3', time: '2026-05-18T11:05:00Z', category: 'feed', field: 'ALPACA_STOCK_FEED_HISTORICAL', previousValue: 'iex', newValue: 'sip' },
   // Phase 3 decision 21: a manual news watch. Present so the `watchlist`
   // branch of `auditFieldLabel` is reachable on screen, not only in a test.
   { id: 'audit-4', time: '2026-05-04T13:20:00Z', category: 'watchlist', field: 'PLTR', previousValue: 'not watched', newValue: 'watched' },
@@ -1663,7 +1616,7 @@ export const AUDIT_LOG: AuditLogEntry[] = [
 ]
 
 // ---------------------------------------------------------------------- //
-// Notifications + data sources + sentiment accuracy (Settings page)
+// Notifications + sentiment accuracy (Settings page)
 // ---------------------------------------------------------------------- //
 
 export const NOTIFICATION_ROUTES: NotificationRoute[] = [
@@ -1714,13 +1667,6 @@ export const NOTIFICATIONS: Notification[] = [
   // unreachable in one of the two accounts, and "the bell shows a count"
   // would be a state only ever seen in Paper.
   { id: 'notif-8', time: '2026-08-06T18:40:00Z', event: 'daily_loss_halt', severity: 'critical', title: 'Daily loss halt', detail: 'Session loss reached 20% of equity — new entries halted. Managed exits still running.', read: false, account: 'cash', correlationId: 'corr-fixture-8' },
-]
-
-export const DATA_SOURCES: DataSourceStatus[] = [
-  { name: 'Alpaca (execution + data)', status: 'connected', detail: 'Paper account, Basic plan' },
-  { name: 'Finnhub (news + calendar)', status: 'connected', detail: 'Rate limit: 42/60 req/min' },
-  { name: 'FRED (macro)', status: 'connected', detail: 'Daily refresh' },
-  { name: 'StockTwits (social)', status: 'degraded', detail: 'Rate limited — retrying' },
 ]
 
 // ---------------------------------------------------------------------- //

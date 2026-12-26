@@ -118,6 +118,22 @@ async function settled() {
   await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
 }
 
+/** Opens the chart on its default range, then switches to `range`, which is
+ * the only one answered with `intraday` bars. */
+async function openRange(range: string, intraday: IntradayPoint[]) {
+  stubUnderlyings((period) =>
+    jsonResponse(
+      200,
+      period === range ? [quote({ intraday })] : [quote({ history: closes(60) })],
+    ),
+  )
+  renderChart()
+  await settled()
+
+  fireEvent.click(screen.getByRole('button', { name: range }))
+  await settled()
+}
+
 function separators(): NodeListOf<Element> {
   return document.querySelectorAll('.recharts-reference-line-line')
 }
@@ -158,19 +174,7 @@ describe('UnderlyingChart session separators', () => {
   it('draws one hairline per session boundary, not one per point', async () => {
     // Three sessions: Thu, Fri, Mon. Two seams — 234 bars, and a separator
     // per point would be 234 lines.
-    stubUnderlyings((period) =>
-      jsonResponse(
-        200,
-        period === '1W'
-          ? [quote({ intraday: [...session(10), ...session(11), ...session(14)] })]
-          : [quote({ history: closes(60) })],
-      ),
-    )
-    renderChart()
-    await settled()
-
-    fireEvent.click(screen.getByRole('button', { name: '1W' }))
-    await settled()
+    await openRange('1W', [...session(10), ...session(11), ...session(14)])
 
     await waitFor(() => expect(separators()).toHaveLength(2))
   })
@@ -179,17 +183,7 @@ describe('UnderlyingChart session separators', () => {
     // 1D: 78 bars, one day. A rule here would assert a break that did not
     // happen — sessions butting together with nothing between them read as
     // one continuous session, and so does one session cut in half.
-    stubUnderlyings((period) =>
-      jsonResponse(
-        200,
-        period === '1D' ? [quote({ intraday: session(11) })] : [quote({ history: closes(60) })],
-      ),
-    )
-    renderChart()
-    await settled()
-
-    fireEvent.click(screen.getByRole('button', { name: '1D' }))
-    await settled()
+    await openRange('1D', session(11))
 
     // Drawn — the chart is there, with an axis and a line.
     await waitFor(() => expect(document.querySelector('.recharts-line')).not.toBeNull())
@@ -214,19 +208,7 @@ describe('UnderlyingChart session separators', () => {
     // Two sessions, so the ticks are the session opens rather than clock
     // times: 9:30 AM appearing twice with no date would not say which day
     // either belonged to.
-    stubUnderlyings((period) =>
-      jsonResponse(
-        200,
-        period === '1W'
-          ? [quote({ intraday: [...session(11), ...session(14)] })]
-          : [quote({ history: closes(60) })],
-      ),
-    )
-    renderChart()
-    await settled()
-
-    fireEvent.click(screen.getByRole('button', { name: '1W' }))
-    await settled()
+    await openRange('1W', [...session(11), ...session(14)])
 
     await waitFor(() => expect(separators()).toHaveLength(1))
     expect(screen.getByText(/Sep 11, 9:30 AM/)).toBeInTheDocument()
@@ -248,19 +230,7 @@ describe('UnderlyingChart tooltip', () => {
   it('resolves an ordinal index back to its own bar, with the day and the time', async () => {
     // Three bars a day, two days: coarse on purpose, so a hover is
     // unambiguous about which bar it asked for.
-    stubUnderlyings((period) =>
-      jsonResponse(
-        200,
-        period === '1W'
-          ? [quote({ intraday: [...session(11, 3), ...session(14, 3)] })]
-          : [quote({ history: closes(60) })],
-      ),
-    )
-    renderChart()
-    await settled()
-
-    fireEvent.click(screen.getByRole('button', { name: '1W' }))
-    await settled()
+    await openRange('1W', [...session(11, 3), ...session(14, 3)])
     await waitFor(() => expect(separators()).toHaveLength(1))
 
     // Index 3 is Monday's open — the first bar past the seam, and the one

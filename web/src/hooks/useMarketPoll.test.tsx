@@ -72,12 +72,7 @@ describe('the shared cadence constants', () => {
     expect(MARKETS_FOREGROUND_POLL_MS).toBe(400)
   })
 
-  /** 400 is a floor. 300ms is exactly 200/min with nothing left for a chain,
-   * and 150/200ms exceed the bucket outright — `ratelimit.py` *waits*
-   * rather than refusing, so going under would read as latency creep rather
-   * than as an error. */
-  it('leaves headroom under the 200/min bucket', () => {
-    expect(60_000 / MARKETS_FOREGROUND_POLL_MS).toBeLessThanOrEqual(150)
+  it('polls at most 12 times a minute in the background', () => {
     expect(60_000 / MARKETS_BACKGROUND_POLL_MS).toBeLessThanOrEqual(12)
   })
 })

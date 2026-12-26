@@ -81,8 +81,7 @@ EASTERN: Final = ZoneInfo("America/New_York")
 #: Tickers per ``IN (...)`` when reading the tradeability cache.
 VERDICT_CHUNK: Final = 500
 
-#: Calendar days per lookback, ``None`` for no bound -- ``LOOKBACK_DAYS`` in
-#: ``web/src/lib/news.ts``, value for value.
+#: Calendar days per lookback, not sessions; ``None`` for no bound.
 LOOKBACK_DAYS: Final[Mapping[str, int | None]] = {
     "today": 1,
     "3d": 3,

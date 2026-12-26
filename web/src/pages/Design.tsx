@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { formatPct, formatUsd, signClass } from '../lib/format'
 
 // /design renders every token and primitive from DESIGN.md; new tokens get exercised here.
 
@@ -184,22 +185,6 @@ const POSITIONS: Position[] = [
   { symbol: 'SPY', contract: '$430/$425 Put Credit Spread', qty: 3, last: 429.88, costBasis: 210.0, value: 168.0, pnlUsd: 42.0, pnlPct: 20.0 },
   { symbol: 'QQQ', contract: '$370 Call Dec 20', qty: 1, last: 372.4, costBasis: 640.0, value: 640.0, pnlUsd: 0, pnlPct: 0 },
 ]
-
-function formatUsd(value: number): string {
-  const sign = value > 0 ? '+' : value < 0 ? '−' : ''
-  return `${sign}$${Math.abs(value).toFixed(2)}`
-}
-
-function formatPct(value: number): string {
-  const sign = value > 0 ? '+' : value < 0 ? '−' : ''
-  return `${sign}${Math.abs(value).toFixed(2)}%`
-}
-
-function pnlClass(value: number): string {
-  if (value > 0) return 'text-bullish'
-  if (value < 0) return 'text-bearish'
-  return 'text-on-surface-variant'
-}
 
 export function Design() {
   return (
@@ -403,8 +388,8 @@ export function Design() {
                   <td className="px-3 py-1 text-right text-data-md text-on-surface">${p.last.toFixed(2)}</td>
                   <td className="px-3 py-1 text-right text-data-md text-on-surface">${p.costBasis.toFixed(2)}</td>
                   <td className="px-3 py-1 text-right text-data-md text-on-surface">${p.value.toFixed(2)}</td>
-                  <td className={`px-3 py-1 text-right text-data-md ${pnlClass(p.pnlUsd)}`}>{formatUsd(p.pnlUsd)}</td>
-                  <td className={`px-3 py-1 text-right text-data-md ${pnlClass(p.pnlPct)}`}>{formatPct(p.pnlPct)}</td>
+                  <td className={`px-3 py-1 text-right text-data-md ${signClass(p.pnlUsd)}`}>{formatUsd(p.pnlUsd, { signed: true })}</td>
+                  <td className={`px-3 py-1 text-right text-data-md ${signClass(p.pnlPct)}`}>{formatPct(p.pnlPct, { signed: true })}</td>
                 </tr>
               ))}
             </tbody>

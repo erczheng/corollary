@@ -839,10 +839,14 @@ describe('How current the figures are', () => {
     const fetchMock = stubFetch()
     await renderActivity()
 
-    const before = fetchMock.mock.calls.length
+    fetchMock.mockClear()
     fireEvent.click(screen.getByRole('button', { name: 'Refresh the ledger' }))
 
-    await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(before))
+    for (const path of ['/activity?', '/activity/stats', '/positions?', '/positions/working', '/account']) {
+      await waitFor(() =>
+        expect(fetchMock.mock.calls.filter(([url]) => String(url).includes(path)), path).toHaveLength(1),
+      )
+    }
   })
 })
 

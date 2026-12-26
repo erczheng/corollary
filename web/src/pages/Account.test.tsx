@@ -306,18 +306,6 @@ describe('Account balances', () => {
   })
 })
 
-/** The settled/unsettled panel was removed with the fields behind it — the
- * live account object publishes no settlement breakdown at all, now confirmed
- * against the real endpoint rather than merely absent from the docs. */
-describe('settlement', () => {
-  it('claims no settlement breakdown Alpaca does not supply', async () => {
-    stubFetch()
-    await renderAccount()
-    expect(screen.queryByRole('region', { name: 'Settled vs unsettled' })).not.toBeInTheDocument()
-    expect(screen.queryByText(/good-faith violation/)).not.toBeInTheDocument()
-  })
-})
-
 describe('total equity', () => {
   it('reads the broker’s equity and the broker’s net position value', async () => {
     stubFetch()

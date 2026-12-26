@@ -6,7 +6,7 @@ import { SentimentGauge } from '../components/SentimentGauge'
 import { queryClient } from '../lib/queryClient'
 import { queryKeys } from '../lib/queries'
 import { useUIStore } from '../lib/store'
-import type { Composite, EngineStateResponse, MarketPulse } from '../lib/types'
+import type { Composite, EngineStateResponse, MarketPulse, Recommendation } from '../lib/types'
 import {
   CHAT_FALLBACK,
   LLM_ORIGINATION,
@@ -54,11 +54,14 @@ type Answer<T> = T | 'fail' | 'never'
 let pulseAnswer: Answer<MarketPulse>
 let compositeAnswer: Answer<Composite>
 
-function answerWith<T>(answer: Answer<T>): Promise<Response> {
+function answerWith<T>(
+  answer: Answer<T>,
+  message = 'Market Pulse could not be read.',
+): Promise<Response> {
   if (answer === 'never') return new Promise<Response>(() => {})
   if (answer === 'fail') {
     return Promise.resolve(
-      jsonResponse(500, { error: { code: 'internal', message: 'Market Pulse could not be read.' } }),
+      jsonResponse(500, { error: { code: 'internal', message } }),
     )
   }
   return Promise.resolve(jsonResponse(200, answer))
@@ -70,15 +73,7 @@ function stubEngine(answer: EngineAnswer = RUNNING) {
     if (url.includes('/markets/pulse')) return answerWith(pulseAnswer)
     if (url.includes('/news/composite')) return answerWith(compositeAnswer)
     if (url.includes('/engine/state')) {
-      if (answer === 'never') return new Promise<Response>(() => {})
-      if (answer === 'fail') {
-        return Promise.resolve(
-          jsonResponse(503, {
-            error: { code: 'engine_unavailable', message: 'The engine is not reachable.' },
-          }),
-        )
-      }
-      return Promise.resolve(jsonResponse(200, answer))
+      return answerWith(answer, 'The engine is not reachable.')
     }
     return Promise.resolve(
       jsonResponse(503, {
@@ -596,6 +591,12 @@ describe('Recommended Trades (full)', () => {
     return within(section('Recommended Trades')).getByRole('table')
   }
 
+  function rowOf(rec: Recommendation): HTMLElement {
+    return within(table())
+      .getAllByRole('row')
+      .find((r) => r.textContent?.includes(recommendationTitle(rec)))!
+  }
+
   it('shows every candidate with its setup, reason and origin', () => {
     render(<App />)
 
@@ -611,9 +612,7 @@ describe('Recommended Trades (full)', () => {
     await renderRunning()
     const target = RECOMMENDATIONS[0]
 
-    const row = within(table())
-      .getAllByRole('row')
-      .find((r) => r.textContent?.includes(recommendationTitle(target)))!
+    const row = rowOf(target)
     fireEvent.click(within(row).getByRole('button', { name: 'Execute' }))
 
     const dialog = screen.getByRole('alertdialog')
@@ -629,9 +628,7 @@ describe('Recommended Trades (full)', () => {
     await renderRunning()
     const llm = RECOMMENDATIONS.find((r) => r.unvalidated)!
 
-    const row = within(table())
-      .getAllByRole('row')
-      .find((r) => r.textContent?.includes(recommendationTitle(llm)))!
+    const row = rowOf(llm)
     fireEvent.click(within(row).getByRole('button', { name: 'Execute' }))
 
     expect(screen.getByRole('alertdialog').textContent).toMatch(/third of normal size/)
@@ -643,9 +640,7 @@ describe('Recommended Trades (full)', () => {
     render(<App />)
     const target = RECOMMENDATIONS[0]
 
-    const row = within(table())
-      .getAllByRole('row')
-      .find((r) => r.textContent?.includes(recommendationTitle(target)))!
+    const row = rowOf(target)
 
     expect(within(row).getByRole('button', { name: 'Execute' })).toBeInTheDocument()
     expect(within(row).getByRole('button', { name: /^Dismiss/ })).toBeInTheDocument()
@@ -657,9 +652,7 @@ describe('Recommended Trades (full)', () => {
     const target = RECOMMENDATIONS[0]
     act(() => useUIStore.getState().executeRecommendation(target.id))
 
-    const row = within(table())
-      .getAllByRole('row')
-      .find((r) => r.textContent?.includes(recommendationTitle(target)))!
+    const row = rowOf(target)
     const execute = within(row).getByRole('button', { name: 'Execute' })
     expect(execute).toBeDisabled()
     // Disabled because it was acted on, not because the engine is unread.
@@ -671,9 +664,7 @@ describe('Recommended Trades (full)', () => {
     render(<App />)
     const target = RECOMMENDATIONS[0]
 
-    const row = within(table())
-      .getAllByRole('row')
-      .find((r) => r.textContent?.includes(recommendationTitle(target)))!
+    const row = rowOf(target)
     fireEvent.click(within(row).getByRole('button', { name: new RegExp(`Dismiss ${target.symbol}`) }))
 
     expect(within(table()).queryByText(recommendationTitle(target))).not.toBeInTheDocument()
@@ -759,9 +750,7 @@ describe('Recommended Trades (full)', () => {
     it('refuses the confirm if the engine halts while it is open', async () => {
       await renderRunning()
       const target = RECOMMENDATIONS[0]
-      const row = within(table())
-        .getAllByRole('row')
-        .find((r) => r.textContent?.includes(recommendationTitle(target)))!
+      const row = rowOf(target)
       fireEvent.click(within(row).getByRole('button', { name: 'Execute' }))
 
       // TanStack delivers a cache write on its next tick, not inside `act`.

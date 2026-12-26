@@ -211,13 +211,6 @@ export function searchUnderlyings(symbols: string[], query: string): string[] {
   return symbols.filter((s) => s.toLowerCase().includes(q))
 }
 
-/** A contract's display name, in the same shape the rest of the app writes
- * contracts in — `AAPL $230 Call Aug 21`. One format everywhere, so a
- * contract bought from the chain reads identically in the ledger. */
-export function contractName(c: OptionContract, expiryLabel: string): string {
-  return `${c.symbol} $${c.strike} ${c.type === 'call' ? 'Call' : 'Put'} ${expiryLabel}`
-}
-
 // ---------------------------------------------------------------------- //
 // Stocks & ETFs
 // ---------------------------------------------------------------------- //

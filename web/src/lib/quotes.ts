@@ -32,7 +32,7 @@
  *    beside a price that is down.
  */
 
-import type { LiveQuote, QuoteSource, StockQuote, UnderlyingQuote } from './types'
+import type { LiveQuote, QuoteSource, StockQuote } from './types'
 
 /** A {@link LiveQuote} as the map *holds* it, which is not the same thing as
  * a producer's observation of it.
@@ -41,8 +41,8 @@ import type { LiveQuote, QuoteSource, StockQuote, UnderlyingQuote } from './type
  * stamp for it, and which writer carried it. {@link heldSinceLocalMs}
  * describes something *this map* did — when it adopted that observation —
  * and it is bookkeeping, not evidence about the market. The split is what
- * keeps a producer from forging it: {@link liveFromStockQuote},
- * {@link liveFromUnderlyingQuote} and {@link streamedQuote} all return
+ * keeps a producer from forging it: {@link liveFromStockQuote} and
+ * {@link streamedQuote} both return
  * `LiveQuote` and have no way to write this field. Only {@link mergeQuote}
  * widens an observation into an entry.
  *
@@ -289,7 +289,7 @@ function replacesPrice(existing: HeldQuote, incoming: LiveQuote): boolean {
  *   not be refreshed — refreshing it would let a 400ms poll renew the hold
  *   on every cycle and the age-out would never fire at all. This function
  *   and its `existing === undefined` base case are the only two places the
- *   field is written: the three producers describe *observations*, and only
+ *   field is written: the two producers describe *observations*, and only
  *   the merge decides what the map *holds*.
  * - The base case therefore copies `incoming` rather than returning it
  *   as-is: an entry carries one field that an observation does not.
@@ -435,39 +435,6 @@ export function liveFromStockQuote(row: StockQuote): LiveQuote {
     volumeDate: row.volumeDate,
     avgVolume: row.avgVolume,
     marketCap: row.marketCap,
-  }
-}
-
-/** A polled `/api/markets/underlyings` row as a live entry.
- *
- * The chart path writes the same map — one symbol has one price — and this
- * route does carry `previousClose` outright.
- *
- * **It carries none of the volume columns, and the merge does *not* protect
- * them.** `mergeQuote` keys the column fields on `source === 'poll'`, which
- * is true of this entry, so wiring this function into `applyPolledQuotes`
- * would overwrite `volume`, `volumeSession`, `volumeDate`, `avgVolume` and
- * `marketCap` with null on every symbol the chart path touches. A null
- * `marketCap` then sorts *last in both directions* (`markets.ts`), so SPY
- * would fall to the bottom of a descending market-cap sort behind a blank
- * cell, with nothing on screen saying why. Unreachable today — this function
- * has no production caller and `useMarketPoll` writes `liveFromStockQuote` —
- * and it must not be wired up until the merge distinguishes "this writer has
- * no opinion on that column" from "that column is null". */
-export function liveFromUnderlyingQuote(row: UnderlyingQuote): LiveQuote {
-  return {
-    symbol: row.symbol,
-    price: row.price,
-    // Bare for the reason `liveFromStockQuote` states: a missing vendor
-    // stamp is refused an entry by `mergeQuotes`, never defaulted here.
-    at: row.at,
-    source: 'poll',
-    previousClose: row.previousClose,
-    volume: null,
-    volumeSession: null,
-    volumeDate: null,
-    avgVolume: null,
-    marketCap: null,
   }
 }
 

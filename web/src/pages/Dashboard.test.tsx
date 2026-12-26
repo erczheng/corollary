@@ -322,11 +322,6 @@ afterEach(() => {
   queryClient.clear()
 })
 
-/** Escape a contract label for use inside a regex — strikes carry a `$`. */
-function escaped(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
 function section(heading: string): HTMLElement {
   return screen.getByRole('heading', { name: heading }).closest('section')!
 }
@@ -724,7 +719,7 @@ describe('Recent Executions', () => {
 
     // The summary layout prints the action and the contract in one cell
     // ("STC NVDA $240 Call Sep 11"), so this matches within the cell.
-    expect(await executions.findByText(new RegExp(escaped(FILL_LOSS.contract)))).toBeInTheDocument()
+    expect(await executions.findByText(FILL_LOSS.contract, { exact: false })).toBeInTheDocument()
     expect(executions.getByRole('columnheader', { name: 'P&L' })).toBeInTheDocument()
     expect(executions.getByRole('columnheader', { name: 'Price' })).toBeInTheDocument()
     expect(executions.queryByRole('columnheader', { name: 'Status' })).not.toBeInTheDocument()

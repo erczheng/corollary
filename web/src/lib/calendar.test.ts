@@ -188,7 +188,6 @@ describe('economicReading', () => {
     expect(lapse).toEqual({
       kind: 'unavailable',
       reason: 'not published on FRED within 7 days',
-      text: 'First print unavailable: not published on FRED within 7 days',
     })
     const refused = 'FRED refused EXHOSLUSM495S: the series is licensed by NAR and not served.'
     expect(economicReading(economic({ valueState: 'unavailable', valueNote: refused }))).toMatchObject(

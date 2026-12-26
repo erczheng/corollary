@@ -1,10 +1,8 @@
-/** Filtering, sorting and wording for the News page (PRD.md §8.3), as pure
- * functions with no React in them. None mutates its input: every filter reads
- * the one feed array, so an in-place `.sort()` would reorder the next view. */
+/** Filter options and wording for the News page (PRD.md §8.3), as pure
+ * functions with no React in them. */
 
 import {
   MACRO_SECTOR,
-  type CalendarEvent,
   type Composite,
   type CompositeComponent,
   type DiscoveryEvaluation,
@@ -155,7 +153,7 @@ export function sentimentBand(score: number): SentimentBand {
  * on a losing position. */
 export type SentimentTone = 'bullish' | 'bearish' | 'neutral'
 
-export const SENTIMENT_BAND_TONE: Record<SentimentBand, SentimentTone> = {
+const SENTIMENT_BAND_TONE: Record<SentimentBand, SentimentTone> = {
   'extreme-fear': 'bearish',
   fear: 'bearish',
   neutral: 'neutral',
@@ -187,17 +185,6 @@ export const LOOKBACK_LABEL: Record<Lookback, string> = {
   all: 'All time',
 }
 
-/** Calendar days, not sessions. A reader asking for "the last 3 days" on a
- * Monday means the weekend is included and empty, not that they want the
- * previous Wednesday. `null` is no bound at all. */
-const LOOKBACK_DAYS: Record<Lookback, number | null> = {
-  today: 1,
-  '3d': 3,
-  '1w': 7,
-  '2w': 14,
-  all: null,
-}
-
 export interface NewsFilter {
   /** A sector, or `null` for every sector. */
   sector: string | null
@@ -215,21 +202,13 @@ export const DEFAULT_NEWS_FILTER: NewsFilter = {
   lookback: 'all',
 }
 
-/** The distinct sectors present in the feed, macro last.
+/** Sector names for a dropdown: distinct, alphabetical, Macro last. The live
+ * feed needs it over names it has *seen* across pages, because `GET /api/news`
+ * serves a page, not the list of sectors a filter could take.
  *
- * Derived from the corpus rather than listed, so the dropdown can never
- * offer a sector that returns nothing. Macro sorts to the end because it is
- * not a GICS sector — it is the bucket for stories about no single name,
- * and alphabetising it between Health Care and Technology implies a
- * peerage it does not have. */
-export function newsSectors(items: NewsItem[]): string[] {
-  return orderSectors(items.map((i) => i.sector))
-}
-
-/** Sector names for a dropdown: distinct, alphabetical, Macro last — the
- * ordering `newsSectors` documents, over bare names. The live feed needs it
- * over names it has *seen* across pages, because `GET /api/news` serves a
- * page, not the list of sectors a filter could take. */
+ * Macro sorts to the end because it is not a GICS sector — it is the bucket
+ * for stories about no single name, and alphabetising it between Health Care
+ * and Technology implies a peerage it does not have. */
 export function orderSectors(names: Iterable<string>): string[] {
   const seen = [...new Set(names)]
   const sectors = seen.filter((s) => s !== MACRO_SECTOR).sort((a, b) => a.localeCompare(b))
@@ -245,54 +224,6 @@ export const LOOKBACK_PHRASE: Record<Lookback, string> = {
   '1w': 'in the last week',
   '2w': 'in the last 2 weeks',
   all: 'yet',
-}
-
-export function newsPublishers(items: NewsItem[]): string[] {
-  // A null publisher is "the vendor named none" — not a publisher, so not an
-  // option to filter by.
-  const named = items.map((i) => i.publisher).filter((p): p is string => p !== null)
-  return [...new Set(named)].sort((a, b) => a.localeCompare(b))
-}
-
-/** Every filter narrows the same set — they **combine** rather than
- * replacing each other, the same rule Activity's search and status filter
- * follow. "Bearish Technology headlines from Reuters this week" is the
- * question a hundred-row feed raises, and any one of these alone cannot
- * answer it.
- *
- * `now` is passed in rather than read from the clock so the lookback is
- * testable and so the caller decides which clock applies — the feed runs on
- * the fixture's, not the wall's. */
-export function filterNews(items: NewsItem[], filter: NewsFilter, now: string): NewsItem[] {
-  const days = LOOKBACK_DAYS[filter.lookback]
-  // The earliest ET session still in the window, compared as a date string.
-  //
-  // Deliberately not an epoch cutoff computed from a fixed `-04:00`: that
-  // offset is EDT, and every headline from November to March would land an
-  // hour out of place. Comparing `YYYY-MM-DD` sidesteps the offset
-  // entirely, and it is the comparison the reader is making anyway —
-  // "today" means today's session, not the trailing 24 hours, which at
-  // 9:05am would quietly include most of yesterday.
-  const cutoff = days === null ? null : shiftDate(etDate(now), -(days - 1))
-
-  return items.filter((i) => {
-    if (filter.sector !== null && i.sector !== filter.sector) return false
-    if (filter.publisher !== null && i.publisher !== filter.publisher) return false
-    if (filter.sentiment !== null && i.sentiment !== filter.sentiment) return false
-    if (cutoff !== null && etDate(i.time) < cutoff) return false
-    return true
-  })
-}
-
-/** Adds days to a `YYYY-MM-DD`, staying a date throughout.
- *
- * Parsed as UTC midnight and formatted back from UTC, so this is pure
- * calendar arithmetic with no timezone in it — the trap `formatExpiry`
- * documents, avoided by never letting the value become a local instant. */
-function shiftDate(date: string, days: number): string {
-  const d = new Date(`${date}T00:00:00Z`)
-  d.setUTCDate(d.getUTCDate() + days)
-  return d.toISOString().slice(0, 10)
 }
 
 /** The Eastern calendar date an instant falls in, as `YYYY-MM-DD`.
@@ -316,12 +247,6 @@ export type NewsSort = 'newest' | 'oldest'
 export const NEWS_SORT_LABEL: Record<NewsSort, string> = {
   newest: 'Newest first',
   oldest: 'Oldest first',
-}
-
-export function sortNews(items: NewsItem[], sort: NewsSort): NewsItem[] {
-  return [...items].sort((a, b) =>
-    sort === 'newest' ? b.time.localeCompare(a.time) : a.time.localeCompare(b.time),
-  )
 }
 
 // ---------------------------------------------------------------------- //
@@ -388,14 +313,9 @@ export function formingShort(baseline: SocialBaseline, needs: number): string {
 /** The stale sentence, or `null` while current (S13).
  *
  * The server's own sentence when it sent one — it names the sessions, and
- * a client rewording is a second voice saying the same thing differently.
- * The fallback only covers a `stale: true` that arrived without one. */
+ * a client rewording is a second voice saying the same thing differently. */
 export function socialStaleNote(social: SocialAttention): string | null {
-  if (!social.stale) return null
-  return (
-    social.staleNote ??
-    `Social counts are behind: the ${formatSessionDay(social.expectedAsOf)} session is not complete for any symbol.`
-  )
+  return social.stale ? social.staleNote : null
 }
 
 /** S5's refusal sentence, or `null` when nothing is refused.
@@ -407,16 +327,13 @@ export function socialRefusedNote(social: SocialAttention, now: Date): string | 
   return `StockTwits refused requests; counts resume by ${formatClockET(social.refusedUntil, now)} ET.`
 }
 
-/** The draining sentence — *"catching up on messages since Fri 18:05 ·
- * counted through 07:12"* (*Frontend*).
+/** The draining sentence — *"catching up on messages · counted through
+ * 07:12"* (*Frontend*).
  *
  * `through` is the furthest-behind front still counting, so the time read
- * is the panel's real lag. `since`, the instant the backlog began, is not
- * served by the route; without it the sentence drops that clause rather
- * than guessing one. */
-export function drainNote(through: string, now: Date, since: string | null = null): string {
-  const from = since === null ? '' : ` since ${formatClockET(since, now)}`
-  return `catching up on messages${from} · counted through ${formatClockET(through, now)}`
+ * is the panel's real lag. */
+export function drainNote(through: string, now: Date): string {
+  return `catching up on messages · counted through ${formatClockET(through, now)}`
 }
 
 /** A row's cell while its walk has not reached the window — *"counting ·
@@ -548,57 +465,6 @@ export function consensusCoverageNote(sector: ConsensusSector): string | null {
   }
   if (unfetched > 0) return 'no analyst coverage among the leaders fetched so far'
   return CONSENSUS_NO_COVERAGE
-}
-
-// ---------------------------------------------------------------------- //
-// Market calendar
-// ---------------------------------------------------------------------- //
-
-export interface CalendarDay {
-  /** `YYYY-MM-DD`, Eastern. */
-  date: string
-  events: CalendarEvent[]
-}
-
-/** Forward-looking only, grouped by session.
- *
- * PRD.md §8.3 says forward-looking, and this enforces it against the clock
- * rather than trusting the fixture to stay ahead of one — a hardcoded list
- * silently becomes a list of things that already happened, and a calendar
- * of the past is worse than no calendar because it still looks like a
- * warning.
- *
- * An all-day event (`at === null`) counts as upcoming for the whole of its
- * date: an ex-dividend date does not stop mattering at 9am. A timed event
- * drops off once its instant has passed.
- *
- * Within a day, timed events sort by time and all-day events lead — they
- * apply to the session as a whole, so filing them at midnight would both
- * imply a time they do not have and, in ET, put them on the wrong day. */
-export function upcomingEvents(events: CalendarEvent[], now: string): CalendarDay[] {
-  const today = etDate(now)
-  const nowMs = Date.parse(now)
-
-  const upcoming = events.filter((e) => (e.at === null ? e.date >= today : Date.parse(e.at) >= nowMs))
-
-  const byDate = new Map<string, CalendarEvent[]>()
-  for (const e of upcoming) {
-    const day = byDate.get(e.date)
-    if (day) day.push(e)
-    else byDate.set(e.date, [e])
-  }
-
-  return [...byDate.entries()]
-    .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([date, day]) => ({
-      date,
-      events: [...day].sort((a, b) => {
-        if (a.at === null && b.at === null) return a.title.localeCompare(b.title)
-        if (a.at === null) return -1
-        if (b.at === null) return 1
-        return a.at.localeCompare(b.at)
-      }),
-    }))
 }
 
 // ---------------------------------------------------------------------- //

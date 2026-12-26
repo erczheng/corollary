@@ -99,8 +99,6 @@ export function chatReply(text: string): { text: string; proposal: StrategyPropo
 // Strategy lifecycle (PRD.md §5.2)
 // ---------------------------------------------------------------------- //
 
-export const LIFECYCLE: StrategyStatus[] = ['draft', 'backtest', 'paper', 'active', 'retired']
-
 /** Where each status may go next.
  *
  * Forward one stage at a time, because the stages *are* the evidence: a draft
@@ -125,15 +123,6 @@ export function nextStatuses(status: StrategyStatus): StrategyStatus[] {
 
 export function canTransition(from: StrategyStatus, to: StrategyStatus): boolean {
   return TRANSITIONS[from].includes(to)
-}
-
-/** The one running strategy, or null.
- *
- * §5.2 allows exactly one `active` at a time in v1. Returning the first match
- * rather than a list is what keeps that assumption visible at the call site —
- * a function returning `Strategy[]` invites code that quietly handles two. */
-export function activeStrategy(strategies: Strategy[]): Strategy | null {
-  return strategies.find((s) => s.status === 'active') ?? null
 }
 
 // ---------------------------------------------------------------------- //

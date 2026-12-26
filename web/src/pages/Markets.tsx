@@ -16,7 +16,6 @@ import { useUIStore } from '../lib/store'
 import { sendMarketsVisible } from '../lib/liveSocket'
 import { useAccount, useChain, useRefreshChain, useStocks } from '../lib/queries'
 import { isAccountUnavailable, isApiError } from '../lib/api'
-import { type OptionContract } from '../lib/types'
 import { liveStockRows, type LiveStockRow } from '../lib/quotes'
 import {
   CHAIN_DEFAULT_DIRECTION,
@@ -51,6 +50,7 @@ import {
   type StockSortKey,
   type VolumeBasis,
 } from '../lib/markets'
+import { type OptionContract } from '../lib/types'
 import {
   formatCompactNumber,
   formatExpiry,
@@ -107,15 +107,13 @@ function NumCell({
   value,
   format,
   reason,
-  className = '',
 }: {
   value: number | null
   format: (n: number) => string
   reason: string
-  className?: string
 }) {
   return (
-    <td className={`${TD_NUM} ${className}`}>
+    <td className={TD_NUM}>
       {value === null ? <Unavailable reason={reason} /> : format(value)}
     </td>
   )
@@ -230,9 +228,8 @@ function SignedCell({
 function nextSort<K extends string>(
   current: { key: string; direction: SortDirection },
   key: K,
-  fallback: SortDirection,
 ): { key: K; direction: SortDirection } {
-  if (current.key !== key) return { key, direction: fallback }
+  if (current.key !== key) return { key, direction: CHAIN_DEFAULT_DIRECTION }
   return { key, direction: current.direction === 'descending' ? 'ascending' : 'descending' }
 }
 
@@ -266,10 +263,6 @@ const STOCK_COLUMNS: Column<StockSortKey>[] = [
   { key: 'marketCap', label: 'Market cap', align: 'right', sortKey: 'marketCap' },
   { key: 'chart', label: 'Chart', align: 'right' },
 ]
-
-function contractKeyOf(c: OptionContract): string {
-  return `${c.symbol}-${c.expiration}-${c.strike}-${c.type}`
-}
 
 /** What the Volume column counts, in words, per row.
  *
@@ -355,7 +348,7 @@ function OptionsChains({
   // A re-read can rank the row under an open ticket onto another page, which
   // would drop the ticket and everything typed in it. The page follows it.
   const hasTicket = (c: OptionContract) =>
-    contractKeyOf(c) === expanded && c.bid !== null && c.ask !== null
+    c.symbol === expanded && c.bid !== null && c.ask !== null
   const ticketOnPage = pageItems.some(hasTicket)
   const [shown, setShown] = useState({ read: chainQuery.data, ticketOnPage })
   if (shown.read !== chainQuery.data || shown.ticketOnPage !== ticketOnPage) {
@@ -472,13 +465,13 @@ function OptionsChains({
                 columns={CHAIN_COLUMNS}
                 sort={sort}
                 onSort={(key) => {
-                  setSort(nextSort(sort, key, CHAIN_DEFAULT_DIRECTION))
+                  setSort(nextSort(sort, key))
                   setPage(1)
                 }}
               />
               <tbody>
                 {pageItems.map((c) => {
-                  const key = contractKeyOf(c)
+                  const key = c.symbol
                   const open = expanded === key
                   // Buying lifts the ask and selling hits the bid, so an
                   // order needs both. Half of a real chain has neither.
@@ -903,7 +896,7 @@ function StocksAndEtfs({
               columns={STOCK_COLUMNS}
               sort={sort}
               onSort={(key) => {
-                setSort(nextSort(sort, key, CHAIN_DEFAULT_DIRECTION))
+                setSort(nextSort(sort, key))
                 setPage(1)
               }}
             />

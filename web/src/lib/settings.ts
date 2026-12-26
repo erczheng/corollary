@@ -155,8 +155,7 @@ export interface AuditCatalog {
  * **A feed row is keyed by its env var, not by its camelCase key.** The
  * server writes `field = ALPACA_STOCK_FEED_HISTORICAL` (`settings.py`), while
  * the feed it describes is `stockHistorical`, so matching on `key` alone
- * printed the raw variable name in a column that promises readable settings.
- * Both are accepted here because both are true names for the same row. */
+ * printed the raw variable name in a column that promises readable settings. */
 export function auditFieldLabel(entry: AuditLogEntry, catalog: AuditCatalog = {}): string {
   if (entry.category === 'risk') {
     const limits = catalog.limits ?? RISK_LIMITS
@@ -165,7 +164,7 @@ export function auditFieldLabel(entry: AuditLogEntry, catalog: AuditCatalog = {}
 
   if (entry.category === 'feed') {
     const feeds = catalog.feeds ?? DATA_FEEDS
-    const feed = feeds.find((f) => f.key === entry.field || f.envVar === entry.field)
+    const feed = feeds.find((f) => f.envVar === entry.field)
     return feed?.label ?? entry.field
   }
 

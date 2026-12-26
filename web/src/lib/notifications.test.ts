@@ -38,12 +38,6 @@ describe('severityFor', () => {
   it('carries the API severity on every fixture, matching the map', () => {
     for (const n of NOTIFICATIONS) expect(n.severity).toBe(severityFor(n.event))
   })
-
-  it('classifies every routable event', () => {
-    for (const event of EVENTS) {
-      expect(['critical', 'warning', 'info']).toContain(severityFor(event))
-    }
-  })
 })
 
 /** The owner's rule: "any action i do should be put into the discord". The

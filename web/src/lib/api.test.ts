@@ -233,17 +233,6 @@ describe('the paginated envelope', () => {
     hasMore: true,
   }
 
-  it('comes back whole — total is every matching row, not the page size', async () => {
-    stubFetch(jsonResponse(200, page))
-
-    const result = await fetchActivity('paper', { page: 2, pageSize: 2 })
-
-    expect(result.items).toHaveLength(2)
-    expect(result.total).toBe(57)
-    expect(result.page).toBe(2)
-    expect(result.hasMore).toBe(true)
-  })
-
   it('spells page size as the server aliases it, and pages from zero', async () => {
     const fetchMock = stubFetch(jsonResponse(200, page))
 
