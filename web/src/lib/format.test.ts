@@ -22,6 +22,20 @@ import {
   formatUsdDecimalString,
 } from './format'
 
+describe('formatUsd', () => {
+  it('keeps the minus on a negative amount whether or not a plus is asked for', () => {
+    expect(formatUsd(-500)).toBe('−$500.00')
+    expect(formatUsd(-500, { signed: true })).toBe('−$500.00')
+  })
+
+  it('adds a plus only when asked, and never signs zero', () => {
+    expect(formatUsd(500)).toBe('$500.00')
+    expect(formatUsd(500, { signed: true })).toBe('+$500.00')
+    expect(formatUsd(0)).toBe('$0.00')
+    expect(formatUsd(0, { signed: true })).toBe('$0.00')
+  })
+})
+
 /** The server's decimal string, verbatim — a float round-trip would print
  * '41.200' as 41.2. */
 describe('formatUsdDecimalString', () => {

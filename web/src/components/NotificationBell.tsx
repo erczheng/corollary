@@ -85,17 +85,20 @@ export function NotificationBell() {
   useEffect(() => {
     if (!open) return
 
+    // Capturing, so a row open under this sees the key as used.
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') setOpen(false)
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      setOpen(false)
     }
     function onPointerDown(e: MouseEvent) {
       if (!wrapRef.current?.contains(e.target as Node)) setOpen(false)
     }
 
-    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('mousedown', onPointerDown)
     return () => {
-      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('mousedown', onPointerDown)
     }
   }, [open])

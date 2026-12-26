@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { ChainOrderTicket } from './ChainOrderTicket'
 import { OPTION_CHAIN } from '../lib/mockData'
@@ -59,6 +59,7 @@ function stubEngine(answer: EngineStateResponse | 'fail' | 'never') {
  * limit at the mid) is valid and only the engine's state can disable Review. */
 const contract = OPTION_CHAIN.find((c) => c.bid !== null && c.ask !== null && c.bid > 0)!
 
+/** The ticket as it is once orders can be placed. */
 function renderTicket() {
   render(
     <QueryClientProvider client={queryClient}>
@@ -67,8 +68,10 @@ function renderTicket() {
         quote={{ bid: contract.bid!, ask: contract.ask! }}
         spot={contract.strike}
         equity={100_000}
+        equityPending={false}
         equityUnavailable={false}
         onDone={() => {}}
+        submitUnavailableReason={null}
       />
     </QueryClientProvider>,
   )
@@ -177,5 +180,80 @@ describe('ChainOrderTicket and the engine halt', () => {
     expect(dialog.textContent).toMatch(/Trading is halted/)
     fireEvent.click(confirm)
     expect(submitOpenOrder).not.toHaveBeenCalled()
+  })
+})
+
+describe('ChainOrderTicket, before orders can be placed', () => {
+  function renderAsMarkets() {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ChainOrderTicket
+          contract={contract}
+          quote={{ bid: contract.bid!, ask: contract.ask! }}
+          spot={contract.strike}
+          equity={100_000}
+          equityPending={false}
+          equityUnavailable={false}
+          onDone={() => {}}
+        />
+      </QueryClientProvider>,
+    )
+  }
+
+  it('says nothing reaches the broker and cannot be reviewed', async () => {
+    queryClient.setQueryData(queryKeys.engineState(), RUNNING)
+    stubEngine(RUNNING)
+    renderAsMarkets()
+
+    expect(screen.getByText(/no order reaches the broker/)).toHaveClass('text-caution')
+    expect(review()).toBeDisabled()
+    fireEvent.click(review())
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+})
+
+describe('ChainOrderTicket without a balance', () => {
+  function renderWithout(why: { equityPending?: boolean; equityUnavailable?: boolean }) {
+    stubEngine(RUNNING)
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ChainOrderTicket
+          contract={contract}
+          quote={{ bid: contract.bid!, ask: contract.ask! }}
+          spot={contract.strike}
+          equity={null}
+          equityPending={why.equityPending ?? false}
+          equityUnavailable={why.equityUnavailable ?? false}
+          onDone={() => {}}
+        />
+      </QueryClientProvider>,
+    )
+  }
+
+  it('gives the reason it has none', () => {
+    renderWithout({ equityPending: true })
+    expect(screen.getByText(/balance is still being read/)).toBeInTheDocument()
+    expect(screen.queryByText(/could not/)).not.toBeInTheDocument()
+    cleanup()
+
+    renderWithout({})
+    expect(screen.getByText(/^The account balance could not be read/)).toBeInTheDocument()
+    cleanup()
+
+    renderWithout({ equityUnavailable: true })
+    expect(screen.getByText(/not configured/)).toBeInTheDocument()
+  })
+})
+
+describe('The ChainOrderTicket confirm', () => {
+  it('puts no paragraph inside a paragraph', async () => {
+    stubEngine(RUNNING)
+    renderTicket()
+    await waitFor(() => expect(review()).toBeEnabled())
+    fireEvent.click(review())
+
+    const dialog = screen.getByRole('alertdialog')
+    expect(dialog).toHaveTextContent(/A limit order rests/)
+    expect(dialog.querySelector('p p')).toBeNull()
   })
 })

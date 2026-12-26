@@ -7,7 +7,12 @@ import { useUIStore } from '../lib/store'
 import { queryClient } from '../lib/queryClient'
 import { formatUsd } from '../lib/format'
 import { cashOutsideBuyingPower } from '../lib/account'
-import { CASH_SESSION_CHECK_TIMEOUT_MS, confirmCash, resetCashSessionChecks } from '../lib/cashSession'
+import {
+  CASH_SESSION_CHECK_TIMEOUT_MS,
+  CASH_SESSION_CONFIRM_TIMEOUT_MS,
+  confirmCash,
+  resetCashSessionChecks,
+} from '../lib/cashSession'
 import { ACCOUNT_SNAPSHOTS } from '../lib/mockData'
 import type { AccountResponse, CashSessionState } from '../lib/types'
 
@@ -359,6 +364,35 @@ describe('AccountModeToggle', () => {
       expect(alert).toHaveClass('text-error')
       expect(alert).not.toHaveClass('text-bearish')
       expect(useUIStore.getState().accountMode).toBe('paper')
+    })
+
+    it('says once that you are still in Paper when the engine hangs', async () => {
+      stubFetch()
+      renderToggle()
+      await openDialogReady()
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          (_url: string, init?: RequestInit) =>
+            new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () =>
+                reject(new DOMException('aborted', 'AbortError')),
+              )
+            }),
+        ),
+      )
+
+      vi.useFakeTimers()
+      try {
+        fireEvent.click(confirmButton())
+        await act(() => vi.advanceTimersByTimeAsync(CASH_SESSION_CONFIRM_TIMEOUT_MS))
+      } finally {
+        vi.useRealTimers()
+      }
+
+      const alert = within(dialog()).getByRole('alert')
+      expect(alert).toHaveTextContent('The engine did not answer in time.')
+      expect(alert.textContent?.match(/still in Paper/g)).toHaveLength(1)
     })
 
     it('a 200 that is not active does not switch', async () => {

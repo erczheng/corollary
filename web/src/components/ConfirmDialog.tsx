@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 
 interface ConfirmDialogProps {
   open: boolean
@@ -35,6 +35,19 @@ export function ConfirmDialog({
   cancelDisabled = false,
   children,
 }: ConfirmDialogProps) {
+  // Escape cancels, and only that: capturing, so whatever is open under the
+  // dialog sees the key as used, even while cancelling is not allowed.
+  useEffect(() => {
+    if (!open) return
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      if (!cancelDisabled) onCancel()
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [open, cancelDisabled, onCancel])
+
   if (!open) return null
 
   return (

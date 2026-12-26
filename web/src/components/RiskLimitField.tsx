@@ -2,7 +2,15 @@ import { useState } from 'react'
 import { ConfirmDialog } from './ConfirmDialog'
 import { isRaise, riskDollars, validateRiskLimit } from '../lib/settings'
 import { formatUsd } from '../lib/format'
-import type { RiskLimit } from '../lib/types'
+import type { RiskLimit, RiskLimitKey } from '../lib/types'
+
+/** What each percentage limit governs, for the raise confirm. */
+const GOVERNS: Partial<Record<RiskLimitKey, string>> = {
+  max_risk_per_trade_pct: 'the ceiling on one position',
+  max_daily_loss_pct: 'the session loss that halts the engine',
+  max_exposure_per_underlying: 'the ceiling on exposure to one underlying',
+  max_net_directional_pct: 'the ceiling on net directional exposure',
+}
 
 /** One editable risk ceiling.
  *
@@ -45,9 +53,13 @@ export function RiskLimitField({
   const [confirming, setConfirming] = useState(false)
 
   const parsed = raw.trim() === '' ? Number.NaN : Number(raw)
-  const error = validateRiskLimit(limit, parsed)
+  // An unconfigured limit starts empty, and nobody has entered anything wrong.
+  const untouched = limit.value === null && raw.trim() === ''
+  const error = untouched ? null : validateRiskLimit(limit, parsed)
   const dirty = raw.trim() !== '' && parsed !== limit.value
   const canSave = dirty && error === null
+
+  const governs = GOVERNS[limit.key] ?? 'this ceiling'
 
   const fieldId = `risk-${limit.key}`
   const errorId = `${fieldId}-error`
@@ -132,13 +144,13 @@ export function RiskLimitField({
               Raising this from {limit.value}% to {parsed}%{' '}
               {equity === null ? (
                 <>
-                  widens what one position may lose. The dollar figure cannot be quoted:{' '}
+                  raises {governs}. The dollar figure cannot be quoted:{' '}
                   {equityNote ?? 'this account’s equity could not be read.'} The percentage is the
                   whole of what is being approved here.
                 </>
               ) : (
                 <>
-                  takes the ceiling on one position from{' '}
+                  takes {governs} from{' '}
                   <span className="text-data-md text-on-surface">
                     {formatUsd(riskDollars(equity, limit.value ?? 0))}
                   </span>{' '}

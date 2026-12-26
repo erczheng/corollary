@@ -349,8 +349,21 @@ describe('engine commands', () => {
     const notice = await screen.findByRole('alertdialog')
     expect(notice.textContent).toMatch(/Halt request failed/)
     expect(notice.textContent).toMatch(/The engine is not reachable\./)
-    expect(notice.textContent).toMatch(/still running/)
+    expect(notice.textContent).toMatch(/Do not assume trading is halted/)
     expect(within(notice).getByRole('heading')).toHaveClass('text-error')
+  })
+
+  /** A lost response can hide a write that landed, so the notice claims
+   * neither state. */
+  it('claims no engine state when a resume fails', async () => {
+    fetchMock = stubFetch(HALTED, WRITE_FAILED)
+    await openPalette()
+    runCommand('resume')
+
+    const notice = await screen.findByRole('alertdialog')
+    expect(notice.textContent).toMatch(/Resume request failed/)
+    expect(notice.textContent).toMatch(/Do not assume the engine is still halted/)
+    expect(notice.textContent).not.toMatch(/unchanged|it is still/)
   })
 
   it('executes a recommendation from the palette', async () => {

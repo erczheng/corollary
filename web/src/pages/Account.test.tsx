@@ -39,8 +39,9 @@ const PAPER: AccountResponse = {
     label: 'Pattern day-trader margin account',
     note:
       'The broker reports a multiplier of 4 — a pattern day-trader margin account — so buying ' +
-      'power is 4× cash. Options are not marginable, so an option order sizes against options ' +
-      'buying power, never against this figure.',
+      'power can reach 4× the equity that open positions do not tie up as margin. Options are ' +
+      'not marginable, so an option order sizes against options buying power, never against ' +
+      'this figure.',
   },
   optionsApprovedLevel: 3,
   optionsTradingLevel: 3,
@@ -343,6 +344,17 @@ describe('total equity', () => {
     ).toHaveTextContent('−')
     expect(within(p).getByText(formatUsd(PAPER.grossPositionValue ?? 0))).toBeInTheDocument()
     expect(within(p).getByText(/not a term in the equity above/)).toBeInTheDocument()
+  })
+
+  it('keeps the minus on a margin debit and on a book that is net short', async () => {
+    stubFetch({
+      paper: jsonResponse(200, { ...PAPER, cash: -200, netPositionValue: -500 }),
+    })
+    await renderAccount()
+    const p = panel('Total equity')
+
+    expect(within(p).getByText('−$200.00')).toBeInTheDocument()
+    expect(within(p).getByText('−$500.00')).toBeInTheDocument()
   })
 
   it('counts the open positions from the positions endpoint', async () => {

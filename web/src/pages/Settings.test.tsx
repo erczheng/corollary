@@ -710,6 +710,7 @@ describe('notification routing', () => {
 
     const dialog = screen.getByRole('alertdialog')
     expect(dialog.textContent).toContain('explicit human resume')
+    expect(dialog).toHaveTextContent('The engine still stores the alert, but the bell will not show it.')
     // Not silenced until confirmed.
     expect(writesTo('/settings/routes')).toHaveLength(1)
 

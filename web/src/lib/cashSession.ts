@@ -134,7 +134,7 @@ export async function confirmCash(accountNumberMasked: string): Promise<CashConf
       return {
         ok: false,
         code: 'cash_session_confirm_timeout',
-        message: 'The engine did not answer in time. You are still in Paper; confirm again if Cash is wanted.',
+        message: 'The engine did not answer in time. Confirm again if Cash is wanted.',
       }
     }
     return {

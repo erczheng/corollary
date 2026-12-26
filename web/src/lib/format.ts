@@ -4,8 +4,10 @@
 
 import type { CompositeSummary } from './types'
 
+/** A negative amount always carries its minus. `signed` adds the plus on a
+ * positive one. */
 export function formatUsd(value: number, opts: { signed?: boolean } = {}): string {
-  const sign = opts.signed ? (value > 0 ? '+' : value < 0 ? '−' : '') : ''
+  const sign = value < 0 ? '−' : opts.signed && value > 0 ? '+' : ''
   const abs = Math.abs(value)
   return `${sign}$${abs.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }

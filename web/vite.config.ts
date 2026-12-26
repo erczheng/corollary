@@ -31,5 +31,8 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
+    // Vitest serves every stylesheet as empty. A test that imports one as
+    // text needs the real one.
+    css: { include: [/\.css\?raw$/] },
   },
 })

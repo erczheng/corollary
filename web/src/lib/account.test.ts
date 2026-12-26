@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { ACCOUNT_SNAPSHOTS, CONTRACT_MULTIPLIER, isOrderAction } from './mockData'
-import { type AccountMode } from './types'
+import { type AccountMode, type ActivityItem } from './types'
 import { cashOutsideBuyingPower, cashTransfers, netTransfers, positionsValue, totalEquity } from './account'
 
 const MODES: AccountMode[] = ['paper', 'cash']
@@ -100,6 +100,18 @@ describe('netTransfers', () => {
       .reduce((sum, t) => sum + (t.amount ?? 0), 0)
 
     expect(netTransfers(transfers)).toBeLessThan(deposits)
+  })
+
+  it('counts only transfers that completed', () => {
+    const [deposit] = cashTransfers(ACCOUNT_SNAPSHOTS.paper.activity)
+    const of = (status: ActivityItem['status'], amount: number): ActivityItem => ({
+      ...deposit,
+      status,
+      amount,
+    })
+    expect(
+      netTransfers([of('filled', 100_000), of('canceled', 5_000), of('pending', 700), of('rejected', 30)]),
+    ).toBe(100_000)
   })
 
   it('is zero for no transfers', () => {

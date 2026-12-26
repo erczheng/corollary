@@ -25,13 +25,16 @@ export function cashTransfers(activity: ActivityItem[]): ActivityItem[] {
   return activity.filter((item) => !isOrderAction(item.action))
 }
 
-/** Deposits net of withdrawals.
+/** Deposits net of withdrawals, counting only the ones that completed: a
+ * canceled or pending transfer keeps its amount and has moved nothing.
  *
  * `amount` is already signed — positive in, negative out — so this is a plain
  * sum. Re-deriving the sign from the action would be a second source of
  * truth about which way the money went. */
 export function netTransfers(transfers: ActivityItem[]): number {
-  return transfers.reduce((sum, t) => sum + (t.amount ?? 0), 0)
+  return transfers
+    .filter((t) => t.status === 'filled')
+    .reduce((sum, t) => sum + (t.amount ?? 0), 0)
 }
 
 /** Market value of everything held.
