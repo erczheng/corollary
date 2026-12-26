@@ -11,7 +11,7 @@ import importlib.util
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -175,6 +175,31 @@ def test_overwrite_is_not_offered_where_nothing_writes_a_fixture(
     with pytest.raises(SystemExit) as exc:
         probe.main([*cmd, "--overwrite"])
     assert exc.value.code == 2  # argparse usage error
+
+
+@pytest.mark.parametrize(
+    ("replies", "complete"),
+    [
+        ([None], False),
+        ([(401, {"message": "unauthorized"})], False),
+        ([(200, {"news": [], "next_page_token": "t"}), None], False),
+        ([(200, {"news": [], "next_page_token": "t"}), (200, {"news": []})], True),
+    ],
+)
+def test_an_alpaca_fetch_is_complete_only_when_its_last_page_was_read(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, replies: list[tuple[int, object] | None], complete: bool
+) -> None:
+    left = iter(replies)
+
+    class FakeHttp:
+        def get(self, *_: object) -> SimpleNamespace | None:
+            reply = next(left)
+            return None if reply is None else SimpleNamespace(status=reply[0], body=reply[1], text="")
+
+    monkeypatch.setattr(probe, "alpaca_headers", dict)
+    start = datetime(2026, 9, 21, tzinfo=timezone.utc)
+    _articles, meta = probe.fetch_alpaca_news(FakeHttp(), start, start)
+    assert meta["complete"] is complete
 
 
 @pytest.mark.parametrize(
