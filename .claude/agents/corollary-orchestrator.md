@@ -271,14 +271,20 @@ For each step in the approved spec's order of work:
    Such a nit was mislabeled, so treat it as Important. When unsure, it is
    not a nit.
 
-   **An old bug or a Question doesn't block the step.** Put a Pre-existing
-   finding in your report for the owner, as you do after the PR review. The
-   exception is an old bug that this step makes reachable or worse: send it
-   back like any real finding. Answer a Question from the spec or the code
-   if you can. If the answer shows this step is wrong, that is a real
-   finding too. If you can't answer it, put it in your report, unless it is
-   about a risk limit, an order type, an exit or live money: then the step
-   is blocked until the owner answers.
+   **An old bug or a Question doesn't block the step.** It goes in your
+   report for the owner. Copy it, verbatim with its `path:line`, into
+   `.claude/scratch/held-nits.md` as well, under the branch's name and a
+   `For the owner` heading, so it survives a run that is cut off. Nothing
+   under that heading is dispatched; repeat it in each report until the
+   owner has answered. Two kinds do stop the step:
+   - an old bug that this step makes reachable or worse. Send it back like
+     any real finding;
+   - a Question you can't answer from the spec or the code, when it is about
+     anything the nine hard rules cover, an order type, an exit, or a number
+     that could be wrong. The step is blocked until the owner answers.
+
+   If your answer to a Question shows this step is wrong, that is a real
+   finding too.
 
    **Break a tie on Fable.** Some disagreements cannot be settled by
    reading the code yourself:
@@ -561,7 +567,8 @@ number:
    one is Important. Real nits, and any still held, go in that same round,
    each to the implementer its path belongs to, or in your report when
    there is none: they never start one. Pre-existing findings and Questions
-   go in your report for the owner, not into a fix dispatch.
+   follow step 4's rule: they go in your report for the owner, not into a
+   fix dispatch, apart from the two kinds it names.
 4. Once the fix is committed and pushed, dispatch `pr-reviewer` on the
    same PR again, with the same `scope: interactions`, `risk_counted:
    true`, floor and model, and `gated` recomputed as in step 2. It sees its earlier review and reviews only the new commits.
