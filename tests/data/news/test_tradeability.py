@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from corollary.calendars import NYSE_TZ, nyse_session_close
+from corollary.data.news import tradeability
 from corollary.data.news.tradeability import (
     ADV_LOOKBACK_SESSIONS,
     ADV_SESSIONS,
@@ -254,6 +255,17 @@ def test_19_sessions_the_old_boundary_passes_on_a_19_session_average() -> None:
     assert result.sessions_available == 19
     assert result.avg_volume_20d == 1_200_000
     assert result.last_close == Decimal("50")
+
+
+def test_raising_the_session_floor_refuses_a_shorter_listing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The floor is the owner's to change. Raised, it must refuse, not skip the check."""
+    monkeypatch.setattr(tradeability, "MIN_COMPLETED_SESSIONS", 5)
+    short = assess_listing(history(3))
+    assert short.failures == (TradeabilityFailure.NO_COMPLETED_SESSION,)
+    assert short.avg_volume_20d == 2_000_000
+    assert assess_listing(history(5)).passes is True
 
 
 def test_a_partial_average_is_floored_over_its_own_session_count() -> None:

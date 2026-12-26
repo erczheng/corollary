@@ -1247,6 +1247,47 @@ def test_a_repair_does_not_overwrite_a_halt_somebody_else_explained(
 
 
 @pytest.mark.risk
+def test_a_superseded_repair_never_undoes_the_resume_that_follows(
+    db_engine: Engine, clock: Clock, notifier: SpyNotifier
+) -> None:
+    """Rule 9: the row carries a halt a human knew about, so their resume ends it.
+
+    The older halt the database refused was dropped when theirs was seen. If it
+    were still held, the next healthy tick would write it over the resume.
+    """
+    sessions = FlakyWrites(db_engine, writable=True)
+    runtime = EngineRuntime(
+        session_factory=sessions,
+        now=clock,
+        notifier=notifier,
+        env={},
+        correlation_ids=lambda: "test-correlation-id",
+    )
+    runtime.start()
+    resume_engine(db_engine)
+    runtime.record_message()
+
+    sessions.writable = False
+    clock.advance(WATCHDOG_TIMEOUT_SECONDS)
+    assert runtime.check_watchdog() is not None
+
+    sessions.writable = True
+    halt_engine(db_engine, "adjusting limits")
+    runtime.record_message()
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    assert runtime.check_watchdog() is None
+
+    resume_engine(db_engine)
+    for _ in range(2):
+        runtime.record_message()
+        clock.advance(WATCHDOG_INTERVAL_SECONDS)
+        assert runtime.check_watchdog() is None
+
+    assert read_state(db_engine).halted is False
+    assert len(notifier.sent) == 1
+
+
+@pytest.mark.risk
 def test_a_repair_the_database_keeps_refusing_gives_up_loudly(
     db_engine: Engine, clock: Clock, notifier: SpyNotifier
 ) -> None:
@@ -2586,9 +2627,9 @@ def test_a_hint_the_transport_admits_and_the_engine_does_not_is_refused(
 ) -> None:
     """The gap between the two validators, which nothing covered.
 
-    ``ws.py``'s ``_SYMBOL`` admits 32 characters because it must also admit
-    an OCC contract for ``subscribe``; ``_EQUITY_TICKER`` admits 16, because
-    a viewport row is a ticker. Seventeen characters is therefore a value
+    ``ws.py``'s ``_SYMBOL`` admits 32 characters so that an OCC contract
+    reaches the refusal that names it as one; ``_EQUITY_TICKER`` admits 16,
+    because a viewport row is a ticker. Seventeen characters is therefore a value
     the transport passes and the engine refuses, and the answer is a stated
     refusal -- never a widened ticker, which would put an unvalidated
     17-character string on the equity socket.

@@ -443,9 +443,9 @@ export const MAX_MARKETS_VISIBLE_SYMBOLS = 64
  * characters.
  *
  * **There are two validators and the engine's is the narrower one.** The
- * transport's shape filter admits 32 characters because `subscribe` must
- * also admit an OCC contract, so a 17-character entry passes the socket and
- * is refused by the engine — and the refusal is of the *whole* message.
+ * transport's shape filter admits 32 characters so that an OCC contract is
+ * refused as one, so a 17-character entry passes the socket and is refused
+ * by the engine — and the refusal is of the *whole* message.
  * Filtering here means never knowingly sending something the far side will
  * refuse. Neither regex widens to close that gap; an unvalidated
  * 17-character string on the equity socket is the thing being prevented. */

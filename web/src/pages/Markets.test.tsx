@@ -957,9 +957,9 @@ describe('the viewport hint', () => {
 
   it('drops a row the engine would refuse rather than losing the message', async () => {
     // A served row whose symbol is wider than the engine's 16-character
-    // equity shape — the band this endpoint's transport filter admits for
-    // `subscribe`'s sake. The message is applied whole or not at all, so
-    // sending it would cost the hint entirely; the row is filtered out.
+    // equity shape — the band the transport's own filter admits. The message
+    // is applied whole or not at all, so sending it would cost the hint
+    // entirely; the row is filtered out.
     serve({
       stocks: jsonResponse(200, [
         ...STOCKS,

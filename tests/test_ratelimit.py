@@ -10,7 +10,9 @@ comes from ``data.``, the option *contracts* that carry ``multiplier`` and
 
 import asyncio
 import bisect
-from collections.abc import Awaitable, Callable
+import heapq
+from collections.abc import Coroutine
+from typing import Any
 
 import pytest
 
@@ -255,19 +257,60 @@ def test_a_nonsense_burst_is_refused(burst: int) -> None:
         HostBudget(10, 60.0, burst=burst)
 
 
+class SharedClock(FakeClock):
+    """A clock several sleepers wait on at once: each wakes at its own time."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._wakes: list[tuple[float, int, asyncio.Future[None]]] = []
+
+    async def sleep(self, seconds: float) -> None:
+        woken = asyncio.get_running_loop().create_future()
+        heapq.heappush(self._wakes, (self.now + seconds, len(self.slept), woken))
+        self.slept.append(seconds)
+        await woken
+
+    async def run(self, *callers: Coroutine[Any, Any, None]) -> None:
+        """Start ``callers`` in order, then move time on until all have finished."""
+        tasks = [asyncio.ensure_future(caller) for caller in callers]
+        while not all(task.done() for task in tasks):
+            for _ in range(2 * len(tasks)):  # let everyone awake act first
+                await asyncio.sleep(0)
+            if self._wakes:
+                self.now, _, woken = heapq.heappop(self._wakes)
+                woken.set_result(None)
+
+
 @pytest.mark.asyncio
-async def test_concurrent_acquires_do_not_oversubscribe() -> None:
-    """Two coroutines racing on one bucket must not both spend the last token.
+async def test_callers_waiting_together_are_granted_at_the_rate() -> None:
+    """Two tokens at once, then one every 30 seconds, however many are waiting."""
+    clock = SharedClock()
+    b = bucket(clock, capacity=2)
+    granted: list[float] = []
 
-    Uses the real event loop with a tiny period so the wait is measured in
-    milliseconds; the assertion is on the token count, not on the clock.
-    """
-    b = TokenBucket(2, 0.05)
-    sleeper: Callable[[float], Awaitable[None]] = asyncio.sleep
-    assert sleeper is asyncio.sleep  # the default, spelled out
+    async def caller() -> None:
+        await b.acquire()
+        granted.append(clock.now)
 
-    await asyncio.gather(*(b.acquire() for _ in range(4)))
-    assert b.available <= 2.0
+    await clock.run(*(caller() for _ in range(5)))
+    assert granted == pytest.approx([0.0, 0.0, 30.0, 60.0, 90.0])
+
+
+@pytest.mark.asyncio
+async def test_a_large_request_is_not_overtaken_by_later_small_ones() -> None:
+    """What the lock is for: without it, each refilled token goes to a small
+    caller and the large one never gets its turn."""
+    clock = SharedClock()
+    b = bucket(clock, capacity=4)
+    await b.acquire(4)
+    order: list[str] = []
+
+    async def caller(name: str, tokens: int) -> None:
+        await b.acquire(tokens)
+        order.append(name)
+
+    await clock.run(caller("large", 4), caller("small", 1), caller("small", 1))
+    assert order == ["large", "small", "small"]
 
 
 def test_the_default_limiter_is_one_budget_for_the_whole_process() -> None:

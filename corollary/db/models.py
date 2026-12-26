@@ -406,8 +406,7 @@ RISK_LIMIT_RANGES: Mapping[str, LimitRange] = {
 
 #: Exclusive upper bound for a key that has no entry above.
 #:
-#: Unknown keys are tolerated — ``seed.risk_limit_value`` answers ``None`` for
-#: one and says so — but "no configured range" is not "no rules". Every limit
+#: Unknown keys are tolerated, but "no configured range" is not "no rules". Every limit
 #: this app has is a percentage or a count, so three integer digits is a
 #: generous structural bound rather than a guess at a policy. It is the same
 #: bound the CHECK constraint enforces, expressed the only way SQL can
@@ -509,8 +508,8 @@ class RiskLimit(Base):
     raises rather than answering.
 
     A key with no row means **no ceiling is configured**, not zero and not a
-    default. Nothing in this package invents one; ``seed.risk_limit_value``
-    returns ``None`` and says so.
+    default. Nothing in this package invents one: ``seed.risk_limits`` leaves
+    the key out.
 
     What the value may *be* is enforced twice, because rule 4 says the engine
     enforces limits and a caller can only reach one of the two layers:

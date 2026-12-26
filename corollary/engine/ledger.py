@@ -1526,7 +1526,18 @@ def match_movements(
             continue
 
         contract = _option(symbol)
-        if contract is None:  # pragma: no cover - normalisation refuses these
+        if contract is None:  # normalisation refuses these; a direct caller may not
+            for movement in by_symbol[symbol]:
+                _reject(
+                    rejections,
+                    RejectionRule.NOT_AN_OPTION,
+                    f"{symbol!r} is not an OCC option symbol, so it is not a "
+                    "contract this ledger holds lots for",
+                    activity_id=movement.activity_id,
+                    symbol=symbol,
+                    at=movement.at,
+                    activity_type=movement.activity_type,
+                )
             continue
 
         # Sorted *within* the symbol, which is the ordering the real recording
@@ -1619,8 +1630,7 @@ def match_movements(
                     f"delivers {multiplier} shares of the underlying at the "
                     f"strike -- but {reason}. No realized P&L is booked for it, "
                     "because the number that would be booked is wrong by the "
-                    "adjustment ratio and nothing downstream could tell. The "
-                    "shares it moved are still reported as a delivery",
+                    "adjustment ratio and nothing downstream could tell",
                     activity_id=movement.activity_id,
                     symbol=symbol,
                     at=movement.at,

@@ -1,8 +1,8 @@
 """The fan-out on its own: one publish, every client, and what a slow one costs.
 
 These are the properties the websocket tests cannot see from the outside --
-eviction under backlog, isolation between subscribers, and which frame kinds a
-filter is allowed to touch. No socket is opened here.
+eviction under backlog and isolation between subscribers. No socket is opened
+here.
 """
 
 import asyncio
@@ -217,9 +217,8 @@ def test_a_backlog_evicts_a_quote_rather_than_a_fill(
 def test_a_backlog_evicts_a_quote_rather_than_a_refusal() -> None:
     """The same mechanism used to eat a refusal.
 
-    A client whose ``subscribe`` was refused and whose refusal was then
-    evicted believes it is watching a list it is not watching -- which is the
-    confusion the whole all-or-nothing subscription rule exists to prevent.
+    A client whose viewport hint was refused and whose refusal was then
+    evicted believes the engine holds a hint it does not hold.
     """
     fanout = Fanout(queue_size=2)
     subscription = fanout.subscribe()
@@ -281,57 +280,3 @@ def test_with_no_quote_queued_the_oldest_frame_is_evicted(
         if record.__dict__.get("event") == "ws_frame_dropped"
     ]
     assert records[0].__dict__["dropped_kind"] == "trade_update"
-
-
-# --------------------------------------------------------------------------
-# What a filter may touch
-# --------------------------------------------------------------------------
-
-
-def test_a_filter_gates_quotes_only() -> None:
-    fanout = Fanout()
-    subscription = fanout.subscribe()
-    subscription.filter_to(["AAPL"])
-
-    fanout.publish(quote_frame("MSFT"))
-    fanout.publish(update_frame("MSFT"))
-    fanout.publish(quote_frame("AAPL"))
-
-    frames = drain(subscription)
-    assert [type(frame).__name__ for frame in frames] == [
-        "WsTradeUpdateFrame",
-        "WsQuoteFrame",
-    ]
-
-
-def test_an_error_frame_is_never_filtered_out() -> None:
-    """Through ``publish``, because ``offer`` never consults ``wants``.
-
-    Written against ``offer`` first, which exercised no filter at all: the
-    test passed and would have kept passing if ``wants`` had gated error
-    frames. An error frame is not broadcast in the shipped path -- it belongs
-    to one connection -- and ``publish`` is used here to put it through the
-    filter, which is the thing under test.
-    """
-    fanout = Fanout()
-    subscription = fanout.subscribe()
-    subscription.filter_to([])
-
-    fanout.publish(error_frame())
-
-    assert subscription.pending == 1
-    assert isinstance(drain(subscription)[0], WsErrorFrame)
-
-
-def test_a_filter_is_replaced_whole_and_resets_to_everything() -> None:
-    fanout = Fanout()
-    subscription = fanout.subscribe()
-
-    subscription.filter_to(["AAPL"])
-    assert subscription.symbols == frozenset({"AAPL"})
-
-    subscription.filter_to(None)
-    assert subscription.symbols is None
-
-    fanout.publish(quote_frame("MSFT"))
-    assert symbols_of(drain(subscription)) == ["MSFT"]

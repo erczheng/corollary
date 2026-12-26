@@ -20,7 +20,6 @@ from corollary.db.seed import (
     NOTIFICATION_ROUTE_DEFAULTS,
     RISK_LIMIT_DEFAULTS,
     SENTIMENT_SOURCE_STATUS_DEFAULTS,
-    risk_limit_value,
     seed,
 )
 
@@ -161,29 +160,6 @@ def test_seed_fills_only_the_gaps(session: Session) -> None:
     kept = session.get(RiskLimit, "max_daily_loss_pct")
     assert kept is not None
     assert kept.value == Decimal("11")
-
-
-# --------------------------------------------------------------------- #
-# A missing limit is None, never a number
-# --------------------------------------------------------------------- #
-
-
-def test_risk_limit_value_returns_none_when_no_row_exists(session: Session) -> None:
-    assert risk_limit_value(session, "max_risk_per_trade_pct") is None
-
-
-def test_risk_limit_value_returns_a_decimal_once_seeded(session: Session) -> None:
-    seed(session)
-    session.commit()
-    value = risk_limit_value(session, "max_risk_per_trade_pct")
-    assert type(value) is Decimal
-    assert value == Decimal("7")
-
-
-def test_risk_limit_value_returns_none_for_an_unknown_key(session: Session) -> None:
-    seed(session)
-    session.commit()
-    assert risk_limit_value(session, "max_vibes_pct") is None
 
 
 def _row_counts(session: Session) -> tuple[int, int, int, int]:

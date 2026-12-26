@@ -192,9 +192,10 @@ MIN_LAST_CLOSE: Final = Decimal("5")
 
 #: Completed sessions required before any judgement -- Q10, 2026-09-26:
 #: recent IPOs reach discovery, so one real close and one real volume are
-#: enough *(parent-session assumption the owner can override)*. Stated as a
-#: constant so the rule has a name; the code below reads "at least one" as
-#: "the ADV divisor is not zero", which is the same condition.
+#: enough *(parent-session assumption the owner can override)*. Raised, a
+#: listing with fewer fails as ``NO_COMPLETED_SESSION`` -- and so can one whose
+#: IPO date would show enough: the first pass counts from its first bar, and
+#: only a ticker that passes it has its IPO date looked up.
 MIN_COMPLETED_SESSIONS: Final = 1
 
 #: The trailing window the average is taken over, in exchange sessions.
@@ -540,9 +541,11 @@ def assess_tradeability(
         adv_sessions = tuple(day for day in window if day >= ipo_date)
     sessions_available = len(adv_sessions)
     has_completed_session = oldest is not None and oldest <= window[-1]
+    # No sessions at all is one of the two failures decided above.
+    below_floor = 0 < sessions_available < MIN_COMPLETED_SESSIONS
 
     avg_volume: int | None = None
-    if sessions_available >= MIN_COMPLETED_SESSIONS:
+    if sessions_available:
         # A session with no bar is a session with no trades: it adds zero to
         # the sum and still counts in the divisor. Floor, in integers: a mean
         # of 999,999.95 is 999,999 and fails. The divisor is never zero here.
@@ -557,7 +560,7 @@ def assess_tradeability(
         failures.append(TradeabilityFailure.NO_STANDARD_CONTRACT)
     elif standard_root is None:
         failures.append(TradeabilityFailure.STANDARD_ROOT_UNCHECKED)
-    if not has_completed_session:
+    if not has_completed_session or below_floor:
         failures.append(TradeabilityFailure.NO_COMPLETED_SESSION)
     if ipo_unavailable:
         failures.append(TradeabilityFailure.IPO_DATE_UNAVAILABLE)

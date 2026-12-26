@@ -17,11 +17,12 @@ produces a plausible wrong number rather than an error:
   object; nothing here asserts a constant.
 """
 
+import json
 from decimal import Decimal
 
 import pytest
 
-from corollary.engine.execution.interface import MarginClass
+from corollary.engine.execution.interface import BrokerError, MarginClass
 
 from .conftest import load_fixture, single
 
@@ -171,6 +172,26 @@ async def test_the_blocked_flags_are_bools(make_broker) -> None:
     assert account.transfers_blocked is False
     assert account.shorting_enabled is True
     assert account.status == "ACTIVE"
+
+
+@pytest.mark.risk
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent", ["absent", None, "false"])
+@pytest.mark.parametrize(
+    "flag",
+    ["trading_blocked", "account_blocked", "transfers_blocked", "trade_suspended_by_user"],
+)
+async def test_a_block_flag_the_broker_did_not_state_is_refused(
+    make_broker, flag: str, sent: str | None
+) -> None:
+    """Reading an absent flag as False would show a blocked account as clear."""
+    body = dict(load_fixture("account")["body"])
+    del body[flag]
+    if sent != "absent":
+        body[flag] = sent
+    broker, _ = make_broker(lambda _request: (200, json.dumps(body, default=str)))
+    with pytest.raises(BrokerError, match=flag):
+        await broker.account()
 
 
 @pytest.mark.asyncio

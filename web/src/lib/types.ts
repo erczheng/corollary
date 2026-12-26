@@ -1721,18 +1721,6 @@ export interface WsErrorFrame {
 
 export type WsServerFrame = WsQuoteFrame | WsTradeUpdateFrame | WsErrorFrame
 
-/** The delivery filter for **this connection only**. It does not reach the
- * vendor sockets.
- *
- * `symbols` has no default: `null` means every symbol the fan-out publishes
- * and spells itself, which reads differently from a forgotten field.
- * Applied whole or not at all — one malformed entry refuses the message and
- * the previous filter stands. */
-export interface WsSubscribeMessage {
-  type: 'subscribe'
-  symbols: string[] | null
-}
-
 /** The Markets viewport hint — decision 18, and the producer is step 15 (b).
  *
  * Equity tickers only; an OCC contract here is a caller bug and is refused.
@@ -1742,8 +1730,6 @@ export interface WsMarketsVisibleMessage {
   type: 'markets_visible'
   symbols: string[]
 }
-
-export type WsClientMessage = WsSubscribeMessage | WsMarketsVisibleMessage
 
 // ---------------------------------------------------------------------------
 // GET /api/settings/sentiment, POST /api/settings/sentiment/audit

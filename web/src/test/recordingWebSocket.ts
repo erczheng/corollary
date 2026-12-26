@@ -11,13 +11,9 @@ import { SOCKET_OPEN, type SocketLike } from '../lib/liveSocket'
  * `ws://localhost/api/ws` for real against a server that is not running, take
  * the close, and schedule a 500ms reconnect inside the test run.
  *
- * **Recording rather than inert**, which is finding WEB-9 turned around. The
- * inert observer "masks in one direction: a future component that uses it to
- * decide *is this visible* takes the never-visible branch forever, so a test
- * asserting **absence** passes vacuously." An inert socket would mask the
- * same way — `useLiveSocket.test.tsx` could assert "nothing connected" and be
- * right for the wrong reason forever. Recording turns that hazard into the
- * assertion: the tests state that the mount happened, and happened *once*.
+ * **Recording rather than inert**, because an inert socket would let
+ * `useLiveSocket.test.tsx` assert "nothing connected" and be right for the
+ * wrong reason. The tests state that the mount happened, and happened *once*.
  *
  * **Nothing happens here on its own.** No open, no error, no frame, no timer;
  * `readyState` stays `CONNECTING` until a test says otherwise. The `drive*`

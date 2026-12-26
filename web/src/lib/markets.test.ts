@@ -593,8 +593,8 @@ describe('the viewport hint payload', () => {
 
   it('drops a symbol wider than the engine admits, without dropping the message', () => {
     // Two validators, and the engine's `_EQUITY_TICKER` (16) is narrower
-    // than the transport's shape filter (32, because `subscribe` must admit
-    // an OCC contract). A 17-character entry passes the socket and is
+    // than the transport's shape filter (32, so that an OCC contract is
+    // refused as one). A 17-character entry passes the socket and is
     // refused by the engine — and the refusal is of the whole message.
     expect(marketsVisibleHint(['AAPL', 'ABCDEFGHIJKLMNOPQ', 'NVDA'])).toEqual(['AAPL', 'NVDA'])
     expect(marketsVisibleHint(['ABCDEFGHIJKLMNOP'])).toEqual(['ABCDEFGHIJKLMNOP'])

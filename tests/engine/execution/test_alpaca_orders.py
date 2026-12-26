@@ -46,6 +46,8 @@ async def test_nested_true_is_actually_sent(make_broker) -> None:
     params = transport.params_for("/v2/orders")
     assert params["nested"] == "true"
     assert params["status"] == "all"
+    # Left out, Alpaca answers with its default page of 50.
+    assert params["limit"] == "500"
 
 
 @pytest.mark.asyncio

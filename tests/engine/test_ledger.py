@@ -923,6 +923,28 @@ def unpriced_movement(
     )
 
 
+def test_a_movement_that_is_not_an_option_is_refused_and_says_why() -> None:
+    """Rule 8: a direct caller's stock movement is declined, never just missing."""
+    movement = dataclasses.replace(
+        unpriced_movement(
+            intent=PositionIntent.BUY_TO_OPEN,
+            side=FillSide.BUY,
+            qty=2,
+            hour=14,
+            price="8.21",
+        ),
+        symbol="NVDA",
+    )
+    result = match_movements(
+        [movement], account=PAPER, multipliers={"NVDA": Decimal("100")}
+    )
+
+    assert result.open_lots == ()
+    (refusal,) = result.rejections
+    assert refusal.rule is RejectionRule.NOT_AN_OPTION
+    assert (refusal.symbol, refusal.activity_id) == ("NVDA", movement.activity_id)
+
+
 def test_an_opening_movement_with_no_price_opens_no_lot_and_says_why() -> None:
     """A lot with no basis makes every P&L measured from it measured from nothing.
 

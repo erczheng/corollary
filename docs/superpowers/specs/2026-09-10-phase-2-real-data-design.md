@@ -2342,6 +2342,12 @@ status line, because the next agent plans against it.
     `subscribe` filter, kind-aware eviction under backlog, and rule 8 on
     every refusal. `api/routes/__init__.py` imports `ws_router` and no
     longer says *"Still to land: `ws`"*.
+    **`subscribe` was removed 2026-12-25**, with its filter and its bound:
+    the browser never sent it, so every connection already received every
+    published frame. `markets_visible` is the only client message, and later
+    mentions of `subscribe` as a client message in this spec are history.
+    `_SYMBOL` still admits 32 characters, so that a contract on the viewport
+    hint reaches the refusal that names it as one.
   - *Landed (part 2), `eead6eb` and `6a0c2bc`:* the **vendor sockets** and with
     them the watchdog's producers. `corollary/sockets.py` holds the vendor
     socket supervision; `corollary/engine/sockets.py` wires it to the runtime;
@@ -3611,6 +3617,10 @@ actually on screen.
     No suite opts in, and `Markets.test.tsx`'s own driveable observer still
     overrides the global cleanly for the tests that are *about* the
     viewport.
+    **Removed 2026-12-25: the record had no reader but its own test.** No
+    suite ever asserted on it, so `setup.ts` holds an inert stub again. A
+    future test that asserts *nothing was observed* installs its own
+    observer, the way `Markets.test.tsx` does.
   - **(c) landed 2026-09-17 — the mount, and the socket is finally open in
     the running app.** `useLiveSocket` (`web/src/hooks/useLiveSocket.ts`) is
     the whole of it: one `useEffect` calling `startLiveSocket()` on an empty

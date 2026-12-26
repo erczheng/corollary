@@ -336,17 +336,6 @@ class IngestRefusal:
     activity_types: tuple[str, ...] = ()
     inputs: Mapping[str, str] = field(default_factory=dict)
 
-    @property
-    def carries_option_event(self) -> bool:
-        """Whether an ``OPEXP``, ``OPEXC`` or ``OPASN`` is among the activities.
-
-        The distinction the step-7 amendment turns on. A closing **fill** with
-        no terms is refused too, but an option event is the case where the
-        refusal is the *only* thing between a position ending and a realized
-        loss going unrecorded.
-        """
-        return any(kind in OPTION_EVENT_TYPES for kind in self.activity_types)
-
 
 @dataclass(frozen=True, slots=True)
 class IngestResult:
@@ -834,6 +823,7 @@ class IngestService:
                 "rejections_written": result.rejections_written,
                 "rejections_cleared": result.rejections_cleared,
                 "unfetched_terms": len(result.unfetched_terms),
+                "unpriced_settlements": len(result.unpriced_settlements),
                 "cursor": result.cursor,
             },
         )
