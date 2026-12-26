@@ -1352,7 +1352,7 @@ class AlpacaProvider(MarketDataProvider):
         Kept separate from :meth:`option_chain` so the vendor mapping stays
         honest — what Alpaca sent, and nothing computed. Every snapshot here
         reports ``AnalyticsSource.UNAVAILABLE`` unless the feed itself
-        supplied IV and greeks, which only OPRA does.
+        supplied IV and greeks, which ``indicative`` does for some contracts.
         """
         pages = await self._paginate(
             DATA_BASE_URL,
@@ -1460,7 +1460,7 @@ class AlpacaProvider(MarketDataProvider):
         mid = snapshot.latest_quote.mid if snapshot.latest_quote else None
         if mid is None:
             return _unavailable(
-                snapshot, "no two-sided quote on the indicative feed"
+                snapshot, f"no two-sided quote on the {self._feeds.options} feed"
             )
         result = derive_analytics(
             mid=mid,
