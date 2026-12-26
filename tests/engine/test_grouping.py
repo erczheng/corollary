@@ -986,12 +986,48 @@ def test_the_older_spread_keeps_its_legs_once_the_later_condor_is_gone() -> None
     assert [(p.id, p.risk_class) for p in result.positions] == [("old", RiskClass.DEFINED)]
 
 
+PUT_710 = "SPY270115P00710000"
+
+OPEN_HIGHER_SPREAD = [
+    (PUT_690, PositionIntent.BUY_TO_OPEN, 1),
+    (PUT_710, PositionIntent.SELL_TO_OPEN, 1),
+]
+
+
+@pytest.mark.risk
+@pytest.mark.parametrize("resold", [PUT_700, PUT_710])
+def test_a_short_put_resold_on_its_own_does_not_cost_the_older_spread_its_place(
+    resold: str,
+) -> None:
+    """Two spreads want the one long put left. Neither lost a leg to the other.
+
+    The later one is left with a short put nothing covers, so its decline is a
+    warning and not the routine record of a closed spread.
+    """
+    result = group_positions(
+        (make_position(PUT_690, 1), make_position(PUT_700, -1), make_position(PUT_710, -1)),
+        [
+            spread_order("old", OPEN_SPREAD, hour=14),
+            spread_order("later", OPEN_HIGHER_SPREAD, hour=15),
+            leg_order("sell-one", (PUT_690, PositionIntent.SELL_TO_CLOSE, 1), hour=16),
+            leg_order("buy-back", (resold, PositionIntent.BUY_TO_CLOSE, 1), hour=17),
+            leg_order("resell", (resold, PositionIntent.SELL_TO_OPEN, 1), hour=18),
+        ],
+    )
+
+    assert {p.id: p.risk_class for p in result.positions} == {
+        "old": RiskClass.DEFINED,
+        PUT_710: RiskClass.UNDEFINED,
+    }
+    (decline,) = result.declined
+    assert (decline.order_id, decline.rule) == ("later", DeclineRule.LEG_ALREADY_GROUPED)
+
+
 def test_declines_stay_oldest_first_when_a_newer_order_is_read_first() -> None:
-    unfilled = spread_order("cancelled", OPEN_SPREAD, hour=17)
+    order = spread_order("cancelled", OPEN_SPREAD, hour=17)
+    never = {"filled_quantity": Decimal(0), "filled_at": None}
     cancelled = replace(
-        unfilled,
-        filled_quantity=Decimal(0),
-        legs=tuple(replace(leg, filled_quantity=Decimal(0)) for leg in unfilled.legs),
+        order, **never, legs=tuple(replace(leg, **never) for leg in order.legs)
     )
     result = group_positions(
         (

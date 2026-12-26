@@ -79,7 +79,9 @@ def test_adjusted_detection_is_case_insensitive_but_not_prefix_based() -> None:
     # Each pair as Alpaca's contracts endpoint paired them on 2026-12-26.
     [
         ("BRKB", "BRK.B"),
+        ("BFA", "BF.A"),
         ("BFB", "BF.B"),
+        ("CRDA", "CRD.A"),
         ("HEIA", "HEI.A"),
         ("MOGA", "MOG.A"),
         ("PBRA", "PBR.A"),

@@ -212,10 +212,10 @@ class DeclineRule(StrEnum):
     #: legs disagree on how many copies of the structure are held.
     RATIO_MISMATCH = "ratio_mismatch"
     #: Every leg has been at zero contracts since this order filled, or one has
-    #: and a later ``mleg`` order's group holds it now. What is held there was
+    #: and another ``mleg`` order's group holds it now. What is held there was
     #: opened by later orders.
     CLOSED_SINCE = "closed_since"
-    #: An older proposal already claimed one of these symbols.
+    #: Another proposal already claimed one of these symbols.
     LEG_ALREADY_GROUPED = "leg_already_grouped"
 
 
@@ -715,20 +715,21 @@ def _evaluate(
         )
 
     closed = [leg.symbol for leg in order.legs if _flat_since(leg, last_flat)]
+    lost = [symbol for symbol in closed if symbol in claimed]
     unit_counts: list[int] = []
     legs: list[PositionLeg] = []
     for leg, expected, ratio in zip(order.legs, expected_sides, ratios, strict=True):
         if leg.symbol in claimed:
-            if closed:
+            if lost:
                 return decline(
                     DeclineRule.CLOSED_SINCE,
                     "a leg was closed after this order filled, and another "
-                    "mleg order's group holds a leg now",
-                    symbols=",".join(closed),
+                    "mleg order's group holds it now",
+                    symbols=",".join(lost),
                 )
             return decline(
                 DeclineRule.LEG_ALREADY_GROUPED,
-                "an older mleg order already claimed this symbol; a broker "
+                "another mleg order already claimed this symbol; a broker "
                 "row belongs to exactly one logical position",
                 symbol=leg.symbol,
             )

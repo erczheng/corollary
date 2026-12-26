@@ -450,8 +450,9 @@ class ShareDelivery:
     #: The underlying, from the contracts endpoint where supplied. Falls back
     #: to the symbol's OCC root, which is the same string **except on an
     #: adjusted contract** -- ``AAPL1`` has an underlying of ``AAPL``, and
-    #: ``AAPL1`` is not a ticker that trades. Same fallback and same caveat as
-    #: ``grouping.PositionLeg.underlying``, deliberately: one convention.
+    #: ``AAPL1`` is not a ticker that trades -- **or a class share**, whose root
+    #: drops the dot. ``grouping.PositionLeg.underlying`` falls back to the stock
+    #: instead, because a price is looked up under it; this one is only a label.
     underlying: str
     #: ``root_symbol != underlying_symbol``. ``None`` when the terms were not
     #: supplied, so a reader can tell a checked "standard" from an unchecked

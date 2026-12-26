@@ -157,9 +157,19 @@ def standard_root(stock: str) -> str:
     return stock.upper().replace(".", "")
 
 
-#: The class shares Alpaca listed options on, 2026-12-26. Listed rather than
-#: inferred: ``GOOGL`` ends in a letter too, and is its own symbol.
-_CLASS_SHARES = ("BF.B", "BRK.B", "HEI.A", "MOG.A", "PBR.A", "UHAL.B")
+#: Every class share Alpaca flagged ``has_options`` on any exchange, 2026-12-26
+#: (``CRD.A``'s have all expired). Listed rather than inferred: ``GOOGL`` ends in
+#: a letter too, and is its own symbol.
+_CLASS_SHARES = (
+    "BF.A",
+    "BF.B",
+    "BRK.B",
+    "CRD.A",
+    "HEI.A",
+    "MOG.A",
+    "PBR.A",
+    "UHAL.B",
+)
 _CLASS_SHARE_BY_ROOT = {standard_root(stock): stock for stock in _CLASS_SHARES}
 
 

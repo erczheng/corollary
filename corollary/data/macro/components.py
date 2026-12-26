@@ -59,7 +59,8 @@ Interpretations this module makes, stated so they can be overridden
   says both come from the OCC symbol; parsing lives in
   ``corollary.instruments``, which this module may not import, so the caller
   (U6) parses and this module applies the adjusted-root rule
-  (``root != underlying``, case-insensitive, as ``instruments.is_adjusted_root``).
+  (``root != underlying``, case-insensitive). ``instruments.is_adjusted_root``
+  also allows for a class share's dot, which SPY, the one underlying here, lacks.
 """
 
 from collections import deque

@@ -749,9 +749,11 @@ def test_an_option_on_a_class_share_is_priced_against_its_stock(
         expiration=date(2027, 1, 15),
         strike=Decimal(500),
     )
+    seed_fill(db_engine, symbol, at=AT - timedelta(days=2))
     provider = StubProvider(
         prices={"BRK.B": Decimal("588.20")},
         contracts={symbol: terms},
+        bars={symbol: [daily_bar(symbol, date(2026, 9, 10), Decimal("15.95"))]},
         fail_contracts=not terms_available,
     )
     with TestClient(
@@ -760,6 +762,9 @@ def test_an_option_on_a_class_share_is_priced_against_its_stock(
         (position,) = positions_of(client)
 
     assert (position["symbol"], position["underlying"]) == ("BRK.B", 588.2)
+    # Only the contract's own multiplier prices a history, so this is empty
+    # when the terms were asked for under the wrong name.
+    assert bool(position["valueHistory"]) is terms_available
 
 
 def test_value_history_uses_the_contracts_multiplier_not_a_hundred(
