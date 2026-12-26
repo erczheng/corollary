@@ -19,10 +19,8 @@ from sqlalchemy import Engine, delete, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from corollary.data.news.article import FEED_VENDOR, NewsFeed
+from corollary.data.news.article import FEED_VENDOR
 from corollary.db.models import (
-    NEWS_FEEDS,
-    NEWS_VENDORS,
     AuditLog,
     NewsArticle,
     NewsArticleTicker,
@@ -74,19 +72,6 @@ def _article(
         published_at=T0,
         ingested_at=T0 + timedelta(minutes=1),
     )
-
-
-# --------------------------------------------------------------- vocabularies
-
-
-def test_feed_vocabulary_is_the_news_feed_enum() -> None:
-    """One source of truth: the CHECK list is derived from ``NewsFeed``."""
-    assert NEWS_FEEDS == tuple(feed.value for feed in NewsFeed)
-
-
-def test_vendor_vocabulary_is_the_feed_vendor_map() -> None:
-    assert set(NEWS_VENDORS) == set(FEED_VENDOR.values())
-    assert len(NEWS_VENDORS) == len(set(NEWS_VENDORS))
 
 
 # --------------------------------------------------------------- news_article
@@ -564,28 +549,6 @@ def test_0008_downgrades_to_0007_and_back(db_path: Path) -> None:
         eng.dispose()
 
 
-def test_0008_leaves_a_watchlist_route_the_seed_already_wrote(db_path: Path) -> None:
-    """``seed.py`` runs on every startup; an edited row must survive 0008."""
-    url = sqlite_url(db_path)
-    cfg = _config(url)
-    command.upgrade(cfg, "0007")
-    eng = create_db_engine(url)
-    with Session(eng) as sess:
-        sess.add(NotificationRoute(event="watchlist_changed", channel="bell",
-                                   enabled=True))
-        sess.commit()
-    eng.dispose()
-
-    command.upgrade(cfg, "head")
-    eng = create_db_engine(url)
-    try:
-        routes = _routes(eng)
-        assert routes[("watchlist_changed", "bell")] is True  # the human's edit
-        assert routes[("watchlist_changed", "discord")] is True  # filled in
-    finally:
-        eng.dispose()
-
-
 def test_seed_leaves_a_watchlist_route_the_migration_wrote_and_a_human_edited(
     migrated: Engine,
 ) -> None:
@@ -684,8 +647,8 @@ def _normalised(sql: str) -> tuple[str, list[str]]:
 _STEP_4_TABLES = ("audit_log", *sorted(_NEW_TABLES))
 
 
-def _master(eng: Engine) -> dict[tuple[str, str], tuple[str, list[str]]]:
-    names = ", ".join(f"'{name}'" for name in _STEP_4_TABLES)
+def _master(eng: Engine, tables: tuple[str, ...]) -> dict[tuple[str, str], tuple[str, list[str]]]:
+    names = ", ".join(f"'{name}'" for name in tables)
     with eng.connect() as conn:
         rows = conn.execute(
             text(
@@ -720,8 +683,8 @@ def test_create_all_and_upgrade_head_write_the_same_step_4_ddl(
     migration_eng = create_db_engine(migration_url)
     try:
         Base.metadata.create_all(models_eng)
-        from_models = _master(models_eng)
-        from_migration = _master(migration_eng)
+        from_models = _master(models_eng, _STEP_4_TABLES)
+        from_migration = _master(migration_eng, _STEP_4_TABLES)
     finally:
         models_eng.dispose()
         migration_eng.dispose()

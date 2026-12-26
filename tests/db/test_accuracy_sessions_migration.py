@@ -26,9 +26,8 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 
 from corollary.db.models import Base
 from corollary.db.session import create_db_engine, sqlite_url
+from tests.db.test_migrations import _config
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-ALEMBIC_INI = REPO_ROOT / "alembic.ini"
 T0 = datetime(2026, 11, 7, 15, 0, tzinfo=timezone.utc)
 
 #: Every CHECK 0014 gave the table; the rebuild must keep each one.
@@ -64,12 +63,6 @@ _ROW: Mapping[str, object] = {
     "correct": 17,
     "neutral": 4,
 }
-
-
-def _config(url: str) -> Config:
-    cfg = Config(str(ALEMBIC_INI))
-    cfg.set_main_option("sqlalchemy.url", url)
-    return cfg
 
 
 def _audit_run(conn: Connection) -> int:

@@ -38,111 +38,7 @@ from tests.fast_databases import create_migrated
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALEMBIC_INI = REPO_ROOT / "alembic.ini"
 
-EXPECTED_TABLES = {
-    # 0001 — config, audit, engine state
-    "risk_limit",
-    "data_feed",
-    "notification_route",
-    "audit_log",
-    "engine_state",
-    # 0002 — the ledger
-    "fill",
-    "realized_trade",
-    "mleg_group",
-    "mleg_leg",
-    # 0004 — the refusals, kept so a gap in P&L can state its cause
-    "ledger_rejection",
-    # 0005 -- the bell's rows, and every delivery attempt behind them
-    "notification",
-    "notification_delivery",
-    # 0007 -- FRED observations, the risk-free rate's source (decision 19)
-    "fred_observation",
-    # 0008 -- step 4: the article store, manual watches, the tradeability cache
-    "news_article",
-    "news_article_ticker",
-    "watch_symbol",
-    "ticker_tradeability",
-    # 0009 -- owner decision Q12: the vendor's IPO date, cached per ticker
-    "ticker_ipo_date",
-    # 0010 -- step 4: the SPDR sector seed, built from SEC N-PORT
-    "spdr_holdings_snapshot",
-    "spdr_holding",
-    # 0012 -- Q17: the OpenFIGI ISIN -> ticker cache
-    "isin_ticker",
-    # 0013 -- step 5: one label per (article, ticker, source)
-    "sentiment_label",
-    # 0014 -- step 6: the self-audit's runs, grades, counts and per-source state
-    "audit_run",
-    "label_outcome",
-    "sentiment_accuracy",
-    "sentiment_source_status",
-    # 0015 -- step 7: the News calendar (Q22: merged second, renumbered from 0014).
-    "calendar_event",
-    # 0017 (R3's ``sentiment_accuracy.sessions``) adds a column, no table.
-    # 0018 -- R4: the void tool's copy of a voided run's grades
-    "label_outcome_voided",
-    # 0019 -- U6d: economic first prints (Q22: numbered at merge, after 0018)
-    "econ_release_value",
-    "econ_release_fetch",
-    # 0021 -- step 8, U3: the composite's raw components (Q22: numbered at merge)
-    "composite_component_value",
-    # 0022 -- step 9, U3: social counting's buckets, cursors and coverage
-    "social_bucket",
-    "social_cursor",
-    "social_coverage",
-    # 0023 -- step 9, U8: analyst consensus periods and fetch records
-    "analyst_consensus",
-    "analyst_consensus_fetch",
-}
-
-#: Everything 0023 created.
-_0023_TABLES = {"analyst_consensus", "analyst_consensus_fetch"}
-
-#: Everything 0022 created -- and 0023's with it, which revises it.
-_0022_TABLES = {"social_bucket", "social_cursor", "social_coverage"} | _0023_TABLES
-
-#: Everything 0021 created -- and 0022's with it, which revises it.
-_0021_TABLES = {"composite_component_value"} | _0022_TABLES
-
-#: Everything 0019 created -- and 0021's with it: 0020 adds no table, and
-#: 0021 revises 0020, which revises 0019, so a downgrade below 0019 takes it.
-_0019_TABLES = {"econ_release_value", "econ_release_fetch"} | _0021_TABLES
-
-#: Everything 0018 created -- and 0019's tables with it, which revise it.
-_0018_TABLES = {"label_outcome_voided"} | _0019_TABLES
-
-#: Everything 0015 created -- and, since 0016, 0017, 0018 and 0019 each
-#: revise the one before, 0018's and 0019's tables with it, so every
-#: downgrade below 0015 that subtracts this subtracts all of them.
-_0015_TABLES = {"calendar_event"} | _0018_TABLES
-
-#: Everything 0014 created -- and every later revision's tables with it
-#: (``_0015_TABLES``: 0015 through 0019), so every downgrade below 0014 that
-#: subtracts this subtracts them all.
-_0014_TABLES = {
-    "audit_run",
-    "label_outcome",
-    "sentiment_accuracy",
-    "sentiment_source_status",
-} | _0015_TABLES
-
-#: Everything 0013 created -- and 0014's tables with it, which revise it, so
-#: every downgrade below 0013 that subtracts this subtracts both.
-_0013_TABLES = {"sentiment_label"} | _0014_TABLES
-
-#: Everything 0012 created.
-_0012_TABLES = {"isin_ticker"}
-
-#: Everything 0010 created.
-_0010_TABLES = {"spdr_holdings_snapshot", "spdr_holding"}
-
-#: Everything 0008 created, so a downgrade past it can say so once.
-_0008_TABLES = {
-    "news_article",
-    "news_article_ticker",
-    "watch_symbol",
-    "ticker_tradeability",
-}
+EXPECTED_TABLES = set(Base.metadata.tables)
 
 
 def _config(url: str) -> Config:
@@ -157,54 +53,39 @@ def migrated(db_path: Path) -> Engine:
     return create_migrated(db_path)
 
 
-def test_0005_downgrades_to_0004_and_back(db_path: Path) -> None:
-    """The notification tables come and go alone; nothing earlier is touched."""
+def _tables(url: str) -> set[str]:
+    eng = create_db_engine(url)
+    try:
+        return set(inspect(eng).get_table_names())
+    finally:
+        eng.dispose()
+
+
+@pytest.mark.parametrize("revision", ["0004", "0006", "0008", "0009", "0010", "0011", "0014"])
+def test_a_downgrade_leaves_the_tables_of_a_fresh_upgrade(
+    db_path: Path, tmp_path: Path, revision: str
+) -> None:
+    fresh = sqlite_url(tmp_path / "fresh.db")
+    command.upgrade(_config(fresh), revision)
+
     url = sqlite_url(db_path)
     cfg = _config(url)
     command.upgrade(cfg, "head")
-    command.downgrade(cfg, "0004")
-    eng = create_db_engine(url)
-    tables = set(inspect(eng).get_table_names())
-    eng.dispose()
-    assert "notification" not in tables
-    assert "notification_delivery" not in tables
-    # Everything newer than 0004 goes with it -- 0007's and 0008's included.
-    assert EXPECTED_TABLES - {
-        "notification",
-        "notification_delivery",
-        "fred_observation",
-        "ticker_ipo_date",
-    } - _0008_TABLES - _0010_TABLES - _0012_TABLES - _0013_TABLES - _0014_TABLES <= tables
+    command.downgrade(cfg, revision)
+    assert _tables(url) == _tables(fresh)
 
     command.upgrade(cfg, "head")
-    eng = create_db_engine(url)
-    tables = set(inspect(eng).get_table_names())
-    eng.dispose()
-    assert EXPECTED_TABLES <= tables
+    assert EXPECTED_TABLES <= _tables(url)
 
 
 VERSIONS_DIR = REPO_ROOT / "corollary" / "db" / "migrations" / "versions"
 
 
-def _string_tuple(value: ast.expr) -> tuple[str, ...] | None:
-    """``value`` as a tuple of strings if it is a tuple of string literals --
-    a merge revision's ``down_revision`` -- else ``None``."""
-    if not isinstance(value, ast.Tuple):
-        return None
-    strings: list[str] = []
-    for element in value.elts:
-        if not (isinstance(element, ast.Constant) and isinstance(element.value, str)):
-            return None
-        strings.append(element.value)
-    return tuple(strings)
-
-
 def _declared(path: Path, name: str) -> object:
     """The literal a revision file assigns to module-level ``name``, read by
     parsing -- never by importing, and never through Alembic, whose scan is
-    exactly what hides a duplicate. A constant, or a tuple of string
-    constants (a merge revision's ``down_revision``), which
-    :func:`_revision_chain_problems` then reports as non-linear."""
+    exactly what hides a duplicate. Anything but a constant is refused, a merge
+    revision's tuple ``down_revision`` included."""
     for node in ast.parse(path.read_text(encoding="utf-8")).body:
         if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             targets, value = [node.target.id], node.value
@@ -216,10 +97,7 @@ def _declared(path: Path, name: str) -> object:
         if name in targets:
             if isinstance(value, ast.Constant):
                 return value.value
-            strings = _string_tuple(value) if value is not None else None
-            if strings is None:
-                raise AssertionError(f"{path.name}: {name} is not a literal")
-            return strings
+            raise AssertionError(f"{path.name}: {name} is not a literal")
     raise AssertionError(f"{path.name}: declares no {name}")
 
 
@@ -229,8 +107,8 @@ def _revision_chain_problems(versions: Path) -> list[str]:
     Each file must declare a ``revision`` no other file declares, and walking
     ``down_revision`` from the head to ``None`` must visit every file exactly
     once. Each file's name must start with the revision it declares. A merge
-    revision (a tuple ``down_revision``) is reported too: the
-    history is linear, and a merge would be a deliberate change to this test.
+    revision fails in :func:`_declared`: the history is linear, and a merge
+    would be a deliberate change to this test.
     """
     files = sorted(p for p in versions.glob("*.py") if p.name != "__init__.py")
     problems: list[str] = []
@@ -245,9 +123,6 @@ def _revision_chain_problems(versions: Path) -> list[str]:
     for revision, names in sorted(by_revision.items(), key=lambda item: str(item[0])):
         if len(names) > 1:
             problems.append(f"revision {revision!r} is declared by {len(names)} files: {names}")
-    for revision, parent in sorted(down.items(), key=lambda item: str(item[0])):
-        if parent is not None and not isinstance(parent, str):
-            problems.append(f"revision {revision!r} has a non-linear down_revision {parent!r}")
     parents = set(down.values())
     heads = sorted(str(r) for r in down if r not in parents)
     if len(heads) != 1:
@@ -299,46 +174,6 @@ def test_the_chain_guard_catches_a_second_file_declaring_a_revision(tmp_path: Pa
     assert any("expected one head" in p for p in _revision_chain_problems(scratch))
 
 
-def test_the_chain_guard_reports_a_merge_revision_as_non_linear(tmp_path: Path) -> None:
-    """A tuple ``down_revision`` -- Alembic's merge revision -- is read as the
-    tuple it is and reported, rather than refused as "not a literal" before
-    the guard's own check can say what is wrong."""
-    scratch = tmp_path / "versions"
-    shutil.copytree(VERSIONS_DIR, scratch, ignore=shutil.ignore_patterns("__pycache__"))
-    (scratch / "0099_merge.py").write_text(
-        'revision = "0099"\ndown_revision = ("0019", "0018")\n', encoding="utf-8"
-    )
-    assert _declared(scratch / "0099_merge.py", "down_revision") == ("0019", "0018")
-    problems = _revision_chain_problems(scratch)
-    assert "revision '0099' has a non-linear down_revision ('0019', '0018')" in problems
-
-    # A tuple of anything but string literals is still no literal.
-    (scratch / "0099_merge.py").write_text(
-        'revision = "0099"\ndown_revision = ("0019", PARENT)\n', encoding="utf-8"
-    )
-    with pytest.raises(AssertionError, match="down_revision is not a literal"):
-        _revision_chain_problems(scratch)
-
-
-def test_0009_downgrades_to_0008_and_back(db_path: Path) -> None:
-    """``ticker_ipo_date`` comes and goes alone; 0008's tables are untouched."""
-    url = sqlite_url(db_path)
-    cfg = _config(url)
-    command.upgrade(cfg, "head")
-    command.downgrade(cfg, "0008")
-    eng = create_db_engine(url)
-    tables = set(inspect(eng).get_table_names())
-    eng.dispose()
-    assert "ticker_ipo_date" not in tables
-    assert EXPECTED_TABLES - {"ticker_ipo_date"} - _0010_TABLES - _0012_TABLES - _0013_TABLES - _0014_TABLES <= tables
-
-    command.upgrade(cfg, "head")
-    eng = create_db_engine(url)
-    tables = set(inspect(eng).get_table_names())
-    eng.dispose()
-    assert EXPECTED_TABLES <= tables
-
-
 def test_0014_seeds_the_sentiment_audit_requested_routes_and_downgrades_to_0013(
     db_path: Path,
 ) -> None:
@@ -349,17 +184,13 @@ def test_0014_seeds_the_sentiment_audit_requested_routes_and_downgrades_to_0013(
     routes = _route_rows(url)
     assert routes[("sentiment_audit_requested", "bell")] is False
     assert routes[("sentiment_audit_requested", "discord")] is True
-    at_head = len(routes)
 
     command.downgrade(cfg, "0013")
     routes = _route_rows(url)
     assert not {event for event, _channel in routes} & {
         "sentiment_audit_requested", "sentiment_demoted", "sentiment_repromoted"
     }
-    # 0014's six sentiment rows, and 0015's two ``calendar_changed`` rows,
-    # 0016's four Cash session rows and 0018's two ``sentiment_audit_voided``
-    # rows with them, since each revises the one before.
-    assert len(routes) == at_head - 14
+    assert len(routes) == 30
 
     command.upgrade(cfg, "head")
     assert _route_rows(url)[("sentiment_audit_requested", "discord")] is True
@@ -376,54 +207,16 @@ def test_0011_seeds_the_spdr_seed_amended_routes_and_downgrades_to_0010(
     assert routes[("spdr_seed_amended", "bell")] is False
     assert routes[("spdr_seed_amended", "discord")] is True
 
+    command.downgrade(cfg, "0011")
+    assert _route_rows(url)[("spdr_seed_amended", "discord")] is True
+
     command.downgrade(cfg, "0010")
     routes = _route_rows(url)
     assert not {event for event, _channel in routes} & {"spdr_seed_amended"}
     assert len(routes) == 28
-    eng = create_db_engine(url)
-    tables = set(inspect(eng).get_table_names())
-    eng.dispose()
-    assert EXPECTED_TABLES - _0012_TABLES - _0013_TABLES - _0014_TABLES <= tables  # 0011 dropped nothing
 
     command.upgrade(cfg, "head")
     assert _route_rows(url)[("spdr_seed_amended", "discord")] is True
-
-
-def test_0011_leaves_rows_the_seed_already_wrote(db_path: Path) -> None:
-    """``seed.py`` runs on every startup; an edited row must survive 0011."""
-    url = sqlite_url(db_path)
-    cfg = _config(url)
-    command.upgrade(cfg, "0010")
-    eng = create_db_engine(url)
-    with Session(eng) as sess:
-        sess.add(NotificationRoute(event="spdr_seed_amended", channel="discord", enabled=False))
-        sess.commit()
-    eng.dispose()
-
-    command.upgrade(cfg, "head")
-    routes = _route_rows(url)
-    assert routes[("spdr_seed_amended", "discord")] is False
-    assert routes[("spdr_seed_amended", "bell")] is False
-
-
-def test_0012_downgrades_to_0011_and_back(db_path: Path) -> None:
-    """``isin_ticker`` comes and goes alone; 0011's routes and 0010's tables stay."""
-    url = sqlite_url(db_path)
-    cfg = _config(url)
-    command.upgrade(cfg, "head")
-    command.downgrade(cfg, "0011")
-    eng = create_db_engine(url)
-    tables = set(inspect(eng).get_table_names())
-    eng.dispose()
-    assert tables & (_0012_TABLES | _0013_TABLES | _0014_TABLES) == set()
-    assert EXPECTED_TABLES - _0012_TABLES - _0013_TABLES - _0014_TABLES <= tables
-    assert _route_rows(url)[("spdr_seed_amended", "discord")] is True
-
-    command.upgrade(cfg, "head")
-    eng = create_db_engine(url)
-    tables = set(inspect(eng).get_table_names())
-    eng.dispose()
-    assert EXPECTED_TABLES <= tables
 
 
 def test_0015_seeds_the_calendar_changed_routes_and_downgrades_them(
@@ -447,45 +240,17 @@ def test_0015_seeds_the_calendar_changed_routes_and_downgrades_them(
     assert _route_rows(url)[("calendar_changed", "discord")] is True
 
 
-def test_0015_leaves_calendar_routes_the_seed_already_wrote(db_path: Path) -> None:
-    """``seed.py`` runs on every startup; an edited row must survive 0015."""
-    url = sqlite_url(db_path)
-    cfg = _config(url)
-    command.upgrade(cfg, "0014")
-    eng = create_db_engine(url)
-    with Session(eng) as sess:
-        sess.add(NotificationRoute(event="calendar_changed", channel="discord", enabled=False))
-        sess.commit()
-    eng.dispose()
-
-    command.upgrade(cfg, "head")
-    routes = _route_rows(url)
-    assert routes[("calendar_changed", "discord")] is False
-    assert routes[("calendar_changed", "bell")] is False
-
-
-def test_0015_downgrades_to_0014_and_back(db_path: Path) -> None:
-    """``calendar_event`` comes and goes with the later revisions' tables
-    (0018's and 0019's, in ``_0015_TABLES``); 0014's audit tables, 0013's
-    labels and 0012's cache stay."""
+def test_0015_rebuilds_calendar_event_whole_after_a_downgrade(db_path: Path) -> None:
     url = sqlite_url(db_path)
     cfg = _config(url)
     command.upgrade(cfg, "head")
     command.downgrade(cfg, "0014")
-    eng = create_db_engine(url)
-    tables = set(inspect(eng).get_table_names())
-    eng.dispose()
-    assert tables & _0015_TABLES == set()
-    assert EXPECTED_TABLES - _0015_TABLES <= tables
-
     command.upgrade(cfg, "head")
     eng = create_db_engine(url)
-    tables = set(inspect(eng).get_table_names())
     indexes = {ix["name"] for ix in inspect(eng).get_indexes("calendar_event")}
     columns = {c["name"]: c for c in inspect(eng).get_columns("calendar_event")}
     checks = {ck["name"] for ck in inspect(eng).get_check_constraints("calendar_event")}
     eng.dispose()
-    assert EXPECTED_TABLES <= tables
     assert "ix_calendar_event_date" in indexes
     # Decision 7's earnings session survives the round trip, nullable.
     assert columns["session"]["nullable"] is True
@@ -569,24 +334,6 @@ def test_0012_isin_ticker_checks(
         eng.dispose()
 
 
-def test_0010_downgrades_to_0009_and_back(db_path: Path) -> None:
-    """The two snapshot tables come and go together; 0009's are untouched."""
-    url = sqlite_url(db_path)
-    cfg = _config(url)
-    command.upgrade(cfg, "head")
-    command.downgrade(cfg, "0009")
-    eng = create_db_engine(url)
-    tables = set(inspect(eng).get_table_names())
-    eng.dispose()
-    assert tables & _0010_TABLES == set()
-    assert EXPECTED_TABLES - _0010_TABLES - _0012_TABLES - _0013_TABLES - _0014_TABLES <= tables
-
-    command.upgrade(cfg, "head")
-    eng = create_db_engine(url)
-    tables = set(inspect(eng).get_table_names())
-    eng.dispose()
-    assert EXPECTED_TABLES <= tables
-
 _OPERATOR_EVENTS = {
     "operator_halt",
     "operator_resume",
@@ -626,57 +373,45 @@ def test_0006_seeds_the_operator_routes_and_downgrades_to_0005(
     assert len(routes) == 16  # 0001's table, untouched
 
     command.upgrade(cfg, "head")
-    # 0006's ten back, plus 0008's two ``watchlist_changed`` rows,
-    # 0011's two ``spdr_seed_amended`` rows, 0014's four sentiment rows
-    # plus its two ``sentiment_audit_requested`` rows, 0015's two
-    # ``calendar_changed`` rows, 0016's four Cash session rows, and 0018's
-    # two ``sentiment_audit_voided`` rows.
-    assert len(_route_rows(url)) == 44
+    assert len(_route_rows(url)) == len(NOTIFICATION_ROUTE_DEFAULTS)
 
 
-def test_0006_leaves_rows_the_seed_already_wrote(db_path: Path) -> None:
-    """``seed.py`` runs on every startup; an edited row must survive 0006."""
+@pytest.mark.parametrize(
+    ("parent", "event", "channel", "enabled", "other_channel", "other_default"),
+    [
+        ("0005", "operator_halt", "bell", False, "discord", True),
+        ("0007", "watchlist_changed", "bell", True, "discord", True),
+        ("0010", "spdr_seed_amended", "discord", False, "bell", False),
+        ("0013", "sentiment_repromoted", "discord", False, "bell", True),
+        ("0014", "calendar_changed", "discord", False, "bell", False),
+        ("0015", "cash_session_ended", "bell", False, "discord", True),
+        ("0017", "sentiment_audit_voided", "discord", False, "bell", True),
+    ],
+)
+def test_a_migration_leaves_route_rows_the_seed_already_wrote(
+    db_path: Path,
+    parent: str,
+    event: str,
+    channel: str,
+    enabled: bool,
+    other_channel: str,
+    other_default: bool,
+) -> None:
+    """``seed.py`` runs on every startup; an edited row must survive the
+    migration that seeds its event."""
     url = sqlite_url(db_path)
     cfg = _config(url)
-    command.upgrade(cfg, "0005")
+    command.upgrade(cfg, parent)
     eng = create_db_engine(url)
     with Session(eng) as sess:
-        sess.add(NotificationRoute(event="operator_halt", channel="bell", enabled=False))
+        sess.add(NotificationRoute(event=event, channel=channel, enabled=enabled))
         sess.commit()
     eng.dispose()
 
     command.upgrade(cfg, "head")
     routes = _route_rows(url)
-    assert routes[("operator_halt", "bell")] is False
-    assert routes[("operator_halt", "discord")] is True
-
-
-def test_0007_downgrades_to_0006_and_back(db_path: Path) -> None:
-    """``fred_observation`` comes and goes alone; nothing earlier is touched."""
-    url = sqlite_url(db_path)
-    cfg = _config(url)
-    command.upgrade(cfg, "head")
-    command.downgrade(cfg, "0006")
-    eng = create_db_engine(url)
-    tables = set(inspect(eng).get_table_names())
-    eng.dispose()
-    assert "fred_observation" not in tables
-    assert (
-        EXPECTED_TABLES
-        - {"fred_observation", "ticker_ipo_date"}
-        - _0008_TABLES
-        - _0010_TABLES
-        - _0012_TABLES
-        - _0013_TABLES
-        - _0014_TABLES
-        <= tables
-    )
-
-    command.upgrade(cfg, "head")
-    eng = create_db_engine(url)
-    tables = set(inspect(eng).get_table_names())
-    eng.dispose()
-    assert EXPECTED_TABLES <= tables
+    assert routes[(event, channel)] is enabled
+    assert routes[(event, other_channel)] is other_default
 
 
 def test_upgrade_head_matches_the_models(migrated: Engine) -> None:

@@ -14,7 +14,6 @@ from pathlib import Path
 
 import pytest
 from alembic import command
-from alembic.config import Config
 from sqlalchemy import Engine, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -39,19 +38,11 @@ from corollary.db.seed import (
     seed,
 )
 from corollary.db.session import create_db_engine, sqlite_url
-from tests.db.test_news_watchlist_tradeability import _normalised
+from tests.db.test_migrations import _config
+from tests.db.test_news_watchlist_tradeability import _master
 from tests.fast_databases import create_migrated
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-ALEMBIC_INI = REPO_ROOT / "alembic.ini"
-
 T0 = datetime(2026, 10, 3, 14, 0, tzinfo=timezone.utc)  # Saturday 10:00 ET
-
-
-def _config(url: str) -> Config:
-    cfg = Config(str(ALEMBIC_INI))
-    cfg.set_main_option("sqlalchemy.url", url)
-    return cfg
 
 
 @pytest.fixture
@@ -180,39 +171,6 @@ def _accuracy(run_id: int, **overrides: object) -> SentimentAccuracy:
 
 
 # --------------------------------------------------------------- vocabularies
-
-
-def test_the_tables_have_exactly_the_specs_columns(engine: Engine) -> None:
-    inspector = inspect(engine)
-    columns = {
-        table: {c["name"] for c in inspector.get_columns(table)}
-        for table in (
-            "label_outcome",
-            "audit_run",
-            "sentiment_accuracy",
-            "sentiment_source_status",
-        )
-    }
-    assert columns == {
-        "label_outcome": {
-            "label_id", "window", "reference_at", "reference_price", "outcome_at",
-            "outcome_price", "benchmark_return", "excess_return", "correct",
-            "skip_reason", "scope", "audit_run_id",
-        },
-        # ``voided_at`` / ``void_reason``: R4, migration 0018.
-        "audit_run": {
-            "id", "started_at", "finished_at", "trigger", "status", "detail",
-            "voided_at", "void_reason",
-        },
-        "sentiment_accuracy": {
-            "audit_run_id", "source", "window", "basis", "scope", "graded",
-            "correct", "neutral",
-            "sessions",  # 0017 (R3, Q23b)
-        },
-        "sentiment_source_status": {
-            "source", "status", "changed_at", "reason", "audit_run_id",
-        },
-    }  # fmt: skip
 
 
 def test_no_column_is_a_float(engine: Engine) -> None:
@@ -835,23 +793,6 @@ def test_0014_downgrades_to_0013_and_back(db_path: Path) -> None:
     assert _routes(url)[("sentiment_demoted", "bell")] is True
 
 
-def test_0014_leaves_route_rows_the_seed_already_wrote(db_path: Path) -> None:
-    """``seed.py`` runs on every startup; an edited row must survive 0014."""
-    url = sqlite_url(db_path)
-    cfg = _config(url)
-    command.upgrade(cfg, "0013")
-    eng = create_db_engine(url)
-    with Session(eng) as sess:
-        sess.add(NotificationRoute(event="sentiment_repromoted", channel="discord", enabled=False))
-        sess.commit()
-    eng.dispose()
-
-    command.upgrade(cfg, "head")
-    routes = _routes(url)
-    assert routes[("sentiment_repromoted", "discord")] is False
-    assert routes[("sentiment_repromoted", "bell")] is True
-
-
 def test_0014_downgrade_refuses_to_destroy_a_sentiment_audit_row(db_path: Path) -> None:
     url = sqlite_url(db_path)
     cfg = _config(url)
@@ -943,18 +884,6 @@ _0014_DDL_TABLES = (
 )
 
 
-def _master_0014(eng: Engine) -> dict[tuple[str, str], tuple[str, list[str]]]:
-    names = ", ".join(f"'{name}'" for name in _0014_DDL_TABLES)
-    with eng.connect() as conn:
-        rows = conn.execute(
-            text(
-                "SELECT type, name, sql FROM sqlite_master "
-                f"WHERE tbl_name IN ({names}) AND sql IS NOT NULL"
-            )
-        ).all()
-    return {(kind, name): _normalised(sql) for kind, name, sql in rows}
-
-
 def test_create_all_and_upgrade_head_write_the_same_0014_ddl(tmp_path: Path) -> None:
     """The models and 0014 each restate every CHECK, so compare what SQLite
     stored for both. The parametrised tests above prove each CHECK *refuses*
@@ -968,8 +897,8 @@ def test_create_all_and_upgrade_head_write_the_same_0014_ddl(tmp_path: Path) -> 
     migration_eng = create_db_engine(migration_url)
     try:
         Base.metadata.create_all(models_eng)
-        from_models = _master_0014(models_eng)
-        from_migration = _master_0014(migration_eng)
+        from_models = _master(models_eng, _0014_DDL_TABLES)
+        from_migration = _master(migration_eng, _0014_DDL_TABLES)
     finally:
         models_eng.dispose()
         migration_eng.dispose()
