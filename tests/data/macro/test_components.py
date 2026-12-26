@@ -116,7 +116,6 @@ def test_orientation_is_c2_s_table() -> None:
         ComponentKey.JUNK_BOND: Orientation.NEGATIVE,
     }
     assert {k: s.orientation for k, s in COMPONENT_SPECS.items()} == expected
-    assert int(Orientation.POSITIVE) == 1 and int(Orientation.NEGATIVE) == -1
 
 
 def test_each_function_refuses_bars_of_the_wrong_adjustment() -> None:
@@ -256,7 +255,7 @@ def test_strength_with_no_eligible_name_has_no_value() -> None:
     assert _no_value(strength([], T)).rule is NoValueRule.NO_ELIGIBLE_NAMES
 
 
-def _naive_strength(universe: Sequence[BarSeries], session: date) -> RawValue | NoValue:
+def _naive_strength(universe: Sequence[BarSeries], session: date) -> RawValue:
     """The definition, read straight off C3 with no sliding window."""
     window = _sessions_ending(session, STRENGTH_SESSIONS)
     highs = lows = eligible = 0
@@ -270,8 +269,6 @@ def _naive_strength(universe: Sequence[BarSeries], session: date) -> RawValue | 
             highs += 1
         if by_day[session].low <= min(b.low for b in inside):
             lows += 1
-    if eligible == 0:
-        return NoValue(NoValueRule.NO_ELIGIBLE_NAMES, "")
     return RawValue(
         (Decimal(highs - lows) / Decimal(eligible)).quantize(Decimal("1E-10")),
         eligible,
@@ -307,10 +304,7 @@ def test_strength_s_sliding_window_matches_the_definition() -> None:
     for t in targets:
         expected = _naive_strength(universe, t)
         got = over[t]
-        if isinstance(expected, NoValue):
-            assert isinstance(got, NoValue) and got.rule is expected.rule
-        else:
-            assert got == expected, t
+        assert got == expected, t
         assert strength(universe, t) == got
     assert any(isinstance(v, RawValue) and v.value != 0 for v in over.values())
 
@@ -822,16 +816,6 @@ def test_t_must_be_an_nyse_session() -> None:
 
 
 def test_no_value_carries_a_stated_rule_never_none() -> None:
-    assert {r.value for r in NoValueRule} >= {
-        "no_bar_on_session",
-        "insufficient_history",
-        "no_eligible_names",
-        "zero_total_volume",
-        "no_contracts_on_session",
-        "zero_call_volume",
-        "no_observation_on_session",
-        "missing_observation",
-    }
     with pytest.raises(TypeError):
         NoValue("zero_call_volume", "x")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="detail"):

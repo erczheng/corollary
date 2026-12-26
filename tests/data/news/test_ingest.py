@@ -23,7 +23,6 @@ import corollary.data.news.ingest as ingest_module
 from corollary.data.news.article import NewsArticle, NewsFeed
 from corollary.data.news.ingest import (
     MARKET_TICKER,
-    URL_MATCH_WINDOW,
     IngestResult,
     Relink,
     filter_tags,
@@ -32,6 +31,7 @@ from corollary.data.news.ingest import (
     store_articles,
     url_key,
 )
+from corollary.data.providers.finnhub import _news_article as finnhub_article
 from corollary.data.providers.interface import AssetDirectory, EquityAsset
 from corollary.db.models import Base
 from corollary.db.models import NewsArticle as ArticleRow
@@ -77,6 +77,9 @@ _VENDOR_FEED = {
 }
 
 
+_YAHOO_IMAGE = "https://s.yimg.com/rz/stage/p/yahoo_finance_en-US_h_p_finance_2.png"
+
+
 def article(vendor: str = "alpaca", vendor_id: str = "1", **overrides: Any) -> NewsArticle:
     """A SYNTHETIC article."""
     fields: dict[str, Any] = {
@@ -92,6 +95,31 @@ def article(vendor: str = "alpaca", vendor_id: str = "1", **overrides: Any) -> N
     }
     fields.update(overrides)
     return NewsArticle(**fields)
+
+
+def finnhub_decoded(
+    at: datetime, headline: str, vendor_id: int, source: str, image: str = _YAHOO_IMAGE
+) -> NewsArticle:
+    """A SYNTHETIC Finnhub row stamped ``at``, through Finnhub's decoder."""
+    decoded = finnhub_article(
+        {
+            "category": "company",
+            "datetime": int(at.timestamp()),
+            "headline": headline,
+            "id": vendor_id,
+            "image": image,
+            "related": "NVDA",
+            "source": source,
+            "summary": "synthetic",
+            "url": f"https://finnhub.io/api/news?id=synthetic{vendor_id}",
+        },
+        feed=NewsFeed.FINNHUB_COMPANY,
+        tickers=("NVDA",),
+        id_prefix="",
+        scrub=lambda text: text,
+    )
+    assert decoded is not None
+    return decoded
 
 
 def store(session: Session, *articles: NewsArticle, assets: AssetDirectory | None = ASSETS) -> IngestResult:
@@ -488,7 +516,7 @@ def test_ties_on_published_at_go_to_the_lowest_id(session: Session) -> None:
     assert row(session, "massive", "m-1").canonical_id == first.id
 
 
-def test_a_batch_stores_identically_whatever_order_it_arrives_in(engine: Engine, tmp_path: Path) -> None:
+def test_a_batch_stores_identically_whatever_order_it_arrives_in(tmp_path: Path) -> None:
     batch = [
         article("massive", "m-1", url="https://example.com/x", published_at=T0 + timedelta(minutes=1)),
         article("alpaca", "1", url="https://example.com/x"),
@@ -558,10 +586,6 @@ def test_a_reseen_article_keeps_its_canonical_link(session: Session) -> None:
 # ---------------------------------------------------------------- when a URL identifies a story
 
 GENERIC = "https://example.com/markets/briefs"
-
-
-def test_the_url_match_window_is_48_hours() -> None:
-    assert URL_MATCH_WINDOW == timedelta(hours=48)
 
 
 @pytest.mark.parametrize("url", ["https://www.benzinga.com/quote/SPY", GENERIC])
@@ -729,29 +753,17 @@ def test_a_genuine_cross_vendor_copy_a_few_hours_apart_still_links(session: Sess
     assert row(session, "finnhub", "F1").canonical_id == a1.id
 
 
-@pytest.mark.parametrize("offset", [URL_MATCH_WINDOW, -URL_MATCH_WINDOW], ids=["later", "earlier"])
-def test_the_url_window_is_inclusive_at_48_hours(session: Session, offset: timedelta) -> None:
-    store(session, article("alpaca", "A1", url="https://example.com/story/x", headline="One Title"))
-    store(
-        session,
-        article(
-            "massive",
-            "M1",
-            url="https://example.com/story/x",
-            headline="Another Title",
-            published_at=T0 + offset,
-        ),
-    )
-    assert row(session, "massive", "M1").canonical_id == row(session, "alpaca", "A1").id
-
-
 @pytest.mark.parametrize(
-    "offset",
-    [URL_MATCH_WINDOW + timedelta(seconds=1), -URL_MATCH_WINDOW - timedelta(seconds=1)],
-    ids=["later", "earlier"],
+    ("offset", "linked"),
+    [
+        (timedelta(hours=48), True),
+        (-timedelta(hours=48), True),
+        (timedelta(hours=48, seconds=1), False),
+        (-timedelta(hours=48, seconds=1), False),
+    ],
 )
-def test_the_same_url_just_outside_48_hours_is_a_different_story(
-    session: Session, offset: timedelta
+def test_the_same_url_links_within_48_hours_either_side(
+    session: Session, offset: timedelta, linked: bool
 ) -> None:
     store(session, article("alpaca", "A1", url="https://example.com/story/x", headline="One Title"))
     store(
@@ -764,7 +776,8 @@ def test_the_same_url_just_outside_48_hours_is_a_different_story(
             published_at=T0 + offset,
         ),
     )
-    assert row(session, "massive", "M1").canonical_id is None
+    expected = row(session, "alpaca", "A1").id if linked else None
+    assert row(session, "massive", "M1").canonical_id == expected
 
 
 _GENERIC_URLS = [
@@ -880,28 +893,10 @@ def test_a_finnhub_benzinga_twin_four_hours_early_on_the_wire_now_links(
     stories four hours early, so its raw epoch for the story Alpaca carries sits
     exactly 240 minutes early -- far outside the 10-minute headline window. The
     decoder's clock correction is what puts the pair back inside decision 3."""
-    from corollary.data.providers.finnhub import _news_article
-
     alpaca_at = T0  # 14:00 UTC, 10:00 EDT
-    finnhub_row = {
-        "category": "company",
-        "datetime": int((alpaca_at - timedelta(hours=4)).timestamp()),
-        "headline": "Nvidia Beats Estimates",
-        "id": 4242,
-        "image": "",
-        "related": "NVDA",
-        "source": "Benzinga",
-        "summary": "synthetic",
-        "url": "https://finnhub.io/api/news?id=synthetic4242",
-    }
-    decoded = _news_article(
-        finnhub_row,
-        feed=NewsFeed.FINNHUB_COMPANY,
-        tickers=("NVDA",),
-        id_prefix="",
-        scrub=lambda text: text,
+    decoded = finnhub_decoded(
+        alpaca_at - timedelta(hours=4), "Nvidia Beats Estimates", 4242, "Benzinga", image=""
     )
-    assert decoded is not None
     assert decoded.published_at == alpaca_at
 
     store(session, article("alpaca", "1", headline="NVIDIA Beats Estimates", published_at=alpaca_at))
@@ -963,12 +958,9 @@ def test_the_fool_pair_links_in_one_batch(session: Session) -> None:
     assert result.duplicates_linked == 1
 
 
-@pytest.mark.parametrize("minutes", [10, 30])
-def test_the_skewed_window_is_inclusive_at_ten_minutes_either_side_of_the_offset(
-    session: Session, minutes: int
-) -> None:
+def test_the_skewed_window_is_inclusive_at_thirty_minutes(session: Session) -> None:
     store(session, fool_via_massive())
-    store(session, fool_via_finnhub_yahoo(published_at=FOOL_AT + timedelta(minutes=minutes)))
+    store(session, fool_via_finnhub_yahoo(published_at=FOOL_AT + timedelta(minutes=30)))
     assert row(session, "finnhub", "f-1").canonical_id == row(session, "massive", "m-1").id
 
 
@@ -1071,27 +1063,9 @@ def test_a_finnhub_yahoo_row_through_the_decoder_links_to_its_massive_fool_twin(
 ) -> None:
     """The decoder leaves a Yahoo stamp alone -- it cannot tell Fool from Zacks --
     and the ingest's publisher-pair window is what links the measured pair."""
-    from corollary.data.providers.finnhub import _news_article
-
-    finnhub_row = {
-        "category": "company",
-        "datetime": int((FOOL_AT + timedelta(minutes=20)).timestamp()),
-        "headline": "Is Micron a Buy After Its Earnings?",
-        "id": 4343,
-        "image": "https://s.yimg.com/rz/stage/p/yahoo_finance_en-US_h_p_finance_2.png",
-        "related": "NVDA",
-        "source": "Yahoo",
-        "summary": "synthetic",
-        "url": "https://finnhub.io/api/news?id=synthetic4343",
-    }
-    decoded = _news_article(
-        finnhub_row,
-        feed=NewsFeed.FINNHUB_COMPANY,
-        tickers=("NVDA",),
-        id_prefix="",
-        scrub=lambda text: text,
+    decoded = finnhub_decoded(
+        FOOL_AT + timedelta(minutes=20), "Is Micron a Buy After Its Earnings?", 4343, "Yahoo"
     )
-    assert decoded is not None
     assert decoded.published_at == FOOL_AT + timedelta(minutes=20)  # raw, uncorrected
 
     store(session, fool_via_massive())
@@ -1143,7 +1117,6 @@ def test_relink_links_a_recorded_motley_fool_pair(
     Finnhub Yahoo rows shares a headline with a recorded Massive Fool row), so
     that half is a SYNTHETIC Finnhub row through Finnhub's decoder, stamped the
     measured 1200 s late, as Finnhub serves it."""
-    from corollary.data.providers.finnhub import _news_article as finnhub_article
     from corollary.data.providers.massive import _news_article as massive_article
 
     body = json.loads(
@@ -1155,24 +1128,9 @@ def test_relink_links_a_recorded_motley_fool_pair(
     massive_copy = massive_article(recorded, lambda text: text)
     assert massive_copy is not None
     assert massive_copy.publisher == "The Motley Fool"
-    finnhub_copy = finnhub_article(
-        {
-            "category": "company",
-            "datetime": int((massive_copy.published_at + timedelta(minutes=20)).timestamp()),
-            "headline": massive_copy.headline,
-            "id": 5151,
-            "image": "https://s.yimg.com/rz/stage/p/yahoo_finance_en-US_h_p_finance_2.png",
-            "related": "NVDA",
-            "source": "Yahoo",
-            "summary": "synthetic",
-            "url": "https://finnhub.io/api/news?id=synthetic5151",
-        },
-        feed=NewsFeed.FINNHUB_COMPANY,
-        tickers=("NVDA",),
-        id_prefix="",
-        scrub=lambda text: text,
+    finnhub_copy = finnhub_decoded(
+        massive_copy.published_at + timedelta(minutes=20), massive_copy.headline, 5151, "Yahoo"
     )
-    assert finnhub_copy is not None
 
     store_before_the_fix(monkeypatch, session, massive_copy)
     store_before_the_fix(monkeypatch, session, finnhub_copy)

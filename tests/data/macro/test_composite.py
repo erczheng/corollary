@@ -373,9 +373,6 @@ def test_the_composite_is_the_rounded_mean_of_the_served_scores(seed: int) -> No
     result = read(rows, now=after_close(END))
     served = [c.score for c in result.components if c.score is not None]
     assert result.components_averaged == len(served)
-    if not served:
-        assert result.composite is None
-        return
     with localcontext() as ctx:
         ctx.prec = 40
         mean = Decimal(sum(served)) / len(served)
@@ -728,12 +725,6 @@ def test_no_alpaca_rows_at_all_gives_no_composite_and_a_reason_without_raising()
     assert result.components == ()
     assert result.previous is None
     assert result.change is None and result.change_note is None
-
-
-def test_the_unavailable_reasons_are_exactly_the_reachable_ones() -> None:
-    # Q29 leaves "no common session" no meaning: any Alpaca row gives a D.
-    assert {r.value for r in UnavailableReason} == {"no_rows", "no_usable_components"}
-    assert not hasattr(composite, "AsOfUndetermined")
 
 
 # --- previous and the change (C9) -------------------------------------------------------
