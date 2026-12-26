@@ -314,6 +314,7 @@ function OptionsChains({
   symbols,
   spot,
   equity,
+  equityPending,
   equityUnavailable,
 }: {
   /** Lifted, because the stock table points this at a symbol too. Two
@@ -322,9 +323,11 @@ function OptionsChains({
   onUnderlyingChange: (symbol: string | null) => void
   symbols: string[]
   spot: number | null
-  /** Null when the account balance could not be read — the ticket says so
-   * rather than quoting a percentage of a number nobody has. */
+  /** Null while the account balance is being read or when it could not be —
+   * the ticket says which rather than quoting a percentage of a number nobody
+   * has. */
   equity: number | null
+  equityPending: boolean
   equityUnavailable: boolean
 }) {
   // Disabled until an underlying is chosen: three vendor operations hang
@@ -348,6 +351,17 @@ function OptionsChains({
     // contract you can no longer see under one you can.
     setExpanded(null)
     setPage(1)
+  }
+  // A re-read can rank the row under an open ticket onto another page, which
+  // would drop the ticket and everything typed in it. The page follows it.
+  const ticketOnPage = pageItems.some((c) => contractKeyOf(c) === expanded)
+  const [shown, setShown] = useState({ read: chainQuery.data, ticketOnPage })
+  if (shown.read !== chainQuery.data || shown.ticketOnPage !== ticketOnPage) {
+    if (shown.read !== chainQuery.data && shown.ticketOnPage && !ticketOnPage) {
+      const at = rows.findIndex((c) => contractKeyOf(c) === expanded)
+      if (at !== -1) setPage(Math.floor(at / PAGE_SIZE) + 1)
+    }
+    setShown({ read: chainQuery.data, ticketOnPage })
   }
   const derivedOnPage = pageItems.some((c) => ivSourceOf(c) === 'derived')
 
@@ -548,6 +562,7 @@ function OptionsChains({
                               quote={quote}
                               spot={spot}
                               equity={equity}
+                              equityPending={equityPending}
                               equityUnavailable={equityUnavailable}
                               onDone={() => setExpanded(null)}
                             />
@@ -1140,7 +1155,8 @@ export function Markets() {
         hidden. A chain is a snapshot read, taken when you open it and when you refresh — every
         option contract is its own quote, and a page of chains is far past the option stream’s
         200-quote budget, so nothing here streams.
-        Trading a row opens a position in your {accountMode === 'paper' ? 'Paper' : 'Cash'} account.
+        Trade opens an order ticket for your {accountMode === 'paper' ? 'Paper' : 'Cash'} account. It
+        prices an order and cannot place one in this phase.
       </p>
 
       {cashUnavailable && (
@@ -1162,7 +1178,8 @@ export function Markets() {
         symbols={symbols}
         spot={spot}
         equity={equity}
-        equityUnavailable={cashUnavailable || accountQuery.isError}
+        equityPending={accountQuery.isPending}
+        equityUnavailable={cashUnavailable}
       />
       <StocksAndEtfs
         stocks={stocks}

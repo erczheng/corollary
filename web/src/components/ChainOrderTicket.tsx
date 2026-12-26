@@ -76,10 +76,12 @@ interface ChainOrderTicketProps {
   /** Account equity, for the advisory risk estimate. Display only — the
    * engine is what enforces the ceiling (CLAUDE.md rule 4).
    *
-   * **Null means the balance could not be read**, and the ticket says so
-   * rather than quoting a percentage of a number nobody has. */
+   * **Null means there is no balance to measure against**, and the ticket
+   * says so rather than quoting a percentage of a number nobody has. */
   equity: number | null
-  /** Why it is null, in one bit: the selected book is not configured. */
+  /** Why it is null. Neither set, the read failed. */
+  equityPending: boolean
+  /** The selected book is not configured. */
   equityUnavailable: boolean
   onDone: () => void
   /** Why the ticket cannot submit, or null once it can. */
@@ -103,6 +105,7 @@ export function ChainOrderTicket({
   quote,
   spot,
   equity,
+  equityPending,
   equityUnavailable,
   onDone,
   submitUnavailableReason = OPEN_UNAVAILABLE_REASON,
@@ -302,7 +305,11 @@ export function ChainOrderTicket({
               <>
                 {formatUsd(risk.amount)}{' '}
                 <span className="text-label-md">
-                  {equity === null ? 'of a balance this page could not read' : `${formatPct(risk.pct)} of equity`}
+                  {equity !== null
+                    ? `${formatPct(risk.pct)} of equity`
+                    : equityPending
+                      ? 'of a balance still being read'
+                      : 'of a balance this page could not read'}
                 </span>
               </>
             )}
@@ -310,16 +317,15 @@ export function ChainOrderTicket({
         </div>
       </dl>
 
-      {/* A naked short has no maximum loss to quote, so the ticket says so
-          rather than printing a confident wrong number under the word
-          "risk". The engine sizes it against a ±2σ stress loss on the
-          underlying's 20-day realized vol (CLAUDE.md rule 4) — data this
-          page does not have and should not guess at. */}
+      {/* A naked short's limit is not its maximum loss, so the ticket quotes
+          none under the word "risk". The engine sizes it against a ±2σ stress
+          loss on the underlying's 20-day realized vol (CLAUDE.md rule 4) —
+          data this page does not have and should not guess at. */}
       {risk.kind === 'undefined' && (
         <p className="mt-2 max-w-prose text-caption text-caution">
           Selling to open is an undefined-risk position. The engine sizes it against a ±2σ stress
-          loss on {contract.symbol}’s 20-day realized volatility, which is computed server-side —
-          this ticket cannot state a maximum loss, because there isn’t one.
+          loss on {contract.symbol}’s 20-day realized volatility, which is computed server-side, so
+          this ticket states no risk figure.
         </p>
       )}
 
@@ -328,9 +334,11 @@ export function ChainOrderTicket({
           state the absence instead of substituting a number for it. */}
       {risk.kind === 'defined' && equity === null && (
         <p className="mt-2 max-w-prose text-caption text-caution">
-          {equityUnavailable
-            ? 'This account is not configured, so its balance could not be read'
-            : 'The account balance could not be read'}
+          {equityPending
+            ? 'The account balance is still being read'
+            : equityUnavailable
+              ? 'This account is not configured, so its balance could not be read'
+              : 'The account balance could not be read'}
           . The dollar figure above is the premium this order pays; what share of the account that
           is cannot be stated here.
         </p>
