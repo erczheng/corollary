@@ -573,6 +573,30 @@ describe('the live feed', () => {
     expect(within(feedSection()).queryByText(/No headlines/)).not.toBeInTheDocument()
   })
 
+  it('blames the filters, not the store, when a narrowed feed is empty', async () => {
+    stubFetch({
+      news: (params) => jsonResponse(200, feed(params.has('sentiment') ? { items: [] } : {})),
+    })
+    render(<App />)
+    await feedTable()
+    const choose = (label: string, value: string) =>
+      fireEvent.change(screen.getByLabelText(label), { target: { value } })
+
+    choose('Filter headlines by sentiment', 'unclassified')
+    expect(
+      await within(feedSection()).findByText(/No headlines match those filters/),
+    ).toBeInTheDocument()
+
+    choose('Filter headlines by sentiment', 'bullish')
+    expect(
+      await within(feedSection()).findByText(/No headlines labelled Bullish/),
+    ).toBeInTheDocument()
+    choose('Filter headlines by sector', 'Macro')
+    expect(
+      await within(feedSection()).findByText(/No headlines match those filters/),
+    ).toBeInTheDocument()
+  })
+
   it('says the watch list is empty, and offers everything', async () => {
     stubFetch({
       news: (params) =>

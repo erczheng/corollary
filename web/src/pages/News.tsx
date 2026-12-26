@@ -290,7 +290,8 @@ function EmptyFeed({
   filter: NewsFilter
   onWidenScope: () => void
 }) {
-  if (filter.sentiment !== null && filter.sentiment !== 'unclassified') {
+  const narrowed = filter.sector !== null || filter.publisher !== null
+  if (filter.sentiment !== null && filter.sentiment !== 'unclassified' && !narrowed) {
     return (
       <p className="py-6 text-body-md text-on-surface-variant">
         No headlines labelled {SENTIMENT_LABEL[filter.sentiment]}{' '}
@@ -302,7 +303,7 @@ function EmptyFeed({
       </p>
     )
   }
-  if (filter.sector !== null || filter.publisher !== null) {
+  if (filter.sentiment !== null || narrowed) {
     return (
       <p className="py-6 text-body-md text-on-surface-variant">
         No headlines match those filters {LOOKBACK_PHRASE[filter.lookback]}. They combine rather
