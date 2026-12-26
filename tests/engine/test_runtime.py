@@ -861,14 +861,69 @@ def test_a_refused_halt_is_still_recorded_when_a_second_stream_was_down_at_the_b
     sessions.writable = True
     clock.advance(WATCHDOG_INTERVAL_SECONDS)
     assert runtime.check_watchdog() is None
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    assert runtime.check_watchdog() is None
     state = read_state(db_engine)
     assert state.halted is True
-    assert (state.halted_reason or "").startswith("The trade_updates stream closed (")
-    assert "option_quotes" in notifier.sent[0].body
+    assert (state.halted_reason or "").startswith(
+        "The trade_updates stream closed too. The option_quotes stream closed ("
+    )
+    assert [n.title for n in notifier.sent] == ["Engine halted", "Another stream closed"]
 
     resume_engine(db_engine)
     clock.advance(WATCHDOG_INTERVAL_SECONDS)
     assert runtime.check_watchdog() is None
+
+
+@pytest.mark.risk
+def test_a_drop_whose_halt_was_refused_is_kept_until_a_halt_names_it(
+    db_engine: Engine, clock: Clock, notifier: SpyNotifier
+) -> None:
+    """The alert can be lost with the write, and the stream is soon back."""
+    sessions = FlakyWrites(db_engine, writable=True)
+    runtime = EngineRuntime(
+        session_factory=sessions, now=clock, notifier=notifier, env={}
+    )
+    runtime.start()
+    resume_engine(db_engine)
+    sessions.writable = False
+    runtime.record_stream_closed(socket="trade_updates", detail="1006")
+    assert runtime.check_watchdog() is not None
+    runtime.record_stream_open(socket="trade_updates")
+    clock.advance(WATCHDOG_INTERVAL_SECONDS)
+    assert runtime.check_watchdog() is None
+    runtime.record_stream_closed(socket="option_quotes", detail="1006")
+
+    sessions.writable = True
+    for _ in range(3):
+        clock.advance(WATCHDOG_INTERVAL_SECONDS)
+        assert runtime.check_watchdog() is None
+    state = read_state(db_engine)
+    assert state.halted is True
+    assert "trade_updates" in (state.halted_reason or "")
+    assert "option_quotes" in (state.halted_reason or "")
+
+
+@pytest.mark.risk
+def test_a_flapping_stream_alerts_once_while_the_database_refuses_writes(
+    db_engine: Engine, clock: Clock, notifier: SpyNotifier
+) -> None:
+    sessions = FlakyWrites(db_engine, writable=True)
+    runtime = EngineRuntime(
+        session_factory=sessions, now=clock, notifier=notifier, env={}
+    )
+    runtime.start()
+    resume_engine(db_engine)
+    sessions.writable = False
+
+    for _ in range(10):
+        runtime.record_stream_closed(socket="trade_updates", detail="1006")
+        runtime.record_stream_open(socket="trade_updates")
+        for _ in range(7):
+            clock.advance(WATCHDOG_INTERVAL_SECONDS)
+            runtime.check_watchdog()
+
+    assert [n.title for n in notifier.sent] == ["Engine halted"]
 
 
 @pytest.mark.risk
@@ -881,15 +936,16 @@ def test_a_drop_hidden_for_hours_is_logged_once(
 
     with caplog.at_level("DEBUG", logger="corollary.engine.runtime"):
         for _ in range(4):
-            for socket in ("option_quotes", "trade_updates"):
-                runtime.record_stream_closed(socket=socket, detail="1006")
-                clock.advance(WATCHDOG_INTERVAL_SECONDS)
-                runtime.check_watchdog()
+            runtime.record_stream_closed(socket="trade_updates", detail="1006")
+            runtime.check_watchdog()
+            clock.advance(WATCHDOG_INTERVAL_SECONDS)
+        runtime.record_stream_open(socket="trade_updates")
+        runtime.record_stream_closed(socket="trade_updates", detail="1006 again")
+        runtime.check_watchdog()
 
     ongoing = [r for r in caplog.records if getattr(r, "event", "") == "engine_halt_ongoing"]
-    warned = [r.reason.split()[1] for r in ongoing if r.levelname == "WARNING"]
-    assert len(ongoing) == 8
-    assert warned == ["option_quotes", "trade_updates"]
+    assert [r.levelname for r in ongoing] == ["WARNING", "DEBUG", "DEBUG", "DEBUG", "WARNING"]
+    assert "trade_updates" in ongoing[0].reason
 
 
 @pytest.mark.risk

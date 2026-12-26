@@ -885,9 +885,10 @@ class _SocketLiveness:
     last_activity_source: str = "none"
     closed_at: datetime | None = None
     closed_detail: str = ""
-    #: Whether anyone has been told of this loss of the connection. Seen by an
-    #: ``evaluate`` is not enough: behind somebody else's halt, a close is seen
-    #: on every tick and nobody is told.
+    #: Whether the owner has been told of this loss of the connection, which
+    #: means a recorded halt names it. Seen by an ``evaluate`` is not enough:
+    #: behind somebody else's halt, a close is seen on every tick and nobody is
+    #: told. Nor is a notification, which can be lost or switched off.
     close_announced: bool = False
     #: Whether **this** socket came back before anyone was told of the close.
     close_reopened: bool = False
@@ -1099,17 +1100,18 @@ class Watchdog:
     ) -> None:
         """The websocket closed, for the stated reason if the transport gave one.
 
-        A second close on **the same socket** before anyone is told of the
-        first replaces it: the condition is *that socket dropped*, and the
-        latest drop is the one to report. A close on a *different* socket is a
-        different close and is kept beside it, so each is told under its own
-        name.
+        A second drop of **the same socket** before anyone is told of the first
+        replaces it: the latest is the one to report. A close on a *different*
+        socket is a different close and is kept beside it, so each is told
+        under its own name.
 
         A failed reconnect lands here too. The socket never came back, so it is
-        the same lost connection, announced if the first close was.
+        the same lost connection: still dated from the drop, and announced if
+        the drop was.
         """
         state = self._state(socket)
-        state.closed_at = _utc(at)
+        if state.closed_at is None or state.close_reopened:
+            state.closed_at = _utc(at)
         state.closed_detail = detail or "no reason given"
         state.close_reopened = False
         state.close_released = False
@@ -1760,9 +1762,9 @@ class EngineRuntime:
         #: The sockets named in the ``halted_reason`` this engine wrote, so one
         #: that keeps dropping is told once per halt.
         self._sockets_named: set[str | None] = set()
-        #: The faults :meth:`_log_ongoing` has logged as masked, by rule and
-        #: socket, so a halt that hides one for hours logs it once.
-        self._masked_logged: set[tuple[HaltRule, str | None]] = set()
+        #: The faults :meth:`_log_ongoing` has logged as masked, by rule, socket
+        #: and time of the drop, so a halt that hides one for hours logs it once.
+        self._masked_logged: set[tuple[HaltRule, str | None, str | None]] = set()
 
     # -- state a caller can read ------------------------------------------
 
@@ -2474,7 +2476,8 @@ class EngineRuntime:
             self._tell_another_close(decision)
             return None
         self.halt(decision)
-        self._watchdog.record_announced(decision)
+        if self._recorded is not None:
+            self._watchdog.record_announced(decision)
         return decision
 
     def _tell_another_close(self, decision: HaltDecision) -> None:
@@ -2569,7 +2572,11 @@ class EngineRuntime:
         that may not describe the fault.
         """
         masked = self._recorded is not decision.rule
-        fault = (decision.rule, decision.inputs.get("socket"))
+        fault = (
+            decision.rule,
+            decision.inputs.get("socket"),
+            decision.inputs.get("closed_at"),
+        )
         news = masked and fault not in self._masked_logged
         if masked:
             self._masked_logged.add(fault)
