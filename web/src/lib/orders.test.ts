@@ -695,18 +695,6 @@ describe('opening a position from the chain', () => {
     expect(validateOpenOrder({ ...draft, orderType: 'limit', limitPrice: null })).toHaveLength(1)
     expect(validateOpenOrder(draft)).toEqual([])
   })
-})
-
-describe('openRisk', () => {
-  const quote = { bid: 4.9, ask: 5.1 }
-  const draft = {
-    side: 'BTO' as const,
-    quantity: 2,
-    orderType: 'market' as const,
-    limitPrice: null,
-    stopPrice: null,
-    timeInForce: 'day' as const,
-  }
 
   it('risks the premium paid on a long, and states it as a percent of equity', () => {
     // CLAUDE.md rule 4: for a long option, risk *is* the premium.

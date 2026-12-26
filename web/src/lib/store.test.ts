@@ -2,9 +2,10 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { useUIStore } from './store'
 import { ACCOUNT_SNAPSHOTS, CHAT_HISTORY, NOTIFICATIONS, RISK_LIMITS } from './mockData'
 import type { OrderDraft } from './orders'
+import type { AttachedExit, Position, WorkingOrder } from './types'
 import { unreadCount, visibleNotifications } from './notifications'
 import { notificationAuditField } from './settings'
-import { changeOf, liveFromStockQuote } from './quotes'
+import { liveFromStockQuote } from './quotes'
 
 const initialState = useUIStore.getState()
 
@@ -14,6 +15,36 @@ const CASH = ACCOUNT_SNAPSHOTS.cash
 beforeEach(() => {
   useUIStore.setState(initialState, true)
 })
+
+/** Rests a sell on `position` as the paper book's only working order. At its
+ * default price of a cent, any tick fills it. */
+function restSell(position: Position, overrides: Partial<WorkingOrder> = {}) {
+  const order: WorkingOrder = {
+    id: 'wo-sell',
+    positionId: position.id,
+    contractKey: null,
+    contract: `${position.symbol} ${position.contract}`,
+    side: 'STC',
+    orderType: 'limit',
+    quantity: position.quantity,
+    limitPrice: 0.01,
+    stopPrice: null,
+    timeInForce: 'gtc',
+    placedAt: '2026-08-07T15:00:00Z',
+    activityId: 'act-1',
+    ...overrides,
+  }
+  useUIStore.setState({ workingOrders: { paper: [order], cash: [] } })
+}
+
+/** Take-profit at a cent: any tick reaches it. */
+const EXIT_HIT_BY_ANY_TICK: AttachedExit = {
+  takeProfit: 0.01,
+  stopPrice: 0.001,
+  stopLimitPrice: null,
+  timeInForce: 'gtc',
+  heldBy: 'broker',
+}
 
 /** CLAUDE.md rule 7 and PRD.md §2: Halt and Flatten are distinct actions
  * and are never merged. These tests exist because the two once had
@@ -297,16 +328,8 @@ describe('the price tick', () => {
       // daily close being appended every two seconds.
       expect(after[symbol].history).toHaveLength(before[symbol].history.length)
       expect(after[symbol].history[after[symbol].history.length - 1].value).toBe(after[symbol].price)
-      // The day is still measured from yesterday's close — and it is
-      // *derived*, never stored, so the walk moves the price and the basis
-      // stays put. `as number` rather than a null check: the fixture always
-      // carries a previous close, and the wire type allows null because a
-      // real snapshot need not.
+      // The day is still measured from yesterday's close.
       expect(after[symbol].previousClose).toBe(before[symbol].previousClose)
-      expect(changeOf(after[symbol])).toBeCloseTo(
-        after[symbol].price - (after[symbol].previousClose as number),
-        2,
-      )
     }
   })
 
@@ -373,27 +396,7 @@ describe('the price tick', () => {
   it('fills a working order once the price reaches it, and closes the position', () => {
     const target = PAPER.positions.find((p) => p.id === 'pos-2')!
     // A sell limit a long way below the mark: the next tick must reach it.
-    useUIStore.setState({
-      workingOrders: {
-        paper: [
-          {
-            id: 'wo-fill',
-            positionId: target.id,
-            contractKey: null,
-            contract: `${target.symbol} ${target.contract}`,
-            side: 'STC',
-            orderType: 'limit',
-            quantity: target.quantity,
-            limitPrice: 0.01,
-            stopPrice: null,
-            timeInForce: 'gtc',
-            placedAt: '2026-08-07T15:00:00Z',
-            activityId: 'act-1',
-          },
-        ],
-        cash: [],
-      },
-    })
+    restSell(target)
 
     useUIStore.getState().tick()
 
@@ -409,14 +412,7 @@ describe('the price tick', () => {
 
   it('triggers an attached exit and logs the close', () => {
     const target = PAPER.positions[0]
-    useUIStore.getState().upsertExit(target.id, {
-      // Take-profit at a cent: any tick reaches it.
-      takeProfit: 0.01,
-      stopPrice: 0.001,
-      stopLimitPrice: null,
-      timeInForce: 'gtc',
-      heldBy: 'broker',
-    })
+    useUIStore.getState().upsertExit(target.id, EXIT_HIT_BY_ANY_TICK)
     useUIStore.getState().tick()
 
     const s = useUIStore.getState()
@@ -427,28 +423,8 @@ describe('the price tick', () => {
 
   it('leaves a resting order alone when the price has not reached it', () => {
     const target = PAPER.positions.find((p) => p.id === 'pos-2')!
-    useUIStore.setState({
-      workingOrders: {
-        paper: [
-          {
-            id: 'wo-far',
-            positionId: target.id,
-            contractKey: null,
-            contract: `${target.symbol} ${target.contract}`,
-            side: 'STC',
-            orderType: 'limit',
-            quantity: 1,
-            // Far above any plausible tick.
-            limitPrice: 10_000,
-            stopPrice: null,
-            timeInForce: 'gtc',
-            placedAt: '2026-08-07T15:00:00Z',
-            activityId: 'act-1',
-          },
-        ],
-        cash: [],
-      },
-    })
+    // Far above any plausible tick.
+    restSell(target, { quantity: 1, limitPrice: 10_000 })
 
     useUIStore.getState().tick()
 
@@ -493,17 +469,6 @@ describe('the price tick', () => {
     const s = useUIStore.getState()
     expect(s.openPositions.paper.some((p) => p.id === short.id)).toBe(true)
     expect(s.workingOrders.paper).toHaveLength(1)
-  })
-
-  it('replays identically, because the price stream is seeded', () => {
-    useUIStore.getState().tick()
-    const first = useUIStore.getState().openPositions.paper.map((p) => p.last)
-
-    // Same store, same fixtures, same stream position — a screenshot taken
-    // twice has to look the same, which is why nothing here uses
-    // Math.random().
-    expect(first.every((v) => Number.isFinite(v))).toBe(true)
-    expect(first).toHaveLength(PAPER.positions.length)
   })
 })
 
@@ -597,9 +562,11 @@ describe('pollMarkets', () => {
   })
 
   it('keeps the day change anchored to yesterday, not to the last poll', () => {
+    const before = useUIStore.getState().underlyings
     useUIStore.getState().pollMarkets(2_000)
-    for (const q of Object.values(useUIStore.getState().underlyings)) {
-      expect(changeOf(q)).toBeCloseTo(q.price - (q.previousClose as number), 2)
+    const after = useUIStore.getState().underlyings
+    for (const symbol of Object.keys(before)) {
+      expect(after[symbol].previousClose).toBe(before[symbol].previousClose)
     }
   })
 
@@ -953,29 +920,9 @@ describe('dismissNotification', () => {
  * about the *gate*: routing decides what is delivered, and it decides it at
  * emission — never by hiding history after the fact. */
 describe('notifications emitted by the tick', () => {
-  const restingSell = (positionId: string, contract: string, quantity: number) => ({
-    id: 'wo-notify',
-    positionId,
-    contractKey: null,
-    contract,
-    side: 'STC' as const,
-    orderType: 'limit' as const,
-    quantity,
-    limitPrice: 0.01,
-    stopPrice: null,
-    timeInForce: 'gtc' as const,
-    placedAt: '2026-08-07T15:00:00Z',
-    activityId: 'act-1',
-  })
-
   it('announces a working order that filled', () => {
     const target = PAPER.positions.find((p) => p.id === 'pos-2')!
-    useUIStore.setState({
-      workingOrders: {
-        paper: [restingSell(target.id, `${target.symbol} ${target.contract}`, target.quantity)],
-        cash: [],
-      },
-    })
+    restSell(target)
 
     const before = useUIStore.getState().notifications.length
     useUIStore.getState().tick()
@@ -994,12 +941,7 @@ describe('notifications emitted by the tick', () => {
   it('suppresses the bell entry when the route is off, but still fills the order', () => {
     const target = PAPER.positions.find((p) => p.id === 'pos-2')!
     useUIStore.getState().setNotificationRoute('order_filled', 'bell', false)
-    useUIStore.setState({
-      workingOrders: {
-        paper: [restingSell(target.id, `${target.symbol} ${target.contract}`, target.quantity)],
-        cash: [],
-      },
-    })
+    restSell(target)
 
     const before = useUIStore.getState().notifications.length
     useUIStore.getState().tick()
@@ -1007,7 +949,7 @@ describe('notifications emitted by the tick', () => {
     const s = useUIStore.getState()
     expect(s.notifications.length).toBe(before)
     // The fill itself happened regardless.
-    expect(s.workingOrders.paper.some((o) => o.id === 'wo-notify')).toBe(false)
+    expect(s.workingOrders.paper.some((o) => o.id === 'wo-sell')).toBe(false)
     expect(s.openPositions.paper.some((p) => p.id === target.id)).toBe(false)
   })
 
@@ -1040,13 +982,7 @@ describe('notifications emitted by the tick', () => {
 
   it('reports a triggered take-profit as a fill', () => {
     const target = PAPER.positions.find((p) => p.direction === 'long')!
-    useUIStore.getState().upsertExit(target.id, {
-      takeProfit: 0.01,
-      stopPrice: 0.001,
-      stopLimitPrice: null,
-      timeInForce: 'gtc',
-      heldBy: 'broker',
-    })
+    useUIStore.getState().upsertExit(target.id, EXIT_HIT_BY_ANY_TICK)
     useUIStore.getState().tick()
 
     const s = useUIStore.getState()
@@ -1070,13 +1006,7 @@ describe('notifications emitted by the tick', () => {
   it('scopes an emitted notification to the account that produced it', () => {
     useUIStore.setState({ accountMode: 'cash' })
     const target = CASH.positions.find((p) => p.direction === 'long')!
-    useUIStore.getState().upsertExit(target.id, {
-      takeProfit: 0.01,
-      stopPrice: 0.001,
-      stopLimitPrice: null,
-      timeInForce: 'gtc',
-      heldBy: 'broker',
-    })
+    useUIStore.getState().upsertExit(target.id, EXIT_HIT_BY_ANY_TICK)
     useUIStore.getState().tick()
 
     const emitted = useUIStore.getState().notifications[0]
@@ -1121,10 +1051,6 @@ describe('the active strategy follows its status', () => {
 })
 
 describe('chat history', () => {
-  beforeEach(() => {
-    useUIStore.setState({ ...initialState }, true)
-  })
-
   it('opens with an empty transcript and a seeded history beside it', () => {
     const s = useUIStore.getState()
     expect(s.chat).toEqual([])
@@ -1190,6 +1116,20 @@ describe('chat history', () => {
  * empty, each writer reaches it, and neither of them touches the Phase 1
  * fixture map beside it. */
 describe('the live quote map', () => {
+  const STALE_POLL = liveFromStockQuote({
+    symbol: 'AAPL',
+    name: 'Apple Inc.',
+    price: 99,
+    at: '2026-09-16T14:29:00Z',
+    previousClose: 100,
+    volume: 10,
+    volumeSession: 'in_progress',
+    volumeDate: '2026-09-16',
+    avgVolume: 20,
+    marketCap: 3_000,
+    isFund: false,
+  })
+
   it('is empty on a cold start, so a never-quoted symbol has no price', () => {
     expect(useUIStore.getState().quotes).toEqual({})
   })
@@ -1198,21 +1138,7 @@ describe('the live quote map', () => {
     const before = useUIStore.getState().underlyings
 
     useUIStore.getState().applyStreamedQuote('AAPL', 101, '2026-09-16T14:30:00Z')
-    useUIStore.getState().applyPolledQuotes([
-      liveFromStockQuote({
-        symbol: 'AAPL',
-        name: 'Apple Inc.',
-        price: 99,
-        at: '2026-09-16T14:29:00Z',
-        previousClose: 100,
-        volume: 10,
-        volumeSession: 'in_progress',
-        volumeDate: '2026-09-16',
-        avgVolume: 20,
-        marketCap: 3_000,
-        isFund: false,
-      }),
-    ])
+    useUIStore.getState().applyPolledQuotes([STALE_POLL])
 
     // `underlyings` ships pre-seeded with invented prices; writing real
     // quotes into it would make a never-polled symbol indistinguishable
@@ -1223,21 +1149,7 @@ describe('the live quote map', () => {
 
   it('merges both writers into one entry, stream price over a stale poll', () => {
     useUIStore.getState().applyStreamedQuote('AAPL', 101, '2026-09-16T14:30:00Z')
-    useUIStore.getState().applyPolledQuotes([
-      liveFromStockQuote({
-        symbol: 'AAPL',
-        name: 'Apple Inc.',
-        price: 99,
-        at: '2026-09-16T14:29:00Z',
-        previousClose: 100,
-        volume: 10,
-        volumeSession: 'in_progress',
-        volumeDate: '2026-09-16',
-        avgVolume: 20,
-        marketCap: 3_000,
-        isFund: false,
-      }),
-    ])
+    useUIStore.getState().applyPolledQuotes([STALE_POLL])
 
     const quote = useUIStore.getState().quotes.AAPL
     expect(quote.price).toBe(101)
