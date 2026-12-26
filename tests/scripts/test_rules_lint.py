@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import importlib.util
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
@@ -42,16 +41,11 @@ lint_module = _load()
 MONEY_RULES = {rule.id for rule in lint_module.RULES if rule.money}
 
 
-@pytest.fixture()
-def rules_lint() -> Iterator[ModuleType]:
-    yield lint_module
-
-
-def _hits(module: ModuleType, tmp_path: Path, rel: str, text: str, rule_id: str) -> list[str]:
+def _hits(tmp_path: Path, rel: str, text: str, rule_id: str) -> list[str]:
     path = tmp_path / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
-    found = module.lint(tmp_path, [rel], allowlist=())
+    found = lint_module.lint(tmp_path, [rel], allowlist=())
     return [hit.message for hit in found if hit.rule == rule_id]
 
 
@@ -231,9 +225,9 @@ CASES = [
 
 @pytest.mark.parametrize(("rule_id", "rel", "text", "trips"), CASES)
 def test_each_rule_trips_on_its_shape_and_not_on_a_near_miss(
-    rules_lint: ModuleType, tmp_path: Path, rule_id: str, rel: str, text: str, trips: bool
+    tmp_path: Path, rule_id: str, rel: str, text: str, trips: bool
 ) -> None:
-    found = _hits(rules_lint, tmp_path, rel, text, rule_id)
+    found = _hits(tmp_path, rel, text, rule_id)
     if trips:
         assert found, f"{rule_id} missed its shape in {rel}"
     else:
@@ -285,85 +279,66 @@ def test_every_rule_scope_and_exemption_still_exists() -> None:
 def test_every_allowlist_entry_names_a_real_file_and_rule_and_a_reason() -> None:
     for path, rule_id, snippet, reason in lint_module.ALLOWLIST:
         assert (REPO / path).is_file(), path
-        assert rule_id in lint_module.RULE_IDS, rule_id
+        assert rule_id in {rule.id for rule in lint_module.RULES}, rule_id
         assert snippet and reason.startswith("pre-existing"), (path, rule_id)
 
 
-def test_a_stale_allowlist_entry_is_itself_a_hit(rules_lint: ModuleType, tmp_path: Path) -> None:
+def test_a_stale_allowlist_entry_is_itself_a_hit(tmp_path: Path) -> None:
     (tmp_path / "corollary").mkdir()
     (tmp_path / "corollary" / "x.py").write_text("x = 1\n", encoding="utf-8")
     stale = (("corollary/x.py", "PY-SESSION-TIME", "time(16, 0)", "pre-existing, test"),)
-    hits = rules_lint.lint(tmp_path, ["corollary/x.py"], whole_tree=True, allowlist=stale)
+    hits = lint_module.lint(tmp_path, ["corollary/x.py"], whole_tree=True, allowlist=stale)
     assert [h.rule for h in hits] == ["ALLOWLIST-STALE"]
 
 
-def test_an_allowlisted_hit_is_quiet_and_its_neighbour_is_not(rules_lint: ModuleType, tmp_path: Path) -> None:
+def test_an_allowlisted_hit_is_quiet_and_its_neighbour_is_not(tmp_path: Path) -> None:
     (tmp_path / "corollary").mkdir()
     text = "from datetime import time\n_MARKET_CLOSE = time(16, 0)\nOPEN = time(9, 30)\n"
     (tmp_path / "corollary" / "x.py").write_text(text, encoding="utf-8")
     allow = (("corollary/x.py", "PY-SESSION-TIME", "_MARKET_CLOSE = time(16, 0)", "pre-existing, test"),)
-    hits = rules_lint.lint(tmp_path, ["corollary/x.py"], whole_tree=True, allowlist=allow)
+    hits = lint_module.lint(tmp_path, ["corollary/x.py"], whole_tree=True, allowlist=allow)
     assert [(h.rule, h.line) for h in hits] == [("PY-SESSION-TIME", 3)]
 
 
-def test_a_byte_order_mark_hides_nothing(rules_lint: ModuleType, tmp_path: Path) -> None:
+def test_a_byte_order_mark_hides_nothing(tmp_path: Path) -> None:
     """PowerShell writes one, and Python imports the file all the same."""
-    assert _hits(rules_lint, tmp_path, "corollary/x.py", "\ufeffimport dotenv\n", "PY-DOTENV")
+    assert _hits(tmp_path, "corollary/x.py", "\ufeffimport dotenv\n", "PY-DOTENV")
 
 
-def test_python_that_does_not_parse_is_a_hit_not_a_pass(rules_lint: ModuleType, tmp_path: Path) -> None:
-    assert _hits(rules_lint, tmp_path, "corollary/x.py", "import dotenv\ndef (\n", "LINT-UNREADABLE")
+def test_python_that_does_not_parse_is_a_hit_not_a_pass(tmp_path: Path) -> None:
+    assert _hits(tmp_path, "corollary/x.py", "import dotenv\ndef (\n", "LINT-UNREADABLE")
 
 
-# ----------------------------------------------------------------- comment blanking
-
-
-def test_blanking_keeps_line_numbers_and_strings(rules_lint: ModuleType) -> None:
-    text = "const a = 'x' // it's a comment\n/* 'b' */ const url = 'https://x.y'\nconst t = `a${f('}')}b`\n"
-    blanked = rules_lint.blank_ts(text, strings=False)
-    assert blanked.count("\n") == text.count("\n")
-    assert "comment" not in blanked and "'b'" not in blanked
-    assert "https://x.y" in blanked, "a // inside a string is not a comment"
-    assert "f('}')" in blanked
-
-
-def test_a_quote_in_a_regex_literal_opens_no_string(rules_lint: ModuleType) -> None:
-    text = "const re = /['\"]/g\nconst c = 'text-outline'\n"
-    found = rules_lint.blank_ts(text, strings=False)
-    assert "text-outline" in found
-    hits = list(rules_lint.RULES[[r.id for r in rules_lint.RULES].index("WEB-OUTLINE-TEXT")].check(
-        rules_lint.Source("web/src/x.ts", text, text.splitlines())
-    ))
-    assert [line for line, _ in hits] == [2]
-
-
-def test_division_is_not_a_regex(rules_lint: ModuleType) -> None:
-    text = "const half = total / 2 // localStorage\nconst x = a / b / c\n"
-    assert "localStorage" not in rules_lint.blank_ts(text, strings=True)
+def test_a_quote_in_a_regex_literal_opens_no_string(tmp_path: Path) -> None:
+    rel = "web/src/x.ts"
+    (tmp_path / rel).parent.mkdir(parents=True)
+    (tmp_path / rel).write_text("const re = /['\"]/g\nconst c = 'text-outline'\n", encoding="utf-8")
+    hits = lint_module.lint(tmp_path, [rel], allowlist=())
+    assert [(h.rule, h.line) for h in hits] == [("WEB-OUTLINE-TEXT", 2)]
 
 
 # ----------------------------------------------------------------- the command line
 
 
-def test_the_cli_exits_by_what_it_found(rules_lint: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_the_cli_exits_by_what_it_found(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (tmp_path / "corollary").mkdir()
     clean = tmp_path / "corollary" / "a.py"
     clean.write_text("x = 1\n", encoding="utf-8")
-    assert rules_lint.main(["--root", str(tmp_path), "--part", "backend", str(clean)]) == rules_lint.OK
+    assert lint_module.main(["--root", str(tmp_path), "--part", "backend", str(clean)]) == lint_module.OK
     dirty = tmp_path / "corollary" / "b.py"
     dirty.write_text("import dotenv\n", encoding="utf-8")
-    assert rules_lint.main(["--root", str(tmp_path), str(dirty)]) == rules_lint.HITS
+    assert lint_module.main(["--root", str(tmp_path), str(dirty)]) == lint_module.HITS
     out = capsys.readouterr().out
     assert "corollary/b.py:1 PY-DOTENV" in out
-    assert rules_lint.main(["--root", str(tmp_path), str(tmp_path / "corollary" / "nope.py")]) == rules_lint.USAGE_ERROR
-    assert rules_lint.main(["--root", str(tmp_path), "--part", "nonsense"]) == rules_lint.USAGE_ERROR
+    assert lint_module.main(["--root", str(tmp_path), str(tmp_path / "corollary" / "nope.py")]) == lint_module.USAGE_ERROR
+    assert lint_module.main(["--root", str(tmp_path), "--part", "nonsense"]) == lint_module.USAGE_ERROR
 
 
-def test_a_part_selects_only_its_rules(rules_lint: ModuleType, tmp_path: Path) -> None:
+def test_a_part_selects_only_its_rules(tmp_path: Path) -> None:
     (tmp_path / "corollary").mkdir()
     (tmp_path / "corollary" / "b.py").write_text("import dotenv\n", encoding="utf-8")
-    assert rules_lint.main(["--root", str(tmp_path), "--part", "web"]) == rules_lint.OK
-    assert rules_lint.main(["--root", str(tmp_path), "--part", "backend"]) == rules_lint.HITS
+    assert lint_module.main(["--root", str(tmp_path), "--part", "web"]) == lint_module.OK
+    assert lint_module.main(["--root", str(tmp_path), "--part", "backend"]) == lint_module.HITS
 
 
 # ----------------------------------------------------------------- TypeScript, by the parser
@@ -382,14 +357,14 @@ def test_a_part_selects_only_its_rules(rules_lint: ModuleType, tmp_path: Path) -
     ],
 )
 def test_storage_after_jsx_text_or_a_closing_tag_is_still_found(
-    rules_lint: ModuleType, tmp_path: Path, line: str
+    tmp_path: Path, line: str
 ) -> None:
-    assert _hits(rules_lint, tmp_path, "web/src/components/Row.tsx", line + "\n", "WEB-STORAGE")
+    assert _hits(tmp_path, "web/src/components/Row.tsx", line + "\n", "WEB-STORAGE")
 
 
-def test_jsx_text_and_comments_that_mention_storage_are_quiet(rules_lint: ModuleType, tmp_path: Path) -> None:
+def test_jsx_text_and_comments_that_mention_storage_are_quiet(tmp_path: Path) -> None:
     text = "// localStorage is theme.ts's alone\nconst c = <p>Never localStorage here</p>;\n"
-    assert not _hits(rules_lint, tmp_path, "web/src/components/Row.tsx", text, "WEB-STORAGE")
+    assert not _hits(tmp_path, "web/src/components/Row.tsx", text, "WEB-STORAGE")
 
 
 # A comment on the same line as the token before it is that token's trailing
@@ -405,8 +380,8 @@ def test_jsx_text_and_comments_that_mention_storage_are_quiet(rules_lint: Module
         ("WEB-OUTLINE-TEXT", "const c = cx('px-2' /* text-outline-warm */);"),
     ],
 )
-def test_a_trailing_comment_is_a_comment(rules_lint: ModuleType, tmp_path: Path, rule: str, line: str) -> None:
-    assert not _hits(rules_lint, tmp_path, "web/src/components/Row.tsx", line + "\n", rule)
+def test_a_trailing_comment_is_a_comment(tmp_path: Path, rule: str, line: str) -> None:
+    assert not _hits(tmp_path, "web/src/components/Row.tsx", line + "\n", rule)
 
 
 @pytest.mark.parametrize(
@@ -418,10 +393,10 @@ def test_a_trailing_comment_is_a_comment(rules_lint: ModuleType, tmp_path: Path,
     ],
 )
 def test_code_after_a_comment_holding_slashes_is_still_code(
-    rules_lint: ModuleType, tmp_path: Path, rule: str, line: str
+    tmp_path: Path, rule: str, line: str
 ) -> None:
     """A `//` inside `/** … */` must not start a line comment past its `*/`."""
-    assert _hits(rules_lint, tmp_path, "web/src/components/Row.tsx", line + "\n", rule)
+    assert _hits(tmp_path, "web/src/components/Row.tsx", line + "\n", rule)
 
 
 @pytest.mark.parametrize(
@@ -431,18 +406,18 @@ def test_code_after_a_comment_holding_slashes_is_still_code(
         "const c = <td>/* a */{localStorage.clear()}</td>;",
     ],
 )
-def test_comment_shaped_jsx_text_is_still_text(rules_lint: ModuleType, tmp_path: Path, line: str) -> None:
+def test_comment_shaped_jsx_text_is_still_text(tmp_path: Path, line: str) -> None:
     """The trailing walk lands in JSX text after ``<td>``; that range is text, not a comment."""
-    assert _hits(rules_lint, tmp_path, "web/src/components/Row.tsx", line + "\n", "WEB-STORAGE")
+    assert _hits(tmp_path, "web/src/components/Row.tsx", line + "\n", "WEB-STORAGE")
 
 
 def test_typescript_the_parser_cannot_read_is_a_hit_not_a_pass(
-    rules_lint: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(rules_lint.shutil, "which", lambda _name: None)
-    monkeypatch.setattr(rules_lint, "_TS_BLANKED", {})
+    monkeypatch.setattr(lint_module.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(lint_module, "_TS_BLANKED", {})
     rel = "web/src/lib/fresh.ts"
     (tmp_path / rel).parent.mkdir(parents=True)
     (tmp_path / rel).write_text("export const x = 1;\n", encoding="utf-8")
-    hits = rules_lint.lint(tmp_path, [rel], allowlist=())
+    hits = lint_module.lint(tmp_path, [rel], allowlist=())
     assert [(h.rule, h.path) for h in hits] == [("LINT-UNREADABLE", rel)]

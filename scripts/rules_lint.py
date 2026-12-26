@@ -58,7 +58,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 OK = 0
@@ -82,7 +82,6 @@ class Hit:
     rule: str
     message: str
     ref: str
-    text: str = ""
 
     def render(self) -> str:
         return f"{self.path}:{self.line} {self.rule} {self.message} ({self.ref})"
@@ -94,10 +93,9 @@ class Source:
 
     rel: str
     text: str
-    _lines: list[str] = field(default_factory=list, compare=False)
 
     def line(self, number: int) -> str:
-        lines = self._lines or self.text.splitlines()
+        lines = self.text.splitlines()
         return lines[number - 1] if 0 < number <= len(lines) else ""
 
 
@@ -246,19 +244,13 @@ def _log_config(tree: ast.Module, source: Source) -> Iterator[tuple[int, str]]:
             yield node.lineno, f"calls {_final(node.func)}(): logging is configured at the launcher"
 
 
-def _datetime_component(qual: str, offset: int) -> str:
-    parts = qual.split(".")
-    return parts[-offset] if len(parts) >= offset else ""
-
-
 @_python_rule
 def _naive_time(tree: ast.Module, source: Source) -> Iterator[tuple[int, str]]:
     for node in _nodes(tree):
         if not isinstance(node, ast.Call):
             continue
         qual = _qual(node.func) or ""
-        name = qual.rsplit(".", 1)[-1]
-        owner = _datetime_component(qual, 2)
+        *_, owner, name = ("", *qual.split("."))
         has_tz = any(k.arg in ("tz", "tzinfo") for k in node.keywords)
         if name in ("utcnow", "utcfromtimestamp") and owner == "datetime":
             yield node.lineno, f"{qual}() returns a naive datetime"
@@ -569,18 +561,15 @@ def blank_ts(text: str, *, strings: bool) -> str:
     return "".join(out)
 
 
-def blank_css(text: str) -> str:
+_CSS_COMMENT = r"/\*.*?\*/"
+_HTML_COMMENT = r"<!--.*?-->"
+
+
+def _blank_comments(pattern: str, text: str) -> str:
     def spaces(match: re.Match[str]) -> str:
         return re.sub(r"[^\n]", " ", match.group(0))
 
-    return re.sub(r"/\*.*?\*/", spaces, text, flags=re.DOTALL)
-
-
-def blank_html(text: str) -> str:
-    def spaces(match: re.Match[str]) -> str:
-        return re.sub(r"[^\n]", " ", match.group(0))
-
-    return re.sub(r"<!--.*?-->", spaces, text, flags=re.DOTALL)
+    return re.sub(pattern, spaces, text, flags=re.DOTALL)
 
 
 def _line_of(text: str, offset: int) -> int:
@@ -669,7 +658,7 @@ def _ts_blanked(source: Source, which: str) -> str:
 def _code_only(source: Source) -> str:
     """Comments and string contents blanked: identifiers only."""
     if source.rel.endswith((".css",)):
-        return blank_css(source.text)
+        return _blank_comments(_CSS_COMMENT, source.text)
     if source.rel.endswith(_TS_SUFFIXES):
         return _ts_blanked(source, "code")
     return blank_ts(source.text, strings=True)
@@ -678,9 +667,9 @@ def _code_only(source: Source) -> str:
 def _with_strings(source: Source) -> str:
     """Comments blanked, strings kept: class names live in strings."""
     if source.rel.endswith(".css"):
-        return blank_css(source.text)
+        return _blank_comments(_CSS_COMMENT, source.text)
     if source.rel.endswith(".html"):
-        return blank_html(source.text)
+        return _blank_comments(_HTML_COMMENT, source.text)
     if source.rel.endswith(_TS_SUFFIXES):
         return _ts_blanked(source, "comments")
     return blank_ts(source.text, strings=False)
@@ -802,8 +791,6 @@ RULES: tuple[Rule, ...] = (
     ),
 )
 
-RULE_IDS = tuple(rule.id for rule in RULES)
-
 
 # ----------------------------------------------------------------- running
 
@@ -818,7 +805,7 @@ def tracked_files(root: Path) -> list[str]:
                 if target.is_dir():
                     for path in target.rglob("*"):
                         rel = path.relative_to(root).as_posix()
-                        if path.is_file() and "/node_modules/" not in f"/{rel}" and rule.applies_to(rel):
+                        if path.is_file() and rule.applies_to(rel):
                             found.add(rel)
             elif target.is_file() and rule.applies_to(prefix):
                 found.add(prefix)
@@ -847,7 +834,7 @@ def lint(
             continue  # a deletion: nothing left to lint
         # utf-8-sig: Python imports a file with a byte-order mark, but ast.parse refuses the mark.
         text = path.read_text(encoding="utf-8-sig", errors="replace")
-        sources.append((Source(rel, text, text.splitlines()), applicable))
+        sources.append((Source(rel, text), applicable))
     unreadable = prepare_ts([(s.rel, s.text) for s, _ in sources if s.rel.endswith(_TS_SUFFIXES)])
     for source, applicable in sources:
         rel = source.rel
@@ -866,7 +853,7 @@ def lint(
                 if exempt is not None:
                     used.add(exempt)
                     continue
-                hits.append(Hit(rel, line, rule.id, message, rule.ref, shown.strip()))
+                hits.append(Hit(rel, line, rule.id, message, rule.ref))
     if whole_tree:
         # Only an entry whose file is here can be stale here. A file that is
         # gone from the real repo is the tests' finding, not a --root run's.
