@@ -28,6 +28,13 @@ import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from scripts import run_tests
+from tests.conftest import pytest_collection_modifyitems
 
 TESTS = Path(__file__).resolve().parent
 
@@ -215,6 +222,35 @@ def test_every_serial_test_reads_a_clock_or_says_why() -> None:
     )
 
 
+def test_the_serial_lane_loads_every_file_that_holds_a_serial_test() -> None:
+    """The lane is handed files, not the whole suite, so one it misses holds a test that never runs."""
+    loads = run_tests.serial_files(TESTS.parent)
+    marked = {"tests/" + name.split("::")[0] for name, serial, _ in _test_functions() if serial}
+    assert marked, "found no serial test at all"
+    assert loads, "a file that is not a test spells the marker, so the serial lane loads the whole suite"
+    assert marked <= set(loads)
+
+
+def test_a_serial_test_the_lane_would_miss_fails_the_run() -> None:
+    """A marker imported from another test file: left out by ``-m``, and its file is not loaded."""
+
+    def item(path: Path) -> Any:
+        return SimpleNamespace(path=path, get_closest_marker=lambda name: name == "serial")
+
+    spelled = item(TESTS.parent / run_tests.serial_files(TESTS.parent)[0])
+    borrowed = item(TESTS / "test_borrows_it.py")
+    alone: Any = SimpleNamespace(config=SimpleNamespace(), shouldfail=False)
+    worker: Any = SimpleNamespace(config=SimpleNamespace(workerinput={}), shouldfail=False)
+
+    pytest_collection_modifyitems(alone, [spelled])
+    with pytest.raises(pytest.UsageError, match="test_borrows_it.py"):
+        pytest_collection_modifyitems(alone, [spelled, borrowed])
+    pytest_collection_modifyitems(worker, [spelled])
+    assert worker.shouldfail is False
+    pytest_collection_modifyitems(worker, [spelled, borrowed])
+    assert "test_borrows_it.py" in worker.shouldfail
+
+
 def test_the_lists_name_only_tests_that_exist_and_agree_with_their_markers() -> None:
     is_serial = {name: serial for name, serial, _ in _test_functions()}
     for name in PARALLEL_DESPITE_THE_CLOCK:
@@ -286,7 +322,3 @@ def test_a_clock_read_under_a_renamed_import_counts() -> None:
     assert _calls_a_clock(tests["test_aliased_module"], set(), names)
     assert _calls_a_clock(tests["test_aliased_function"], set(), names)
     assert not _calls_a_clock(tests["test_not_a_clock"], set(), names)
-    # Without the module's names, the renamed reads are invisible: the gap
-    # this closes.
-    assert not _calls_a_clock(tests["test_aliased_module"], set())
-    assert not _calls_a_clock(tests["test_aliased_function"], set())

@@ -10,16 +10,14 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
-from alembic import command
-from alembic.config import Config
 from sqlalchemy import Engine, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from corollary.db.models import Base, TickerIpoDate
 from corollary.db.session import create_db_engine, sqlite_url
+from tests.fast_databases import create_migrated
 
-ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
 T0 = datetime(2026, 9, 26, 14, 30, tzinfo=timezone.utc)
 
 
@@ -27,10 +25,7 @@ T0 = datetime(2026, 9, 26, 14, 30, tzinfo=timezone.utc)
 def any_engine(request: pytest.FixtureRequest, db_path: Path) -> Iterator[Engine]:
     url = sqlite_url(db_path)
     if request.param == "migration":
-        cfg = Config(str(ALEMBIC_INI))
-        cfg.set_main_option("sqlalchemy.url", url)
-        command.upgrade(cfg, "head")
-        eng = create_db_engine(url)
+        eng = create_migrated(db_path)
     else:
         eng = create_db_engine(url)
         Base.metadata.create_all(eng)

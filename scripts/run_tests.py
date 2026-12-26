@@ -10,7 +10,8 @@ From the repo root::
 workers, one per physical core (10 on the dev machine; see :func:`workers`).
 **Lane 2** then runs the
 ``serial`` tests in one process with xdist switched off, after lane 1 has
-exited, so nothing in this run competes with them for the CPU.
+exited, so nothing in this run competes with them for the CPU. It loads only
+the files that use the marker (:func:`serial_files`).
 
 Which tests need ``serial`` is pinned by ``tests/test_serial_lane.py``.
 
@@ -203,9 +204,34 @@ def stops_early(rest: Sequence[str]) -> bool:
     return False
 
 
-def commands(rest: Sequence[str], *, marker: str | None, workers: str) -> tuple[list[str], list[str]]:
-    """The two pytest command lines, parallel lane first."""
+def serial_files(root: Path) -> list[str]:
+    """The test files the serial lane has to load, relative to ``root``; none means all of them.
+
+    ``-m serial`` alone imports the whole suite to find its two dozen tests,
+    which took longer than running them. A file that uses the marker spells it
+    ``mark.serial``, so the rest are left out. When a file that holds no tests
+    spells it (a conftest, a shared helper), it could reach any test, so
+    nothing is left out. ``tests/conftest.py`` fails any run that finds a
+    serial test this would miss.
+    """
+    found = [path for path in sorted((root / "tests").rglob("*.py")) if b"mark.serial" in path.read_bytes()]
+    if not all(path.name.startswith("test_") for path in found):
+        return []
+    return [path.relative_to(root).as_posix() for path in found]
+
+
+def ignores_a_path(rest: Sequence[str]) -> bool:
+    """Whether the caller left files out with ``--ignore`` or ``--ignore-glob``."""
+    return any(arg.split("=")[0] in ("--ignore", "--ignore-glob") for arg in rest)
+
+
+def commands(
+    rest: Sequence[str], *, marker: str | None, workers: str, root: Path | None = None
+) -> tuple[list[str], list[str]]:
+    """The two pytest command lines, parallel lane first. ``root``: where they will run, if not here."""
     parallel_marker, serial_marker = lane_markers(marker)
+    # pytest runs a file it is given even when --ignore covers it, so then none are named.
+    files = [] if names_a_path(rest) or ignores_a_path(rest) else serial_files(root or Path.cwd())
     pytest = [sys.executable, "-m", "pytest"]
     # worksteal, not the default load: load hands out big chunks early, so one
     # worker can finish the slowest tests alone while the others sit idle. But
@@ -214,7 +240,10 @@ def commands(rest: Sequence[str], *, marker: str | None, workers: str) -> tuple[
     dist = [] if stops_early(rest) else ["--dist", "worksteal"]
     return (
         [*pytest, "-n", workers, *dist, "-m", parallel_marker, *rest],
-        [*pytest, "-p", "no:xdist", "-m", serial_marker, *rest],
+        # The files come before the caller's options: one that ends in an
+        # optional value (--debug) would take the first file as its log and
+        # write over it.
+        [*pytest, "-p", "no:xdist", "-m", serial_marker, *files, *rest],
     )
 
 

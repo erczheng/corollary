@@ -32,6 +32,7 @@ from corollary.db.models import (
 )
 from corollary.db.seed import seed
 from corollary.db.session import create_db_engine, sqlite_url
+from tests.fast_databases import create_migrated
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALEMBIC_INI = REPO_ROOT / "alembic.ini"
@@ -47,9 +48,7 @@ def _config(url: str) -> Config:
 
 @pytest.fixture
 def migrated(db_path: Path) -> Iterator[Engine]:
-    url = sqlite_url(db_path)
-    command.upgrade(_config(url), "head")
-    eng = create_db_engine(url)
+    eng = create_migrated(db_path)
     yield eng
     eng.dispose()
 
