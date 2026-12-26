@@ -827,21 +827,25 @@ def _late_body(decision: HaltDecision, *, recorded_at: datetime) -> str:
     )
 
 
-def _abandoned_body(decision: HaltDecision, *, attempts: int) -> str:
+def _abandoned_body(
+    decision: HaltDecision, *, attempts: int, also_closed: Iterable[str | None]
+) -> str:
     """The notification for a halt this process could not record at all.
 
     Sent once, after :data:`REPAIR_MAX_ATTEMPTS`. It is the only remaining way
     the fault reaches anybody: ``engine_state`` says the engine is running,
     ``GET /api/engine/state`` will agree with it, and nothing in this process
-    can change that while the database refuses writes.
+    can change that while the database refuses writes. So it names every other
+    stream whose halt went unrecorded with this one.
     """
+    others = "".join(f"{_stream_label(socket)} closed too. " for socket in also_closed)
     return (
         f"The engine halted for {decision.rule.value} at "
         f"{_compact_utc(decision.at)} and the database refused the record "
         f"{attempts} times running. **engine_state does not carry this halt**, "
         "so the engine reads as running and nothing here can correct it. Check "
         "the database, then halt or resume deliberately. "
-        f"{decision.reason}"
+        f"{others}{decision.reason}"
     )
 
 
@@ -893,8 +897,8 @@ class _SocketLiveness:
     close_announced: bool = False
     #: Whether the database refused the halt this close belongs to. Once the
     #: socket is back or given up, that halt is the engine's to repair and the
-    #: close is not reported, until another halt is recorded without naming it:
-    #: see :meth:`Watchdog.requeue_refused`.
+    #: close is not reported, unless another halt is recorded first: see
+    #: :meth:`Watchdog.requeue_refused`.
     close_refused: bool = False
     #: Whether **this** socket came back before anyone was told of the close.
     close_reopened: bool = False
@@ -1171,9 +1175,27 @@ class Watchdog:
             state.close_refused = True
 
     def requeue_refused(self) -> None:
-        """No halt is waiting to be written, so report every untold close again."""
+        """Another halt is in force, so report every refused close again."""
         for _, state in self._sockets.items():
             state.close_refused = False
+
+    def record_new_halt(self, decision: HaltDecision) -> None:
+        """A halt for ``decision`` was recorded, and it names no other close.
+
+        A stream still down was named in an earlier halt. The owner has resumed
+        from that one, so it is told again.
+        """
+        for _, state in self._sockets.items():
+            state.close_announced = False
+        self.requeue_refused()
+        self.record_announced(decision)
+
+    def forget_refused(self) -> list[str | None]:
+        """Give up on every refused close, and say which sockets they were on."""
+        refused = [name for name, state in self._sockets.items() if state.close_refused]
+        for name in refused:
+            self._sockets[name].clear_close()
+        return refused
 
     def is_untold_close(self, decision: HaltDecision) -> bool:
         """Is ``decision`` about a close nobody has been told of?"""
@@ -2839,8 +2861,7 @@ class EngineRuntime:
         self._recorded = decision.rule
         self._recorded_reason = _bounded(decision.reason)
         self._sockets_named = {decision.inputs.get("socket")}
-        self._watchdog.record_announced(decision)
-        self._watchdog.requeue_refused()
+        self._watchdog.record_new_halt(decision)
 
     def _retry_persist(self, decision: HaltDecision) -> bool:
         """Write a halt this process announced and the database refused. Again.
@@ -3067,10 +3088,10 @@ class EngineRuntime:
 
         if self._repair_attempts >= REPAIR_MAX_ATTEMPTS:
             self._pending_repair = None
-            # The alert below is the last word on this halt. A close it did not
-            # name gets a halt, and an alert, of its own.
+            # The alert below is the last word on every one of these. Trying
+            # each in turn would alert again for a drop already alerted.
             self._watchdog.record_announced(pending.decision)
-            self._watchdog.requeue_refused()
+            also_closed = self._watchdog.forget_refused()
             logger.error(
                 "the halt for %s could not be recorded in %d attempts; "
                 "engine_state does not carry it",
@@ -3093,7 +3114,11 @@ class EngineRuntime:
             )
             self._emit(
                 title="Engine halt could not be recorded",
-                body=_abandoned_body(pending.decision, attempts=self._repair_attempts),
+                body=_abandoned_body(
+                    pending.decision,
+                    attempts=self._repair_attempts,
+                    also_closed=also_closed,
+                ),
                 at=at,
                 channels=self._channels_for(HALT_EVENT),
                 correlation_id=correlation_id,
