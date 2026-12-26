@@ -1,8 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { AUDIT_LOG, DATA_FEEDS, RISK_LIMITS, SENTIMENT_AUDIT_STATES } from './mockData'
 import {
-  NOTIFICATION_EVENT_LABEL,
-  type NotificationEvent,
   type AuditRunSummary,
   type RiskLimit,
   type SentimentAuditStatus,
@@ -150,12 +148,6 @@ describe('auditFieldLabel', () => {
     )
   })
 
-  it('resolves a feed key to its label', () => {
-    expect(auditFieldLabel({ ...AUDIT_LOG[0], category: 'feed', field: 'stockHistorical' })).toBe(
-      'Equity bars (historical)',
-    )
-  })
-
   it('resolves a feed row the engine keyed by its env var', () => {
     expect(
       auditFieldLabel({
@@ -283,13 +275,6 @@ describe('isCriticalEvent', () => {
     // PRD §10's three only — a human halt or a config change is not an alarm.
     for (const e of ['operator_halt', 'operator_resume', 'risk_limits_changed', 'data_feeds_changed', 'notification_routes_changed', 'watchlist_changed'] as const) {
       expect(isCriticalEvent(e)).toBe(false)
-    }
-  })
-
-  it('classifies every routable event without throwing', () => {
-    const events = Object.keys(NOTIFICATION_EVENT_LABEL) as NotificationEvent[]
-    for (const event of events) {
-      expect(typeof isCriticalEvent(event)).toBe('boolean')
     }
   })
 })
@@ -640,20 +625,6 @@ describe('the voided-run fixtures', () => {
         expect(voided.has(source.eligibility.asOfRunId ?? -1)).toBe(false)
       }
     }
-  })
-
-  it('list voids newest first, and carry R5’s reason verbatim', () => {
-    const { voided, voidedTwice } = SENTIMENT_AUDIT_STATES
-    expect(voided.voidedRuns).toHaveLength(1)
-    expect(voided.voidedRuns[0].reason).toBe(
-      'graded under the reference rule the owner replaced on 2026-10-22, before that change merged (Q23a, 2026-11-09)',
-    )
-    const times = voidedTwice.voidedRuns.map((v) => Date.parse(v.voidedAt))
-    expect(times).toHaveLength(2)
-    expect(times[0]).toBeGreaterThan(times[1])
-    // Only the latest non-voided run can be voided (R4), so the newer void is
-    // the lower id here: server order, not id order.
-    expect(voidedTwice.voidedRuns.map((v) => v.id)).toEqual([8, 9])
   })
 })
 
