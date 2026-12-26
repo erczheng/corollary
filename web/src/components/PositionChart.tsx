@@ -196,7 +196,7 @@ export function PositionChart({ position }: { position: Position }) {
   const [mode, setMode] = useState<ChartMode>('value')
 
   const payoff = useMemo(() => payoffCurve(position), [position])
-  const payoffBreakevens = useMemo(() => breakevens(payoff), [payoff])
+  const payoffBreakevens = useMemo(() => breakevens(position), [position])
   const { maxProfit, maxLoss } = useMemo(() => payoffBounds(position), [position])
   const hasPayoff = expiresTogether(position)
 

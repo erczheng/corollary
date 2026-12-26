@@ -335,7 +335,7 @@ describe('payoff at expiry', () => {
     expect(payoffAt(liveSpread, 500)).toBe(340)
     expect(payoffAt(liveSpread, 400)).toBe(-660)
     expect(payoffBounds(liveSpread)).toEqual({ maxProfit: 340, maxLoss: -660 })
-    expect(breakevens(payoffCurve(liveSpread))).toEqual([466.6])
+    expect(breakevens(liveSpread)).toEqual([466.6])
   })
 
   it('takes a short put’s loss all the way to a worthless stock', () => {
@@ -375,9 +375,49 @@ describe('payoff at expiry', () => {
 
   it('finds the breakeven where the curve crosses zero', () => {
     // A credit spread breaks even at the short strike less the credit.
-    const [be] = breakevens(payoffCurve(shortSpread))
+    const [be] = breakevens(shortSpread)
     expect(be).toBeGreaterThan(429)
     expect(be).toBeLessThan(429.5)
+  })
+
+  it('states each breakeven once, wherever it falls', () => {
+    const call = (costBasis: number): Position => ({
+      ...longCall,
+      underlying: 47,
+      quantity: 1,
+      costBasis,
+      legs: [{ ...longCall.legs[0], strike: 50 }],
+    })
+    expect(breakevens(call(380))).toEqual([53.8])
+    // Past the right-hand edge of the plotted curve.
+    expect(breakevens(call(605))).toEqual([56.05])
+  })
+
+  it('finds both breakevens of a straddle, and one that sits on a strike', () => {
+    const [leg] = longCall.legs
+    const straddle: Position = {
+      ...longCall,
+      quantity: 1,
+      costBasis: 1000,
+      legs: [
+        { ...leg, strike: 100 },
+        { ...leg, strike: 100, right: 'put' },
+      ],
+    }
+    expect(breakevens(straddle)).toEqual([90, 110])
+    // A $10-wide call spread sold for the full width breaks even at the long
+    // strike and stays at zero above it.
+    const fullWidth: Position = {
+      ...longCall,
+      direction: 'short',
+      quantity: 1,
+      costBasis: -1000,
+      legs: [
+        { ...leg, strike: 100, side: 'short' },
+        { ...leg, strike: 110 },
+      ],
+    }
+    expect(breakevens(fullWidth)).toEqual([110])
   })
 
   it('spans every strike and the current underlying', () => {

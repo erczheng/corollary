@@ -374,21 +374,37 @@ export function payoffCurve(position: Position, steps = 81): PayoffPoint[] {
   })
 }
 
-/** Underlying prices where the curve crosses zero, found by linear
- * interpolation across a sign change. Numeric rather than closed-form so
- * it works for any structure, including ones with more legs than the
- * fixtures currently carry. */
-export function breakevens(curve: PayoffPoint[]): number[] {
+/** Contracts of one right held per unit, long less short. Below zero, some of
+ * the shorts have nothing covering them. */
+function netHeld(position: Position, right: PositionLeg['right']): number {
+  return position.legs.reduce(
+    (net, leg) => (leg.right === right ? net + leg.ratio * (leg.side === 'long' ? 1 : -1) : net),
+    0,
+  )
+}
+
+/** Underlying prices where the payoff at expiry crosses zero, lowest first.
+ *
+ * Exact, and not read off `payoffCurve`: a sample can land on zero, and a
+ * breakeven can lie outside the plotted window. The payoff is a straight line
+ * between strikes, so each crossing is found on its own segment. Only where
+ * `expiresTogether`. */
+export function breakevens(position: Position): number[] {
+  const strikes = [...new Set(position.legs.map((leg) => leg.strike))].sort((a, b) => a - b)
   const out: number[] = []
-  for (let i = 1; i < curve.length; i++) {
-    const a = curve[i - 1]
-    const b = curve[i]
-    if (a.pnl === 0) out.push(a.underlying)
-    else if (a.pnl < 0 !== b.pnl < 0) {
-      const t = Math.abs(a.pnl) / (Math.abs(a.pnl) + Math.abs(b.pnl))
-      out.push(round2(a.underlying + (b.underlying - a.underlying) * t))
+  let from = { underlying: 0, pnl: payoffAt(position, 0) }
+  for (const strike of strikes) {
+    const to = { underlying: strike, pnl: payoffAt(position, strike) }
+    if (from.pnl * to.pnl < 0) {
+      const t = Math.abs(from.pnl) / (Math.abs(from.pnl) + Math.abs(to.pnl))
+      out.push(round2(from.underlying + (to.underlying - from.underlying) * t))
     }
+    if (to.pnl === 0) out.push(strike)
+    from = to
   }
+  // Above the highest strike only the calls move the payoff.
+  const slope = netHeld(position, 'call') * position.quantity * CONTRACT_MULTIPLIER
+  if (from.pnl * slope < 0) out.push(round2(from.underlying - from.pnl / slope))
   return out
 }
 
@@ -413,10 +429,7 @@ export function expiresTogether(position: Position): boolean {
  * the calls alone decide which way it runs. Only where `expiresTogether`. */
 export function payoffBounds(position: Position): { maxProfit: number | null; maxLoss: number | null } {
   const pnls = [0, ...position.legs.map((leg) => leg.strike)].map((at) => payoffAt(position, at))
-  const callsHeld = position.legs.reduce(
-    (net, leg) => (leg.right === 'call' ? net + leg.ratio * (leg.side === 'long' ? 1 : -1) : net),
-    0,
-  )
+  const callsHeld = netHeld(position, 'call')
   return {
     maxProfit: callsHeld > 0 ? null : Math.max(...pnls),
     maxLoss: callsHeld < 0 ? null : Math.min(...pnls),
