@@ -170,10 +170,9 @@ export function PerformanceChart({
             Reading {range}…
           </p>
         )}
-        {/* The SPY overlay (PRD §8.1) is not built. Never draw
-            `BENCHMARK_HISTORY`, a fixture: read SPY from
-            `useUnderlyings(['SPY'])` and index it to the window's starting
-            equity. */}
+        {/* The SPY overlay (PRD §8.1) is not built. Never draw it from a
+            fixture: read SPY from `useUnderlyings(['SPY'])` and index it to
+            the window's starting equity. */}
       </div>
 
       {/* The header's Total Balance can differ from this curve's last point
