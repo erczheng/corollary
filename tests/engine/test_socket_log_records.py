@@ -13,14 +13,13 @@ from corollary.engine.sockets import (
     SocketSupervisor,
 )
 from corollary.engine.stream import EQUITY_STREAM_SYMBOL_CAP
+from corollary.sockets import JSON_CODEC, MSGPACK_CODEC
 from tests.api.conftest import db_engine, paper_broker  # noqa: F401  -- fixtures, reused
 from tests.api.test_socket_composition import (  # noqa: F401  -- fixtures, reused
     QUOTE_FRAMES,
     TRADE_FRAMES,
     ScriptedConnect,
     ScriptedSocket,
-    _option_codec,
-    _stock_codec,
     _subscribed,
     clock,
     make_supervisor,
@@ -44,14 +43,14 @@ async def test_a_replan_after_a_lowered_cap_counts_what_reached_the_wire(
     """A 405 narrows the socket's own plan, and the counts start from that one."""
     equity = ScriptedSocket(
         (*QUOTE_FRAMES, [{"T": "error", "code": 405, "msg": "over the limit"}]),
-        codec=_stock_codec(),
+        codec=JSON_CODEC,
     )
     supervisor = make_supervisor(
         connect=ScriptedConnect(
             {
-                OPTION_SOCKET: ScriptedSocket(QUOTE_FRAMES, codec=_option_codec()),
+                OPTION_SOCKET: ScriptedSocket(QUOTE_FRAMES, codec=MSGPACK_CODEC),
                 EQUITY_SOCKET: equity,
-                TRADE_SOCKET: ScriptedSocket(TRADE_FRAMES, codec=_stock_codec()),
+                TRADE_SOCKET: ScriptedSocket(TRADE_FRAMES, codec=JSON_CODEC),
             }
         )
     )
