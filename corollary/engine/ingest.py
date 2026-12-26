@@ -626,7 +626,9 @@ class IngestService:
         # ALL, and nested — the two-hop join has no other source for the
         # leg-id -> parent-id map, and a one-hop join groups nothing at all
         # while looking exactly like a history of single-leg orders.
-        orders = await self._broker.orders(status=OrderQueryStatus.ALL)
+        orders = await self._broker.orders(
+            status=OrderQueryStatus.ALL, before_page=self._require_permission
+        )
 
         # The whole row, not only its id: a correction can keep the id.
         if orders != self._orders or any(
