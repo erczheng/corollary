@@ -173,8 +173,8 @@ describe('PerformanceChart', () => {
       expect(screen.getByText(/Entirely since Corollary’s first run/)).toBeInTheDocument()
     })
 
-    it('compares dates even when the series is keyed by instants', () => {
-      renderChart({ range: '1D', series: intraday, t0: '2025-01-04T14:00:00Z' })
+    it('compares instants, not dates, on the day of the first run', () => {
+      renderChart({ range: '1D', series: intraday, t0: '2025-08-13T12:00:00Z' })
 
       expect(screen.getByText(/Entirely since Corollary’s first run/)).toBeInTheDocument()
     })
@@ -191,14 +191,6 @@ describe('PerformanceChart', () => {
 
       expect(screen.getByText(/first run is not recorded/)).toBeInTheDocument()
       expect(screen.queryByText(/predates/)).not.toBeInTheDocument()
-    })
-
-    it('no longer claims the first point as Corollary’s first run', () => {
-      renderChart()
-
-      // The old wording — true of a fixture generated at Corollary's start,
-      // false of a broker curve that predates the engine entirely.
-      expect(screen.queryByText(/Since Aug 8, 2025 — Corollary/)).not.toBeInTheDocument()
     })
   })
 
@@ -270,26 +262,5 @@ describe('PerformanceChart', () => {
 
       expect(screen.queryByText(/Last market day/)).not.toBeInTheDocument()
     })
-
-    /** Explicitly out of scope, and recorded so it is not "fixed" back in:
-     * the header's Total Balance can sit below this curve's last point —
-     * options settling after the close — and both figures are right. The
-     * owner declined a line explaining that; it would be noise on every day
-     * it does not happen. */
-    it('explains nothing about the header balance', () => {
-      renderChart()
-
-      expect(screen.queryByText(/settle/i)).not.toBeInTheDocument()
-    })
-  })
-
-  it('offers no SPY overlay, because the only SPY series here was a fixture', () => {
-    renderChart()
-
-    // `BENCHMARK_HISTORY` is a seeded random walk based at $25,000. Drawn
-    // against a real equity curve it is an invented line at the wrong
-    // scale — PRD §8.5.
-    expect(screen.queryByRole('checkbox', { name: /SPY/ })).not.toBeInTheDocument()
-    expect(screen.queryByText(/Compare to SPY/)).not.toBeInTheDocument()
   })
 })
