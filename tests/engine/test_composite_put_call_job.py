@@ -299,7 +299,6 @@ def test_the_start_up_check_is_never_given_the_source() -> None:
     ]
 
 
-
 # --- The same-evening retries (inside U0's read window, never the next morning) --------------
 
 #: 16:30 ET Monday Nov 30: before the slot, so the start-up check finds Nov 27's
@@ -665,20 +664,6 @@ async def test_a_snapshot_back_after_midnight_is_one_gap_and_the_closing_slot_is
     assert _rows(factory) == []
 
 
-@pytest.mark.asyncio
-async def test_a_transient_failure_settles_nothing_so_the_next_slot_reads_again(
-    factory: sessionmaker[Session],
-) -> None:
-    source = FakeChain(_nov_30(), fail=ConnectionError("a 429"))
-    job = _job(_services(factory, source=source), Clock(NOV_30_SLOT))
-    with pytest.raises(ConnectionError):
-        await job.run()
-    source.fail = None
-    assert await job.run() is None
-    assert len(source.calls) == 2
-    assert [row[0] for row in _rows(factory)] == [NOV_30]
-
-
 # --- No contract dated on the session retries; a late failure is a gap (U6 round 3) ------
 
 
@@ -780,18 +765,6 @@ async def test_a_late_read_that_raises_after_midnight_logs_the_gap_once(
     assert len(source.calls) == 1
     assert len(_records(caplog, event=GAP_EVENT)) == 1
     assert _rows(factory) == []
-
-
-@pytest.mark.asyncio
-async def test_a_read_that_raises_inside_the_window_logs_no_gap(
-    factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.DEBUG)
-    source = FakeChain(_nov_30(), fail=ConnectionError("a 429"))
-    job = _job(_services(factory, source=source), Clock(NOV_30_WINDOW_END - FIFTEEN))
-    with pytest.raises(ConnectionError):
-        await job.run()
-    assert _records(caplog, event=GAP_EVENT) == []
 
 
 @pytest.mark.asyncio

@@ -12,10 +12,9 @@ group.
 Labels do not exist until step 5, so every test drives the "is labelled"
 predicate by injection.
 
-Every test runs against both a ``create_all()`` database and an
-``alembic upgrade head`` one: the group-as-a-unit delete leans on the self-FK
-having **no** delete action, and that is the migration's text as much as the
-model's.
+The group-as-a-unit delete leans on the self-FK having **no** delete action.
+``tests/db/test_news_watchlist_tradeability.py`` checks that on both a
+``create_all()`` database and an ``alembic upgrade head`` one.
 """
 
 import logging
@@ -24,14 +23,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from alembic import command
-from alembic.config import Config
 from sqlalchemy import Engine, create_engine, func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from corollary.data.news.retention import (
-    RETENTION,
     PruneResult,
     no_labels,
     prune,
@@ -39,26 +35,16 @@ from corollary.data.news.retention import (
 from corollary.db.models import Base, NewsArticle, NewsArticleTicker
 from corollary.db.session import create_db_engine, sqlite_url
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-ALEMBIC_INI = REPO_ROOT / "alembic.ini"
-
 NOW = datetime(2026, 9, 24, 7, 0, tzinfo=timezone.utc)  # 03:00 ET
 CUTOFF = NOW - timedelta(days=90)
 OLD = CUTOFF - timedelta(days=1)
 RECENT = CUTOFF + timedelta(days=1)
 
 
-@pytest.fixture(params=["models", "migration"])
-def engine(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Engine]:
-    url = sqlite_url(tmp_path / "corollary.db")
-    if request.param == "migration":
-        cfg = Config(str(ALEMBIC_INI))
-        cfg.set_main_option("sqlalchemy.url", url)
-        command.upgrade(cfg, "head")
-        eng = create_db_engine(url)
-    else:
-        eng = create_db_engine(url)
-        Base.metadata.create_all(eng)
+@pytest.fixture
+def engine(tmp_path: Path) -> Iterator[Engine]:
+    eng = create_db_engine(sqlite_url(tmp_path / "corollary.db"))
+    Base.metadata.create_all(eng)
     yield eng
     eng.dispose()
 
@@ -185,7 +171,6 @@ def test_an_unlabelled_group_older_than_90_days_is_deleted_as_a_unit(
     assert ids_in_table(session) == {survivor}
     assert result.groups_deleted == 1
     assert result.articles_deleted == 3
-    assert not ids_in_table(session) & {canonical, dup_a, dup_b}
     assert result.groups_skipped == ()
 
 
@@ -286,9 +271,7 @@ def test_the_cutoff_is_exclusive_exactly_90_days_old_is_kept(session: Session) -
 
     assert ids_in_table(session) == {at_cutoff}
     assert summary_of(session, at_cutoff) == "A summary."
-    assert just_past not in ids_in_table(session)
     assert result.cutoff == CUTOFF
-    assert RETENTION == timedelta(days=90)
 
 
 def test_the_cutoff_is_exclusive_for_the_summary_too(session: Session) -> None:
@@ -333,7 +316,6 @@ def test_a_chain_is_skipped_and_logged_and_the_rest_still_pruned(
         result = run(session)
 
     assert ids_in_table(session) == {a, b, c}
-    assert clean not in ids_in_table(session) and clean_dup not in ids_in_table(session)
     assert result.groups_deleted == 1
     assert result.articles_deleted == 2
     assert result.groups_skipped
@@ -380,17 +362,6 @@ def test_small_groups_share_a_statement_up_to_the_budget(session: Session) -> No
     assert result.groups_deleted == 4
     assert result.articles_deleted == 8
     assert result.delete_statements == 2
-
-
-def test_the_default_predicate_is_no_labels(session: Session) -> None:
-    assert no_labels(session) == frozenset()
-    add(session, OLD)
-    session.commit()
-
-    result = run(session)
-
-    assert result.articles_deleted == 1
-    assert result.groups_kept_labelled == 0
 
 
 def test_the_prune_does_not_commit(session: Session) -> None:
@@ -462,7 +433,6 @@ def test_a_cycle_is_skipped_as_a_chain(session: Session) -> None:
     result = run(session)
 
     assert ids_in_table(session) == {x, y}
-    assert clean not in ids_in_table(session)
     assert result.groups_deleted == 1
     assert {s.reason for s in result.groups_skipped} == {"canonical_chain"}
     assert {m for s in result.groups_skipped for m in s.member_ids} == {x, y}

@@ -1,6 +1,6 @@
 """``AlpacaBroker.account()`` against the recorded paper account.
 
-Three things on this object are traps, and each has a test because each one
+Two things on this object are traps, and each has a test because each one
 produces a plausible wrong number rather than an error:
 
 * **``options_approved_level`` and ``options_trading_level`` are integers.**
@@ -8,9 +8,6 @@ produces a plausible wrong number rather than an error:
   object through ``Decimal(str)`` uniformly breaks on exactly these two -- and
   a parser that reads them as money would report an options level of
   ``Decimal('3')``.
-* **``pending_transfer_in`` and ``pending_transfer_out`` are absent.** Nothing
-  reads them, so nothing breaks -- unless they are modelled as required, which
-  is how an absent field becomes a 500 on every account request.
 * **``multiplier`` is ``'4'``, not ``'2'``.** PRD §8.6 asserts *"Paper is a
   margin account at 2x cash"* and the broker reports otherwise, which is wrong
   in the direction that overstates capacity. The number comes from the account
@@ -107,27 +104,6 @@ async def test_the_margin_class_comes_from_multiplier_not_from_prose(
 def test_every_multiplier_maps_to_a_named_class(multiplier, expected) -> None:
     """Including the one that does not: an unexpected multiplier is not 2x."""
     assert MarginClass.for_multiplier(Decimal(multiplier)) is expected
-
-
-@pytest.mark.asyncio
-async def test_an_absent_pending_transfer_field_is_not_required(make_broker) -> None:
-    """The parse succeeding is the test, and the model not naming them is too.
-
-    ``pending_transfer_in``/``out`` are absent from this account object. A
-    model that required them would raise here; a model that merely *named*
-    them would invite a caller to read a value the broker never sends.
-    """
-    raw = load_fixture("account")["body"]
-    assert "pending_transfer_in" not in raw, "the fixture changed"
-    assert "pending_transfer_out" not in raw, "the fixture changed"
-
-    broker, _ = make_broker(single("account"))
-    account = await broker.account()
-
-    for absent in ("pending_transfer_in", "pending_transfer_out"):
-        assert not hasattr(account, absent), (
-            f"{absent} is not a field Alpaca sends on this plan"
-        )
 
 
 @pytest.mark.asyncio

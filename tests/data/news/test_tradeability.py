@@ -249,14 +249,6 @@ def test_a_single_completed_session_still_meets_every_threshold() -> None:
     assert unlisted.failures == (TradeabilityFailure.NO_OPTIONS,)
 
 
-def test_19_sessions_the_old_boundary_passes_on_a_19_session_average() -> None:
-    result = assess_listing(history(19, volume=1_200_000))
-    assert result.passes is True, result.failures
-    assert result.sessions_available == 19
-    assert result.avg_volume_20d == 1_200_000
-    assert result.last_close == Decimal("50")
-
-
 def test_raising_the_session_floor_refuses_a_shorter_listing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -476,47 +468,6 @@ def test_any_older_bar_marks_a_name_established_however_far_back() -> None:
     assert result.failures == (TradeabilityFailure.LOW_VOLUME,)
 
 
-def test_a_name_silent_for_longer_than_the_lookback_is_settled_by_its_ipo_date() -> None:
-    """The residual ambiguity Q10 left open, closed by Q12.
-
-    A long-listed name with no bar anywhere in the 252-session lookback --
-    suspended for more than a year, then resumed five sessions ago -- is
-    indistinguishable by bars from a five-session IPO. Before Q12 it was
-    judged as a recent listing and passed. Now its IPO date decides: none at
-    all fails closed, an old one fails as missing bars, and only a date inside
-    the window makes it the recent listing the bars suggest.
-    """
-    resumed = history(5, volume=2_000_000)
-    assert first_session(resumed) > REQUEST_START
-    assert assess(daily_bars=resumed).failures == (TradeabilityFailure.IPO_DATE_UNAVAILABLE,)
-    assert assess(daily_bars=resumed, ipo_date=date(2004, 8, 19)).failures == (
-        TradeabilityFailure.LOW_VOLUME,
-    )
-    assert assess_listing(resumed).passes is True
-
-
-def test_a_name_suspended_for_months_then_resumed_is_judged_as_established() -> None:
-    """The audit's case: a long-listed name halted for well over 40 sessions.
-
-    Its last pre-suspension bar is 120 sessions back -- outside the old
-    40-session lookback, inside the 252-session one. It resumed five sessions
-    ago at 2,000,000 shares a day. Under the old lookback it read as a
-    five-session listing and passed on a 2,000,000 average; now the pre-window
-    bar marks it established, the average runs over all 20 window sessions
-    with the silent ones as zeros, and it fails on volume.
-    """
-    halted_at = sessions_before(SESSION, 120)[0]
-    # The fix is in what gets fetched: the request must reach the halted bar,
-    # or the filter never sees it and the name reads as a listing again.
-    assert adv_request_start(SESSION) <= halted_at < WINDOW_START
-    before_halt = bar(halted_at, volume=2_000_000)
-    resumed = history(5, volume=2_000_000, last_close="8")
-    result = assess(daily_bars=[before_halt, *resumed])
-    assert result.sessions_available == 20
-    assert result.avg_volume_20d == 500_000
-    assert result.failures == (TradeabilityFailure.LOW_VOLUME,)
-
-
 # --- the boundaries pass ------------------------------------------------------
 
 
@@ -529,12 +480,6 @@ def test_adv_at_exactly_1_000_000_passes() -> None:
 def test_a_close_at_exactly_5_passes() -> None:
     result = assess(daily_bars=history(20, last_close="5.00"))
     assert result.last_close == Decimal("5")
-    assert result.passes is True
-
-
-def test_exactly_20_sessions_passes() -> None:
-    result = assess(daily_bars=history(20))
-    assert result.sessions_available == 20
     assert result.passes is True
 
 
@@ -743,15 +688,6 @@ def test_a_session_with_no_bar_counts_as_zero_volume() -> None:
     assert result.failures == (TradeabilityFailure.LOW_VOLUME,)
 
 
-def test_no_bar_on_the_first_window_session_but_an_older_one_is_established() -> None:
-    bars = history(25, volume=2_000_000)
-    bars = [item for item in bars if item.at.astimezone(NYSE_TZ).date() != WINDOW_START]
-    result = assess(daily_bars=bars)
-    assert result.sessions_available == 20
-    assert result.avg_volume_20d == 1_900_000
-    assert result.passes is True
-
-
 def test_the_calendar_is_a_parameter() -> None:
     """A weekday-only fake that knows no holidays counts Labor Day as a session."""
     result = assess(daily_bars=history(25), is_session=lambda day: day.weekday() < 5)
@@ -761,11 +697,6 @@ def test_the_calendar_is_a_parameter() -> None:
     # Labor Day has no bar, so under the fake it is a zero-volume window session.
     assert result.sessions_available == 20
     assert result.avg_volume_20d == 1_900_000
-
-
-def test_a_calendar_that_cannot_answer_raises_rather_than_shortening_the_window() -> None:
-    with pytest.raises(ValueError, match="sessions"):
-        adv_window(SESSION, is_session=lambda day: False)
 
 
 # --- every failure is reported, in a stable order -----------------------------

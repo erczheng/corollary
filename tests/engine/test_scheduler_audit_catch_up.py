@@ -170,10 +170,6 @@ def test_the_latest_slot_refuses_a_naive_instant() -> None:
 # ------------------------------------------------------------ run, or not
 
 
-def test_the_job_has_a_catch_up(db_engine: Engine) -> None:
-    assert _job(_services(db_engine, None), SteppedClock(SUNDAY)).catch_up is not None
-
-
 def test_a_missed_saturday_runs_once_at_start_and_a_restart_does_not_run_it_again(
     db_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:

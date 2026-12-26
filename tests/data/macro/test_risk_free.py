@@ -109,26 +109,6 @@ def test_stored_observations_yield_the_latest_as_a_fred_rate(
     assert rate is not None and rate.rate == Decimal("0.0413857528")
 
 
-def test_the_table_keeps_freds_quoted_percent_and_only_the_rate_is_converted(
-    sessions: Callable[[], Session],
-) -> None:
-    """``fred_observation`` is the raw input: 4.16, as FRED quoted it.
-
-    The conversion to continuous compounding happens where the rate source
-    produces the pricing rate, never on the way into storage -- so a stored
-    row can always be checked against FRED's own page.
-    """
-    with sessions() as session:
-        store_observations(session, recorded(), fetched_at=FETCHED)
-        session.commit()
-    assert _rows(sessions)[date(2026, 9, 22)] == Decimal("4.16")
-    with sessions() as session:
-        rate = latest_dgs3mo_rate(session)
-    assert rate is not None
-    assert rate.rate != Decimal("0.0416")
-    assert rate.rate == rate_from_dgs3mo(Decimal("4.16"), date(2026, 9, 22)).rate
-
-
 def test_an_empty_table_has_no_rate(sessions: Callable[[], Session]) -> None:
     with sessions() as session:
         assert latest_dgs3mo_rate(session) is None

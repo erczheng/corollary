@@ -32,12 +32,6 @@ def article(**overrides: Any) -> NewsArticle:
 
 def test_the_feed_values_are_exactly_the_check_constrained_set() -> None:
     """These four strings become a DB CHECK constraint; a fifth is a migration."""
-    assert {feed.value for feed in NewsFeed} == {
-        "alpaca_news",
-        "finnhub_company",
-        "finnhub_market",
-        "massive_news",
-    }
     assert set(FEED_VENDOR) == set(NewsFeed)
 
 

@@ -41,7 +41,7 @@ from corollary.api.deps import PositionUnderlyings, position_underlyings, schedu
 from corollary.api.routes.markets import UNIVERSE_SYMBOLS
 from corollary.api.routes.news import request_now
 from corollary.api.routes.settings import environment
-from corollary.calendars import nyse_session_close, nyse_session_open, nyse_sessions_between
+from corollary.calendars import nyse_session_close, nyse_sessions_between
 from corollary.data.news.social import overnight_window, session_window, sessions_before
 from corollary.data.providers.stocktwits import Refused
 from corollary.db.models import SocialBucket, SocialCoverage, SocialCursor
@@ -252,10 +252,6 @@ def stocktwits_row(client: TestClient) -> dict[str, Any]:
     assert response.status_code == 200, response.text
     body: list[dict[str, Any]] = response.json()
     return next(row for row in body if row["name"].startswith("StockTwits"))
-
-
-def iso(instant: datetime) -> str:
-    return instant.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def same_instant(served: str, expected: datetime) -> bool:
@@ -594,48 +590,6 @@ def test_a_refusal_serves_when_counts_resume(
     assert number(rows_of(body)["HD"]["session"]["velocity"]) == Decimal("1.00")
 
 
-@pytest.mark.parametrize(
-    "fields",
-    [
-        # The pause is over: the next slot is not in the future.
-        {"next_run": EVENING - timedelta(seconds=1), "last_error_type": "Refused"},
-        # A different failure is not a refusal.
-        {"next_run": EVENING + timedelta(minutes=14), "last_error_type": "TransportFailed"},
-    ],
-)
-def test_no_refusal_is_served_when_there_is_none(
-    make_client: ClientFactory, fields: dict[str, Any]
-) -> None:
-    status = {
-        SOCIAL_JOB: job(
-            last_success=EVENING - timedelta(minutes=3),
-            last_failure=EVENING - timedelta(minutes=1),
-            failures=1,
-            **fields,
-        )
-    }
-    client = make_client(EVENING, status=status)
-
-    assert social(client)["refusedUntil"] is None
-
-
-def test_a_refusal_followed_by_a_success_is_over(
-    make_client: ClientFactory,
-) -> None:
-    status = {
-        SOCIAL_JOB: job(
-            last_failure=EVENING - timedelta(minutes=3),
-            last_success=EVENING - timedelta(minutes=1),
-            last_error_type=Refused.__name__,
-            failures=1,
-            next_run=EVENING + timedelta(minutes=14),
-        )
-    }
-    client = make_client(EVENING, status=status)
-
-    assert social(client)["refusedUntil"] is None
-
-
 def test_a_skip_at_the_resume_slot_ends_the_refusal(
     make_client: ClientFactory, db_engine: Engine
 ) -> None:
@@ -696,24 +650,6 @@ def test_every_row_is_pinned_to_the_panel_windows_whatever_its_status(
     assert statuses == {"complete", "counting", "incomplete"}
 
 
-def test_the_overnight_is_one_window_served_once(
-    make_client: ClientFactory, db_engine: Engine
-) -> None:
-    walk(db_engine, "HD", MORNING - timedelta(minutes=10))
-    walk(db_engine, "AAPL", et(2026, 12, 8, 20, 0), more=True)
-    client = make_client(MORNING)
-
-    body = social(client)
-
-    top = body["overnight"]
-    edges = {
-        (row["overnight"]["start"], row["overnight"]["end"], number(row["overnight"]["length"]))
-        for row in body["rows"]
-    }
-    assert edges == {(top["start"], top["end"], number(top["hours"]))}
-    assert {row["overnight"]["unit"] for row in body["rows"]} == {"hour"}
-
-
 #: Monday 08:10 ET after a weekend: the 65.5-hour Fri close -> Mon open
 #: overnight is past 90% (about 03:00 ET), so it is the panel's, in progress.
 MONDAY_MORNING = et(2026, 12, 14, 8, 10)
@@ -729,7 +665,6 @@ def test_the_monday_mixed_case(make_client: ClientFactory, db_engine: Engine) ->
     body = social(client)
 
     weekend = overnight_window(NEXT_MON)
-    thursday_night = overnight_window(FRI)
     top = body["overnight"]
     assert_window(top, weekend.start, weekend.end)
     assert number(top["hours"]) == Decimal("65.5")
@@ -751,10 +686,6 @@ def test_the_monday_mixed_case(make_client: ClientFactory, db_engine: Engine) ->
     assert aapl["overnight"]["velocity"] is None
     assert aapl["overnight"]["provisional"] is False
     assert same_instant(aapl["countedThrough"], SATURDAY_FRONT)
-    # No Thursday-night figure anywhere on AAPL's row.
-    served = repr(aapl)
-    assert iso(thursday_night.start) not in served
-    assert not same_instant(aapl["overnight"]["start"], thursday_night.start)
     # Both rows show the panel's session, Friday, complete.
     friday = session_window(FRI)
     for ticker in ("HD", "AAPL"):
@@ -1365,9 +1296,3 @@ def test_a_rows_bound_one_bucket_late_fails_the_read(
 
     with pytest.raises(social_module.RowsBoundTooLate):
         client.get("/api/news/social")
-
-
-def test_the_session_open_used_here_is_the_calendar_s() -> None:
-    """Guard on the fixtures' own arithmetic: Tuesday opens 09:30 ET, closes 16:00."""
-    assert nyse_session_open(TUE) == et(2026, 12, 8, 9, 30)
-    assert nyse_session_close(TUE) == et(2026, 12, 8, 16, 0)

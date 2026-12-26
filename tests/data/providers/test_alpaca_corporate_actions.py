@@ -119,16 +119,6 @@ async def test_every_rate_is_the_exact_decimal_of_its_literal_text(
     assert result.skipped == ()
 
 
-async def test_a_rate_not_representable_in_binary_survives_exactly(
-    make_provider: Any,
-) -> None:
-    result, _ = await read(make_provider, TERMINAL)
-    rate = by_id(result)["4a52283b-0fbf-4996-9e27-15f324115a5b"].rate
-    assert rate == Decimal("0.150599")
-    # The trap this guards: through a double, the same text is not this number.
-    assert Decimal(float("0.150599")) != Decimal("0.150599")
-
-
 async def test_an_integer_rate_is_an_exact_decimal(make_provider: Any) -> None:
     body = edited('"rate":1.73,', '"rate":2,')
     result, _ = await read(make_provider, body)

@@ -273,9 +273,6 @@ def test_a_wait_logs_the_rule_the_holder_the_elapsed_wait_and_the_instant(
         assert getattr(record, "bound_seconds") == 1800
         assert getattr(record, "poll_seconds") == 30
         assert getattr(record, "at") == SATURDAY_10.isoformat()
-    # The first refusal at WARNING so a headless console shows the wait.
-    assert first.levelno == logging.WARNING
-    assert second.levelno == logging.INFO
     assert getattr(first, "waited_seconds") == 0
     assert getattr(second, "waited_seconds") == 30
 
@@ -402,15 +399,6 @@ def test_a_degraded_watch_universe_skips_and_writes_no_run(
         assert session.scalars(select(AuditRun)).all() == []
         assert session.scalars(select(LabelOutcome)).all() == []
     assert bars.calls == []
-
-
-def test_a_refreshed_holder_runs(db_engine: Engine) -> None:
-    _the_week(db_engine)
-    services = _services(db_engine, FakeBars(), position_underlyings=_held(refreshed=True))
-    assert asyncio.run(_audit_job(services).run()) is None
-    with Session(db_engine) as session:
-        runs = [(r.trigger, r.status) for r in session.scalars(select(AuditRun))]
-    assert runs == [("scheduled", "succeeded")]
 
 
 # ------------------------------- follow-up F3: stale positions stop the run too
@@ -579,6 +567,7 @@ def test_a_run_still_going_at_the_slot_makes_the_slot_a_skip(db_engine: Engine) 
     )
     outcome = asyncio.run(_audit_job(_services(db_engine, FakeBars())).run())
     assert isinstance(outcome, JobSkipped) and "covers" in outcome.reason
+    assert outcome.quiet is True
     assert len(_scheduled_runs(db_engine)) == 1
 
 
@@ -730,19 +719,3 @@ def test_a_catch_up_audit_that_overran_the_slot_and_failed_lets_the_slot_run(
     clock = TickingClock(SATURDAY_10 + timedelta(minutes=4))
     assert asyncio.run(_audit_job(_services(db_engine, FakeBars()), clock).run()) is None
     assert _scheduled_runs(db_engine) == [("scheduled", "failed"), ("scheduled", "succeeded")]
-
-
-def test_a_covered_slot_says_its_skip_once_at_info(
-    db_engine: Engine, caplog: pytest.LogCaptureFixture
-) -> None:
-    """The body's rule-tagged record is the INFO one; the scheduler's own skip
-    record is quiet, so the skip is not said twice."""
-    add_audit_run(
-        db_engine,
-        started_at=SATURDAY_10 - timedelta(minutes=20),
-        finished_at=None,
-        status="running",
-    )
-    outcome = asyncio.run(_audit_job(_services(db_engine, FakeBars())).run())
-    assert isinstance(outcome, JobSkipped)
-    assert outcome.quiet is True

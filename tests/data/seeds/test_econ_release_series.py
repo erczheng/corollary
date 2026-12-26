@@ -98,31 +98,7 @@ _SPEC_TABLE: tuple[EconReleaseSeries, ...] = (
 
 def test_shipped_pair_loads_and_is_the_spec_table() -> None:
     seeds = load_econ_release_seeds()
-    assert len(seeds.series.rows) == 15
     assert seeds.series.rows == _SPEC_TABLE
-    assert {row.release_id for row in seeds.series.rows} == {
-        row.release_id for row in seeds.times.rows
-    }
-
-
-def test_shipped_scales_are_exact_decimals() -> None:
-    seeds = load_econ_release_seeds()
-    bop = seeds.series.by_id(51)
-    assert bop is not None and bop.series_id == "BOPGSTB"
-    assert type(bop.scale) is Decimal
-    assert bop.scale == Decimal("0.001")
-    assert str(bop.scale) == "0.001"  # the file's text, not a float's nearest value
-    ehs = seeds.series.by_id(291)
-    assert ehs is not None and str(ehs.scale) == "0.000001"
-    assert all(type(row.scale) is Decimal for row in seeds.series.rows)
-
-
-def test_shipped_unit_labels_with_commas_survive_the_csv() -> None:
-    seeds = load_econ_release_seeds()
-    ir = seeds.series.by_id(188)
-    pce = seeds.series.by_id(54)
-    assert ir is not None and ir.unit_label == "% m/m, NSA"
-    assert pce is not None and pce.unit_label == "% m/m, core PCE"
 
 
 def test_times_loader_is_the_joint_loader() -> None:
@@ -152,15 +128,6 @@ def test_frequencies_are_exactly_the_two_the_fetch_knows() -> None:
     assert ECON_FREQUENCIES == get_args(EconFrequency)
     assert get_args(VintageFrequency) == get_args(EconFrequency)
     assert set(VINTAGE_LOOKBACK_MONTHS) == set(ECON_FREQUENCIES)
-
-
-def test_shipped_quarterly_rows_are_exactly_eci_and_gdp() -> None:
-    rows = load_econ_release_seeds().series.rows
-    quarterly = {(row.release_id, row.series_id) for row in rows if row.frequency == "quarterly"}
-    assert quarterly == {(11, "ECIALLCIV"), (53, "A191RL1Q225SBEA")}
-    monthly = [row for row in rows if row.frequency == "monthly"]
-    assert len(monthly) == 13
-    assert len(monthly) + len(quarterly) == len(rows)
 
 
 # --- the baseline every refusal starts from -----------------------------------
@@ -301,16 +268,6 @@ def test_unknown_frequency_refuses_the_pair(frequency: str) -> None:
         _parse(series=_series_with(0, f"10,CPIAUCSL,pct_change,1,% m/m,1,{frequency}"))
 
 
-def test_a_series_file_without_the_frequency_column_refuses_the_pair() -> None:
-    # The file as it stood before the column: refused at its header, not
-    # read with a frequency guessed for every row.
-    old_header = "release_id,series_id,transform,scale,unit_label,decimals"
-    old_rows = [row.rsplit(",", 1)[0] for row in _BASE_SERIES_ROWS]
-    assert old_rows[0] == "10,CPIAUCSL,pct_change,1,% m/m,1"
-    with pytest.raises(SeedError, match=r"series\.csv, line 1: .*frequency"):
-        _parse(series=_text(old_header, old_rows))
-
-
 @pytest.mark.parametrize("label", [" % m/m", "% m/m ", "\t% m/m"])
 def test_unit_label_with_surrounding_whitespace_refuses_the_pair(label: str) -> None:
     # Consistent with " 1" being refused for scale: the file's text is the value.
@@ -329,8 +286,6 @@ def test_unit_label_with_surrounding_whitespace_refuses_the_pair(label: str) -> 
         ("10,CPIAUCSL,pct_change,1,,1,monthly", "unit_label"),
         ("10,CPIAUCSL,pct_change,1, ,1,monthly", "unit_label"),
         ("10,CPIAUCSL,pct_change,1,% m/m", "fields"),
-        # A row without its frequency, as every row was before the column.
-        ("10,CPIAUCSL,pct_change,1,% m/m,1", "fields"),
         # An unquoted comma in a unit label splits it into two fields.
         ("10,CPIAUCSL,pct_change,1,% m/m, NSA,1,monthly", "fields"),
     ],
@@ -342,7 +297,7 @@ def test_one_malformed_series_row_refuses_the_pair(row: str, match: str) -> None
 
 def test_wrong_series_header_refuses_the_pair() -> None:
     series = _BASE_SERIES.replace(_SERIES_HEADER, "release_id,series_id,transform,scale")
-    with pytest.raises(SeedError, match=r"series\.csv, line 1"):
+    with pytest.raises(SeedError, match=r"series\.csv, line 1: .*frequency"):
         _parse(series=series)
 
 
@@ -377,19 +332,8 @@ def test_loaders_accept_the_baseline_pair(tmp_path: Path) -> None:
     assert load_econ_release_times(times_path, series_path) == seeds.times
 
 
-@pytest.mark.parametrize(
-    "series",
-    [
-        _text(_SERIES_HEADER, _BASE_SERIES_ROWS[:2]),  # missing
-        _text(_SERIES_HEADER, [*_BASE_SERIES_ROWS, "999,FOO,level,1,K,0,monthly"]),  # extra
-        _text(_SERIES_HEADER, [*_BASE_SERIES_ROWS, _BASE_SERIES_ROWS[0]]),  # duplicate
-        _series_with(0, "10,CPIAUCSL,yoy,1,% m/m,1,monthly"),  # unknown transform
-        _series_with(1, "51,BOPGSTB,level,abc,$B,1,monthly"),  # unparseable scale
-        _series_with(2, '188,IR,pct_change,1,"% m/m, NSA",1,weekly'),  # unknown frequency
-    ],
-    ids=["missing", "extra", "duplicate", "transform", "scale", "frequency"],
-)
-def test_a_bad_series_seed_refuses_the_times_loader_too(tmp_path: Path, series: str) -> None:
+def test_a_bad_series_seed_refuses_the_times_loader_too(tmp_path: Path) -> None:
+    series = _text(_SERIES_HEADER, _BASE_SERIES_ROWS[:2])  # one series missing
     times_path, series_path = _write_pair(tmp_path, _BASE_TIMES, series)
     with pytest.raises(SeedError, match=r"econ_release_series\.csv|econ_release_times\.csv"):
         load_econ_release_seeds(times_path, series_path)

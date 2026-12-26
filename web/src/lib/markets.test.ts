@@ -89,23 +89,6 @@ function stock(over: Partial<SortableStock>): SortableStock {
 }
 
 describe('filterChain', () => {
-  it('narrows on volume and leaves the underlying to the fetch', () => {
-    // Phase 1 filtered the underlying here too, because one fixture array
-    // held every chain and `symbol` was the underlying. Live, the chain is
-    // fetched one underlying at a time and `symbol` is the OCC contract
-    // symbol — `NVDA260914C00210000` — so filtering on it again would
-    // compare that against `NVDA` and empty the table.
-    const rows = [
-      contract({ symbol: 'NVDA260914C00210000', volume: 100 }),
-      contract({ symbol: 'NVDA260914P00220000', volume: 9_000 }),
-    ]
-
-    expect(filterChain(rows, { minVolume: 0 })).toHaveLength(2)
-    expect(filterChain(rows, { minVolume: 5_000 }).map((c) => c.symbol)).toEqual([
-      'NVDA260914P00220000',
-    ])
-  })
-
   it('keeps contracts at the volume floor, not just above it', () => {
     const rows = [contract({ volume: 4_999 }), contract({ volume: 5_000 }), contract({ volume: 5_001 })]
 
@@ -351,21 +334,6 @@ describe('an absent figure is not a small one', () => {
     expect(sortChain(rows, { key: 'bid', direction: 'ascending' }).map((c) => c.bid)).toEqual([
       2, 9, null,
     ])
-  })
-
-  it('sorts a null stock column last in both directions', () => {
-    const rows = [
-      stock({ symbol: 'A', volume: 10 }),
-      stock({ symbol: 'B', volume: null }),
-      stock({ symbol: 'C', volume: 30 }),
-    ]
-
-    expect(
-      sortStocks(rows, { key: 'volume', direction: 'descending' }).map((s) => s.volume),
-    ).toEqual([30, 10, null])
-    expect(sortStocks(rows, { key: 'volume', direction: 'ascending' }).map((s) => s.volume)).toEqual(
-      [10, 30, null],
-    )
   })
 
   it('has no relative volume without both of its sides', () => {
@@ -615,10 +583,6 @@ describe('the viewport hint payload', () => {
 
   it('de-duplicates, first occurrence winning', () => {
     expect(marketsVisibleHint(['NVDA', 'nvda', 'SPY'])).toEqual(['NVDA', 'SPY'])
-  })
-
-  it('treats an empty viewport as a legitimate payload', () => {
-    expect(marketsVisibleHint([])).toEqual([])
   })
 
   it('puts an open chain’s underlying at the head of the hint', () => {

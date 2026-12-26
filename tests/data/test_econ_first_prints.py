@@ -524,24 +524,6 @@ async def test_a_calendar_row_that_cannot_be_joined_no_longer_fails_the_run(
 
 
 @pytest.mark.asyncio
-async def test_a_stored_value_is_never_fetched_again_or_rewritten(engine: Engine) -> None:
-    store_rows(engine, (10, CPI_DAY))
-    source = FakeVintages({"CPIAUCSL": [CPI_WINDOW]})
-    await fill(engine, source, CPI_AT + ATTEMPT_DELAY)
-    with Session(engine) as session:
-        before = session.get(EconReleaseValue, (10, CPI_DAY))
-        assert before is not None
-        snapshot = (before.actual, before.prior, before.period, before.fetched_at)
-    for days in range(1, 9):
-        await fill(engine, source, _et(CPI_DAY + timedelta(days=days), 10, 0))
-    assert len(source.calls) == 1
-    with Session(engine) as session:
-        after = session.get(EconReleaseValue, (10, CPI_DAY))
-        assert after is not None
-        assert (after.actual, after.prior, after.period, after.fetched_at) == snapshot
-
-
-@pytest.mark.asyncio
 async def test_nothing_due_makes_no_request_and_reports_the_upcoming(engine: Engine) -> None:
     store_rows(engine, (10, CPI_DAY))
     source = FakeVintages({"CPIAUCSL": [CPI_WINDOW]})

@@ -717,38 +717,11 @@ def test_the_module_asks_sql_no_question_about_money() -> None:
 # --------------------------------------------------------------------------
 
 
-def adjusted_exercise(session: Session) -> None:
-    """A ``GME1`` exercise: a fill row, and deliberately no realized trade.
+def unpriced_adjusted_exercise(session: Session) -> None:
+    """A ``GME1`` exercise as ingestion writes it: no price, no realized trade.
 
     An adjusted root delivers 100 GME **plus** 10 GME.WS while ``multiplier``
-    and ``size`` both report 100, so there is no honest dollar figure. The
-    matcher refuses, the contracts really are gone, and the page has to say
-    the lifetime figure is missing one.
-    """
-    add_fill(
-        session,
-        activity_id="gme-open",
-        symbol=GME1,
-        intent="buy_to_open",
-        price="1.20",
-        when=at(0),
-    )
-    add_fill(
-        session,
-        activity_id="gme-exercise",
-        symbol=GME1,
-        side="sell",
-        intent="sell_to_close",
-        price="2.50",
-        when=at(5),
-        order_id=None,
-        group_id="grp-1",
-    )
-
-
-def unpriced_adjusted_exercise(session: Session) -> None:
-    """The same ``GME1`` exercise as ingestion now writes it: with no price.
-
+    and ``size`` both report 100, so there is no honest dollar figure.
     ``OPEXC`` carries ``net_amount: "0"``, so the close price is synthesised
     as intrinsic value against the OCC strike -- and an adjusted root is
     exactly the finding that the strike is not what the deliverable changes
@@ -817,30 +790,6 @@ def test_a_close_with_no_price_is_still_counted_in_the_gap(
     assert stats["notBooked"] == 1
     assert stats["notBookedSymbols"] == [GME1]
     assert stats["lifetimePnl"] == 0.0
-
-
-def test_a_close_with_no_realized_trade_is_counted_rather_than_hidden(
-    registry: ServiceRegistry, db_engine: Engine
-) -> None:
-    seed(db_engine, adjusted_exercise)
-
-    with TestClient(build(registry, db_engine)) as client:
-        stats = client.get("/api/activity/stats").json()
-
-    assert stats["notBooked"] == 1
-    assert stats["lifetimePnl"] == 0.0
-
-
-def test_the_gap_names_the_contract_so_it_can_be_reconciled(
-    registry: ServiceRegistry, db_engine: Engine
-) -> None:
-    """A bare count cannot be checked by hand. The symbol can."""
-    seed(db_engine, adjusted_exercise)
-
-    with TestClient(build(registry, db_engine)) as client:
-        stats = client.get("/api/activity/stats").json()
-
-    assert stats["notBookedSymbols"] == [GME1]
 
 
 def test_a_fully_booked_ledger_reports_no_gap(

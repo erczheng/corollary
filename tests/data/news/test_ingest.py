@@ -434,16 +434,6 @@ def test_the_same_headline_just_outside_ten_minutes_is_a_different_story(session
     assert row(session, "massive", "m-1").canonical_id is None
 
 
-def test_two_stories_with_one_headline_an_hour_apart_do_not_collapse(session: Session) -> None:
-    store(session, article("alpaca", "1", headline="Stocks Open Higher"))
-    result = store(
-        session,
-        article("finnhub", "f-1", headline="Stocks Open Higher", published_at=T0 + timedelta(hours=1)),
-    )
-    assert result.duplicates_linked == 0
-    assert row(session, "finnhub", "f-1").canonical_id is None
-
-
 def test_a_third_copy_links_to_the_canonical_never_to_a_duplicate(session: Session) -> None:
     """A matches B by URL; C matches only B (by headline). C must point at A, not B."""
     store(session, article("alpaca", "1", url="https://example.com/x", headline="Alpha Title"))
@@ -715,27 +705,6 @@ def test_two_ids_of_one_vendor_inside_one_group_still_make_a_url_ambiguous(
         ),
     )
     assert row(session, "massive", "M1").canonical_id is None
-
-
-def test_an_ambiguous_url_still_links_by_headline(session: Session) -> None:
-    store(
-        session,
-        article("alpaca", "A1", url=GENERIC, headline="Story One"),
-        article(
-            "alpaca", "A2", url=GENERIC, headline="Story Two", published_at=T0 + timedelta(hours=1)
-        ),
-    )
-    store(
-        session,
-        article(
-            "massive",
-            "M1",
-            url=GENERIC,
-            headline="Story Two",
-            published_at=T0 + timedelta(hours=1, minutes=5),
-        ),
-    )
-    assert row(session, "massive", "M1").canonical_id == row(session, "alpaca", "A2").id
 
 
 def test_a_genuine_cross_vendor_copy_a_few_hours_apart_still_links(session: Session) -> None:

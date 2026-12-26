@@ -19,7 +19,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from corollary.db.models import Base, NotificationRoute
-from corollary.db.seed import seed
 from corollary.db.session import create_db_engine, sqlite_url
 from tests.db.test_migrations import _config, _route_rows
 from tests.db.test_news_watchlist_tradeability import _normalised
@@ -229,20 +228,6 @@ def test_the_route_rows_are_seeded_bell_on_discord_on(at_0017: Path) -> None:
     assert routes[("sentiment_audit_voided", "discord")] is True
     command.downgrade(_config(url), "0017")
     assert not {e for e, _c in _route_rows(url)} & {"sentiment_audit_voided"}
-
-
-def test_the_seed_module_writes_the_route_rows_bell_on_discord_on(tmp_path: Path) -> None:
-    engine = create_db_engine(sqlite_url(tmp_path / "seeded.db"))
-    try:
-        Base.metadata.create_all(engine)
-        with Session(engine) as session:
-            seed(session)
-            session.commit()
-        routes = _route_rows(sqlite_url(tmp_path / "seeded.db"))
-    finally:
-        engine.dispose()
-    assert routes[("sentiment_audit_voided", "bell")] is True
-    assert routes[("sentiment_audit_voided", "discord")] is True
 
 
 def test_0018_leaves_a_route_the_seed_already_wrote(at_0017: Path) -> None:

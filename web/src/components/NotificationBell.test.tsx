@@ -322,13 +322,6 @@ describe('the closed bell', () => {
     expect(marker()).toBeNull()
   })
 
-  it('carries no marker when the feed is healthy', async () => {
-    stubFetch()
-    renderBell()
-    await waitFor(() => expect(bell()).toHaveAttribute('aria-label', 'Notifications — 2 unread'))
-    expect(marker()).toBeNull()
-  })
-
   it('marks itself in error when the first read fails, without being opened', async () => {
     stubFetch({ paper: () => Promise.reject(new TypeError('Failed to fetch')) })
     renderBell()

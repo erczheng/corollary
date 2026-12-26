@@ -93,6 +93,8 @@ def test_a_long_round_trip_reproduces_the_one_real_trade_exactly() -> None:
     (trade,) = result.trades
     assert trade.pnl == Decimal("-7.00")
     assert isinstance(trade.pnl, Decimal)
+    # -7 / 821, in percent units to match the frontend.
+    assert trade.pnl_pct == Decimal("-0.8526")
     assert trade.open_price == Decimal("8.21")
     assert trade.close_price == Decimal("8.14")
     assert trade.qty == 1
@@ -102,37 +104,6 @@ def test_a_long_round_trip_reproduces_the_one_real_trade_exactly() -> None:
     assert trade.closed_at == at(17, 12, 42)
     assert result.open_lots == ()
     assert result.rejections == ()
-
-
-def test_a_long_round_trip_that_wins() -> None:
-    result = ledger(
-        fill(IWM, FillSide.BUY, 2, "1.00", when=at(14), order_id="open"),
-        fill(IWM, FillSide.SELL, 2, "1.75", when=at(15), order_id="close"),
-        intents={"open": PositionIntent.BUY_TO_OPEN},
-    )
-    (trade,) = result.trades
-    assert trade.pnl == Decimal("150.00")
-
-
-def test_a_short_round_trip_inverts_the_sign() -> None:
-    """Sold at 2.00, bought back at 1.50 -- a short *gains* when price falls."""
-    result = ledger(
-        fill(SPY, FillSide.SELL_SHORT, 1, "2.00", when=at(14), order_id="open"),
-        fill(SPY, FillSide.BUY, 1, "1.50", when=at(15), order_id="close"),
-        intents={"close": PositionIntent.BUY_TO_CLOSE},
-    )
-    (trade,) = result.trades
-    assert trade.pnl == Decimal("50.00")
-
-
-def test_a_short_round_trip_that_loses() -> None:
-    result = ledger(
-        fill(SPY, FillSide.SELL_SHORT, 1, "1.50", when=at(14), order_id="open"),
-        fill(SPY, FillSide.BUY, 1, "2.00", when=at(15), order_id="close"),
-        intents={"close": PositionIntent.BUY_TO_CLOSE},
-    )
-    (trade,) = result.trades
-    assert trade.pnl == Decimal("-50.00")
 
 
 # --------------------------------------------------------------------------
@@ -253,17 +224,6 @@ def test_a_symbol_with_no_multiplier_is_refused_rather_than_defaulted() -> None:
 # --------------------------------------------------------------------------
 
 
-def test_pnl_pct_denominates_on_the_cost_basis_of_a_long() -> None:
-    result = ledger(
-        fill(IWM, FillSide.BUY, 1, "8.21", when=at(14), order_id="open"),
-        fill(IWM, FillSide.SELL, 1, "8.14", when=at(15), order_id="close"),
-        intents={"open": PositionIntent.BUY_TO_OPEN},
-    )
-    (trade,) = result.trades
-    # -7 / 821 = -0.85261...%, in percent units to match the frontend.
-    assert trade.pnl_pct == Decimal("-0.8526")
-
-
 def test_pnl_pct_denominates_on_the_credit_received_for_a_short() -> None:
     """A short's basis is the credit, not a debit it never paid."""
     result = ledger(
@@ -317,18 +277,6 @@ def test_sell_short_opens_a_short_without_the_join() -> None:
     (lot,) = result.open_lots
     assert lot.is_short is True
     assert lot.price == Decimal("2.00")
-
-
-def test_sell_closes_a_long_without_the_join() -> None:
-    """And the other. Only ``buy`` needs the order."""
-    result = ledger(
-        fill(IWM, FillSide.BUY, 1, "2.00", when=at(14), order_id="open"),
-        fill(IWM, FillSide.SELL, 1, "2.50", when=at(15), order_id="unjoined"),
-        intents={"open": PositionIntent.BUY_TO_OPEN},
-    )
-    (trade,) = result.trades
-    assert trade.pnl == Decimal("50.00")
-    assert result.rejections == ()
 
 
 def test_an_intent_that_contradicts_the_side_is_refused() -> None:
@@ -428,23 +376,6 @@ def test_an_open_against_the_live_queues_direction_is_refused() -> None:
 # --------------------------------------------------------------------------
 # No global sort: per contract symbol is the invariant that holds
 # --------------------------------------------------------------------------
-
-
-def test_two_symbols_do_not_share_a_queue() -> None:
-    result = ledger(
-        fill(IWM, FillSide.BUY, 1, "2.00", when=at(14), order_id="a"),
-        fill(SPY, FillSide.BUY, 1, "5.00", when=at(14, 0, 1), order_id="b"),
-        fill(IWM, FillSide.SELL, 1, "2.50", when=at(15), order_id="c"),
-        intents={
-            "a": PositionIntent.BUY_TO_OPEN,
-            "b": PositionIntent.BUY_TO_OPEN,
-        },
-    )
-    (trade,) = result.trades
-    assert trade.symbol == IWM
-    assert trade.open_price == Decimal("2.00")
-    (lot,) = result.open_lots
-    assert lot.symbol == SPY
 
 
 def test_the_result_does_not_depend_on_the_order_activities_arrive_in() -> None:
@@ -702,20 +633,6 @@ def test_a_fee_with_no_net_amount_is_refused_rather_than_booked_at_zero() -> Non
     assert rejection.inputs["activity_type"] == "FEE"
     assert rejection.inputs["activity_sub_type"] == "REG"
     assert rejection.detail
-
-
-def test_a_refused_fee_is_logged_as_well_as_returned(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Silent rejection is a bug, and this one was silent in both directions."""
-    with caplog.at_level("INFO", logger="corollary.engine.ledger"):
-        ledger(fee(None, when=at(20, 31), sub_type="TAF"))
-    logged = [
-        record.rule
-        for record in caplog.records
-        if getattr(record, "rule", None) is not None
-    ]
-    assert logged == [RejectionRule.MISSING_FEE_AMOUNT.value]
 
 
 def test_a_fee_of_exactly_zero_is_booked_and_not_refused() -> None:

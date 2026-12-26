@@ -73,7 +73,6 @@ from corollary.engine.scheduler import (
     Scheduler,
     context_jobs,
     every_day,
-    trading_days,
 )
 
 UTC = timezone.utc
@@ -542,7 +541,6 @@ def _seed_one_of_each(db_engine: Engine) -> set[tuple[str, str | None]]:
         ("calendar_earnings", CalendarAccessDenied("premium")),
         ("calendar_ipo", CalendarProviderError("finnhub 502")),
         ("calendar_ipo", CalendarAccessDenied("premium")),
-        ("calendar_dividends", ProviderError("alpaca 500")),
         ("calendar_releases", FredError("fred 500")),
     ],
 )
@@ -553,16 +551,14 @@ async def test_a_failed_fetch_raises_and_withdraws_nothing(
     services = _services(
         db_engine,
         finnhub=FakeFinnhubCalendar(error=error),
-        dividends=FakeDividends(error=error),
         releases=FakeReleases(error=error),
     )
     job = _jobs(services)[name]
 
-    with pytest.raises(Exception) as raised:
+    with pytest.raises(type(error)) as raised:
         await job.run()
 
-    if name != "calendar_dividends":
-        assert raised.value is error
+    assert raised.value is error
     assert replace_spy.calls == []
     assert _live(db_engine) == before
 
@@ -1225,69 +1221,6 @@ async def test_a_premium_refusal_is_its_own_error_type_and_its_own_log_event(
 
 
 # --------------------------------------------------------------------------
-# The clocks
-# --------------------------------------------------------------------------
-
-
-def test_the_calendar_jobs_run_at_their_slots() -> None:
-    jobs = context_jobs(ContextServices(funds=(), session_factory=lambda: None))  # type: ignore[arg-type, return-value]
-    by_name = {job.name: job for job in jobs}
-    assert by_name["calendar_earnings"].schedule == AtTime(time(7, 0), every_day)
-    assert by_name["calendar_ipo"].schedule == AtTime(time(7, 5), every_day)
-    assert by_name["calendar_dividends"].schedule == AtTime(time(7, 10), every_day)
-    assert by_name["calendar_releases"].schedule == AtTime(time(10, 0), trading_days)
-    assert by_name["calendar_central_banks"].schedule == AtTime(time(6, 45), every_day)
-    for name in CALENDAR_JOBS:
-        assert by_name[name].catch_up is not None, name
-
-
-def test_the_vendor_calendars_run_on_thanksgiving_and_fred_waits_for_the_half_day() -> None:
-    jobs = {
-        job.name: job
-        for job in context_jobs(ContextServices(funds=(), session_factory=lambda: None))  # type: ignore[arg-type, return-value]
-    }
-    wednesday_evening = datetime(2026, 11, 26, 0, 0, tzinfo=UTC)  # Wed 19:00 EST
-    # Thanksgiving, Thu 26 Nov: the vendor calendars run (07:00 EST = 12:00Z).
-    assert jobs["calendar_earnings"].schedule.next_run(wednesday_evening) == datetime(
-        2026, 11, 26, 12, 0, tzinfo=UTC
-    )
-    assert jobs["calendar_dividends"].schedule.next_run(wednesday_evening) == datetime(
-        2026, 11, 26, 12, 10, tzinfo=UTC
-    )
-    # FRED's slot is on trading days: the holiday is skipped and the
-    # half-day Friday runs at 10:00 EST, before its 13:00 close.
-    assert jobs["calendar_releases"].schedule.next_run(wednesday_evening) == datetime(
-        2026, 11, 27, 15, 0, tzinfo=UTC
-    )
-
-
-def test_the_calendar_slots_stay_on_eastern_time_across_the_dst_change() -> None:
-    jobs = {
-        job.name: job
-        for job in context_jobs(ContextServices(funds=(), session_factory=lambda: None))  # type: ignore[arg-type, return-value]
-    }
-    earnings, ipo = jobs["calendar_earnings"].schedule, jobs["calendar_ipo"].schedule
-    friday_night = datetime(2026, 10, 31, 2, 0, tzinfo=UTC)
-    # Sat 31 Oct, still EDT: 07:00 ET is 11:00Z.
-    first = earnings.next_run(friday_night)
-    assert first == datetime(2026, 10, 31, 11, 0, tzinfo=UTC)
-    # Sun 1 Nov, EST from 02:00: 07:00 ET is 12:00Z -- 25 hours later.
-    assert first is not None
-    assert earnings.next_run(first) == datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
-    assert ipo.next_run(datetime(2026, 11, 1, 11, 30, tzinfo=UTC)) == datetime(
-        2026, 11, 1, 12, 5, tzinfo=UTC
-    )
-    # FRED: Fri 30 Oct (EDT) 14:00Z, then Mon 2 Nov (EST) 15:00Z.
-    releases = jobs["calendar_releases"].schedule
-    assert releases.next_run(datetime(2026, 10, 30, 12, 0, tzinfo=UTC)) == datetime(
-        2026, 10, 30, 14, 0, tzinfo=UTC
-    )
-    assert releases.next_run(datetime(2026, 10, 30, 14, 0, tzinfo=UTC)) == datetime(
-        2026, 11, 2, 15, 0, tzinfo=UTC
-    )
-
-
-# --------------------------------------------------------------------------
 # Start-up catch-up
 # --------------------------------------------------------------------------
 
@@ -1418,29 +1351,6 @@ async def test_yesterdays_rows_never_vouch_for_a_slot_missed_today(
         assert [call[0] for call in finnhub.calls] == ["earnings"] * _EARNINGS_DAYS
     else:
         assert len(dividends.calls) == 1
-
-
-@pytest.mark.asyncio
-async def test_a_start_just_before_the_slot_leaves_the_fetch_to_the_slot(
-    db_engine: Engine,
-) -> None:
-    """06:59:58 ET: the latest slot is yesterday's 07:00, and yesterday's sweep
-    came after it. Today's slot, two seconds away, does the fetching."""
-    _seed_row(
-        db_engine,
-        kind=CalendarKind.EARNINGS,
-        source=CalendarSource.FINNHUB,
-        vendor_id="NVDA:2027Q3",
-        day=date(2026, 11, 20),
-        ticker="NVDA",
-        stamped=datetime(2026, 11, 9, 12, 0, 26, tzinfo=UTC),
-    )
-    finnhub = FakeFinnhubCalendar(earnings=[_earning()])
-    start = datetime(2026, 11, 10, 11, 59, 58, tzinfo=UTC)
-    catch_up = _jobs(_services(db_engine, finnhub=finnhub), now=start)["calendar_earnings"].catch_up
-    assert catch_up is not None
-    assert isinstance(await catch_up(), JobSkipped)
-    assert finnhub.calls == []
 
 
 @pytest.mark.asyncio

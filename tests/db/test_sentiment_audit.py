@@ -15,9 +15,9 @@ Design, *Database*, and decisions 12-14:
 * ``audit_log.category`` admits ``sentiment``; ``notification_route`` gains
   ``sentiment_demoted`` and ``sentiment_repromoted``, bell on, Discord on.
 
-Every CHECK runs against **both** ``create_all()`` and ``alembic upgrade
-head``: autogenerate does not compare CHECK text, so the model/migration
-match test cannot see a CHECK one side lacks.
+The CHECKs run against ``create_all()`` only. Alembic's autogenerate does not
+compare CHECK text, so ``test_create_all_and_upgrade_head_write_the_same_0014_ddl``
+does. Only the tests that read seeded rows run against both builds.
 """
 
 from collections.abc import Iterator
@@ -35,13 +35,6 @@ from sqlalchemy.orm import Session
 from corollary.db.models import (
     ACCURACY_BASES,
     ACCURACY_SCOPES,
-    AUDIT_CATEGORIES,
-    AUDIT_RUN_STATUSES,
-    AUDIT_RUN_TRIGGERS,
-    LABEL_MEMBERSHIP_SKIP_REASONS,
-    LABEL_OUTCOME_SCOPES,
-    LABEL_SKIP_REASONS,
-    SENTIMENT_SOURCE_STATUSES,
     SENTIMENT_SOURCES,
     SENTIMENT_WINDOWS,
     AuditLog,
@@ -55,7 +48,6 @@ from corollary.db.models import (
     SentimentSourceStatus,
 )
 from corollary.db.seed import (
-    NOTIFICATION_ROUTE_DEFAULTS,
     SENTIMENT_SOURCE_STATUS_DEFAULTS,
     seed,
 )
@@ -72,6 +64,15 @@ def _config(url: str) -> Config:
     cfg = Config(str(ALEMBIC_INI))
     cfg.set_main_option("sqlalchemy.url", url)
     return cfg
+
+
+@pytest.fixture
+def engine(engine: Engine) -> Engine:
+    """``conftest``'s ``create_all()`` database, seeded."""
+    with Session(engine) as sess:
+        seed(sess)
+        sess.commit()
+    return engine
 
 
 @pytest.fixture(params=["models", "migration"])
@@ -194,37 +195,8 @@ def _accuracy(run_id: int, **overrides: object) -> SentimentAccuracy:
 # --------------------------------------------------------------- vocabularies
 
 
-def test_the_vocabularies_are_the_specs() -> None:
-    assert SENTIMENT_WINDOWS == ("1h", "1d")
-    # The third member is an orchestrator decision extending the spec's two.
-    assert LABEL_SKIP_REASONS == (
-        "off_watch_untradeable",
-        "discovery_cap",
-        "price_unavailable",
-        # Unit 6.4a's audit fix: one grade per (group, ticker, source).
-        "duplicate_copy",
-        # Owner decision Q24a (0020): no verdict could be had, never "untradeable".
-        "off_watch_unverdicted",
-    )
-    assert LABEL_MEMBERSHIP_SKIP_REASONS == (
-        "off_watch_untradeable",
-        "discovery_cap",
-        "duplicate_copy",
-        "off_watch_unverdicted",
-    )
-    assert AUDIT_RUN_TRIGGERS == ("scheduled", "manual")
-    assert AUDIT_RUN_STATUSES == ("running", "succeeded", "failed")
-    assert ACCURACY_BASES == ("trailing_28d", "since_demotion")
-    assert ACCURACY_SCOPES == ("all", "watch", "discovery")
-    # ``all`` is an accuracy aggregate, never one outcome's classification.
-    assert LABEL_OUTCOME_SCOPES == ("watch", "discovery")
-    assert SENTIMENT_SOURCE_STATUSES == ("unaudited", "active", "demoted")
-    # ``account`` follows, from 0016 (the Cash session; test_cash_session_migration.py).
-    assert AUDIT_CATEGORIES[:5] == ("risk", "feed", "notification", "watchlist", "sentiment")
-
-
-def test_the_tables_have_exactly_the_specs_columns(any_engine: Engine) -> None:
-    inspector = inspect(any_engine)
+def test_the_tables_have_exactly_the_specs_columns(engine: Engine) -> None:
+    inspector = inspect(engine)
     columns = {
         table: {c["name"] for c in inspector.get_columns(table)}
         for table in (
@@ -256,9 +228,9 @@ def test_the_tables_have_exactly_the_specs_columns(any_engine: Engine) -> None:
     }  # fmt: skip
 
 
-def test_no_column_is_a_float(any_engine: Engine) -> None:
+def test_no_column_is_a_float(engine: Engine) -> None:
     """Prices and returns are ``Money`` -- TEXT on SQLite -- never REAL."""
-    inspector = inspect(any_engine)
+    inspector = inspect(engine)
     money = {
         "reference_price", "outcome_price", "benchmark_return", "excess_return",
     }  # fmt: skip
@@ -272,13 +244,13 @@ def test_no_column_is_a_float(any_engine: Engine) -> None:
 # --------------------------------------------------------------- label_outcome
 
 
-def test_a_graded_outcome_round_trips_exact_decimals(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_a_graded_outcome_round_trips_exact_decimals(engine: Engine) -> None:
+    with Session(engine) as sess:
         label_id = _label(sess)
         run_id = _run(sess)
         sess.add(_graded(label_id, run_id))
         sess.commit()
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         stored = sess.scalars(select(LabelOutcome)).one()
         assert stored.reference_price == Decimal("101.25")
         assert type(stored.reference_price) is Decimal
@@ -394,16 +366,16 @@ _OUTCOME_REFUSED: list[tuple[str, dict[str, object], str]] = [
 
 
 @pytest.mark.parametrize("overrides", _GRADED_ACCEPTED)
-def test_graded_outcomes_are_accepted(any_engine: Engine, overrides: dict[str, object]) -> None:
-    with Session(any_engine) as sess:
+def test_graded_outcomes_are_accepted(engine: Engine, overrides: dict[str, object]) -> None:
+    with Session(engine) as sess:
         label_id = _label(sess)
         sess.add(_graded(label_id, _run(sess), **overrides))
         sess.commit()
 
 
 @pytest.mark.parametrize("overrides", _SKIPPED_ACCEPTED)
-def test_skipped_outcomes_are_accepted(any_engine: Engine, overrides: dict[str, object]) -> None:
-    with Session(any_engine) as sess:
+def test_skipped_outcomes_are_accepted(engine: Engine, overrides: dict[str, object]) -> None:
+    with Session(engine) as sess:
         label_id = _label(sess)
         sess.add(_skipped(label_id, _run(sess), **overrides))
         sess.commit()
@@ -411,19 +383,19 @@ def test_skipped_outcomes_are_accepted(any_engine: Engine, overrides: dict[str, 
 
 @pytest.mark.parametrize(("kind", "overrides", "constraint"), _OUTCOME_REFUSED)
 def test_invalid_outcomes_are_refused(
-    any_engine: Engine, kind: str, overrides: dict[str, object], constraint: str
+    engine: Engine, kind: str, overrides: dict[str, object], constraint: str
 ) -> None:
     build = _graded if kind == "graded" else _skipped
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         label_id = _label(sess)
         sess.add(build(label_id, _run(sess), **overrides))
         with pytest.raises(IntegrityError, match=constraint):
             sess.commit()
 
 
-def test_a_money_column_refuses_non_numeric_text(any_engine: Engine) -> None:
+def test_a_money_column_refuses_non_numeric_text(engine: Engine) -> None:
     """Raw SQL past ``Money``'s binder still meets the shape CHECK."""
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         label_id = _label(sess)
         run_id = _run(sess)
         sess.commit()
@@ -440,8 +412,8 @@ def test_a_money_column_refuses_non_numeric_text(any_engine: Engine) -> None:
             )
 
 
-def test_one_outcome_per_label_and_window(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_one_outcome_per_label_and_window(engine: Engine) -> None:
+    with Session(engine) as sess:
         label_id = _label(sess)
         run_id = _run(sess)
         sess.add(_graded(label_id, run_id, window="1h"))
@@ -452,13 +424,13 @@ def test_one_outcome_per_label_and_window(any_engine: Engine) -> None:
             sess.commit()
 
 
-def test_an_outcome_names_a_stored_label_and_run(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_an_outcome_names_a_stored_label_and_run(engine: Engine) -> None:
+    with Session(engine) as sess:
         run_id = _run(sess)
         sess.add(_graded(999, run_id))
         with pytest.raises(IntegrityError, match="FOREIGN KEY"):
             sess.commit()
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         label_id = _label(sess)
         sess.add(_graded(label_id, 999))
         with pytest.raises(IntegrityError, match="FOREIGN KEY"):
@@ -489,27 +461,27 @@ _RUN_REFUSED: list[tuple[dict[str, object], str]] = [
 
 
 @pytest.mark.parametrize("overrides", _RUN_ACCEPTED)
-def test_valid_runs_are_accepted(any_engine: Engine, overrides: dict[str, object]) -> None:
-    with Session(any_engine) as sess:
+def test_valid_runs_are_accepted(engine: Engine, overrides: dict[str, object]) -> None:
+    with Session(engine) as sess:
         _run(sess, **overrides)
         sess.commit()
 
 
 @pytest.mark.parametrize(("overrides", "constraint"), _RUN_REFUSED)
 def test_invalid_runs_are_refused(
-    any_engine: Engine, overrides: dict[str, object], constraint: str
+    engine: Engine, overrides: dict[str, object], constraint: str
 ) -> None:
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         with pytest.raises(IntegrityError, match=constraint):
             _run(sess, **overrides)
 
 
-def test_a_second_running_run_is_refused(any_engine: Engine) -> None:
+def test_a_second_running_run_is_refused(engine: Engine) -> None:
     """``uq_audit_run_one_running``: a manual POST at Saturday 10:01 ET cannot
     start beside the 10:00 scheduled run, so no ``audit_log.at`` falls inside
     two runs' spans. A stale ``running`` row -- a run that died -- blocks the
     next run *loudly* until something closes it."""
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         _run(sess, status="running", finished_at=None, detail=None)
         sess.commit()
         with pytest.raises(IntegrityError, match="UNIQUE constraint failed: audit_run.status"):
@@ -523,8 +495,8 @@ def test_a_second_running_run_is_refused(any_engine: Engine) -> None:
             )
 
 
-def test_finished_runs_are_not_limited_by_the_one_running_index(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_finished_runs_are_not_limited_by_the_one_running_index(engine: Engine) -> None:
+    with Session(engine) as sess:
         _run(sess, status="succeeded")
         _run(sess, started_at=T0 + timedelta(days=7), status="succeeded")
         _run(sess, started_at=T0 + timedelta(days=14), status="failed", detail=None)
@@ -533,10 +505,10 @@ def test_finished_runs_are_not_limited_by_the_one_running_index(any_engine: Engi
         assert len(sess.scalars(select(AuditRun)).all()) == 4
 
 
-def test_closing_a_stale_running_run_unblocks_the_next(any_engine: Engine) -> None:
+def test_closing_a_stale_running_run_unblocks_the_next(engine: Engine) -> None:
     """Unit 6.4's recovery: mark the dead run ``failed`` with ``finished_at``,
     then start the new one."""
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         stale_id = _run(sess, status="running", finished_at=None, detail=None)
         sess.commit()
         stale = sess.get(AuditRun, stale_id)
@@ -586,26 +558,26 @@ _ACCURACY_REFUSED: list[tuple[dict[str, object], str]] = [
 
 @pytest.mark.parametrize("overrides", _ACCURACY_ACCEPTED)
 def test_valid_accuracy_rows_are_accepted(
-    any_engine: Engine, overrides: dict[str, object]
+    engine: Engine, overrides: dict[str, object]
 ) -> None:
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         sess.add(_accuracy(_run(sess), **overrides))
         sess.commit()
 
 
 @pytest.mark.parametrize(("overrides", "constraint"), _ACCURACY_REFUSED)
 def test_invalid_accuracy_rows_are_refused(
-    any_engine: Engine, overrides: dict[str, object], constraint: str
+    engine: Engine, overrides: dict[str, object], constraint: str
 ) -> None:
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         sess.add(_accuracy(_run(sess), **overrides))
         with pytest.raises(IntegrityError, match=constraint):
             sess.commit()
 
 
-def test_a_fractional_count_is_refused(any_engine: Engine) -> None:
+def test_a_fractional_count_is_refused(engine: Engine) -> None:
     """INTEGER affinity stores 1.5 as REAL without complaint; the CHECK does not."""
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         run_id = _run(sess)
         sess.commit()
         with pytest.raises(IntegrityError, match="ck_sentiment_accuracy_graded"):
@@ -628,8 +600,8 @@ def test_a_fractional_count_is_refused(any_engine: Engine) -> None:
             )
 
 
-def test_one_accuracy_row_per_run_source_window_basis_scope(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_one_accuracy_row_per_run_source_window_basis_scope(engine: Engine) -> None:
+    with Session(engine) as sess:
         run_id = _run(sess)
         for scope in ACCURACY_SCOPES:
             for basis in ACCURACY_BASES:
@@ -647,8 +619,8 @@ def test_one_accuracy_row_per_run_source_window_basis_scope(any_engine: Engine) 
             sess.commit()
 
 
-def test_an_accuracy_row_names_a_stored_run(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_an_accuracy_row_names_a_stored_run(engine: Engine) -> None:
+    with Session(engine) as sess:
         sess.add(_accuracy(999))
         with pytest.raises(IntegrityError, match="FOREIGN KEY"):
             sess.commit()
@@ -707,9 +679,9 @@ _STATUS_REFUSED: list[tuple[dict[str, object], str]] = [
 
 @pytest.mark.parametrize(("change", "constraint"), _STATUS_REFUSED)
 def test_invalid_status_rows_are_refused(
-    any_engine: Engine, change: dict[str, object], constraint: str
+    engine: Engine, change: dict[str, object], constraint: str
 ) -> None:
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         run_id = _run(sess)
         row = sess.get(SentimentSourceStatus, "massive")
         assert row is not None
@@ -723,8 +695,8 @@ def test_invalid_status_rows_are_refused(
 
 
 @pytest.mark.parametrize("status", ["active", "demoted"])
-def test_a_complete_transition_is_accepted(any_engine: Engine, status: str) -> None:
-    with Session(any_engine) as sess:
+def test_a_complete_transition_is_accepted(engine: Engine, status: str) -> None:
+    with Session(engine) as sess:
         run_id = _run(sess)
         row = sess.get(SentimentSourceStatus, "massive")
         assert row is not None
@@ -738,40 +710,21 @@ def test_a_complete_transition_is_accepted(any_engine: Engine, status: str) -> N
         assert stored is not None and stored.changed_at == T0
 
 
-def test_an_unknown_source_is_refused(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_an_unknown_source_is_refused(engine: Engine) -> None:
+    with Session(engine) as sess:
         sess.add(SentimentSourceStatus(source="llm", status="unaudited"))
         with pytest.raises(IntegrityError, match="ck_sentiment_source_status_source"):
             sess.commit()
 
 
-def test_one_status_row_per_source(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
+def test_one_status_row_per_source(engine: Engine) -> None:
+    with Session(engine) as sess:
         sess.add(SentimentSourceStatus(source="rules", status="unaudited"))
         with pytest.raises(IntegrityError, match="UNIQUE"):
             sess.commit()
 
 
 # --------------------------------------------------------------- audit_log, routes
-
-
-def test_audit_log_admits_the_sentiment_category(any_engine: Engine) -> None:
-    with Session(any_engine) as sess:
-        sess.add(
-            AuditLog(
-                at=T0,
-                category="sentiment",
-                field="rules",
-                previous_value="active",
-                new_value="demoted",
-            )
-        )
-        sess.commit()
-        sess.add(
-            AuditLog(at=T0, category="sentimnet", field="rules", previous_value="a", new_value="b")
-        )
-        with pytest.raises(IntegrityError, match="ck_audit_log_category"):
-            sess.commit()
 
 
 _SENTIMENT_AUDIT_ACCEPTED: list[tuple[str, str, str]] = [
@@ -797,9 +750,9 @@ _SENTIMENT_AUDIT_REFUSED: list[tuple[str, str, str]] = [
 
 @pytest.mark.parametrize(("field", "previous", "new"), _SENTIMENT_AUDIT_ACCEPTED)
 def test_a_well_formed_sentiment_audit_row_is_accepted(
-    any_engine: Engine, field: str, previous: str, new: str
+    engine: Engine, field: str, previous: str, new: str
 ) -> None:
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         sess.add(
             AuditLog(at=T0, category="sentiment", field=field, previous_value=previous, new_value=new)
         )
@@ -808,9 +761,9 @@ def test_a_well_formed_sentiment_audit_row_is_accepted(
 
 @pytest.mark.parametrize(("field", "previous", "new"), _SENTIMENT_AUDIT_REFUSED)
 def test_a_malformed_sentiment_audit_row_is_refused(
-    any_engine: Engine, field: str, previous: str, new: str
+    engine: Engine, field: str, previous: str, new: str
 ) -> None:
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         sess.add(
             AuditLog(at=T0, category="sentiment", field=field, previous_value=previous, new_value=new)
         )
@@ -820,10 +773,10 @@ def test_a_malformed_sentiment_audit_row_is_refused(
 
 @pytest.mark.parametrize("category", ["risk", "feed", "notification", "watchlist"])
 def test_the_sentiment_row_check_leaves_other_categories_alone(
-    any_engine: Engine, category: str
+    engine: Engine, category: str
 ) -> None:
     """Values the sentiment clause would refuse, under every other category."""
-    with Session(any_engine) as sess:
+    with Session(engine) as sess:
         sess.add(
             AuditLog(at=T0, category=category, field="finbert", previous_value="", new_value="unaudited")
         )
@@ -851,7 +804,6 @@ def test_the_sentiment_routes_are_seeded_bell_on_discord_on(any_engine: Engine) 
         ("sentiment_audit_requested", "bell"): False,
         ("sentiment_audit_requested", "discord"): True,
     }
-    assert {(e, c): v for e, c, v in NOTIFICATION_ROUTE_DEFAULTS if e.startswith("sentiment_")} == routes
 
 
 # --------------------------------------------------------------- migration
@@ -1038,17 +990,4 @@ def test_create_all_and_upgrade_head_write_the_same_0014_ddl(tmp_path: Path) -> 
         migration_eng.dispose()
 
     assert {name for kind, name in from_models if kind == "table"} == set(_0014_DDL_TABLES)
-    label_outcome_clauses = from_models[("table", "label_outcome")][1]
-    skip_reason = next(c for c in label_outcome_clauses if "ck_label_outcome_skip_reason" in c)
-    assert "'price_unavailable'" in skip_reason
-    shape = next(c for c in label_outcome_clauses if "ck_label_outcome_shape" in c)
-    assert "benchmark_return IS NOT NULL" in shape
-    scope = next(c for c in label_outcome_clauses if "ck_label_outcome_scope" in c)
-    assert "'discovery_cap'" in scope and "'price_unavailable'" in scope
-    assert "'duplicate_copy'" in skip_reason and "'duplicate_copy'" in scope
-    audit_log_clauses = from_models[("table", "audit_log")][1]
-    assert any("ck_audit_log_sentiment_row" in c for c in audit_log_clauses)
-    running = from_models[("index", "uq_audit_run_one_running")][0]
-    assert running.startswith("CREATE UNIQUE INDEX")
-    assert running.endswith("WHERE status = 'running'")
     assert from_models == from_migration

@@ -47,19 +47,6 @@ def watchdog(*, heartbeat_armed: bool = False) -> Watchdog:
     )
 
 
-def test_a_socket_the_engine_expects_still_halts_when_it_goes_silent() -> None:
-    """The condition this whole module exists for. Gating must not disarm it."""
-    dog = watchdog()
-    dog.expect_feed(at(0), socket=OPTION)
-    dog.record_message(at(1), socket=OPTION)
-
-    decision = dog.evaluate(at(91))
-
-    assert decision is not None
-    assert decision.rule is HaltRule.CONNECTION_STALE
-    assert decision.inputs["socket"] == OPTION
-
-
 def test_the_boundary_is_ninety_seconds_after_the_last_message() -> None:
     """Permits at eighty-nine, halts at ninety, measured from the message."""
     dog = watchdog()

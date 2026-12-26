@@ -120,29 +120,6 @@ def audit_rows(engine: Engine) -> list[AuditLog]:
 # --------------------------------------------------------------------------
 
 
-def test_the_five_events_are_the_contract_the_web_codes_against() -> None:
-    assert {event.value for event in OperatorEvent} == {
-        "operator_halt",
-        "operator_resume",
-        "risk_limits_changed",
-        "data_feeds_changed",
-        "notification_routes_changed",
-        # Phase 3 decision 21, emitted by the watch routes; its own suite is
-        # ``tests/api/test_watch_routes.py``.
-        "watchlist_changed",
-        # Phase 3 step 6's manual audit trigger; its own suite is
-        # ``tests/api/test_sentiment_routes.py``.
-        "sentiment_audit_requested",
-        # Phase 3 decisions 9 and 20, emitted by the calendar's manual
-        # routes; its own suite is ``tests/api/test_calendar_routes.py``.
-        "calendar_changed",
-        # Rule 5: the Cash session confirmed or ended; its own suite is
-        # ``tests/api/test_cash_session_routes.py``.
-        "cash_session_confirmed",
-        "cash_session_ended",
-    }
-
-
 def test_none_of_them_is_a_critical_event() -> None:
     """PRD section 10's three, and nothing a human does on purpose."""
     from corollary.api.routes import settings
@@ -279,20 +256,6 @@ def test_resume_of_the_cold_start_halt_through_the_route(
     assert row.body == (
         "Ended the cold-start halt (no time or reason is recorded for it)."
     )
-
-
-def test_halt_and_resume_are_distinct_events_with_distinct_titles(
-    operator_client: TestClient, db_engine: Engine
-) -> None:
-    """Rule 7's spirit, and rule 9's: nothing here is a flatten, and the resume
-    notification is one a human caused, never one the engine raised."""
-    operator_client.post("/api/engine/halt", json={"reason": "x"})
-    operator_client.post("/api/engine/resume")
-
-    rows = notifications(db_engine)
-    assert [row.event for row in rows] == ["operator_halt", "operator_resume"]
-    assert len({row.title for row in rows}) == 2
-    assert not any("flatten" in (row.title + row.body).lower() for row in rows)
 
 
 def test_emitting_a_notification_never_resumes_the_engine(

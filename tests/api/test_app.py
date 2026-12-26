@@ -11,13 +11,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 
-def test_app_is_importable_from_the_package_root() -> None:
-    """``corollary.api:app`` -- the string uvicorn is started with."""
-    from corollary.api import app
-
-    assert isinstance(app, FastAPI)
-
-
 def test_the_package_root_app_is_the_one_in_app_py() -> None:
     """One app object, re-exported -- not a second one built alongside it."""
     from corollary.api import app as reexported

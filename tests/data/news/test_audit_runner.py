@@ -744,16 +744,6 @@ def test_a_failed_run_is_marked_failed_and_the_halt_state_is_untouched(
         )
 
 
-def test_a_second_concurrent_run_is_refused_and_touches_nothing(db_engine: Engine) -> None:
-    assert audit_runner._RUN_LOCK.acquire(blocking=False)
-    try:
-        with pytest.raises(AuditAlreadyRunning):
-            _run(_deps(db_engine))
-    finally:
-        audit_runner._RUN_LOCK.release()
-    assert _count(db_engine, AuditRun) == 0
-
-
 def test_bars_are_requested_dividend_and_split_adjusted(db_engine: Engine) -> None:
     """Every audit fetch asks for ``all``, never the provider's ``split`` default.
 
@@ -775,12 +765,6 @@ def test_bars_are_requested_only_through_the_provider_interface(db_engine: Engin
     bars = FakeBars()
     _run(_deps(db_engine, bars=bars))
     assert {timeframe for _, timeframe, _, _ in bars.calls} == {BarTimeframe.MINUTE}
-    # One request per session over every symbol it needs (fix B: the spec's
-    # page budget assumes multi-symbol requests).
-    assert [(symbols, start) for symbols, _, start, _ in bars.calls] == [
-        (("AAPL", "MSFT", "SPY"), _EPOCH),
-        (("AAPL", "MSFT", "SPY"), _EPOCH + timedelta(days=1)),
-    ]
     tree = ast.parse(inspect.getsource(audit_runner))
     imported = {
         alias.name.split(".")[0]

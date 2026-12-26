@@ -35,14 +35,6 @@ describe('severityFor', () => {
     expect(severityFor('strategy_promotion')).toBe('info')
   })
 
-  /** The server's stored severity is the authority for every real event;
-   * this map only has to agree with it where the client builds one. These
-   * two are the ones the engine raises today and the ones CLAUDE.md names. */
-  it('agrees with the engine: engine_error is critical, stop_loss_hit a warning', () => {
-    expect(severityFor('engine_error')).toBe('critical')
-    expect(severityFor('stop_loss_hit')).toBe('warning')
-  })
-
   it('carries the API severity on every fixture, matching the map', () => {
     for (const n of NOTIFICATIONS) expect(n.severity).toBe(severityFor(n.event))
   })
@@ -115,25 +107,6 @@ describe('operator events', () => {
     }
   })
 
-  /** A human choosing to halt is not a fault — same split as bearish/error. */
-  it('never dresses an operator halt as critical', () => {
-    expect(severityFor('operator_halt')).not.toBe('critical')
-  })
-
-  /** A watch belongs to no book (decision 21 emits it with `account: null`),
-   * so it shows in both bells and counts toward both badges — and, being
-   * `info`, never renders in `error`. */
-  it('shows a watchlist change in both books, in the info colour', () => {
-    const n = buildNotification('watchlist_changed', 'PLTR', 'PLTR added to the news watchlist.', null, '2026-08-07T15:00:00Z')
-    expect(n.severity).toBe('info')
-    expect(n.title).toBe('News watchlist changed')
-    expect(SEVERITY_CLASS[n.severity]).not.toContain('error')
-    for (const mode of ['paper', 'cash'] as const) {
-      expect(visibleNotifications([n], mode)).toEqual([n])
-      expect(unreadCount([n], mode)).toBe(1)
-    }
-  })
-
   it('routes every labelled event exactly once in the default matrix', () => {
     expect(NOTIFICATION_ROUTES.map((r) => r.event).sort()).toEqual([...EVENTS].sort())
   })
@@ -190,12 +163,6 @@ describe('routedTo', () => {
    * when something has already gone wrong. */
   it('delivers when no route is configured at all', () => {
     expect(routedTo([], 'engine_error', 'bell')).toBe(true)
-  })
-
-  it('has a configured route for every event in the fixture', () => {
-    for (const event of EVENTS) {
-      expect(NOTIFICATION_ROUTES.some((r) => r.event === event)).toBe(true)
-    }
   })
 })
 

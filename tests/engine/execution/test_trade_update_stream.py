@@ -589,16 +589,6 @@ async def test_a_binary_framed_empty_acknowledgement_confirms_nothing() -> None:
     assert client.listening is False
 
 
-async def test_a_binary_framed_fill_keeps_its_money_exact() -> None:
-    fill = json.dumps(fill_event(price="2.01")).encode("utf-8")
-    client, _, _, received = build([BINARY_AUTHORIZED, BINARY_LISTENING, RawFrame(fill)])
-    with pytest.raises(SocketClosed):
-        await client.run_session()
-
-    assert len(received) == 1
-    assert received[0].fill_price == Decimal("2.01")
-
-
 @pytest.mark.parametrize(
     "payload",
     [

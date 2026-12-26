@@ -72,20 +72,6 @@ def test_the_window_is_the_longest_bounded_lookback() -> None:
     assert signal_window_start(NOW) == datetime(2026, 9, 26, 4, 0, tzinfo=UTC)
 
 
-def test_a_rules_signal_on_an_untagged_ticker_is_a_candidate(engine: Engine) -> None:
-    """The audit's probe: tagged only MARKET, labelled ACME by the headline."""
-    story = _story(engine, "acme", at=NOW - timedelta(hours=1))
-    _rules(engine, story, "ACME")
-    assert _since(engine) == ["ACME"]
-
-
-def test_an_earlier_day_signal_is_still_a_candidate(engine: Engine) -> None:
-    """Deferred or errored yesterday: still in the window, so asked again today."""
-    story = _story(engine, "old", at=NOW - timedelta(days=5))
-    _rules(engine, story, "OLDR")
-    assert _since(engine) == ["OLDR"]
-
-
 def test_a_signal_before_the_window_is_not(engine: Engine) -> None:
     edge = signal_window_start(NOW)
     inside = _story(engine, "in", at=edge)

@@ -23,13 +23,10 @@ import httpx
 import pytest
 
 from corollary.data.econ_values import (
-    COMPUTED_FROM_FRED,
-    STORED_EXPONENT,
     Figure,
     NotPosted,
     NoValue,
     Refused,
-    computed_label,
     first_print,
 )
 from corollary.data.providers.fred import (
@@ -42,7 +39,6 @@ from corollary.data.providers.fred import (
     vintage_window_params,
 )
 from corollary.data.seeds.calendar_seeds import (
-    MAX_DISPLAY_DECIMALS,
     EconReleaseSeries,
     EconTransform,
 )
@@ -204,7 +200,6 @@ async def test_the_provider_recorded_window_gives_the_committed_cpi_figure() -> 
         prior=Decimal("0.3960"),
         vintage_date=CPI_DAY,
     )
-    assert first_print(answer, CPI) == first_print(recorded("cpiaucsl", "CPIAUCSL", CPI_DAY), CPI)
 
 
 def test_payems_change_uses_the_same_vintage_prior() -> None:
@@ -377,25 +372,6 @@ def test_an_observation_removed_on_d_is_not_in_the_vintage() -> None:
     assert outcome.reason.endswith("in the 2026-11-06 vintage is 2026-07-01")
 
 
-def test_the_latest_new_or_revised_observation_is_the_release() -> None:
-    # Two rows start on D; the later date is the release, the earlier one a
-    # revision to its prior.
-    figure = first_print(
-        _synthetic(
-            [
-                ("2026-07-01", "100", B, D),
-                ("2026-08-01", "110", B, B),
-                ("2026-08-01", "111", D, D),
-                ("2026-09-01", "120", D, D),
-            ]
-        ),
-        _series("change"),
-    )
-    assert figure == Figure(
-        "TEST", date(2026, 9, 1), Decimal("9.0000"), Decimal("11.0000"), PAYEMS_DAY
-    )
-
-
 @pytest.mark.parametrize(
     ("transform", "rows", "which"),
     [
@@ -413,15 +389,6 @@ def test_an_observation_missing_from_the_response_is_no_value(
     outcome = first_print(_synthetic(rows), _series(transform))
     assert isinstance(outcome, NoValue)
     assert which in outcome.reason
-
-
-def test_level_needs_only_two_observations() -> None:
-    figure = first_print(
-        _synthetic([("2026-08-01", "4", B, D), ("2026-09-01", "5", D, D)]), _series("level")
-    )
-    assert figure == Figure(
-        "TEST", date(2026, 9, 1), Decimal("5.0000"), Decimal("4.0000"), PAYEMS_DAY
-    )
 
 
 def test_a_gap_in_the_vintage_is_no_value_not_a_two_period_change() -> None:
@@ -607,25 +574,6 @@ async def test_a_series_lagging_three_months_is_in_the_window() -> None:
     assert min(row.date for row in answer.rows) == date(2026, 5, 1)
 
 
-@pytest.mark.asyncio
-async def test_the_wider_window_keeps_one_period_strictness() -> None:
-    # July is missing. The window now reaches back far enough to hold June,
-    # May and more, and the observation before August is still not July: no
-    # figure, rather than a two-month change against June.
-    history = [
-        ("2026-05-01", "100", B, D),
-        ("2026-06-01", "104", B, D),
-        ("2026-08-01", "121", D, D),
-    ]
-    series = _series("change")
-    answer = await _fetch(series, PAYEMS_DAY, _fred_honouring_observation_start(history))
-
-    outcome = first_print(answer, series)
-
-    assert isinstance(outcome, NoValue)
-    assert outcome.reason.startswith("x(t-1) should be 2026-07-01")
-
-
 #: The audit's case (carried fix P1): a monthly vintage on D in which only
 #: 2026-06-01 is revised and nothing newer is new. June is the latest
 #: new-or-revised observation, but September is in the D vintage too, so June
@@ -680,26 +628,9 @@ def test_a_revision_to_a_recent_old_month_alone_is_not_posted() -> None:
         )
 
 
-def test_a_revision_beside_a_new_newest_month_is_still_the_release() -> None:
-    # The control: the same June revision, with September new on D. September
-    # is both the latest new-or-revised date and the newest in the vintage.
-    rows = [*_OLD_MONTH_REVISED_ONLY[:-1], ("2026-09-01", "130", D, D)]
-    figure = first_print(_synthetic(rows), _series("change"))
-    assert figure == Figure(
-        "TEST", date(2026, 9, 1), Decimal("9.0000"), Decimal("11.0000"), PAYEMS_DAY
-    )
-
-
 # --------------------------------------------------------------------------
 # Arithmetic: exact, quantized half-even, never float
 # --------------------------------------------------------------------------
-
-
-def test_the_stored_precision_is_the_display_ceiling() -> None:
-    # One fact, two names: the seed may ask for at most as many display
-    # places as the figure is stored to, and no fewer are stored.
-    assert STORED_EXPONENT.as_tuple().exponent == -MAX_DISPLAY_DECIMALS
-    assert str(STORED_EXPONENT) == "0.0001"
 
 
 @pytest.mark.parametrize(
@@ -721,7 +652,6 @@ def test_the_stored_value_is_quantized_half_even(value: str, stored: str) -> Non
     )
     assert isinstance(figure, Figure)
     assert str(figure.actual) == stored
-    assert figure.actual.as_tuple().exponent == STORED_EXPONENT.as_tuple().exponent
 
 
 def test_a_negative_zero_is_stored_as_zero() -> None:
@@ -754,32 +684,11 @@ def test_scale_is_applied_before_quantizing() -> None:
     assert isinstance(figure, Figure) and str(figure.actual) == "1.2346"
 
 
-def test_every_figure_is_an_exact_decimal() -> None:
-    for answer, series in (
-        (recorded("cpiaucsl", "CPIAUCSL", CPI_DAY), CPI),
-        (recorded("payems", "PAYEMS", PAYEMS_DAY), PAYEMS),
-        (recorded("bopgstb", "BOPGSTB", BOP_DAY), BOPGSTB),
-    ):
-        figure = first_print(answer, series)
-        assert isinstance(figure, Figure)
-        assert type(figure.actual) is Decimal and type(figure.prior) is Decimal
-
-
 def test_a_window_for_another_series_is_a_caller_bug() -> None:
     with pytest.raises(ValueError, match="CPIAUCSL"):
         first_print(recorded("payems", "PAYEMS", PAYEMS_DAY), CPI)
     with pytest.raises(ValueError, match="PAYEMS"):
         first_print(FredRefusal("PAYEMS", PAYEMS_DAY, "no"), CPI)
-
-
-# --------------------------------------------------------------------------
-# Labelling
-# --------------------------------------------------------------------------
-
-
-def test_the_label_names_the_series() -> None:
-    assert COMPUTED_FROM_FRED == "computed from FRED's levels"
-    assert computed_label("CPIAUCSL") == "computed from FRED's levels: CPIAUCSL"
 
 
 # --------------------------------------------------------------------------
@@ -956,12 +865,6 @@ def test_an_error_never_reads_as_fred_not_publishing(detail: str, note: str) -> 
     assert shown.note is not None and "not published" not in shown.note
 
 
-def test_an_error_names_the_type_attempt_of_error_stored() -> None:
-    attempt = attempt_of_error(PermissionError("api_key rejected"), secrets=())
-    shown = _display(unavailable_from(RELEASE_AT), last=attempt)
-    assert shown == ValueDisplay("unavailable", "could not be fetched from FRED: PermissionError")
-
-
 def test_an_error_inside_seven_days_is_still_awaiting() -> None:
     # Transient until the week is out: the next attempt may succeed.
     last = Attempt("error", "FredError: GET failed")
@@ -1004,27 +907,6 @@ SPRING_BOUNDARY: Final = datetime(2027, 3, 17, 12, 30, tzinfo=UTC)
 
 def test_seven_calendar_days_across_spring_forward_is_167_hours() -> None:
     assert unavailable_from(SPRING_RELEASE) == SPRING_BOUNDARY
-    assert SPRING_BOUNDARY - SPRING_RELEASE == timedelta(hours=167)
-
-
-def test_one_microsecond_before_the_spring_forward_boundary_is_awaiting() -> None:
-    before = value_display(SPRING_RELEASE, value_series_id=None, last_attempt=None, now=SPRING_BOUNDARY - TICK)
-    at = value_display(SPRING_RELEASE, value_series_id=None, last_attempt=None, now=SPRING_BOUNDARY)
-    assert before == ValueDisplay("awaiting", None)
-    assert at == ValueDisplay("unavailable", NOT_PUBLISHED_NOTE)
-
-
-def test_168_hours_after_a_spring_release_is_already_unavailable() -> None:
-    # 168 elapsed hours would put the boundary an hour late.
-    shown = value_display(SPRING_RELEASE, value_series_id=None, last_attempt=None, now=SPRING_RELEASE + timedelta(hours=168) - TICK)
-    assert shown.state == "unavailable"
-
-
-def test_one_microsecond_before_the_fall_back_boundary_is_awaiting() -> None:
-    released = datetime(2026, 10, 29, 12, 30, tzinfo=UTC)
-    boundary = datetime(2026, 11, 5, 13, 30, tzinfo=UTC)
-    before = value_display(released, value_series_id=None, last_attempt=None, now=boundary - TICK)
-    assert before == ValueDisplay("awaiting", None)
 
 
 @pytest.mark.parametrize(

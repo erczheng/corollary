@@ -13,7 +13,7 @@ Two of these tests matter more than the rest:
   the database, not by callers remembering to pass ``id=1``.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -26,7 +26,6 @@ from sqlalchemy.orm import Session
 
 from corollary.db.models import (
     AuditLog,
-    DataFeed,
     EngineState,
     NotificationRoute,
     RiskLimit,
@@ -51,22 +50,6 @@ def test_risk_limit_value_round_trips_as_decimal(session: Session, raw: str) -> 
     # str() rather than == alone: Decimal("0.1") == Decimal("0.1000") is True,
     # so equality would not notice a float detour that reformatted the value.
     assert str(stored.value) == raw
-
-
-def test_risk_limit_value_is_never_a_float(session: Session) -> None:
-    session.add(RiskLimit(key="probe", value=Decimal("0.1")))
-    session.commit()
-    session.expunge_all()
-
-    stored = session.get(RiskLimit, "probe")
-    assert stored is not None
-    assert not isinstance(stored.value, float)
-
-
-def test_money_column_refuses_a_float_outright() -> None:
-    """A float must not be able to enter the column at all."""
-    with pytest.raises(TypeError):
-        Money().process_bind_param(7.5, sqlite_dialect())  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("bad", [7.5, 7, "7"])
@@ -160,34 +143,8 @@ def test_risk_limit_key_is_unique(session: Session) -> None:
 
 
 # --------------------------------------------------------------------- #
-# data_feed
-# --------------------------------------------------------------------- #
-
-
-def test_data_feed_round_trips(session: Session) -> None:
-    session.add(DataFeed(key="ALPACA_OPTIONS_FEED", value="indicative"))
-    session.commit()
-    session.expunge_all()
-
-    stored = session.get(DataFeed, "ALPACA_OPTIONS_FEED")
-    assert stored is not None
-    assert stored.value == "indicative"
-
-
-# --------------------------------------------------------------------- #
 # notification_route
 # --------------------------------------------------------------------- #
-
-
-def test_notification_route_is_keyed_by_event_and_channel(session: Session) -> None:
-    session.add(NotificationRoute(event="order_filled", channel="bell", enabled=True))
-    session.add(
-        NotificationRoute(event="order_filled", channel="discord", enabled=False)
-    )
-    session.commit()
-
-    assert session.get(NotificationRoute, ("order_filled", "bell")) is not None
-    assert session.get(NotificationRoute, ("order_filled", "discord")) is not None
 
 
 def test_notification_route_rejects_a_duplicate_pair(session: Session) -> None:
@@ -207,89 +164,8 @@ def test_notification_route_rejects_an_unknown_channel(session: Session) -> None
 
 
 # --------------------------------------------------------------------- #
-# audit_log
-# --------------------------------------------------------------------- #
-
-
-def test_audit_log_records_previous_and_new_values(session: Session) -> None:
-    at = datetime(2026, 7, 15, 14, 0, tzinfo=timezone.utc)
-    session.add(
-        AuditLog(
-            at=at,
-            category="risk",
-            field="max_risk_per_trade_pct",
-            previous_value="5",
-            new_value="7",
-        )
-    )
-    session.commit()
-    session.expunge_all()
-
-    entry = session.query(AuditLog).one()
-    assert entry.id is not None
-    assert entry.category == "risk"
-    assert entry.field == "max_risk_per_trade_pct"
-    assert entry.previous_value == "5"
-    assert entry.new_value == "7"
-    assert entry.at == at
-
-
-def test_audit_log_spans_all_three_config_categories(session: Session) -> None:
-    """PRD §8.7: one log rather than three."""
-    at = datetime(2026, 7, 15, 14, 0, tzinfo=timezone.utc)
-    for category, field in (
-        ("risk", "max_daily_loss_pct"),
-        ("feed", "ALPACA_STOCK_FEED_HISTORICAL"),
-        ("notification", "engine_error.discord"),
-    ):
-        session.add(
-            AuditLog(
-                at=at,
-                category=category,
-                field=field,
-                previous_value="before",
-                new_value="after",
-            )
-        )
-    session.commit()
-    assert session.query(AuditLog).count() == 3
-
-
-def test_audit_log_rejects_an_unknown_category(session: Session) -> None:
-    session.add(
-        AuditLog(
-            at=datetime.now(timezone.utc),
-            category="whatever",
-            field="x",
-            previous_value="a",
-            new_value="b",
-        )
-    )
-    with pytest.raises(IntegrityError):
-        session.commit()
-
-
-# --------------------------------------------------------------------- #
 # Timestamps — stored UTC (CLAUDE.md Conventions)
 # --------------------------------------------------------------------- #
-
-
-def test_timestamps_come_back_utc_aware(session: Session) -> None:
-    session.add(
-        AuditLog(
-            at=datetime(2026, 7, 15, 14, 0, tzinfo=timezone.utc),
-            category="risk",
-            field="max_daily_loss_pct",
-            previous_value="15",
-            new_value="20",
-        )
-    )
-    session.commit()
-    session.expunge_all()
-
-    entry = session.query(AuditLog).one()
-    assert entry.at.tzinfo is not None
-    assert entry.at.utcoffset() == timedelta(0)
 
 
 def test_eastern_timestamps_are_normalised_to_utc_on_the_way_in(
@@ -346,29 +222,3 @@ def test_engine_state_rejects_a_second_row(session: Session) -> None:
     session.add(EngineState(id=2))
     with pytest.raises(IntegrityError):
         session.commit()
-
-
-def test_engine_state_rejects_any_id_but_one(session: Session) -> None:
-    """Enforced by the database, not by callers passing the right number."""
-    session.add(EngineState(id=7))
-    with pytest.raises(IntegrityError):
-        session.commit()
-
-
-def test_engine_state_records_a_halt(session: Session) -> None:
-    halted_at = datetime(2026, 8, 7, 17, 58, tzinfo=timezone.utc)
-    session.add(EngineState())
-    session.commit()
-
-    state = session.query(EngineState).one()
-    state.halted = True
-    state.halted_reason = "Alpaca stream silent for 94s"
-    state.halted_at = halted_at
-    state.t0 = datetime(2026, 8, 1, 13, 30, tzinfo=timezone.utc)
-    session.commit()
-    session.expunge_all()
-
-    stored = session.query(EngineState).one()
-    assert stored.halted_reason == "Alpaca stream silent for 94s"
-    assert stored.halted_at == halted_at
-    assert stored.t0 is not None

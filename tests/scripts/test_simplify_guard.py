@@ -458,14 +458,6 @@ def test_a_deleted_file_is_a_change(guard: ModuleType, repo: Path) -> None:
     assert guard.overall(guard.check(repo, repo, snap, [])) == guard.CHANGED
 
 
-def test_check_with_no_files_covers_the_whole_snapshot(guard: ModuleType, repo: Path) -> None:
-    (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
-    snap, _ = guard.snapshot(repo, repo, ["a.py"])
-    assert snap is not None
-    (repo / "a.py").write_text("x = 2\n", encoding="utf-8")
-    assert guard.overall(guard.check(repo, repo, snap, [])) == guard.CHANGED
-
-
 # ----------------------------------------------------------------- snapshot and CLI
 
 

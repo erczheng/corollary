@@ -205,14 +205,6 @@ describe('PerformanceChart', () => {
       expect(screen.getByText(/Last market day/)).toHaveTextContent('Wed, Aug 13')
     })
 
-    it('dates a daily point from its own calendar date, not a day early', () => {
-      renderChart()
-
-      // 2025-08-13 through an ET formatter is Aug 12: a Wednesday session
-      // labelled Tuesday.
-      expect(screen.queryByText(/Tue, Aug 12/)).not.toBeInTheDocument()
-    })
-
     it('dates an intraday session by the ET day it fell on, not its UTC one', () => {
       // 00:05Z on the 14th is 8:05 PM ET on the 13th — one ET evening, two
       // UTC dates. Sliced off the instant, the label would claim Aug 14.

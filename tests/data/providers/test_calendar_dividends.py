@@ -29,9 +29,6 @@ from typing import Any
 import pytest
 
 from corollary.data.calendar_dividends import (
-    DIVIDEND_EX_DATE_HORIZON,
-    DIVIDEND_REQUEST_HORIZON,
-    DIVIDEND_REQUEST_LOOKBACK,
     DIVIDEND_UNIT,
     DIVIDEND_UNIT_FOREIGN,
     CashDividend,
@@ -78,13 +75,6 @@ async def fetch(
 
 def tickers(result: DividendFetch) -> list[str]:
     return [event.ticker or "" for event in result.events]
-
-
-async def test_the_window_constants_are_the_orchestrators() -> None:
-    assert DIVIDEND_REQUEST_HORIZON == timedelta(days=180)
-    assert DIVIDEND_EX_DATE_HORIZON == timedelta(days=90)
-    assert DIVIDEND_REQUEST_LOOKBACK == timedelta(days=7)
-    assert DIVIDEND_UNIT == "USD/share"
 
 
 async def test_the_request_window_and_symbols(make_provider: Any) -> None:

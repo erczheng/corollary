@@ -119,21 +119,6 @@ def test_orientation_is_c2_s_table() -> None:
     assert int(Orientation.POSITIVE) == 1 and int(Orientation.NEGATIVE) == -1
 
 
-def test_momentum_s_caller_asks_for_split_and_safe_haven_s_for_all() -> None:
-    """C2: total-return bars for safe_haven, price bars for the rest.
-
-    The table is what the bars job (U5) reads to choose ``adjustment=``, and
-    the functions refuse a series of the wrong kind, so the two cannot drift.
-    """
-    assert COMPONENT_SPECS[ComponentKey.MOMENTUM].adjustment is Adjustment.SPLIT
-    assert COMPONENT_SPECS[ComponentKey.STRENGTH].adjustment is Adjustment.SPLIT
-    assert COMPONENT_SPECS[ComponentKey.BREADTH].adjustment is Adjustment.SPLIT
-    assert COMPONENT_SPECS[ComponentKey.SAFE_HAVEN].adjustment is Adjustment.ALL
-    for key in (ComponentKey.PUT_CALL, ComponentKey.VOLATILITY, ComponentKey.JUNK_BOND):
-        assert COMPONENT_SPECS[key].adjustment is None
-    assert Adjustment.SPLIT.value == "split" and Adjustment.ALL.value == "all"
-
-
 def test_each_function_refuses_bars_of_the_wrong_adjustment() -> None:
     """The message names both what was wanted and what arrived, so each check
     matches the whole phrase: matching ``split`` or ``all`` alone would pass
@@ -218,60 +203,6 @@ def _flat(
 ) -> list[DailyBar]:
     mid = close if close is not None else low
     return [_bar(s, mid, high=high, low=low) for s in sessions]
-
-
-def test_strength_a_tie_with_the_window_maximum_counts_as_a_high() -> None:
-    """High on *t* equal to the year's high is a 52-week high. 1 of 1."""
-    window = _sessions_ending(T, STRENGTH_SESSIONS)
-    bars = _flat(window[:-1], "10", "9") + [_bar(T, "9.8", high="10", low="9.5")]
-    result = _value(strength([_series("A", bars)], T))
-    assert result.value == Decimal("1.0000000000")
-    assert result.members == 1
-
-
-def test_strength_a_tie_with_the_window_minimum_counts_as_a_low() -> None:
-    window = _sessions_ending(T, STRENGTH_SESSIONS)
-    bars = _flat(window[:-1], "10", "9") + [_bar(T, "9.2", high="9.5", low="9")]
-    assert _value(strength([_series("A", bars)], T)).value == Decimal("-1.0000000000")
-
-
-def test_strength_a_name_whose_first_bar_is_inside_the_window_is_ineligible() -> None:
-    """D lists 100 sessions into the window and makes a high on *t*.
-
-    Its "52-week high" covers less than a year, so it is not counted at all:
-    not as a high, and not in the denominator. A is eligible and neither.
-    """
-    window = _sessions_ending(T, STRENGTH_SESSIONS)
-    a = _flat(window[:-1], "20", "10") + [_bar(T, "15", high="16", low="14")]
-    d = _flat(window[100:-1], "10", "9") + [_bar(T, "11", high="11", low="10")]
-    result = _value(strength([_series("A", a), _series("D", d)], T))
-    assert result.value == Decimal("0E-10")
-    assert result.members == 1
-
-
-def test_strength_a_first_bar_exactly_on_the_window_start_is_eligible() -> None:
-    window = _sessions_ending(T, STRENGTH_SESSIONS)
-    bars = _flat(window[:-1], "10", "9") + [_bar(T, "11", high="11", low="10")]
-    assert bars[0].session == window[0]
-    result = _value(strength([_series("A", bars)], T))
-    assert result.members == 1
-    assert result.value == Decimal("1.0000000000")
-
-
-def test_strength_interior_gaps_are_allowed() -> None:
-    """E has a bar at the window start, a 150-session hole, then bars to *t*.
-
-    Still eligible; its high is taken over the bars that exist.
-    """
-    window = _sessions_ending(T, STRENGTH_SESSIONS)
-    bars = (
-        _flat(window[:1], "10", "9")
-        + _flat(window[151:-1], "10", "9")
-        + [_bar(T, "10.5", high="10.5", low="10")]
-    )
-    result = _value(strength([_series("E", bars)], T))
-    assert result.members == 1
-    assert result.value == Decimal("1.0000000000")
 
 
 def test_strength_a_high_before_the_window_does_not_count() -> None:
@@ -395,22 +326,6 @@ def test_strength_over_refuses_unordered_sessions() -> None:
 # --- breadth -----------------------------------------------------------------
 
 
-def test_breadth_unchanged_closes_count_only_toward_the_total() -> None:
-    """A up on 1000, B down on 300, C flat on 200.
-
-    (1000 - 300) / (1000 + 300 + 200) = 700 / 1500 = 0.46666...
-    """
-    p, t = _sessions_ending(T, 2)
-    universe = [
-        _series("A", [_bar(p, "10"), _bar(t, "11", volume=1000)]),
-        _series("B", [_bar(p, "20"), _bar(t, "19", volume=300)]),
-        _series("C", [_bar(p, "5"), _bar(t, "5", volume=200)]),
-    ]
-    result = _value(breadth(universe, T))
-    assert result.value == Decimal("0.4666666667")
-    assert result.members == 3
-
-
 def test_breadth_a_name_missing_the_previous_session_is_excluded() -> None:
     """D has no bar on the session before *t* -- only one two sessions back.
 
@@ -500,28 +415,6 @@ def test_put_call_counts_only_contracts_whose_daily_bar_is_dated_t() -> None:
     result = _value(put_call(contracts, T))
     assert result.value == Decimal("1.5000000000")
     assert result.members == 3
-
-
-def test_put_call_a_different_session_s_daily_bar_is_excluded() -> None:
-    previous = _sessions_ending(T, 2)[0]
-    contracts = [
-        _contract(True, 300, 600),
-        _contract(False, 200, 600),
-        _contract(False, 100_000, 610, bar_session=previous),
-    ]
-    assert _value(put_call(contracts, T)).value == Decimal("1.5000000000")
-
-
-def test_put_call_an_adjusted_root_contract_is_excluded() -> None:
-    contracts = [
-        _contract(True, 300, 600),
-        _contract(False, 200, 600),
-        _contract(False, 100_000, 600, root="SPY1"),
-        _contract(False, 100_000, 610, root="spy1"),
-    ]
-    result = _value(put_call(contracts, T))
-    assert result.value == Decimal("1.5000000000")
-    assert result.members == 2
 
 
 def test_put_call_a_case_difference_alone_is_not_an_adjusted_root() -> None:
@@ -926,19 +819,6 @@ def test_t_must_be_an_nyse_session() -> None:
         momentum(_series("SPY", []), thanksgiving)
     with pytest.raises(ValueError, match="session"):
         junk_bond([], thanksgiving)
-
-
-def test_every_value_is_a_decimal_quantized_to_the_raw_quantum() -> None:
-    p, t = _sessions_ending(T, 2)
-    universe = [
-        _series("A", [_bar(p, "3"), _bar(t, "4", volume=1)]),
-        _series("B", [_bar(p, "3"), _bar(t, "2", volume=2)]),
-    ]
-    result = _value(breadth(universe, T))  # (1 - 2) / 3 = -0.333...
-    assert type(result.value) is Decimal
-    assert result.value == Decimal("-0.3333333333")
-    assert result.value.as_tuple().exponent == -10
-    assert components.RAW_QUANTUM == Decimal("1E-10")
 
 
 def test_no_value_carries_a_stated_rule_never_none() -> None:

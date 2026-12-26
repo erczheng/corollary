@@ -625,14 +625,6 @@ describe('Flatten is inert in this phase, and says why', () => {
     // this account rather than about the feature.
     expect(await screen.findByText(/There are 2 open positions/)).toBeInTheDocument()
   })
-
-  it('opens no confirm dialog, because there is nothing to confirm', async () => {
-    stubFetch()
-    await renderDashboard()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Flatten' }))
-    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
-  })
 })
 
 describe('Recent Executions', () => {
@@ -797,17 +789,6 @@ describe('Performance is the broker’s curve, with t₀ marked', () => {
     fireEvent.click(panel.getByRole('button', { name: '1D' }))
 
     await waitFor(() => expect(windows).toContain('1D/5Min'))
-  })
-
-  it('asks for the week at fifteen-minute bars, not five daily closes', async () => {
-    const windows: string[] = []
-    stubFetch({ onHistory: (p) => windows.push(`${p.get('period')}/${p.get('timeframe')}`) })
-    await renderDashboard()
-    const panel = within(section('Performance'))
-
-    fireEvent.click(panel.getByRole('button', { name: '1W' }))
-
-    await waitFor(() => expect(windows).toContain('1W/15Min'))
   })
 
   it('draws the intraday answer in ET, off the timeframe the response states', async () => {

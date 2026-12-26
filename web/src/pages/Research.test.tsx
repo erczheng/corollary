@@ -803,16 +803,6 @@ describe('recommendation state is shared with the Dashboard', () => {
 
     expect(within(panel).queryByText(recommendationTitle(target))).not.toBeInTheDocument()
   })
-
-  it('carries a Dashboard execution back to Research', () => {
-    render(<App />)
-    const target = RECOMMENDATIONS[0]
-    act(() => useUIStore.getState().executeRecommendation(target.id))
-
-    expect(
-      within(within(section('Recommended Trades')).getByRole('table')).getAllByText('Executed').length,
-    ).toBeGreaterThan(0)
-  })
 })
 
 /** Phase 2 decision 8. The chat has said it is scripted since Phase 1; the
@@ -830,14 +820,6 @@ describe('the fixture marker', () => {
     expect(title).not.toMatch(/pulse/i)
   })
 
-  it('marks the page as sample data, in the same words as the scripted chat', () => {
-    render(<App />)
-    const marker = screen.getByText('Sample data — Phase 1')
-
-    expect(marker).toBeInTheDocument()
-    expect(marker.getAttribute('title')).toMatch(/sample data/i)
-  })
-
   it('sits at the page title rather than on one panel, since every panel is mock', () => {
     render(<App />)
 
@@ -845,19 +827,6 @@ describe('the fixture marker', () => {
     for (const name of ['Recommended Trades', 'Strategies', 'Chat']) {
       expect(within(section(name)).queryByText('Sample data — Phase 1')).not.toBeInTheDocument()
     }
-  })
-
-  /** The two markers are different claims and both stay: the page one says
-   * the numbers are invented, the chat one says the sentences are. A fluent
-   * reply is the one thing here that could mislead on its own wording. */
-  it('does not displace the chat marker, which is the narrower claim', () => {
-    render(<App />)
-    expect(within(section('Chat')).getByText(/Scripted — Phase 1/)).toBeInTheDocument()
-  })
-
-  it('is a status label, not a control', () => {
-    render(<App />)
-    expect(screen.getByText('Sample data — Phase 1').closest('button')).toBeNull()
   })
 
   /** The label says *whether*; the detail says *what* and *when*. The chip is

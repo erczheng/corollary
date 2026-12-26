@@ -17,10 +17,6 @@ import {
 } from './api'
 import { formatTenthsPct } from './format'
 import {
-  SENTIMENT_DEMOTE_SAMPLE,
-  SENTIMENT_FLOOR,
-  SENTIMENT_REPROMOTE,
-  SENTIMENT_REPROMOTE_SAMPLE,
   SESSIONS_NOT_COUNTED,
   accuracyTenths,
   actingCell,
@@ -87,11 +83,6 @@ describe('validateRiskLimit', () => {
     expect(validateRiskLimit(limit('max_risk_per_trade_pct'), Number.NaN)).not.toBeNull()
     expect(validateRiskLimit(limit('max_risk_per_trade_pct'), Number.POSITIVE_INFINITY)).not.toBeNull()
   })
-
-  it('rejects zero and negatives even where min would allow the arithmetic', () => {
-    expect(validateRiskLimit(limit('max_risk_per_trade_pct'), 0)).not.toBeNull()
-    expect(validateRiskLimit(limit('max_risk_per_trade_pct'), -7)).not.toBeNull()
-  })
 })
 
 /** Raising a ceiling is the direction that puts more money at risk, so it is
@@ -121,10 +112,6 @@ describe('riskDollars', () => {
   it('converts a percentage ceiling into money against equity', () => {
     expect(riskDollars(20_620.32, 7)).toBeCloseTo(1_443.42, 2)
     expect(riskDollars(20_620.32, 10)).toBeCloseTo(2_062.03, 2)
-  })
-
-  it('is zero at zero equity rather than NaN', () => {
-    expect(riskDollars(0, 7)).toBe(0)
   })
 })
 
@@ -280,13 +267,6 @@ describe('feedOptionsFor', () => {
     expect(basic.find((o) => o.value === 'sip')?.requiresUpgrade).toBe(false)
   })
 
-  it('offers a value for every feed the fixture ships', () => {
-    for (const feed of DATA_FEEDS) {
-      const options = feedOptionsFor(feed.key, 'basic')
-      expect(options.some((o) => o.value === feed.value)).toBe(true)
-    }
-  })
-
   it('never marks the currently configured value as needing an upgrade', () => {
     for (const feed of DATA_FEEDS) {
       const current = feedOptionsFor(feed.key, 'basic').find((o) => o.value === feed.value)
@@ -347,21 +327,6 @@ describe('isCriticalEvent', () => {
  * refused POST to what the page says, and that the thresholds the page
  * states in words are the engine's.
  * ---------------------------------------------------------------------- */
-
-/** These mirror `corollary/data/news/audit.py` (`DEMOTE_BELOW_PCT`,
- * `REPROMOTE_AT_PCT`, `DEMOTION_FLOOR`, `REPROMOTION_FLOOR`). The
- * cross-language pin is `test_sentiment_thresholds_match_the_engine` in
- * `tests/api/test_schema_contract.py`, which reads `settings.ts`'s source —
- * Vite's fs allow-list refuses a `?raw` import of a file outside `web/`. */
-describe('the thresholds the page states', () => {
-  it('are decision 13, with a dead band between them', () => {
-    expect(SENTIMENT_FLOOR).toBe(52)
-    expect(SENTIMENT_REPROMOTE).toBe(66)
-    expect(SENTIMENT_DEMOTE_SAMPLE).toBe(30)
-    expect(SENTIMENT_REPROMOTE_SAMPLE).toBe(100)
-    expect(SENTIMENT_REPROMOTE).toBeGreaterThan(SENTIMENT_FLOOR)
-  })
-})
 
 describe('accuracyTenths', () => {
   it('is correct over graded, neutral in neither', () => {

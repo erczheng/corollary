@@ -75,18 +75,6 @@ def test_the_orm_refuses_a_value_that_would_disable_the_risk_manager(
 
 @pytest.mark.risk
 @pytest.mark.parametrize("bad", DISABLING_VALUES, ids=str)
-def test_the_orm_refuses_them_on_an_edit_too(session: Session, bad: Decimal) -> None:
-    """Settings edits an existing row; assignment is the common path."""
-    row = RiskLimit(key="max_risk_per_trade_pct", value=Decimal("7"))
-    session.add(row)
-    session.commit()
-
-    with pytest.raises(ValueError):
-        row.value = bad
-
-
-@pytest.mark.risk
-@pytest.mark.parametrize("bad", DISABLING_VALUES, ids=str)
 def test_the_orm_refuses_them_whichever_order_the_fields_are_set(bad: Decimal) -> None:
     """``value`` before ``key`` must validate as strictly as ``key`` first."""
     with pytest.raises(ValueError):

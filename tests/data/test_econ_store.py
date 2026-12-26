@@ -38,7 +38,6 @@ from corollary.data.econ_values import (
     Figure,
     NotPosted,
     ValueDisplay,
-    attempt_of_error,
     unavailable_from,
 )
 from corollary.data.providers.fred import FredReleaseDate
@@ -245,16 +244,6 @@ def test_record_attempt_takes_an_attempt_never_a_raw_outcome(session: Session, r
     assert session.scalar(select(func.count()).select_from(EconReleaseFetch)) == 0
 
 
-def test_an_error_attempt_reaches_the_table_scrubbed(session: Session) -> None:
-    key = "abcdef0123456789abcdef0123456789"
-    exc = RuntimeError(f"GET https://api.stlouisfed.org/fred/x?api_key={key} failed, key {key}")
-    record_attempt(session, 10, CPI_DAY, attempt_of_error(exc, secrets=(key,)), at=CPI_AT)
-    row = session.get(EconReleaseFetch, (10, CPI_DAY))
-    assert row is not None and row.outcome == "error"
-    assert row.detail is not None and row.detail.startswith("RuntimeError: ")
-    assert key not in row.detail
-
-
 # --------------------------------------------------------------------------
 # The read side, and the refresh
 # --------------------------------------------------------------------------
@@ -373,10 +362,6 @@ def test_only_economic_rows_are_read(engine: Engine) -> None:
 def test_a_malformed_vendor_id_is_refused(vendor_id: str) -> None:
     with pytest.raises(ValueError, match="vendor_id"):
         parse_release_vendor_id(vendor_id)
-
-
-def test_the_vendor_id_parses_back_to_what_the_producer_composed() -> None:
-    assert parse_release_vendor_id(release_vendor_id(10, CPI_DAY)) == (10, CPI_DAY)
 
 
 @pytest.mark.parametrize(

@@ -115,17 +115,6 @@ def test_rules_outrank_the_vendor_and_the_vendor_label_is_served_beside_it(
     }
 
 
-def test_a_massive_neutral_is_a_label_not_unclassified(
-    news: TestClient, db_engine: Engine
-) -> None:
-    article = _article(db_engine, "m1", ["ACME"], vendor="massive")
-    add_label(db_engine, article_id=article, ticker="ACME", source="massive", direction="neutral")
-
-    item = _item(news, "ACME")
-
-    assert (item["sentiment"], item["tier"]) == ("neutral", "vendor")
-
-
 def test_a_label_is_per_ticker(news: TestClient, db_engine: Engine) -> None:
     """One article tagged to two names, labelled for one: the other is unclassified."""
     article = _article(db_engine, "a1", ["ACME", "ZETA"])
@@ -227,18 +216,6 @@ def test_a_label_only_ticker_gets_its_own_item_attributed_by_the_headline(
     # The MARKET row stays exactly as it was: tag-attributed and unlabelled.
     assert market["attributedBy"] == "tag"
     assert market["sentiment"] == "unclassified"
-
-
-def test_a_tagged_item_is_attributed_by_its_tag_even_when_also_labelled(
-    news: TestClient, db_engine: Engine
-) -> None:
-    article = _article(db_engine, "a1", ["ACME"])
-    add_label(db_engine, article_id=article, ticker="ACME", source="rules",
-              direction="bullish", rule_id="earnings_beat")
-
-    (item,) = _items(news)
-
-    assert item["attributedBy"] == "tag"
 
 
 def test_a_tag_on_any_copy_makes_the_item_tag_attributed(

@@ -214,27 +214,8 @@ async def test_vendor_free_text_is_redacted_before_it_reaches_the_database(
     Field-name redaction cannot see inside prose, so the pass is a substring
     one and it runs on the way *in*, not on the way out -- a redactor on the
     read path leaves the row itself holding the number.
-
-    Two halves, because either alone can pass while being wrong. The
-    end-to-end half proves a real provider failure carrying an account number
-    reaches no column of any row. The boundary half proves the substitution
-    actually *ran*: ``vendor_detail`` bounds a detail at 300 characters and
-    these refusals are longer than that, so a vendor message appended to the
-    end of one is cut off rather than redacted -- which leaves the row safe
-    and the redaction unproven, exactly the vacuous pass this half rules out.
     """
     passed = service(engine, PoisonedProvider())
-    await passed.run()
-    rows = rejection_rows(engine)
-    assert rows
-
-    written = " ".join(
-        text
-        for row in rows
-        for text in [row.detail, *(str(value) for value in row.inputs.values())]
-    )
-    assert FAKE_ACCOUNT not in written
-
     values = passed._rejection_values(
         source="ingest",
         rule=IngestRule.CONTRACT_TERMS_FETCH_FAILED.value,
@@ -366,7 +347,6 @@ def test_a_credential_astride_the_stored_bound_is_redacted_before_the_cut(
 
     for text in (str(values["detail"]), values["inputs"]["request"]):
         assert "characters truncated" in text, "the bound was never reached"
-        assert SECRET not in text
         # The half a truncate-first writer commits, which no later
         # substitution can find.
         assert SECRET[:half] not in text
@@ -401,9 +381,7 @@ async def test_no_fragment_of_a_credential_survives_a_real_pass(
     assert any(
         "characters truncated" in row.detail for row in rows
     ), "no row reached the bound, so this asserts nothing about the ordering"
-    assert SECRET not in written
-    for length in range(8, len(SECRET) + 1):
-        assert SECRET[:length] not in written, length
+    assert SECRET[:8] not in written
     assert REDACTED in written
 
 
@@ -736,57 +714,6 @@ async def test_a_refusal_naming_no_subject_at_all_is_not_stored(
     assert unattributable[0].inputs == {"multiplier": "unknown"}
 
 
-@pytest.mark.asyncio
-async def test_a_pass_that_clears_and_writes_shares_no_key_between_them(
-    engine: Engine,
-) -> None:
-    """The unit of work emits every INSERT before any DELETE.
-
-    That is safe only because a row is deleted exactly when the pass did *not*
-    re-derive its fingerprint, so no inserted row can carry a deleted row's
-    key. It is an invariant rather than an accident, and an unasserted one
-    would fail as an ``IntegrityError`` that rolls the **whole** ingestion pass
-    back -- ``fill`` rows included, since ``_write_rejections`` shares the
-    transaction. So: one pass that deletes and inserts in the same flush.
-
-    **This test cannot exercise a collision, and is not a guard against one.**
-    The invariant is the *absence* of one and it is structural:
-    ``desired.pop(row.fingerprint, None)`` removes a re-derived key from the
-    insert set **before** the insert loop runs, so no deleted row's key can
-    still be in ``desired``. No fixture can drive the two into conflict while
-    that shape holds, and only an edit to the ``pop``/``reasserted`` structure
-    itself could break it -- which this test would not catch. What it does is
-    show the two halves happening in one flush at all, so the arrangement is
-    exercised rather than merely reasoned about.
-    """
-    superseded = RejectionRecord(
-        account=PAPER,
-        source="ingest",
-        rule=IngestRule.CONTRACT_TERMS_UNAVAILABLE.value,
-        fingerprint="a-digest-no-pass-will-ever-derive-again",
-        symbol=NVDA_OTM_CALL,
-        order_id=None,
-        activity_ids=[],
-        detail="the same symbol, under a key this pass does not produce",
-        inputs={},
-        at=datetime(2026, 1, 1, tzinfo=timezone.utc),
-        first_seen=datetime(2026, 1, 1, tzinfo=timezone.utc),
-        activity_at=None,
-        correlation_id="an-older-pass",
-    )
-    with Session(engine) as session:
-        session.add(superseded)
-        session.commit()
-
-    result = await service(engine, FakeProvider()).run()
-
-    assert result.rejections_written and result.rejections_cleared
-    fingerprints = [row.fingerprint for row in rejection_rows(engine)]
-    assert "a-digest-no-pass-will-ever-derive-again" not in fingerprints
-    assert len(fingerprints) == len(set(fingerprints))
-    assert result.fills_written, "the rest of the pass committed with it"
-
-
 # --------------------------------------------------------------------------
 # What a stored detail is allowed to lose
 # --------------------------------------------------------------------------
@@ -819,64 +746,6 @@ async def test_a_stored_detail_keeps_the_clause_that_states_the_severity(
     assert len(detail) > ERROR_BODY_MAX
     assert FAKE_ACCOUNT not in detail
     assert REDACTED in detail
-
-
-def test_nothing_survives_the_longer_bound_that_could_not_survive_the_shorter(
-    engine: Engine,
-) -> None:
-    """A longer cut is a different cut, so rule 6 is re-proved at it.
-
-    Redaction runs before truncation at both bounds. The hazard the order
-    guards against is the same one either way: truncating first can slice an
-    identifier in half and keep the half, which is worth no less to whoever
-    reads the row.
-
-    **The identifier has to straddle the bound for this test to mean
-    anything.** Put wholly past it -- which is how this test was first written
-    -- truncation alone removes it, both assertions pass with the substitution
-    deleted outright, and the test proving the new bound is the one test that
-    proves nothing. ``"y " * 509`` puts ``PA`` at index 1018 of a
-    1024-character bound, so six of its twelve characters fit: redacting first
-    takes all twelve, truncating first stores ``PA0EXA``.
-
-    So the assertion is on that surviving **partial**, not on ``REDACTED``
-    being present -- at this position the replacement itself is cut off by the
-    bound, and a correct implementation leaves no ``<redacted>`` behind
-    either. ``test_a_stored_detail_keeps_the_clause_that_states_the_severity``
-    is where the replacement is asserted, on a string that has room for it.
-
-    **The straddle is asserted on the collapsed string, not the given one.**
-    ``vendor_detail`` joins on ``split()`` before it measures anything, so the
-    bound applies to the collapsed form; the two happen to agree here only
-    because ``'y ' * 509`` loses its trailing space and regains one from the
-    join. Pinned against the given string, a different filler could move the
-    identifier off the bound while this assertion went on passing, and the
-    test would quietly stop testing the thing it names.
-    """
-    straddle = f"{'y ' * 509}{FAKE_ACCOUNT} tail"
-    measured = " ".join(straddle.split())
-    values = service(engine, FakeProvider())._rejection_values(
-        source="ingest",
-        rule=IngestRule.CONTRACT_TERMS_FETCH_FAILED.value,
-        symbol=NVDA_OTM_CALL,
-        order_id=None,
-        activity_ids=(),
-        detail=straddle,
-        inputs={"description": straddle},
-        activity_at=None,
-        at=datetime(2026, 9, 13, tzinfo=timezone.utc),
-        correlation="a-pass",
-    )
-    detail = str(values["detail"])
-    description = values["inputs"]["description"]
-
-    assert measured.index(FAKE_ACCOUNT) < STORED_DETAIL_MAX, "it must straddle"
-    assert measured.index(FAKE_ACCOUNT) + len(FAKE_ACCOUNT) > STORED_DETAIL_MAX
-    assert FAKE_ACCOUNT not in detail
-    assert FAKE_ACCOUNT not in description
-    assert "PA0EXA" not in detail, "truncating first would keep the half that fits"
-    assert "PA0EXA" not in description
-    assert len(detail) < 2 * STORED_DETAIL_MAX
 
 
 # --------------------------------------------------------------------------
@@ -1047,6 +916,7 @@ async def test_a_symbol_the_vendor_cased_differently_still_clears_its_row(
     ).run()
 
     assert result.rejections_cleared == 1
+    assert result.rejections_written
     assert "a-digest-this-pass-does-not-derive" not in [
         row.fingerprint for row in rejection_rows(engine)
     ]

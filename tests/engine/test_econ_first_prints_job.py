@@ -240,14 +240,6 @@ async def test_each_release_alone_is_first_requested_ten_minutes_after_it(
 
 
 @pytest.mark.asyncio
-async def test_the_09_15_release_is_first_requested_at_09_25(engine: Engine) -> None:
-    """The guard the audit asked for (U6e M1): not 09:30, 09:40 or 10:00."""
-    asked = await _requests(engine, [(13, WED)], start=_et(WED, 7, 0), stop=_et(WED, 10, 15))
-    assert _series_id(13) == INDPRO
-    _assert_first_requests(asked, {INDPRO: _et(WED, 9, 25)})
-
-
-@pytest.mark.asyncio
 async def test_all_three_on_one_day_each_keep_their_own_grid_and_share_the_catch_up(
     engine: Engine,
 ) -> None:

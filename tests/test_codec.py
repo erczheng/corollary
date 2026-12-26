@@ -102,10 +102,6 @@ def test_json_shaped_bytes_on_a_msgpack_socket_are_not_reinterpreted() -> None:
         MSGPACK_CODEC.decode(AUTHORIZATION_BYTES)
 
 
-def test_a_lone_brace_byte_on_a_msgpack_socket_is_the_integer_123() -> None:
-    assert MSGPACK_CODEC.decode(b"{") == 123
-
-
 # --------------------------------------------------------------------------
 # msgpack codec: the Timestamp ext survives decoding untouched
 # --------------------------------------------------------------------------

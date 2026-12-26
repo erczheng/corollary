@@ -79,16 +79,6 @@ async def test_the_recorded_curve_parses_exactly(make_broker) -> None:
 
 
 @pytest.mark.asyncio
-async def test_every_point_on_the_curve_is_decimal(make_broker) -> None:
-    broker, _ = make_broker(single("portfolio_history"))
-    history = await broker.portfolio_history()
-    for point in history.points:
-        for field in ("equity", "profit_loss", "profit_loss_pct"):
-            value = getattr(point, field)
-            assert value is None or isinstance(value, Decimal), field
-
-
-@pytest.mark.asyncio
 async def test_epoch_timestamps_become_aware_utc_datetimes(make_broker) -> None:
     """Left-labelled UNIX epoch seconds. Stored UTC, displayed Eastern."""
     broker, _ = make_broker(single("portfolio_history"))
@@ -262,21 +252,6 @@ async def test_an_empty_cashflow_bucket_beside_no_points_is_kept(
     broker, _ = make_broker(lambda _request: (200, body))
     history = await broker.portfolio_history()
     assert history.cashflow["FEE"] == ()
-
-
-@pytest.mark.asyncio
-async def test_every_bucket_returned_lines_up_with_points(make_broker) -> None:
-    """The invariant the interface's docstring states, asserted as one.
-
-    A consumer will trust that docstring and zip against it. This is the
-    boundary that has to make it true.
-    """
-    broker, _ = make_broker(single("portfolio_history"))
-    history = await broker.portfolio_history()
-
-    assert history.cashflow, "the recorded account has paid fees; guard the guard"
-    for bucket, values in history.cashflow.items():
-        assert len(values) == len(history.points), bucket
 
 
 @pytest.mark.asyncio

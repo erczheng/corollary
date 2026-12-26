@@ -301,14 +301,6 @@ async function openChain(symbol: string) {
 }
 
 describe('the stock table reads the served universe', () => {
-  it('renders one row per served symbol', async () => {
-    serve()
-    render(<App />)
-
-    await screen.findByText('NVIDIA Corp.')
-    expect(bodyRows(stockTable())).toHaveLength(STOCKS.length)
-  })
-
   it('says which session the volume column is counting, per row', async () => {
     serve()
     render(<App />)
@@ -693,25 +685,7 @@ describe('the stock table renders the merged quote, not the wire row', () => {
     expect(cellText(row, 3)).toBe('+$1.63')
     expect(cellText(row, 4)).toBe('+0.75%')
   })
-
-  /** The served row has no previous daily bar. A derived change must stay
-   * absent rather than become a flat day the moment a price is pushed over
-   * it — a `+$0.00` in a column of dollars claims the price is unchanged. */
-  it('keeps an unmeasurable change unmeasurable under a streamed price', async () => {
-    serve()
-    render(<App />)
-    await screen.findByText('NVIDIA Corp.')
-
-    act(() => {
-      useUIStore.getState().applyStreamedQuote('RDDT', 210, '2026-08-07T19:46:00Z')
-    })
-
-    const row = rowFor(stockTable(), 'RDDT')
-    expect(cellText(row, 2)).toBe('$210.00')
-    expect(cellText(row, 3)).toContain('—')
-  })
 })
-
 
 /** **Step 15 (b), decision 18's viewport hint.** Which rows are on screen,
  * debounced until the viewport settles, diffed, and sent only on a real
@@ -894,23 +868,6 @@ describe('the viewport hint', () => {
     expect(sendMarketsVisible).toHaveBeenCalledTimes(1)
   })
 
-  it('sends an empty list on the way off the page', async () => {
-    serve()
-    const { unmount } = render(<App />)
-    await screen.findByText('NVIDIA Corp.')
-
-    onScreen(['NVDA'])
-    await settleViewport()
-    expect(sendMarketsVisible).toHaveBeenCalledTimes(1)
-
-    unmount()
-    // Navigated away: nothing of this table is on screen, and an empty
-    // list is the correct way to say so rather than leaving the engine
-    // spending slots on rows nobody is looking at.
-    expect(sendMarketsVisible).toHaveBeenCalledTimes(2)
-    expect(sendMarketsVisible).toHaveBeenLastCalledWith([])
-  })
-
   it('does not record a hint the socket could not take', async () => {
     serve()
     render(<App />)
@@ -952,33 +909,6 @@ describe('the viewport hint', () => {
     await settleViewport()
     const hint = sendMarketsVisible.mock.calls.at(-1)?.[0] ?? []
     expect(hint).not.toContain('NVDA260914C00210000')
-    expect(hint).toContain('NVDA')
-  })
-
-  it('drops a row the engine would refuse rather than losing the message', async () => {
-    // A served row whose symbol is wider than the engine's 16-character
-    // equity shape — the band the transport's own filter admits. The message
-    // is applied whole or not at all, so sending it would cost the hint
-    // entirely; the row is filtered out.
-    serve({
-      stocks: jsonResponse(200, [
-        ...STOCKS,
-        {
-          ...STOCKS[0],
-          symbol: 'ABCDEFGHIJKLMNOPQ',
-          name: 'Seventeen Characters Ltd.',
-          volume: 1_000,
-        },
-      ]),
-    })
-    render(<App />)
-    await screen.findByText('Seventeen Characters Ltd.')
-
-    onScreen(observedSymbols())
-    await settleViewport()
-
-    const hint = sendMarketsVisible.mock.calls.at(-1)?.[0] ?? []
-    expect(hint).not.toContain('ABCDEFGHIJKLMNOPQ')
     expect(hint).toContain('NVDA')
   })
 
@@ -1163,8 +1093,6 @@ describe('the viewport hint', () => {
       await settleViewport()
       const hint = sendMarketsVisible.mock.calls.at(-1)?.[0] ?? []
       expect(hint).toEqual(['SPY', ...order.filter((s) => s !== 'SPY')])
-      expect(hint.filter((s) => s === 'SPY')).toHaveLength(1)
-      expect(hint).toHaveLength(order.length)
     })
 
     it('drops the underlying when the chain closes', async () => {

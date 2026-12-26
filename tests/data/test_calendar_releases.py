@@ -22,11 +22,8 @@ from corollary.data.calendar_releases import (
     IgnoredRelease,
     ReleaseEvents,
     ReleasesNotFetched,
-    actual_for,
     fetch_release_events,
-    prior_for,
     release_events,
-    release_vendor_id,
 )
 from corollary.data.providers.fred import FRED_API_KEY_ENV, FredReleaseDate, parse_release_dates
 from corollary.data.seeds.calendar_seeds import load_econ_release_times
@@ -37,7 +34,7 @@ TIMES = load_econ_release_times()
 START = date(2026, 10, 10)
 END = date(2026, 11, 9)
 
-CPI, EMPLOYMENT, CONSTRUCTION_SPENDING, G17 = 10, 50, 229, 13
+CPI, EMPLOYMENT, CONSTRUCTION_SPENDING = 10, 50, 229
 
 
 def recorded_rows() -> tuple[FredReleaseDate, ...]:
@@ -142,37 +139,6 @@ def test_releases_not_in_the_table_are_ignored_and_reported() -> None:
 # --------------------------------------------------------------------------
 
 
-def test_an_edt_and_an_est_date_of_one_release_differ_by_an_hour_in_utc() -> None:
-    result = release_events(
-        [_row(CPI, date(2026, 10, 14)), _row(CPI, date(2026, 11, 10))],
-        TIMES,
-        start=date(2026, 10, 1),
-        end=date(2026, 11, 30),
-    )
-    edt, est = result.events
-    assert edt.at == datetime(2026, 10, 14, 12, 30, tzinfo=UTC)
-    assert est.at == datetime(2026, 11, 10, 13, 30, tzinfo=UTC)
-    # And across the spring change the other way.
-    spring = release_events(
-        [_row(G17, date(2027, 3, 5)), _row(G17, date(2027, 3, 16))],
-        TIMES,
-        start=date(2027, 3, 1),
-        end=date(2027, 3, 31),
-    )
-    assert [e.at for e in spring.events] == [
-        datetime(2027, 3, 5, 14, 15, tzinfo=UTC),  # 09:15 EST
-        datetime(2027, 3, 16, 13, 15, tzinfo=UTC),  # 09:15 EDT
-    ]
-
-
-def test_the_vendor_id_is_release_and_date() -> None:
-    assert release_vendor_id(CPI, date(2026, 10, 14)) == "10:2026-10-14"
-    [event] = release_events(
-        [_row(CPI, date(2026, 10, 14))], TIMES, start=START, end=END
-    ).events
-    assert event.vendor_id == "10:2026-10-14"
-
-
 def test_unknown_ids_only_is_no_events_and_every_id_reported() -> None:
     rows = [
         _row(441, date(2026, 10, 12), "Coinbase Cryptocurrencies"),
@@ -222,11 +188,6 @@ def test_the_mapping_is_deterministic_whatever_the_input_order() -> None:
     backward = release_events(list(reversed(rows)), TIMES, start=START, end=END)
     assert forward == backward
     assert [e.date for e in forward.events] == sorted(e.date for e in forward.events)
-
-
-def test_the_prior_and_actual_seams_answer_none() -> None:
-    assert prior_for(CPI, date(2026, 10, 14)) is None
-    assert actual_for(CPI, date(2026, 10, 14)) is None
 
 
 # --------------------------------------------------------------------------

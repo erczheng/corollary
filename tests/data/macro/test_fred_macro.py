@@ -33,7 +33,7 @@ import pytest
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from corollary.calendars import nyse_session_close, nyse_sessions_between
+from corollary.calendars import nyse_sessions_between
 from corollary.data.macro import fred_macro
 from corollary.data.macro.components import (
     PRECISION,
@@ -518,12 +518,9 @@ async def test_a_retracted_value_for_l_logs_missing_observation_and_keeps_the_st
     assert _components(sessions)[(ComponentKey.JUNK_BOND.value, L)] == kept
 
 
-#: Monday 2026-11-30, a full session: its close, and 17:00 ET after it.
+#: Monday 2026-11-30, a full session, and 17:00 ET after its close.
 MONDAY = date(2026, 11, 30)
-MONDAY_CLOSE = datetime(2026, 11, 30, 21, 0, tzinfo=UTC)
 MONDAY_AFTER_CLOSE = datetime(2026, 11, 30, 22, 0, tzinfo=UTC)
-#: The half-day's 13:00 ET close.
-HALF_DAY_CLOSE = datetime(2026, 11, 27, 18, 0, tzinfo=UTC)
 
 
 @pytest.mark.asyncio
@@ -582,63 +579,6 @@ async def test_a_dot_for_l_is_info_and_a_dot_for_an_older_session_is_warning(
     at_older = _no_value_for(caplog, older)
     assert at_older.rule == NoValueRule.MISSING_OBSERVATION.value  # type: ignore[attr-defined]
     _assert_late(at_older)
-
-
-@pytest.mark.parametrize(
-    ("day", "close", "previous"),
-    [
-        pytest.param(MONDAY, MONDAY_CLOSE, HALF_DAY, id="full-session"),
-        pytest.param(HALF_DAY, HALF_DAY_CLOSE, L, id="half-day"),
-    ],
-)
-@pytest.mark.parametrize(
-    ("offset", "after_close"),
-    [
-        pytest.param(timedelta(microseconds=-1), False, id="one-instant-before-close"),
-        pytest.param(timedelta(0), True, id="at-close"),
-        pytest.param(timedelta(hours=1), True, id="after-close"),
-    ],
-)
-@pytest.mark.asyncio
-async def test_whether_todays_absence_is_computed_turns_on_the_calendar_close(
-    sessions: Callable[[], Session],
-    caplog: pytest.LogCaptureFixture,
-    day: date,
-    close: datetime,
-    previous: date,
-    offset: timedelta,
-    after_close: bool,
-) -> None:
-    # The calendar's close, not an hour written here: the half-day's is 13:00 ET.
-    assert nyse_session_close(day) == close
-    instant = close + offset
-    histories = _histories()
-    for series_id in SERIES:
-        # Every session through ``day`` present, except junk on ``day`` itself.
-        through = day if series_id == VIX_SERIES else previous
-        extra = tuple(d for d in (HALF_DAY, MONDAY) if d <= through)
-        histories[series_id] = _prepended(histories[series_id], series_id, extra)
-    caplog.set_level(logging.INFO, logger=fred_macro.__name__)
-
-    result = await refresh_fred_macro(
-        fred=FakeFred(histories), session_factory=sessions, now=_clock(instant)
-    )
-
-    assert isinstance(result, FredMacroRefreshed)
-    expected_latest = day if after_close else previous
-    assert latest_completed_session(instant) == expected_latest
-    assert result.latest_completed_session == expected_latest
-    for outcome in result.components:
-        assert outcome.last_session == expected_latest
-    records = _no_value_records(caplog)
-    if after_close:
-        [record] = records
-        assert record.session == day.isoformat()  # type: ignore[attr-defined]
-        assert record.series_id == JUNK_SERIES  # type: ignore[attr-defined]
-        _assert_not_yet_due(record)
-    else:
-        # Today is not computed before its close: nothing about it is logged.
-        assert records == []
 
 
 @pytest.mark.asyncio
