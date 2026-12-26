@@ -48,7 +48,6 @@ def test_a_full_acknowledgement_leaves_nothing_missing() -> None:
     )
     assert ack.absent == ()
     assert ack.not_streamed == 0
-    assert ack.message is None
 
 
 def test_a_symbol_subscribed_and_not_acknowledged_counts_as_not_streamed() -> None:
@@ -71,7 +70,6 @@ def test_a_symbol_subscribed_and_not_acknowledged_counts_as_not_streamed() -> No
     )
     assert ack.absent == ("NVDA",)
     assert ack.not_streamed == 1
-    assert ack.message == "1 symbol not streamed"
 
 
 def test_absentees_add_to_the_plans_own_dropped_figure() -> None:
@@ -89,7 +87,6 @@ def test_absentees_add_to_the_plans_own_dropped_figure() -> None:
     )
     assert ack.absent == ("NVDA",)
     assert ack.not_streamed == 2
-    assert ack.message == "2 symbols not streamed"
 
 
 def test_an_acknowledgement_we_never_asked_for_is_reported_not_ignored() -> None:

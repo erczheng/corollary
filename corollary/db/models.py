@@ -749,8 +749,7 @@ class Fill(Base):
     #: It is the **idempotency key** — ``uq_fill_activity_id`` above rests on
     #: it — and the **resume cursor Alpaca itself takes**, since ``page_token``
     #: is the last row's id. Never order or ``MAX()`` this column; sequence by
-    #: :attr:`at` instead. See :class:`~corollary.db.types.ActivityId` and
-    #: :attr:`~corollary.engine.execution.interface._ActivityBase.stamp`.
+    #: :attr:`at` instead. See :class:`~corollary.db.types.ActivityId`.
     activity_id: Mapped[str] = mapped_column(ActivityId(128), nullable=False)
     #: The **leg's** order id on an ``mleg`` order, not the parent's — each leg
     #: is a full order object with its own id, and the parent id appears

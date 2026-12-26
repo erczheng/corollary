@@ -47,7 +47,6 @@ async def test_four_mleg_parents_each_carry_two_legs(make_broker) -> None:
 
     assert len(mlegs) == 4
     for parent in mlegs:
-        assert parent.is_multi_leg is True
         assert len(parent.legs) == 2
         assert all(leg.legs == () for leg in parent.legs), "legs do not nest twice"
 
@@ -88,7 +87,7 @@ async def test_an_mleg_net_price_is_signed_and_a_credit_is_negative(
         for order in await broker.orders()
         if order.order_class is OrderClass.MLEG
     ]
-    credits = [order for order in mlegs if order.is_credit]
+    credits = [order for order in mlegs if (order.net_price or 0) < 0]
 
     assert len(credits) == 4, "all four recorded verticals were sold for a credit"
     for order in credits:
@@ -174,7 +173,6 @@ async def test_an_empty_order_class_reads_as_simple(make_broker) -> None:
     broker, _ = make_broker(lambda _request: (200, EMPTY_CLASS_ORDER))
     order = (await broker.orders())[0]
     assert order.order_class is OrderClass.SIMPLE
-    assert order.is_multi_leg is False
 
 
 EMPTY_CLASS_ORDER = """[

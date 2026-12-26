@@ -33,7 +33,7 @@ The join behind the evidence is two-hop
 
 A fill carries its **leg's** order id; the parent ``mleg`` id appears nowhere
 on it. Reaching the parent needs ``GET /v2/orders?nested=true`` and a leg-id →
-parent-id map built from ``legs[]`` — see :attr:`Order.leg_ids`. **A one-hop
+parent-id map built from ``legs[]`` — see :attr:`Order.legs`. **A one-hop
 join groups nothing at all, and does so silently**, because on a simple order
 the leg id and the parent id coincide. This module sees the consequence rather
 than the cause: without ``legs[]`` every proposal has nothing to check, so it

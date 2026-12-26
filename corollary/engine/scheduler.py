@@ -319,7 +319,7 @@ from corollary.data.news.watchlist import watch_universe as watch_universe_of
 from corollary.data.providers.finnhub import CalendarAccessDenied
 from corollary.data.providers.fred import FRED_API_KEY_ENV
 from corollary.data.macro.store import newest_dates
-from corollary.data.providers.interface import AssetDirectory, OptionSnapshot
+from corollary.data.providers.interface import AssetDirectory
 from corollary.data.seeds import SpdrSeed
 from corollary.data.seeds.calendar_seeds import load_econ_release_seeds, load_econ_release_times
 from corollary.data.seeds.isin import IsinMappingSource, OpenFigiIsinResolver
@@ -335,7 +335,6 @@ from corollary.data.seeds.nport import (
     stored_snapshot_amendments,
 )
 from corollary.engine.cash_session import CashSession, CashSessionReader
-from corollary.instruments import OptionType
 from corollary.pricing.rates import DGS3MO_SERIES, RiskFreeRateSource
 from corollary.ratelimit import (
     ALPACA_DATA_HOST,
@@ -2185,17 +2184,6 @@ class MacroPricesSource(PriceBarsSource, OptionChainSource, Protocol):
     @property
     def feeds(self) -> MacroFeeds: ...
 
-    async def option_snapshots(
-        self,
-        underlying: str,
-        *,
-        expiration_lte: date | None = ...,
-        expiration_gte: date | None = ...,
-        strike_gte: Decimal | None = ...,
-        strike_lte: Decimal | None = ...,
-        option_type: OptionType | None = ...,
-    ) -> Mapping[str, OptionSnapshot]: ...
-
 
 class FinnhubNewsSource(CompanyNewsSource, MarketNewsSource, IpoDateSource, Protocol):
     """Finnhub as the context jobs use it. ``FinnhubProvider`` satisfies it.
@@ -3227,7 +3215,6 @@ def _news_jobs(services: ContextServices, clock: UtcClock) -> list[ScheduledJob]
         )
     )
     universe = _watch_universe_source(services)
-    universe = _watch_universe_source(services)
     watch = WatchTierPoller(provider=services.finnhub, universe=universe, store=store)
     alpaca_news = AlpacaNewsPoller(provider=services.alpaca, store=store)
     finnhub_market = FinnhubMarketNewsPoller(provider=services.finnhub, store=store)
@@ -3533,13 +3520,7 @@ def _notify_spdr_amended(
         )
 
 
-async def _await_asset_directory(
-    holder: AssetDirectoryHolder,
-    sleep: Sleeper,
-    *,
-    bound: timedelta = SPDR_DIRECTORY_WAIT,
-    poll: timedelta = SPDR_DIRECTORY_POLL,
-) -> bool:
+async def _await_asset_directory(holder: AssetDirectoryHolder, sleep: Sleeper) -> bool:
     """Wait, bounded, until ``holder`` holds a directory. True once it does.
 
     Polls, because the holder has no event; see :data:`SPDR_DIRECTORY_WAIT`
@@ -3547,10 +3528,10 @@ async def _await_asset_directory(
     """
     waited = timedelta(0)
     while holder.current() is None:
-        if waited >= bound:
+        if waited >= SPDR_DIRECTORY_WAIT:
             return False
-        await sleep(poll.total_seconds())
-        waited += poll
+        await sleep(SPDR_DIRECTORY_POLL.total_seconds())
+        waited += SPDR_DIRECTORY_POLL
     return True
 
 

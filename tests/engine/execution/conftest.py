@@ -171,8 +171,6 @@ def make_broker(
     limiter: HostRateLimiter,
 ) -> Iterator[Callable[..., tuple[AlpacaBroker, RecordingTransport]]]:
     """Build a broker wired to a routing function over the fixtures."""
-    created: list[httpx.AsyncClient] = []
-
     def build(
         route: Route,
         *,
@@ -181,7 +179,6 @@ def make_broker(
     ) -> tuple[AlpacaBroker, RecordingTransport]:
         transport = RecordingTransport(route)
         client = httpx.AsyncClient(transport=transport)
-        created.append(client)
         broker = AlpacaBroker(
             credentials=credentials,
             client=client,

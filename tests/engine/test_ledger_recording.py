@@ -280,12 +280,6 @@ async def test_realized_plus_unrealized_plus_fees_equals_the_accounts_own_pnl() 
     assert result.realized_pnl + unrealized + result.total_fees == equity - deposits
     assert equity - deposits == Decimal("-271.92")
 
-    # Attribution labels a fee; it does not move money. `realized_trade` has no
-    # fee column and `pnl` is the price difference, so the two halves of the
-    # split have to add back to the whole -- otherwise an attributed fee would
-    # be counted once in a position's line and again in the total.
-    assert result.attributed_fees + result.unattributed_fees == result.total_fees
-
     # `total_fees` is a *term* in the equation above, so the equation closing
     # proves nothing unless the term is complete. Both halves of completeness
     # are asserted.
@@ -425,7 +419,7 @@ async def test_fifteen_of_nineteen_fees_attribute_and_the_other_four_are_reporte
     assert all(charge.symbol in traded for charge in attributed)
     assert all(charge.movement_activity_id is not None for charge in attributed)
 
-    assert result.attributed_fees == Decimal("-0.45")
+    assert sum(charge.amount for charge in attributed) == Decimal("-0.45")
     assert result.unattributed_fees == Decimal("-0.47")
     assert result.total_fees == Decimal("-0.92")
 

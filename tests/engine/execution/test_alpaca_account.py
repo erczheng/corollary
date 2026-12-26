@@ -87,9 +87,6 @@ async def test_the_margin_class_comes_from_multiplier_not_from_prose(
 
     assert account.multiplier == Decimal(load_fixture("account")["body"]["multiplier"])
     assert account.margin_class is MarginClass.PATTERN_DAY_TRADER
-    assert account.multiplier != Decimal(2), (
-        "this account reports 4x; the page must read the field, not the PRD"
-    )
 
 
 @pytest.mark.parametrize(
@@ -104,15 +101,6 @@ async def test_the_margin_class_comes_from_multiplier_not_from_prose(
 def test_every_multiplier_maps_to_a_named_class(multiplier, expected) -> None:
     """Including the one that does not: an unexpected multiplier is not 2x."""
     assert MarginClass.for_multiplier(Decimal(multiplier)) is expected
-
-
-@pytest.mark.asyncio
-async def test_the_day_change_comes_from_last_equity(make_broker) -> None:
-    """``last_equity`` is equity at the previous close -- a day change free."""
-    broker, _ = make_broker(single("account"))
-    account = await broker.account()
-    assert account.day_change == account.equity - account.last_equity
-    assert isinstance(account.day_change, Decimal)
 
 
 @pytest.mark.asyncio

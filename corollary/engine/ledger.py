@@ -564,12 +564,6 @@ class Ledger:
         return sum((charge.amount for charge in self.fees), Decimal(0))
 
     @property
-    def attributed_fees(self) -> Decimal:
-        return sum(
-            (charge.amount for charge in self.fees if charge.is_attributed), Decimal(0)
-        )
-
-    @property
     def unattributed_fees(self) -> Decimal:
         """Reported, never dropped. On the recorded history, 4 of the 19."""
         return sum(

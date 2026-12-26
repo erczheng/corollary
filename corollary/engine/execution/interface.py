@@ -43,7 +43,7 @@ its *leg's* order id. For a simple order the leg id and the parent id
 coincide, which is what makes the mistake invisible; for an ``mleg`` order
 each leg is a full order object with its own ``id`` and the parent id appears
 nowhere on the fill. So reaching the parent needs ``?nested=true`` and a
-leg-id → parent-id map built from :attr:`Order.leg_ids`. A one-hop join groups
+leg-id → parent-id map built from :attr:`Order.legs`. A one-hop join groups
 nothing at all, and does so silently.
 """
 
@@ -81,8 +81,7 @@ __all__ = [
 ]
 
 #: The composite activity id's separator (``<17-digit stamp>::<uuid>``).
-#: A unique key and resume cursor, not a sort key; see
-#: :attr:`_ActivityBase.stamp` and ``db/types.ActivityId``.
+#: A unique key and resume cursor, not a sort key; see ``db/types.ActivityId``.
 ACTIVITY_ID_SEPARATOR: Final = "::"
 
 
@@ -389,34 +388,9 @@ class Order:
     legs: tuple["Order", ...] = ()
 
     @property
-    def is_multi_leg(self) -> bool:
-        return self.order_class is OrderClass.MLEG
-
-    @property
-    def leg_ids(self) -> tuple[str, ...]:
-        """The ids a fill on this order's legs would carry.
-
-        The second hop, at the level of one order. The map across a whole
-        history is ``{leg: order.id for order in orders for leg in
-        order.leg_ids}`` — four lines, and the only route from a fill to its
-        parent ``mleg`` order.
-        """
-        return tuple(leg.id for leg in self.legs)
-
-    @property
     def net_price(self) -> Decimal | None:
         """The order's average fill price, signed. Negative is a credit."""
         return self.filled_avg_price
-
-    @property
-    def is_credit(self) -> bool:
-        """Whether this order was filled for a net credit.
-
-        ``False`` when unfilled — an order with no fill price has no
-        direction, and answering ``True`` on a ``None`` would make every
-        working order a credit.
-        """
-        return self.filled_avg_price is not None and self.filled_avg_price < 0
 
 
 # --------------------------------------------------------------------------
@@ -469,28 +443,6 @@ class _ActivityBase:
     #: :data:`ACTIVITY_ID_SEPARATOR`.
     id: str
     activity_type: str
-
-    @property
-    def stamp(self) -> str:
-        """The timestamp half of the composite id.
-
-        **Not a unique key.** Two legs of one spread fill inside the same
-        millisecond and share a stamp, so ``fill(activity_id UNIQUE)`` must
-        key on the whole composite; keyed on the stamp alone it would drop one
-        leg of every spread.
-
-        **And the whole id does not order rows chronologically**, which
-        corrects the design spec. The spec says the composite id *"sorts
-        chronologically as a string"*; measured against the real recording,
-        the *stamp* does and the full id does not — inside a repeated stamp
-        the UUID half orders arbitrarily, and the first divergence is two legs
-        of one vertical. Resuming ingestion is unaffected because the vendor's
-        own cursor does the paging. What would be affected is FIFO lot order:
-        sequence fills by :attr:`TradeActivity.transaction_time`, never by
-        ``id``.
-        """
-        head, separator, _ = self.id.partition(ACTIVITY_ID_SEPARATOR)
-        return head if separator else self.id
 
 
 @dataclass(frozen=True)
