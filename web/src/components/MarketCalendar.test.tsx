@@ -526,12 +526,9 @@ describe('economic first prints', () => {
     )
   })
 
-  /** The owner-decision notice went with `releaseFigures`. */
-  it('carries no blanket pending notice', async () => {
+  it('says consensus is not available on any economic release', async () => {
     renderPanel()
     await day('Wed, Oct 14')
-    expect(within(panel()).queryByText(/owner decision/i)).not.toBeInTheDocument()
-    expect(within(panel()).queryByText(/not filled yet|are pending/i)).not.toBeInTheDocument()
     expect(
       within(panel()).getByText(/Consensus is not available on any economic release/),
     ).toBeInTheDocument()

@@ -26,24 +26,13 @@ import { Chip } from './Chip'
  * and *when* it becomes real would otherwise be reachable by hover alone. The
  * `sr-only` span carries the same variable, so the two cannot drift.
  */
-export function FixtureMarker({
-  detail,
-  /** Set where the surface already restates `detail` in visible prose, which
-   * no surface does today (the Settings sentiment panel did, until it became
-   * the server's). Without this a screen reader
-   * reads the same claim twice in a row, and a description repeated verbatim
-   * gets tuned out the same way a duplicated banner does. */
-  detailRestated = false,
-}: {
-  detail: string
-  detailRestated?: boolean
-}) {
+export function FixtureMarker({ detail }: { detail: string }) {
   return (
     <>
       <Chip variant="neutral" title={detail}>
         Sample data — Phase 1
       </Chip>
-      {detailRestated ? null : <span className="sr-only">{detail}</span>}
+      <span className="sr-only">{detail}</span>
     </>
   )
 }

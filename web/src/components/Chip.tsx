@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react'
-import type { Sentiment } from '../lib/types'
 
 export type ChipVariant = 'bullish' | 'bearish' | 'neutral' | 'caution' | 'accent'
 
@@ -30,25 +29,4 @@ export function Chip({
       {children}
     </span>
   )
-}
-
-const SENTIMENT_VARIANT: Record<Sentiment, ChipVariant> = {
-  bullish: 'bullish',
-  bearish: 'bearish',
-  neutral: 'neutral',
-  unclassified: 'caution',
-}
-
-const SENTIMENT_LABEL: Record<Sentiment, string> = {
-  bullish: 'Bullish',
-  bearish: 'Bearish',
-  neutral: 'Neutral',
-  unclassified: 'Unclassified',
-}
-
-/** Sentiment gates below the confidence threshold publish as
- * "Unclassified" rather than a wrong label (PRD.md §9) — the caution
- * variant reads as "pending," never as an error. */
-export function SentimentChip({ sentiment }: { sentiment: Sentiment }) {
-  return <Chip variant={SENTIMENT_VARIANT[sentiment]}>{SENTIMENT_LABEL[sentiment]}</Chip>
 }

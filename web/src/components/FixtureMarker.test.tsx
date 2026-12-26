@@ -42,11 +42,4 @@ describe('the detail', () => {
     expect(screen.getByText('Sample data — Phase 1').getAttribute('title')).toBe(DETAIL)
     expect(screen.getByText(DETAIL)).toHaveClass('sr-only')
   })
-
-  it('keeps the tooltip but drops the second copy where the page already says it', () => {
-    render(<FixtureMarker detail={DETAIL} detailRestated />)
-
-    expect(screen.getByText('Sample data — Phase 1').getAttribute('title')).toBe(DETAIL)
-    expect(screen.queryByText(DETAIL)).not.toBeInTheDocument()
-  })
 })

@@ -80,7 +80,7 @@ function limits(value: number | null): RiskLimit[] {
       min: 1,
       max: 25,
       help: 'Ceiling on what one position may lose, as a share of account equity.',
-    } as RiskLimit,
+    },
   ]
 }
 
