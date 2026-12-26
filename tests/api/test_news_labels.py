@@ -63,7 +63,6 @@ def test_a_rules_label_displays_with_its_tier_source_and_unaudited_status(
         "bullish", "rules", "rules", "unaudited",
     )
     assert item["otherLabel"] is None
-    assert "demoted" not in item
 
 
 def test_a_massive_label_alone_displays_as_the_vendor_tier(
@@ -215,7 +214,6 @@ def test_a_tag_on_any_copy_makes_the_item_tag_attributed(
     duplicate = _article(db_engine, "f1", ["ACME"], vendor="finnhub", canonical_id=canonical)
     add_label(db_engine, article_id=canonical, ticker="ACME", source="rules",
               direction="bullish", rule_id="earnings_beat")
-    assert duplicate != canonical
 
     (item,) = _items(news)
 

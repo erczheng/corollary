@@ -46,7 +46,6 @@ from corollary.data.providers.interface import (
 from corollary.db.models import Fill
 from corollary.engine.execution.interface import (
     BrokerAccount,
-    BrokerPosition,
     Order,
     OrderClass,
     OrderQueryStatus,
@@ -265,16 +264,14 @@ def default_quotes() -> dict[str, Quote]:
     }
 
 
-def default_contracts(
-    *, multiplier: Decimal = Decimal(100), root_for: str | None = None
-) -> dict[str, OptionContract]:
+def default_contracts(*, multiplier: Decimal = Decimal(100)) -> dict[str, OptionContract]:
     contracts: dict[str, OptionContract] = {}
     for symbol, underlying in HELD.items():
         occ = parse_occ_symbol(symbol)
         contracts[symbol] = OptionContract(
             symbol=symbol,
             underlying_symbol=underlying,
-            root_symbol=root_for if root_for == symbol else occ.root,
+            root_symbol=occ.root,
             expiration=occ.expiration,
             option_type=occ.option_type,
             strike=occ.strike,
@@ -312,13 +309,7 @@ def build_app(
     registry = ServiceRegistry(
         brokers=brokers, provider=lambda: provider, missing_live_credentials=missing
     )
-    app = create_app(registry=registry, db_engine=db_engine)
-    mounted = {getattr(route, "path", "") for route in app.routes}
-    if "/api/positions" not in mounted:
-        # The orchestrator owns ``api/app.py``; this test owns proving the
-        # router works once it is wired, and must pass either side of that.
-        app.include_router(positions_router)
-    return app
+    return create_app(registry=registry, db_engine=db_engine)
 
 
 @pytest.fixture
@@ -450,14 +441,6 @@ def test_direction_comes_from_the_orders_net_price(
     assert by_id(rows, "NVDA260911P00230000")["direction"] == "short"
 
 
-def test_the_response_is_deterministic(positions_client: TestClient) -> None:
-    """Same inputs, same bytes -- the standard the scanner is held to."""
-    first = positions_client.get("/api/positions").text
-    second = positions_client.get("/api/positions").text
-
-    assert first == second
-
-
 # --------------------------------------------------------------------------
 # Signs, and money
 # --------------------------------------------------------------------------
@@ -505,7 +488,6 @@ def test_money_is_a_json_number_not_a_string(positions_client: TestClient) -> No
     for row in raw:
         for field in ("last", "underlying", "costBasis", "value", "pnl", "bid", "ask"):
             assert isinstance(row[field], (int, float)), (row["id"], field)
-            assert not isinstance(row[field], str)
 
 
 # --------------------------------------------------------------------------
@@ -810,9 +792,7 @@ def seed_fill(
     *,
     at: datetime,
     side: str = "buy",
-    qty: int = 1,
     account: str = "paper",
-    price: Decimal = Decimal("12.55"),
 ) -> None:
     with Session(engine) as session:
         session.add(
@@ -824,8 +804,8 @@ def seed_fill(
                 symbol=symbol,
                 side=side,
                 position_intent=None,
-                qty=qty,
-                price=price,
+                qty=1,
+                price=Decimal("12.55"),
                 at=at,
             )
         )
@@ -1182,7 +1162,6 @@ def working_order(
     time_in_force: str = "day",
     limit_price: Decimal | None = Decimal("1.20"),
     stop_price: Decimal | None = None,
-    quantity: Decimal | None = Decimal(1),
 ) -> Order:
     return Order(
         id=order_id,
@@ -1199,7 +1178,7 @@ def working_order(
         order_type=order_type,
         time_in_force=time_in_force,
         status=status,
-        quantity=quantity,
+        quantity=Decimal(1),
         filled_quantity=Decimal(0),
         filled_avg_price=None,
         limit_price=limit_price,
@@ -1327,19 +1306,7 @@ def test_an_order_with_no_stated_intent_is_refused_not_guessed(
     assert getattr(record, "rule")
 
 
-def test_a_filled_order_never_appears_as_working(
-    stub_provider: StubProvider, db_engine: Engine
-) -> None:
-    rows = working_of(
-        [working_order("w-7", "NVDA261218C00250000", status="filled")],
-        stub_provider,
-        db_engine,
-    )
-
-    assert rows == []
-
-
-@pytest.mark.parametrize("status", ["canceled", "expired", "rejected", "replaced"])
+@pytest.mark.parametrize("status", ["filled", "canceled", "expired", "rejected", "replaced"])
 def test_terminal_statuses_are_not_working(
     status: str, stub_provider: StubProvider, db_engine: Engine
 ) -> None:

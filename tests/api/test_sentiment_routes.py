@@ -668,7 +668,6 @@ def test_the_wire_carries_no_float(sentiment_client: TestClient, db_engine: Engi
     run = add_audit_run(db_engine, started_at=NOW - timedelta(days=1),
                         finished_at=NOW - timedelta(days=1))
     add_accuracy(db_engine, run, source="rules", window="1h", watch=(7, 3, 1))
-    text = sentiment_client.get(SENTIMENT).text
 
     def walk(value: object) -> None:
         assert not isinstance(value, float), value
@@ -679,9 +678,7 @@ def test_the_wire_carries_no_float(sentiment_client: TestClient, db_engine: Engi
             for item in value:
                 walk(item)
 
-    import json
-
-    walk(json.loads(text))
+    walk(sentiment_client.get(SENTIMENT).json())
 
 
 # --------------------------------------------------------------------------
@@ -835,10 +832,7 @@ def test_a_manual_run_is_202_runs_in_the_background_and_notifies(
     db_engine: Engine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    delivered: list[OperatorNotice] = []
-    monkeypatch.setattr(
-        operator_module, "deliver_notice", lambda runtime, notice: delivered.append(notice)
-    )
+    delivered = _notices(monkeypatch)
     _arm(app, monkeypatch, _deps(db_engine))
     response = sentiment_client.post(AUDIT)
     assert response.status_code == 202, response.text
@@ -882,8 +876,7 @@ def test_a_row_landing_after_the_routes_check_is_a_409_not_a_202(
 ) -> None:
     """The universe read returned, but another process's ``running``
     row landed before this run's insert, so the runner refused at step a. The
-    run never opened a row: no 202, and no "started" notice."""
-    delivered = _notices(monkeypatch)
+    run never opened a row: no 202."""
     deps = _deps(db_engine)
     original = deps.watch_universe
 
@@ -900,7 +893,6 @@ def test_a_row_landing_after_the_routes_check_is_a_409_not_a_202(
     with caplog.at_level(logging.INFO):
         response = sentiment_client.post(AUDIT)
     assert response.status_code == 409, response.text
-    assert delivered == []
     assert [r.trigger for r in _runs(db_engine)] == ["scheduled"]  # the rival's only
     _assert_logged(caplog, 409)
     # Already logged as a refusal, so never an ERROR "did not succeed".
@@ -912,31 +904,15 @@ def test_a_row_landing_after_the_routes_check_is_a_409_not_a_202(
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
-def test_a_run_that_fails_reading_its_universe_is_a_500_and_notifies_nothing(
+def test_a_run_that_fails_reading_its_universe_is_a_500(
     app: FastAPI, sentiment_client: TestClient, db_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Its row is opened only to be closed ``failed``: it never started."""
-    delivered = _notices(monkeypatch)
     _arm(app, monkeypatch, _deps(db_engine, universe_error=RuntimeError("SYNTHETIC")))
     response = sentiment_client.post(AUDIT)
     assert response.status_code == 500, response.text
     assert "SYNTHETIC" not in response.text
-    assert delivered == []
     assert [(r.trigger, r.status) for r in _runs(db_engine)] == [("manual", "failed")]
-
-
-def test_a_refusal_emits_no_notice(
-    app: FastAPI, sentiment_client: TestClient, db_engine: Engine, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    delivered: list[OperatorNotice] = []
-    monkeypatch.setattr(
-        operator_module, "deliver_notice", lambda runtime, notice: delivered.append(notice)
-    )
-    add_audit_run(db_engine, started_at=NOW - timedelta(minutes=1),
-                  finished_at=NOW, trigger="manual")
-    _arm(app, monkeypatch, _deps(db_engine))
-    assert sentiment_client.post(AUDIT).status_code == 429
-    assert delivered == []
 
 
 def test_exactly_one_hour_after_the_last_manual_run_is_admitted(

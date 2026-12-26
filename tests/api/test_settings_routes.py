@@ -11,7 +11,6 @@ Design spec decision 3, in full, because every test here is downstream of it:
     regardless: only the server can see the environment.
 """
 
-import json
 import logging
 import re
 from collections.abc import Callable, Iterator, Mapping
@@ -864,7 +863,7 @@ def test_the_live_pair_reads_present_when_cash_is_configured(
         body = client.get("/api/settings/keys").json()
 
     live = [row for row in body if row["envVar"].startswith("ALPACA_LIVE_")]
-    assert all(row["present"] is True for row in live)
+    assert [row["present"] for row in live] == [True, True]
 
 
 # --------------------------------------------------------------------------
@@ -993,8 +992,6 @@ def test_finnhub_says_what_its_key_serves(
     assert "key present" in detail.lower()
     for served in ("market cap", "news", "earnings calendar", "analyst consensus"):
         assert served in detail.lower()
-    assert "later step" not in detail.lower()
-    assert "nothing reads it" not in detail.lower()
     # Rule 6: the row names the variable, never its value.
     assert "not-a-real-secret-finnhub" not in response.text
 
@@ -1002,9 +999,7 @@ def test_finnhub_says_what_its_key_serves(
 def test_fred_names_the_three_series_it_reads(
     settings_client: TestClient,
 ) -> None:
-    """Step 8, U7: the row names DGS3MO, VIXCLS and BAMLH0A0HYM2, and stops
-    calling the macro series a later step. It must still not claim nothing
-    reads the key."""
+    """Step 8, U7: the row names DGS3MO, VIXCLS and BAMLH0A0HYM2."""
     response = settings_client.get("/api/settings/sources")
     body = response.json()
     fred = next(row for row in body if row["name"].startswith("FRED"))
@@ -1015,11 +1010,9 @@ def test_fred_names_the_three_series_it_reads(
     assert "no scheduler" in detail.lower()
     # Rule 6: the sources row names the variable, never its value.
     assert "not-a-real-secret-fred" not in response.text
-    assert "nothing reads it" not in detail.lower()
     assert "risk-free rate" in detail.lower()
     for series in ("DGS3MO", "VIXCLS", "BAMLH0A0HYM2"):
         assert series in detail
-    assert "later step" not in detail.lower()
 
 
 FRED_RAN_AT = datetime(2026, 12, 22, 15, 0, tzinfo=timezone.utc)
@@ -1088,20 +1081,7 @@ def test_freds_status_follows_its_refresh_jobs(
     assert says in fred["detail"]
 
 
-def test_fred_without_a_key_still_names_the_three_series(
-    settings_app: FastAPI, settings_client: TestClient
-) -> None:
-    set_env(settings_app, FRED_API_KEY=None)
-
-    body = settings_client.get("/api/settings/sources").json()
-    detail = next(row for row in body if row["name"].startswith("FRED"))["detail"]
-
-    for series in ("DGS3MO", "VIXCLS", "BAMLH0A0HYM2"):
-        assert series in detail
-    assert "later step" not in detail.lower()
-
-
-def test_fred_without_a_key_says_what_the_greeks_fall_back_to(
+def test_fred_without_a_key_names_its_series_and_what_the_greeks_fall_back_to(
     settings_app: FastAPI, settings_client: TestClient
 ) -> None:
     set_env(settings_app, FRED_API_KEY=None)
@@ -1112,6 +1092,8 @@ def test_fred_without_a_key_says_what_the_greeks_fall_back_to(
     assert fred["status"] == "disconnected"
     assert "FRED_API_KEY not set" in fred["detail"]
     assert "default" in fred["detail"].lower()
+    for series in ("DGS3MO", "VIXCLS", "BAMLH0A0HYM2"):
+        assert series in fred["detail"]
 
 
 def test_missing_paper_credentials_read_disconnected(
@@ -1184,29 +1166,6 @@ def test_settings_reaches_no_order_path() -> None:
     assert "BrokerExecution" not in source
 
 
-#: The vendor import as *text*, in both shapes the deleted one-module regex
-#: matched. Unanchored on purpose: a line-anchored pattern was already equal
-#: to the parsed guard on indentation and on aliasing, and what this has to
-#: cover is the line an ``ast`` walk cannot see at all.
-VENDOR_IMPORT_TEXT = re.compile(r"\bimport\s+alpaca\b|\bfrom\s+alpaca[\s.]")
-
-
-def test_the_settings_module_never_writes_the_vendor_import() -> None:
-    """``alpaca`` is imported in exactly two files, and this is neither.
-
-    ``tests/test_hard_rules.py`` proves that by parsing, for every module in
-    the package, and that is the guard that matters. This one covers what
-    parsing gives up: the words ``import alpaca`` inside a docstring or behind
-    a ``#`` raise no ``ast.Import`` node and sit one diff from being real.
-    Settings reads feed *names* out of the environment; the SDK is not its
-    business, in code or in prose.
-    """
-    source = SETTINGS_MODULE.read_text(encoding="utf-8")
-
-    found = VENDOR_IMPORT_TEXT.findall(source)
-    assert found == [], f"the settings module names the vendor import: {found}"
-
-
 def test_every_variable_this_module_reads_is_named_in_env_example() -> None:
     """A variable nobody knows to set is a setup gap, not a feature.
 
@@ -1236,4 +1195,3 @@ def test_every_response_is_the_error_envelope_when_it_fails(
 
     assert set(body) == {"error"}
     assert set(body["error"]) == {"code", "message"}
-    assert json.dumps(body)

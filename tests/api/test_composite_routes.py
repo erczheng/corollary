@@ -34,7 +34,7 @@ from sqlalchemy.orm import Session
 from corollary.api.app import create_app, no_socket_supervisor
 from corollary.api.deps import AccountMode, ServiceRegistry
 from corollary.api.routes import markets as markets_routes
-from corollary.api.routes.markets import SECTOR_SNAPSHOT_TTL, MarketCaches, _top_sector
+from corollary.api.routes.markets import MarketCaches, _top_sector
 from corollary.api.routes.news import request_now
 from corollary.calendars import nyse_sessions_between
 from corollary.data.macro.components import RAW_QUANTUM, ComponentKey
@@ -622,19 +622,15 @@ def test_the_sixty_second_cache_makes_one_request_for_two_calls(
     client, transport, clock = make_app()
 
     first = _pulse(client)["topSector"]
-    clock.at = NOW + SECTOR_SNAPSHOT_TTL - timedelta(seconds=1)
+    clock.at = NOW + timedelta(seconds=59)
     second = _pulse(client)["topSector"]
 
     assert first == second
     assert transport.count_for("/v2/stocks/snapshots") == 1
 
-    clock.at = NOW + SECTOR_SNAPSHOT_TTL
+    clock.at = NOW + timedelta(seconds=60)
     _pulse(client)
     assert transport.count_for("/v2/stocks/snapshots") == 2
-
-
-def test_the_cache_holds_sixty_seconds() -> None:
-    assert SECTOR_SNAPSHOT_TTL == timedelta(seconds=60)
 
 
 def test_no_provider_leaves_vix_and_the_composite_serving(
@@ -665,7 +661,7 @@ def _events(caplog: pytest.LogCaptureFixture, event: str) -> list[logging.LogRec
 
 def _assert_internal_error(
     caplog: pytest.LogCaptureFixture, reason: str, cause: str
-) -> logging.LogRecord:
+) -> None:
     """The card and the log of the non-``ProviderError`` branch."""
     assert "internal error" in reason
     assert cause in reason
@@ -686,7 +682,28 @@ def _assert_internal_error(
     logged = record.getMessage() + str(record.__dict__)
     assert TEST_CREDENTIALS.secret_key not in logged
     assert TEST_CREDENTIALS.key_id not in logged
-    return record
+
+
+def _assert_vendor_unavailable(caplog: pytest.LogCaptureFixture, reason: str) -> None:
+    """The card and the log of the ``ProviderError`` branch.
+
+    A vendor outage is expected weather: WARNING, the level of the
+    ``coalesced_fetch_failed`` line it arrives with -- not ERROR.
+    """
+    assert "could not be read (ProviderError)" in reason
+    assert "asked again" in reason
+    assert not _events(caplog, INTERNAL_EVENT)
+    records = _events(caplog, "pulse_top_sector_unavailable")
+    assert len(records) == 1
+    record = records[0]
+    assert record.levelno == logging.WARNING
+    assert record.exc_info is None
+    assert getattr(record, "rule", "")
+    assert getattr(record, "symbols") == list(SPDR_FUNDS)
+    assert getattr(record, "at", "")
+    logged = record.getMessage() + str(record.__dict__)
+    assert TEST_CREDENTIALS.secret_key not in logged
+    assert TEST_CREDENTIALS.key_id not in logged
 
 
 def test_a_provider_error_on_the_snapshot_is_unavailable_and_logged(
@@ -700,22 +717,8 @@ def test_a_provider_error_on_the_snapshot_is_unavailable_and_logged(
 
     assert set(body["topSector"]) == {"unavailableReason"}
     reason = body["topSector"]["unavailableReason"]
-    assert "could not be read (ProviderError)" in reason
-    assert "asked again" in reason
     assert "internal" not in reason
-    assert not _events(caplog, INTERNAL_EVENT)
-    records = _events(caplog, "pulse_top_sector_unavailable")
-    assert len(records) == 1
-    record = records[0]
-    # A vendor outage is expected weather: WARNING, the level of the
-    # ``coalesced_fetch_failed`` line it arrives with -- not ERROR.
-    assert record.levelno == logging.WARNING
-    assert record.exc_info is None
-    assert getattr(record, "rule", "")
-    assert getattr(record, "symbols") == list(SPDR_FUNDS)
-    assert getattr(record, "at", "")
-    assert TEST_CREDENTIALS.secret_key not in record.getMessage()
-    assert TEST_CREDENTIALS.key_id not in str(record.__dict__)
+    _assert_vendor_unavailable(caplog, reason)
 
 
 def test_missing_keys_name_the_keys_on_the_card(make_app: Callable[..., Any]) -> None:
@@ -727,19 +730,19 @@ def test_missing_keys_name_the_keys_on_the_card(make_app: Callable[..., Any]) ->
     assert "feed" not in reason.lower()
 
 
-def _bad_feed_config() -> FeedConfigError:
+def _bad_feed_config(value: str = "iexx") -> FeedConfigError:
     """The shipped raise: keys present, the real-time feed mistyped."""
     try:
         FeedConfig.from_env(
             {
                 "ALPACA_OPTIONS_FEED": "indicative",
                 "ALPACA_STOCK_FEED_HISTORICAL": "sip",
-                "ALPACA_STOCK_FEED_REALTIME": "iexx",
+                "ALPACA_STOCK_FEED_REALTIME": value,
             }
         )
     except FeedConfigError as exc:
         return exc
-    raise AssertionError("FeedConfig accepted 'iexx'")
+    raise AssertionError(f"FeedConfig accepted {value!r}")
 
 
 def test_a_feed_config_error_never_logs_the_variable_s_value(
@@ -753,18 +756,7 @@ def test_a_feed_config_error_never_logs_the_variable_s_value(
     """
     pasted = "cq7tm1pr01qkl9nbv2rg"
     assert len(pasted) == 20
-    try:
-        FeedConfig.from_env(
-            {
-                "ALPACA_OPTIONS_FEED": "indicative",
-                "ALPACA_STOCK_FEED_HISTORICAL": "sip",
-                "ALPACA_STOCK_FEED_REALTIME": pasted,
-            }
-        )
-    except FeedConfigError as exc:
-        error = exc
-    else:
-        raise AssertionError("FeedConfig accepted a key as a feed")
+    error = _bad_feed_config(pasted)
     assert pasted in str(error)  # the premise: the raise carries the value
     client, _, _ = make_app(provider_raises=error)
 
@@ -819,7 +811,7 @@ def test_a_feed_config_error_names_the_feed_variable_not_the_keys(
     assert body["composite"]["composite"] == _news(client)["composite"]
     assert transport.requests == []
 
-    records = [r for r in caplog.records if getattr(r, "event", None) == "pulse_feed_config_invalid"]
+    records = _events(caplog, "pulse_feed_config_invalid")
     assert len(records) == 1
     record = records[0]
     assert record.levelno >= logging.WARNING
@@ -863,21 +855,8 @@ def test_a_malformed_snapshot_is_unavailable_not_a_500(
     # vendor's fault and reads as one: the "could not be read" branch at
     # WARNING, never the internal-error branch that our own bugs take.
     reason = body["topSector"]["unavailableReason"]
-    assert "could not be read (ProviderError)" in reason
-    assert "asked again" in reason
     assert "internal error" not in reason
-    assert not _events(caplog, INTERNAL_EVENT)
-    records = _events(caplog, "pulse_top_sector_unavailable")
-    assert len(records) == 1
-    record = records[0]
-    assert record.levelno == logging.WARNING
-    assert record.exc_info is None
-    assert getattr(record, "rule", "")
-    assert getattr(record, "symbols") == list(SPDR_FUNDS)
-    assert getattr(record, "at", "")
-    logged = record.getMessage() + str(record.__dict__)
-    assert TEST_CREDENTIALS.secret_key not in logged
-    assert TEST_CREDENTIALS.key_id not in logged
+    _assert_vendor_unavailable(caplog, reason)
 
 
 def test_a_fault_in_our_own_ranking_is_an_error_with_its_traceback(
