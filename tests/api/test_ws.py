@@ -36,18 +36,22 @@ consumer nor is safe to call. The route publishes from inside the event loop,
 which is where the vendor half will publish from too.
 """
 
+import asyncio
+import json
 import logging
 from collections.abc import Iterator
-from typing import Any, get_args
+from types import SimpleNamespace
+from typing import Any, cast, get_args
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, WebSocket
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
 from corollary.api.app import create_app
 from corollary.api.deps import ServiceRegistry
 from corollary.api.fanout import Fanout
+from corollary.api.routes.ws import _handle
 from corollary.api.schemas import (
     WsQuote,
     WsQuoteFrame,
@@ -455,6 +459,40 @@ def test_json_the_parser_cannot_hold_is_refused_and_the_socket_survives(
         "a client message is JSON text or it is refused"
     ]
     assert getattr(refusals[0], "length", None) == len(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param('{"type": "\\ud800"}', id="type"),
+        pytest.param('{"type": "markets_visible", "symbols": ["\\ud800"]}', id="symbol"),
+        pytest.param('{"type": "markets_visible", "symbols": [], "\\ud800": 1}', id="field"),
+    ],
+)
+def test_a_refusal_quoting_a_lone_surrogate_can_still_be_sent(
+    ws_app: FastAPI, text: str
+) -> None:
+    """Valid JSON, and not encodable as UTF-8: unscrubbed it ends the writer."""
+    subscription = Fanout().subscribe()
+
+    # The parts of a socket ``_handle`` reads. Over a real one, a writer that
+    # has ended is a receive that never returns.
+    _handle(cast(WebSocket, SimpleNamespace(app=ws_app)), subscription, text)
+    frame = asyncio.run(subscription.next_frame())
+
+    assert json.loads(frame.model_dump_json())["type"] == "error"
+
+
+def test_a_symbol_with_a_trailing_newline_is_refused(ws_app: FastAPI) -> None:
+    with TestClient(ws_app) as client:
+        with client.websocket_connect(WS) as socket:
+            socket.send_json({"type": "markets_visible", "symbols": ["AAPL\n"]})
+            # Answered in any case, so a hint that was applied fails below.
+            socket.send_json({"type": "unknown"})
+            refusal = socket.receive_json()
+            assert engine_runtime(ws_app).markets_visible == ()
+
+    assert refusal["error"]["code"] == "subscription_refused"
 
 
 def test_an_unexpected_field_is_refused(ws_client: TestClient) -> None:

@@ -780,12 +780,10 @@ def test_a_move_listing_both_paths_commits_both_halves(dq: ModuleType, repo: Pat
     assert _git(repo, "ls-files", "corollary").split() == ["corollary/b.py", "corollary/c.py"]
 
 
-def test_a_move_listing_only_the_new_path_is_refused(dq: ModuleType, repo: Path, capsys: Any) -> None:
-    """Committed, it would leave a.py tracked beside its copy and log the half-move as gated."""
+def test_a_move_listing_only_the_new_path_commits_only_that_path(dq: ModuleType, repo: Path, capsys: Any) -> None:
+    """An unstaged half-move looks the same as a copy, so the drain can't refuse it."""
     (repo / "corollary" / "c.py").write_text((repo / "corollary" / "a.py").read_text(encoding="utf-8"), encoding="utf-8")
     (repo / "corollary" / "a.py").unlink()
-    _git(repo, "add", "-A", "corollary")
-    _git(repo, "restore", "--staged", "corollary")
     queue(repo, subject="refactor(engine): move a to c", files=["corollary/c.py"])
     code, out = run(dq, world(dq), capsys)
     assert code == dq.OK, out
@@ -816,7 +814,36 @@ def test_a_locked_index_leaves_the_entry_for_the_next_drain(dq: ModuleType, repo
     finally:
         (repo / ".git" / "index.lock").unlink()
     assert code == dq.NO_VERDICT and "index locked" in out
+    assert "unstage" not in out, out  # nothing was staged, so there is nothing to undo by hand
     assert entry.exists() and not entry.with_name(entry.stem + ".rejected.json").exists()
+
+
+def test_a_path_that_leaves_the_index_during_the_gate_is_named(dq: ModuleType, repo: Path, capsys: Any) -> None:
+    def unstages(args: tuple[str, ...]) -> Any:
+        _git(repo, "restore", "--staged", ".")
+        return dq.Result(0, "")
+
+    edit_a(repo)
+    entry = queue(repo)
+    code, out = run(dq, world(dq, gate=Stub(dq, unstages)), capsys)
+    assert code == dq.NO_VERDICT and entry.exists(), out
+    assert "no longer holds corollary/a.py" in out and "outside the entry" not in out, out
+
+
+def test_a_path_staged_beside_git_add_stops_the_drain_and_stays_staged(
+    dq: ModuleType, repo: Path, capsys: Any
+) -> None:
+    def git(root: Path, *args: str) -> Any:
+        if args[0] == "add":
+            _git(repo, "add", "corollary/b.py")
+        return dq.run_git(root, *args)
+
+    edit_a(repo)
+    (repo / "corollary" / "b.py").write_text("b = 2\n", encoding="utf-8")
+    entry = queue(repo)
+    code, out = run(dq, dq.World(git=git, gate=gate_stub(dq), gh=gh_stub(dq)), capsys)
+    assert code == dq.NO_VERDICT and "outside the entry: corollary/b.py" in out, out
+    assert entry.exists() and staged(repo) == ["corollary/b.py"]
 
 
 def test_a_half_written_entry_is_left_for_the_next_run(dq: ModuleType, repo: Path, capsys: Any) -> None:

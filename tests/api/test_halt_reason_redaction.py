@@ -217,7 +217,7 @@ def test_a_whitespace_only_reason_is_refused_and_does_not_halt(
 
 
 # --------------------------------------------------------------------------
-# The read side: see ``_scrubbed_stored_reason`` in ``corollary/api/routes/engine.py``.
+# The read side: see ``scrubbed_stored_reason`` in ``corollary/api/routes/engine.py``.
 
 #: Unscrubbed, as a pre-scrub row would hold it. Fits the 256-wide column.
 STORED_UNSCRUBBED = (
@@ -307,7 +307,10 @@ def test_a_stored_unscrubbed_reason_reaches_no_bell_row_or_delivery(
 
 @pytest.mark.risk
 def test_the_read_side_scrub_leaves_the_stored_row_as_found(
-    halt_client: TestClient, db_engine: Engine, caplog: pytest.LogCaptureFixture
+    halt_client: TestClient,
+    db_engine: Engine,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Halt overwrites the row with the new reason and resume clears it, both
     # by design, so the one read path that leaves the row in place is the
@@ -320,8 +323,17 @@ def test_the_read_side_scrub_leaves_the_stored_row_as_found(
     assert _stored_reason(db_engine) == "a new cause"
     # And nothing on the read side touches a row it only displays.
     _seed_stored_reason(db_engine)
-    assert halt_client.get("/api/engine/state").status_code == 200
+    served = halt_client.get("/api/engine/state")
+    assert served.status_code == 200
     assert _stored_reason(db_engine) == STORED_UNSCRUBBED
+    # The Dashboard prints this one, so it is scrubbed like the rest.
+    _assert_scrubbed([served.text], "GET /api/engine/state")
+    assert REDACTED in served.json()["haltedReason"]
+    for name in ("ALPACA_PAPER_API_KEY", "ALPACA_PAPER_SECRET_KEY"):
+        monkeypatch.setenv(name, "configured-for-this-test")
+    settings = halt_client.get("/api/settings/sources")
+    _assert_scrubbed([settings.text], "GET /api/settings/sources")
+    assert REDACTED in settings.text
 
 
 @pytest.mark.risk

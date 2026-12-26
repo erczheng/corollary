@@ -262,6 +262,8 @@ class RejectionRule(StrEnum):
     #: The joined ``position_intent`` and the row's ``side`` disagree.
     INTENT_CONTRADICTS_SIDE = "intent_contradicts_side"
     MISSING_EVENT_QUANTITY = "missing_event_quantity"
+    #: An option event with neither ``created_at`` nor ``date``.
+    MISSING_EVENT_TIMESTAMP = "missing_event_timestamp"
     FRACTIONAL_QUANTITY = "fractional_quantity"
     #: An ``OPEXC``/``OPASN`` with no settlement price for the underlying.
     #: Refused rather than booked at zero or at the strike.
@@ -889,7 +891,7 @@ def _movement_from_option_event(
     if when is None:
         _reject(
             rejections,
-            RejectionRule.MISSING_EVENT_QUANTITY,
+            RejectionRule.MISSING_EVENT_TIMESTAMP,
             f"an {activity.activity_type} row carries no timestamp, so it cannot "
             "be placed in a lot sequence",
             activity_id=activity.id,

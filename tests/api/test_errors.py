@@ -177,6 +177,7 @@ def test_a_405_uses_the_envelope(client: TestClient) -> None:
     response = client.post("/api/engine/state")
 
     assert response.status_code == 405
+    assert response.headers["allow"] == "GET"
     assert set(response.json()) == {"error"}
 
 

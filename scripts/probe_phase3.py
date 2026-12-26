@@ -838,6 +838,7 @@ def fetch_alpaca_news(http: Http, start: datetime, end: datetime) -> tuple[list[
     h = alpaca_headers()
     arts: list[Article] = []
     token: str | None = None
+    complete = False
     pages = 0
     symbols = ",".join(sorted(WATCH_TICKERS))
     while pages < 400:
@@ -856,8 +857,9 @@ def fetch_alpaca_news(http: Http, start: datetime, end: datetime) -> tuple[list[
                 arts.append(Article("alpaca", at, a.get("headline") or "", frozenset(a.get("symbols") or [])))
         token = r.body.get("next_page_token")
         if not token:
+            complete = True
             break
-    return arts, {"pages": pages, "complete": not token, "articles": len(arts)}
+    return arts, {"pages": pages, "complete": complete, "articles": len(arts)}
 
 
 def fetch_finnhub_news(http: Http, start: datetime, end: datetime) -> tuple[list[Article], dict[str, Any]]:

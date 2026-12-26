@@ -168,29 +168,37 @@ def test_halting_twice_keeps_the_first_cause_in_the_record(
 # --------------------------------------------------------------------------
 
 
+def served_gets(client: TestClient) -> list[str]:
+    paths = client.get("/openapi.json").json()["paths"]
+    return [path for path, methods in paths.items() if "get" in methods and "{" not in path]
+
+
 @pytest.mark.risk
-def test_only_the_resume_endpoint_clears_the_halt(client: TestClient) -> None:
+def test_only_the_resume_endpoint_clears_the_halt(app: FastAPI) -> None:
     """Nothing but ``POST /api/engine/resume`` may end a halt.
 
-    Every other request the API can serve is made against a halted engine
-    first, and the halt is asserted to survive all of them. Then resume is
-    called, and only then does it clear.
+    Every ``GET`` with no path parameter is made against one halt, which is
+    never repeated: a second halt would put back what a route had cleared.
+    Then resume is called, and only then does it clear.
     """
-    client.post("/api/engine/halt", json={"reason": "watchdog: 90s silent"})
+    # The fake provider answers nothing, so some of these are errors; what a
+    # route answered is not the question here.
+    with TestClient(app, raise_server_exceptions=False) as client:
+        client.post("/api/engine/halt", json={"reason": "watchdog: 90s silent"})
+        paths = served_gets(client)
+        assert "/api/health" in paths
 
-    for _ in range(3):
-        assert client.get("/api/engine/state").json()["halted"] is True
-        assert client.get("/api/health").json() == {"status": "ok"}
-        assert client.post(
-            "/api/engine/halt", json={"reason": "again"}
-        ).is_success
-        assert client.get("/api/engine/state").json()["halted"] is True
+        for path in paths:
+            client.get(path)
+            state = client.get("/api/engine/state").json()
+            assert state["halted"] is True, path
+            assert state["haltedReason"] == "watchdog: 90s silent", path
 
-    body = client.post("/api/engine/resume").json()
+        body = client.post("/api/engine/resume").json()
 
-    assert body["halted"] is False
-    assert body["haltedReason"] is None
-    assert body["haltedAt"] is None
+        assert body["halted"] is False
+        assert body["haltedReason"] is None
+        assert body["haltedAt"] is None
 
 
 @pytest.mark.risk
@@ -262,10 +270,12 @@ def test_nothing_else_in_the_package_clears_a_halt() -> None:
 
 @pytest.mark.risk
 def test_the_resume_helper_has_exactly_one_caller() -> None:
+    """One call, not one file: a second caller beside the first counts."""
+    call = re.compile(r"(?<!def )\b_clear_halt\(")
     callers = [
         path.relative_to(PACKAGE).as_posix()
         for path in PACKAGE.rglob("*.py")
-        if "_clear_halt" in path.read_text(encoding="utf-8")
+        for _ in call.findall(path.read_text(encoding="utf-8"))
     ]
 
     assert callers == ["api/routes/engine.py"], callers

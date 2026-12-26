@@ -103,7 +103,7 @@ def test_every_feed_with_its_vendor_is_accepted(engine: Engine) -> None:
 def test_an_unknown_feed_is_refused(engine: Engine) -> None:
     with Session(engine) as sess:
         sess.add(_article(feed="benzinga_pro", vendor="alpaca"))
-        with pytest.raises(IntegrityError, match="ck_news_article_feed"):
+        with pytest.raises(IntegrityError, match=r"ck_news_article_feed\b"):
             sess.commit()
 
 

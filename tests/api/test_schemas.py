@@ -5,14 +5,20 @@ itself: a lossy money serializer is wrong on every endpoint at once, and a
 mis-generated alias is a column that renders empty with nothing raising.
 """
 
+import importlib
 import json
 import logging
+import pkgutil
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from typing import Annotated, Any, get_args
 
 import pytest
+from fastapi import APIRouter
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, TypeAdapter
 
-from corollary.api import schemas
+from corollary.api import routes, schemas
 from corollary.api.schemas import (
     AccountMode,
     ActivityItem,
@@ -21,6 +27,7 @@ from corollary.api.schemas import (
     JsonMoney,
     Page,
     PricePoint,
+    WsMarketsVisibleRequest,
 )
 from corollary.db.models import ACCOUNT_MODES
 
@@ -85,16 +92,54 @@ def test_an_exact_conversion_is_not_logged(caplog: pytest.LogCaptureFixture) -> 
     assert caplog.records == []
 
 
+def _request_models() -> set[type[BaseModel]]:
+    """Every model a request body is parsed into, nested ones included."""
+    routers = [
+        value
+        for module in pkgutil.iter_modules(routes.__path__, f"{routes.__name__}.")
+        for value in vars(importlib.import_module(module.name)).values()
+        if isinstance(value, APIRouter)
+    ]
+    pending: list[Any] = [WsMarketsVisibleRequest] + [
+        route.body_field.field_info.annotation
+        for router in routers
+        for route in router.routes
+        if isinstance(route, APIRoute) and route.body_field is not None
+    ]
+    found: set[type[BaseModel]] = set()
+    while pending:
+        annotation = pending.pop()
+        pending.extend(get_args(annotation))
+        if not isinstance(annotation, type) or not issubclass(annotation, BaseModel):
+            continue
+        if annotation not in found:
+            found.add(annotation)
+            pending.extend(f.annotation for f in annotation.model_fields.values())
+    return found
+
+
 def test_no_request_model_accepts_a_float_as_money() -> None:
     """The float exists on the way out and has no way back in.
 
-    ``JsonMoney`` is a ``PlainSerializer`` only; validation is still
-    ``Decimal``'s. A float arriving in a request body is a rejection rather
-    than a quiet conversion, which is what keeps the sanctioned float
-    confined to serialization.
+    ``JsonMoney`` only serializes: on its own it turns a float in a request
+    body into a ``Decimal``, so a request's money field has to refuse one.
     """
-    with pytest.raises(ValueError):
-        MoneyProbe.model_validate({"amount": 96886.08}, strict=True)
+    assert MoneyProbe.model_validate({"amount": 0.1}).amount == Decimal("0.1")
+
+    money = {
+        f"{model.__name__}.{name}": field
+        for model in _request_models()
+        for name, field in model.model_fields.items()
+        if Decimal in (field.annotation, *get_args(field.annotation))
+    }
+    assert money, "no request model carries money, so this proves nothing"
+    for where, field in money.items():
+        adapter: TypeAdapter[Any] = TypeAdapter(
+            Annotated[field.annotation, *field.metadata]
+        )
+        with pytest.raises(ValueError):
+            adapter.validate_python(0.1)
+            pytest.fail(f"{where} accepts a float")
 
 
 # --------------------------------------------------------------------------

@@ -38,7 +38,7 @@ from corollary.data.news.tradeability import (
     MAX_TICKERS_PER_RUN,
     RefreshResult,
 )
-from corollary.data.providers.interface import Bar
+from corollary.data.providers.interface import Bar, ProviderError
 from corollary.db.models import AuditRun, LabelOutcome
 from corollary.engine.scheduler import (
     SENTIMENT_AUDIT_JOB,
@@ -406,6 +406,27 @@ async def test_the_job_logs_a_stale_directory_once_a_run(
     stale = [r for r in caplog.records if getattr(r, "event", None) == "asset_directory_stale_used"]
     assert len(stale) == 1
     assert [(t, d) for t, d, *_ in _stored(db_engine)] == [("XA", MONDAY)]
+
+
+@pytest.mark.asyncio
+async def test_a_skip_stays_a_skip_when_every_attempted_pair_faulted(
+    db_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Work is what was stored, not what was tried."""
+    _labels(db_engine, ("XA", MONDAY_10))
+
+    def fail() -> None:
+        raise ProviderError("SYNTHETIC: no daily bars")
+
+    alpaca, outcome = await _run_job(
+        db_engine,
+        monkeypatch,
+        today=PollSkipped("nothing today"),
+        prepare=lambda _, fake: setattr(fake, "after_bars", fail),
+    )
+    assert [day for _, day in alpaca.bar_calls] == [MONDAY]
+    assert _stored(db_engine) == []
+    assert outcome == JobSkipped("nothing today")
 
 
 def _blocking(

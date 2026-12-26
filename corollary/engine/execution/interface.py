@@ -741,8 +741,9 @@ class BrokerAccount(ABC):
         until: datetime | None = None,
         limit: int | None = None,
         symbols: Sequence[str] | None = None,
+        before_page: Callable[[], None] | None = None,
     ) -> list[Order]:
-        """Order history, **with legs nested**.
+        """Order history, **with legs nested**, paginated to completion, oldest first.
 
         An implementation must request the nested form. The two-hop join
         described in the module docstring has no other source for the leg-id →
@@ -750,6 +751,11 @@ class BrokerAccount(ABC):
 
         ``after`` and ``until`` must be timezone-aware; a naive datetime is a
         ``ValueError`` rather than a guess between Eastern and local.
+
+        ``limit`` caps the answer at the oldest that many orders. Left out, a
+        history too long to finish raises rather than coming back cut short.
+
+        ``before_page`` is the one :meth:`activities` takes.
         """
 
     @abstractmethod

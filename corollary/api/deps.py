@@ -684,12 +684,18 @@ POSITION_UNDERLYINGS_TTL: Final = timedelta(minutes=5)
 CASH_SESSION_POLL: Final = timedelta(seconds=2)
 
 
+#: Class shares whose OCC root drops the dot, by root. Listed rather than
+#: inferred: ``GOOGL`` ends in a letter too, and is its own ticker.
+_CLASS_SHARE_ROOTS: Final[Mapping[str, str]] = {"BRKB": "BRK.B", "BFB": "BF.B"}
+
+
 def position_underlying(symbol: str) -> str:
     """The symbol whose news a held position is about.
 
     An OCC contract maps to its root, with an adjusted root's numeric suffix
     stripped (``AAPL1`` is an AAPL deliverable after a corporate action, and
-    the news is about Apple). **This is watch-universe membership only** --
+    the news is about Apple) and a class share's dot put back (``BRKB`` is
+    ``BRK.B``). **This is watch-universe membership only** --
     nothing sizes or prices from it; the multiplier stays per contract.
     Anything else -- an equity, or a symbol that is neither -- passes through
     unchanged, and :func:`~corollary.data.news.watchlist.watch_universe` skips
@@ -699,7 +705,8 @@ def position_underlying(symbol: str) -> str:
         root = parse_occ_symbol(symbol).root
     except ValueError:
         return symbol
-    return root.rstrip("0123456789") or root
+    root = root.rstrip("0123456789") or root
+    return _CLASS_SHARE_ROOTS.get(root, root)
 
 
 def _utc_now() -> datetime:

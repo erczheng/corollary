@@ -12,13 +12,14 @@ would show.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 import pytest
 
 from corollary.calendars import NYSE_TZ, nyse_session_close
 from corollary.engine.scheduler import (
     AfterClose,
+    AtTime,
     every_day,
     on_weekdays,
     trading_days,
@@ -222,4 +223,11 @@ def test_two_equal_schedules_compare_equal() -> None:
     """A job list asserts its schedule by equality, as it does for AtTime."""
     assert AfterClose(ONE_HOUR, trading_days) == AfterClose(
         timedelta(hours=1), trading_days
+    )
+
+
+def test_a_weekday_schedule_names_its_days() -> None:
+    assert AtTime(time(10), on_weekdays(5)).describe() == "at 10:00 ET on Saturday"
+    assert AfterClose(ONE_HOUR, on_weekdays(4, 0)).describe() == (
+        "1:00:00 after the NYSE close on Monday, Friday"
     )

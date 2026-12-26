@@ -821,7 +821,17 @@ def as_int(value: Any) -> int | None:
         return decimal_to_int(value)
     if isinstance(value, str):
         stripped = value.strip()
-        return int(stripped) if stripped else None
+        if not stripped:
+            return None
+        # Raised after the ``except``, for the reason ``as_datetime`` gives.
+        parsed: int | None
+        try:
+            parsed = int(stripped)
+        except ValueError:
+            parsed = None
+        if parsed is None:
+            raise WireFormatError(f"{bounded_repr(value)} is not a whole number")
+        return parsed
     raise TypeError(f"cannot read {type(value).__name__} ({value!r}) as a count")
 
 
@@ -897,6 +907,9 @@ def as_datetime(value: Any) -> datetime:
                 break
         else:
             digits, rest = tail, ""
+        # Checked here because the zero padding below would hide it.
+        if rest and rest[0] not in "+-":
+            raise WireFormatError(f"{bounded_repr(value)} is not an RFC-3339 timestamp")
         text = f"{head}.{digits[:6]:0<6}{rest}"
     # Raised after the ``except``, not inside it: ``fromisoformat``'s own
     # ``ValueError`` quotes the whole string, and chained as ``__cause__``, or
@@ -911,7 +924,12 @@ def as_datetime(value: Any) -> datetime:
         raise WireFormatError(f"{bounded_repr(value)} is not an RFC-3339 timestamp")
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+    try:
+        return parsed.astimezone(timezone.utc)
+    except OverflowError as exc:
+        raise WireFormatError(
+            f"{bounded_repr(value)} is outside the representable datetime range"
+        ) from exc
 
 
 def as_date(value: Any) -> date | None:

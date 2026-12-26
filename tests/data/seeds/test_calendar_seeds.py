@@ -302,7 +302,10 @@ def test_malformed_coverage_rejects_the_file(coverage: list[str], match: str) ->
         # The right zone for the bank, never another one.
         (f"FOMC,2027-01-26,2027-01-27,14:00,Europe/London,{_URL},", "timezone"),
         (f"FED,2027-01-26,2027-01-27,14:00,America/New_York,{_URL},", "bank"),
-        (f"FOMC,2027-01-26,2026-12-09,14:00,America/New_York,{_URL},", "2027"),
+        (
+            f"FOMC,2026-12-08,2026-12-09,14:00,America/New_York,{_URL},",
+            "not in the file's year 2027",
+        ),
         (f"FOMC,2027-01-28,2027-01-27,14:00,America/New_York,{_URL},", "meeting_start"),
         ("FOMC,2027-01-26,2027-01-27,14:00,America/New_York,,", "source_url"),
         (f"FOMC,2027-01-26,2027-01-27,14:00,America/New_York,{_URL}", "fields"),

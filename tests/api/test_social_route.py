@@ -912,6 +912,22 @@ def test_stocktwits_is_degraded_while_a_walk_is_stalled(
     assert "09:12" in row["detail"]
 
 
+@pytest.mark.parametrize(
+    ("front", "named"),
+    [
+        (et(2026, 12, 16, 9, 12), "09:12"),
+        (et(2026, 12, 15, 9, 12), "Tue 09:12"),
+        (et(2026, 12, 10, 9, 12), "Thu 09:12"),
+        (et(2026, 12, 9, 9, 12), "Wed Dec 9 09:12"),
+        (et(2026, 12, 8, 9, 12), "Tue Dec 8 09:12"),
+    ],
+)
+def test_a_stall_a_week_old_is_named_with_its_date(front: datetime, named: str) -> None:
+    now = et(2026, 12, 16, 12, 0)
+
+    assert social_module._stalled_at("HD", front, now) == f"HD stalled at {named} ET"
+
+
 def test_stocktwits_is_degraded_while_refused_and_says_when_counts_resume(
     make_client: ClientFactory, db_engine: Engine
 ) -> None:

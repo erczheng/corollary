@@ -243,10 +243,14 @@ async def test_dropping_a_bucket_is_logged_with_the_rule_and_both_lengths(
     [
         pytest.param("1e999999999999", id="memoryerror-before"),
         pytest.param("1e99999999", id="hung-before"),
+        pytest.param("1786492800000", id="milliseconds"),
+        pytest.param("99999999999999999999", id="past-any-date"),
+        pytest.param("null", id="null"),
+        pytest.param('"soon"', id="text"),
     ],
 )
 @pytest.mark.asyncio
-async def test_a_timestamp_too_large_for_an_int_is_a_broker_error(
+async def test_a_timestamp_that_names_no_date_is_a_broker_error(
     make_broker, stamp: str
 ) -> None:
     """A float literal decodes to a Decimal, and ``int()`` of this one raised

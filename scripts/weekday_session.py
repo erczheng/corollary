@@ -702,22 +702,22 @@ def configure_logging() -> None:
 def main() -> int:
     configure_logging()
     awake = KeepAwake(call=execution_state_call())
-    with httpx.Client() as client:
-        effects = Effects(
-            health=lambda: http_health(client),
-            env_file_present=ENV_FILE.exists,
-            launch=UvicornServer.launch,
-            hold_awake=awake.hold,
-            release_awake=awake.release,
-            clock=utc_now,
-            sleep=wall.sleep,
-        )
-        try:
+    try:
+        with httpx.Client() as client:
+            effects = Effects(
+                health=lambda: http_health(client),
+                env_file_present=ENV_FILE.exists,
+                launch=UvicornServer.launch,
+                hold_awake=awake.hold,
+                release_awake=awake.release,
+                clock=utc_now,
+                sleep=wall.sleep,
+            )
             outcome = run_weekday_session(effects)
-        except Exception as exc:
-            _log("crashed", "the weekday session runner failed", error_type=type(exc).__name__,
-                 at=utc_now(), level=logging.ERROR)
-            return int(Exit.SERVER_FAILED)
+    except Exception as exc:
+        _log("crashed", "the weekday session runner failed", error_type=type(exc).__name__,
+             at=utc_now(), level=logging.ERROR)
+        return int(Exit.SERVER_FAILED)
     _log("exit", f"exiting {outcome.name}", exit_code=int(outcome), at=utc_now())
     return int(outcome)
 

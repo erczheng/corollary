@@ -67,6 +67,7 @@ from corollary.api.operator import (
     notify_after_response,
     settings_notice,
 )
+from corollary.api.routes.engine import scrubbed_stored_reason
 from corollary.api.schemas import (
     ApiKeyPresence,
     ApiModel,
@@ -102,6 +103,7 @@ from corollary.data.providers.alpaca import (
 )
 from corollary.data.providers.finnhub import FINNHUB_API_KEY_ENV
 from corollary.data.providers.fred import FRED_API_KEY_ENV
+from corollary.data.providers.massive import MASSIVE_API_KEY_ENV
 from corollary.db.models import (
     ENGINE_STATE_ID,
     RISK_LIMIT_RANGES,
@@ -346,8 +348,7 @@ class _KeyMeta(NamedTuple):
     optional: bool
 
 
-#: Credentials listed by ``GET /keys`` (omits ``OPENFIGI_API_KEY`` and
-#: ``SEC_USER_AGENT``, which are in ``.env.example`` and ``secret_env``).
+#: Every credential in ``corollary.secret_env``, listed by ``GET /keys``.
 #:
 #: ``COROLLARY_DATABASE_URL`` is absent on purpose: it is a SQLite path, not a
 #: credential, and listing it under "API keys" would imply otherwise.
@@ -359,7 +360,9 @@ _KEY_CATALOGUE: Final[tuple[_KeyMeta, ...]] = (
     _KeyMeta("ANTHROPIC_API_KEY", "LLM enrichment + Research chat", False),
     _KeyMeta("FINNHUB_API_KEY", "News, sentiment, earnings calendar, analyst consensus", False),
     _KeyMeta("FRED_API_KEY", "Macro series", False),
-    _KeyMeta("MASSIVE_API_KEY", "Market data fallback — unused", True),
+    _KeyMeta(MASSIVE_API_KEY_ENV, "News discovery feed + its sentiment", False),
+    _KeyMeta("SEC_USER_AGENT", "SEC contact line — sector fund holdings", False),
+    _KeyMeta("OPENFIGI_API_KEY", "Higher OpenFIGI limits — works without it", True),
     _KeyMeta("DISCORD_WEBHOOK_URL", "Discord notification channel", True),
 )
 
@@ -777,9 +780,9 @@ def _feed_help(meta: _FeedMeta, stored: str, env: Mapping[str, str]) -> str:
     """The static help, plus whatever the running process disagrees about.
 
     The provider reads these variables from the environment; Settings edits
-    the table. Until the process restarts those are two different values, and
-    a page that shows the stored one without saying so is claiming the engine
-    is doing something it is not.
+    the table, which the provider never reads. A page that shows the stored
+    value without saying so is claiming the engine is doing something it is
+    not.
     """
     running = (env.get(meta.env_var) or "").strip().lower()
     if not running:
@@ -791,8 +794,8 @@ def _feed_help(meta: _FeedMeta, stored: str, env: Mapping[str, str]) -> str:
         )
     if running != stored:
         return (
-            f"{meta.help} The running process is using {running!r} from "
-            f"{meta.env_var}; this setting takes effect on restart."
+            f"{meta.help} The provider is using {running!r} from "
+            f"{meta.env_var}; saving a value here does not change that."
         )
     return meta.help
 
@@ -973,7 +976,7 @@ def write_feeds(
                     "event": "settings_feed_divergence",
                     "rule": (
                         "the provider reads the environment and Settings edits "
-                        "the table; the two diverge until a restart"
+                        "the table; a change here does not reach the provider"
                     ),
                     "field": meta.env_var,
                     "at": at.isoformat(),
@@ -1262,7 +1265,9 @@ def read_audit(
 # --------------------------------------------------------------------------
 
 
-def _alpaca_source(session: Session, env: Mapping[str, str]) -> DataSourceStatus:
+def _alpaca_source(
+    session: Session, env: Mapping[str, str], request: Request
+) -> DataSourceStatus:
     """Alpaca's status, from the two facts the server actually has.
 
     ``connected`` here means *credentials are configured and the engine is not
@@ -1304,7 +1309,9 @@ def _alpaca_source(session: Session, env: Mapping[str, str]) -> DataSourceStatus
             ),
         )
     if state.halted:
-        reason = state.halted_reason or "no reason recorded"
+        reason = (
+            scrubbed_stored_reason(request, state.halted_reason) or "no reason recorded"
+        )
         return DataSourceStatus(
             name=name,
             status="degraded",
@@ -1351,11 +1358,35 @@ def _finnhub_source(env: Mapping[str, str]) -> DataSourceStatus:
     )
 
 
-def _fred_source(env: Mapping[str, str]) -> DataSourceStatus:
+#: The scheduled jobs that refresh FRED's three stored series.
+_FRED_JOBS: Final = ("fred_dgs3mo", "fred_macro")
+
+
+def _fred_problem(status: Mapping[str, JobStatus] | None) -> str | None:
+    """Why FRED's series may be stale, or ``None`` when both jobs' last run was clean.
+
+    A run skipped because the stored series is already current is clean.
+    """
+    if status is None:
+        return "This app is running no scheduler, so nothing refreshes them."
+    for name in _FRED_JOBS:
+        job = status.get(name)
+        if job is None or job.stopped:
+            return f"{name} is not running, so its series are not refreshed."
+        if job.failing:
+            return f"{name}'s latest run failed ({job.last_error_type})."
+        if job.last_success is None and job.last_skipped is None:
+            return f"{name} has not finished a run since the app started."
+    return None
+
+
+def _fred_source(
+    env: Mapping[str, str], status: Mapping[str, JobStatus] | None
+) -> DataSourceStatus:
     """FRED: the three stored series (``DGS3MO``, ``VIXCLS``, ``BAMLH0A0HYM2``).
 
-    All three are refreshed by scheduled jobs. There is no per-render probe
-    of FRED or of the stored observation's age; the chain states which rate
+    The status is the refresh jobs' latest outcome. There is no per-render
+    probe of FRED or of the stored observation's age; the chain states which rate
     each derived greek used (``riskFreeRateSource``), and Pulse and the
     composite date every value they show.
     """
@@ -1381,15 +1412,34 @@ def _fred_source(env: Mapping[str, str]) -> DataSourceStatus:
                 f"the labelled {fallback} default. {macro}"
             ),
         )
+    problem = _fred_problem(status)
     return DataSourceStatus(
         name=name,
-        status="degraded",
+        status="connected" if problem is None else "degraded",
         detail=(
-            "Key present. The risk-free rate behind derived greeks is live: "
-            "FRED's DGS3MO, refreshed by the scheduler, with the labelled "
-            f"{fallback} default only until a first observation is stored. "
-            f"{macro}"
+            f"Key present. {problem or 'The latest refresh of each was clean.'} "
+            f"{macro} The labelled {fallback} default stands in for DGS3MO only "
+            "until a first observation is stored."
         ),
+    )
+
+
+def _sentiment_source(env: Mapping[str, str]) -> DataSourceStatus:
+    """The two audited label sources: the rules tier, and Massive's own tags."""
+    audit = (
+        "The weekly audit measures each source against realized return and can "
+        "demote it; the accuracy table on this page is its stored result."
+    )
+    has_massive = _is_set(env, MASSIVE_API_KEY_ENV)
+    sources = (
+        "Headlines are labelled by the rules tier and by Massive's own sentiment."
+        if has_massive
+        else f"{MASSIVE_API_KEY_ENV} not set: only the rules tier labels headlines."
+    )
+    return DataSourceStatus(
+        name="News sentiment (PRD §9)",
+        status="connected" if has_massive else "degraded",
+        detail=f"{sources} {audit}",
     )
 
 
@@ -1479,20 +1529,9 @@ def read_sources(
     (``corollary.api.social``), so the row and the panel cannot disagree.
     """
     return [
-        _alpaca_source(session, env),
+        _alpaca_source(session, env, request),
         _finnhub_source(env),
-        _fred_source(env),
+        _fred_source(env, status),
         _stocktwits_source(session, now, positions, status, request),
-        DataSourceStatus(
-            name="News sentiment (PRD §9)",
-            status="disconnected",
-            detail=(
-                "Sample data — the accuracy table on this page is a fixture. "
-                "No sentiment has been scored and none has been measured "
-                "against realized return, so nothing here can be demoted by "
-                "the floor. Alpaca and Finnhub both publish news without a "
-                "sentiment field, and Finnhub's sentiment endpoint is "
-                "paywalled."
-            ),
-        ),
+        _sentiment_source(env),
     ]

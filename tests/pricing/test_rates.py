@@ -86,7 +86,7 @@ def test_the_conversion_is_exact_decimal_and_refuses_a_float() -> None:
 
 def test_a_yield_with_no_logarithm_is_refused() -> None:
     """``1 + y*t <= 0`` has no ``ln``; refused by name rather than as a Decimal trap."""
-    with pytest.raises(ValueError, match="1 \+ y"):
+    with pytest.raises(ValueError, match=r"1 \+ y"):
         continuous_rate_from_bill_yield(Decimal(-5))
 
 

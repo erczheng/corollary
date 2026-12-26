@@ -178,7 +178,9 @@ class MarketCap:
                 "figure. Absence is MarketCapStatus.NOT_FILED or UNAVAILABLE, "
                 "never a value."
             )
-        if value <= 0:
+        # Rounded first: 40 cents is above zero and rounds to a zero.
+        dollars = value.quantize(WHOLE_DOLLAR, rounding=ROUND_HALF_UP)
+        if dollars <= 0:
             raise ValueError(
                 f"market cap for {symbol} is {value}, which is not a value. A "
                 "dollar column may not carry a zero or a negative: absence is "
@@ -187,7 +189,7 @@ class MarketCap:
             )
         return cls(
             symbol=symbol,
-            value=value.quantize(WHOLE_DOLLAR, rounding=ROUND_HALF_UP),
+            value=dollars,
             status=MarketCapStatus.REPORTED,
         )
 

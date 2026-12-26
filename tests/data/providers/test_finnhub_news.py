@@ -272,6 +272,34 @@ async def test_a_capped_window_is_re_requested_for_today_alone_and_merged(
 
 
 @pytest.mark.asyncio
+async def test_a_capped_window_logs_that_its_older_day_may_be_cut(
+    make_provider: ProviderFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Today alone is whole, but the window's cut came out of the day before."""
+    provider, transport = make_provider(
+        by_window(
+            {
+                ("2026-09-23", "2026-09-24"): (
+                    200,
+                    synthetic_rows(COMPANY_NEWS_CAP_THRESHOLD, day=TODAY),
+                ),
+                ("2026-09-24", "2026-09-24"): (200, synthetic_rows(120, day=TODAY)),
+            }
+        )
+    )
+    with caplog.at_level(logging.INFO):
+        result = await provider.company_news("NVDA", YESTERDAY, TODAY)
+
+    assert len(transport.requests) == 2
+    assert result.overflow_date is None
+    [event] = events(caplog, "finnhub_company_news_older_day_cut")
+    assert getattr(event, "symbol") == "NVDA"
+    assert getattr(event, "from_date") == "2026-09-23"
+    assert getattr(event, "rows") == COMPANY_NEWS_CAP_THRESHOLD
+    assert "NVDA" in event.getMessage() and "2026-09-23" in event.getMessage()
+
+
+@pytest.mark.asyncio
 async def test_today_alone_still_at_the_cap_is_logged_and_not_retried(
     make_provider: ProviderFactory, caplog: pytest.LogCaptureFixture
 ) -> None:

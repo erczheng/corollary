@@ -94,6 +94,7 @@ from corollary.api.schemas import (
     PortfolioHistoryResponse,
     Trend,
 )
+from corollary.calendars import NYSE_TZ
 from corollary.db.models import (
     CASH_SESSION_ACTIVE_PREFIX,
     CASH_SESSION_AUDIT_FIELD,
@@ -257,12 +258,14 @@ def _margin_summary(account: Account) -> MarginSummary:
     elif margin_class is MarginClass.PATTERN_DAY_TRADER:
         note = (
             f"The broker reports a multiplier of {multiplier} — a pattern "
-            f"day-trader margin account — so buying power is {multiplier}× cash."
+            f"day-trader margin account — so buying power can reach {multiplier}× "
+            "the equity that open positions do not tie up as margin."
         )
     elif margin_class is MarginClass.REG_T:
         note = (
             f"The broker reports a multiplier of {multiplier}, so buying power "
-            f"is {multiplier}× cash."
+            f"can reach {multiplier}× the equity that open positions do not tie "
+            "up as margin."
         )
     else:
         note = (
@@ -560,14 +563,16 @@ def _transfer_item(row: NonTradeActivity) -> ActivityItem | None:
             return None
         # A transfer you cannot see is worse than one dated to midnight of its
         # own settlement date, so the row survives and the substitution is on
-        # the record. UTC, because the date is a date and localising it would
-        # move it a day on any afternoon in New York.
-        when = datetime.combine(row.activity_date, time.min, tzinfo=timezone.utc)
+        # the record. Midnight in New York, because the page shows Eastern time
+        # and midnight UTC is the evening before there.
+        when = datetime.combine(
+            row.activity_date, time.min, tzinfo=NYSE_TZ
+        ).astimezone(timezone.utc)
         logger.info(
             "a cash activity had no created_at; dated from its settlement date",
             extra={
                 "event": "transfer_time_from_settlement_date",
-                "rule": "a settlement date is a date, read as UTC midnight",
+                "rule": "a settlement date is a date, read as midnight in New York",
                 "at": datetime.now(timezone.utc).isoformat(),
                 "activity_id": row.id,
                 "activity_date": row.activity_date.isoformat(),

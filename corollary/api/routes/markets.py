@@ -320,6 +320,10 @@ MARKET_CAP_RETRY_TTL: Final = timedelta(minutes=5)
 #: Markets poll's 400ms freshness.
 SECTOR_SNAPSHOT_TTL: Final = timedelta(seconds=60)
 
+#: How many calendar days back :func:`_latest_session` looks. The longest
+#: gap between NYSE sessions is four days.
+LATEST_SESSION_SEARCH_DAYS: Final = 10
+
 #: FRED's VIX close (C11). A series id, not a feed name.
 VIX_SERIES: Final = "VIXCLS"
 
@@ -1102,6 +1106,40 @@ def _session_date(bar: Bar) -> date:
     accident and wrong the moment the stamp convention changes.
     """
     return bar.at.astimezone(EASTERN).date()
+
+
+def _price_session(snapshot: StockSnapshot, spot: Spot) -> date | None:
+    """The session ``spot`` belongs to: the daily bar's, or a later one's morning.
+
+    The feed opens no daily bar before the market does, so a pre-market price
+    sits beside the last completed session's bar.
+    """
+    if snapshot.daily_bar is None:
+        return None
+    bar_day = _session_date(snapshot.daily_bar)
+    priced_on = spot.at.astimezone(EASTERN).date()
+    if priced_on > bar_day and nyse_session_open(priced_on) is not None:
+        return priced_on
+    return bar_day
+
+
+def _previous_close(snapshot: StockSnapshot, spot: Spot) -> Decimal | None:
+    """The close of the last session before the one ``spot`` belongs to."""
+    daily = snapshot.daily_bar
+    if daily is not None and _price_session(snapshot, spot) != _session_date(daily):
+        return daily.close
+    return snapshot.previous_close
+
+
+def _latest_session(now: datetime) -> date | None:
+    """The session in progress at ``now``, else the last one that opened."""
+    today = now.astimezone(EASTERN).date()
+    for days_back in range(LATEST_SESSION_SEARCH_DAYS):
+        day = today - timedelta(days=days_back)
+        opens = nyse_session_open(day)
+        if opens is not None and opens <= now:
+            return day
+    return None
 
 
 def _in_regular_session(at: datetime) -> bool:
@@ -1931,7 +1969,7 @@ async def stocks(
             unpriced.append(symbol)
             continue
         price = spot.price
-        previous = snapshot.previous_close
+        previous = _previous_close(snapshot, spot)
         # Both halves of relative volume, from one feed. Never the snapshot's
         # daily bar, which is IEX on this plan while the series is SIP -- see
         # `_fetch_session_volumes`.
@@ -2080,7 +2118,7 @@ async def underlyings(
             unpriced.append(symbol)
             continue
         price = spot.price
-        previous = snapshot.previous_close
+        previous = _previous_close(snapshot, spot)
         traded_today = _has_traded_today(snapshot, today=today)
         history = [
             point
@@ -2237,6 +2275,7 @@ async def chain(
         )
     }
 
+    session = _latest_session(caches.now())
     rows: list[OptionContract] = []
     unreadable: list[str] = []
     for occ_symbol, snapshot in snapshots.items():
@@ -2251,7 +2290,11 @@ async def chain(
             # a 200-row chain.
             unreadable.append(occ_symbol)
             continue
-        rows.append(_chain_row(occ_symbol, occ, snapshot, terms.get(occ_symbol)))
+        rows.append(
+            _chain_row(
+                occ_symbol, occ, snapshot, terms.get(occ_symbol), session=session
+            )
+        )
 
     if unreadable:
         logger.warning(
@@ -2283,14 +2326,20 @@ def _chain_row(
     occ: OccSymbol,
     snapshot: OptionSnapshot,
     terms: ContractTerms | None,
+    *,
+    session: date | None,
 ) -> OptionContract:
-    """One chain row. Every absent input stays absent."""
+    """One chain row. Every absent input stays absent.
+
+    The daily bar is the contract's last *traded* session, which can be weeks
+    old. Volume and change are served only when that is ``session``; an older
+    bar's close is the previous close.
+    """
     quote = snapshot.latest_quote
-    previous = (
-        None
-        if snapshot.previous_daily_bar is None
-        else snapshot.previous_daily_bar.close
-    )
+    daily = snapshot.daily_bar
+    traded = daily is not None and _session_date(daily) == session
+    settled = snapshot.previous_daily_bar if traded or daily is None else daily
+    previous = None if settled is None else settled.close
     last = _contract_last(snapshot)
     iv, iv_source = _analytics(snapshot)
     # Decision 19: the rate a derived IV was solved at, stated beside it --
@@ -2304,14 +2353,14 @@ def _chain_row(
         type=_RIGHT[occ.option_type],
         last=last,
         previous_close=previous,
-        change=_change(last, previous),
-        change_pct=_change_pct(last, previous),
+        change=_change(last, previous) if traded else None,
+        change_pct=_change_pct(last, previous) if traded else None,
         # `bp: 0` means "no active bid", not "the bid is zero dollars". 49 of
         # the 100 contracts on a recorded NVDA page are bid-less; rendering
         # them at $0.00 invents a price on half the chain.
         bid=None if quote is None else quote.bid,
         ask=None if quote is None else quote.ask,
-        volume=snapshot.volume,
+        volume=snapshot.volume if traded else None,
         # Decision 10: populated on most contracts, genuinely absent on
         # newly-listed ones, and never coerced. A null is a claim about the
         # data; a zero would be a claim about the market.
@@ -2664,25 +2713,26 @@ async def _rank_sectors(
 ) -> PulseTopSector | PulseUnavailable:
     """One snapshot request for the eleven funds, ranked by the table's change rule.
 
-    The change is :func:`_change_pct` over ``snapshot.price`` and
-    ``snapshot.previous_close`` -- the Markets table's rule -- and the highest
+    The change is :func:`_change_pct` over :func:`_spot` and
+    :func:`_previous_close` -- the Markets table's rule -- and the highest
     wins, ties broken by symbol. A fund with no price or no previous close is
-    not ranked and not counted in ``answered``. ``sessionDate`` is the winning
-    fund's daily-bar session.
+    not ranked and not counted in ``answered``. ``sessionDate`` is the session
+    of the winning fund's price.
     """
     snapshots = await caches.sector_snapshots.resolve(
         symbols,
         now=caches.now(),
         fetch=lambda: provider.stock_snapshots(symbols),
     )
-    ranked: list[tuple[Decimal, str, StockSnapshot]] = []
+    ranked: list[tuple[Decimal, str, date | None]] = []
     for etf in symbols:
         snapshot = snapshots.get(etf)
-        if snapshot is None:
+        spot = _spot(snapshot) if snapshot is not None else None
+        if snapshot is None or spot is None:
             continue
-        change = _change_pct(snapshot.price, snapshot.previous_close)
+        change = _change_pct(spot.price, _previous_close(snapshot, spot))
         if change is not None:
-            ranked.append((change, etf, snapshot))
+            ranked.append((change, etf, _price_session(snapshot, spot)))
     if not ranked:
         return PulseUnavailable(
             unavailable_reason=(
@@ -2691,13 +2741,12 @@ async def _rank_sectors(
             )
         )
     ranked.sort(key=lambda entry: (-entry[0], entry[1]))
-    change, etf, snapshot = ranked[0]
-    daily = snapshot.daily_bar
+    change, etf, session = ranked[0]
     return PulseTopSector(
         etf=etf,
         sector=SPDR_SECTORS[etf],
         change_pct=change,
-        session_date=None if daily is None else _session_date(daily),
+        session_date=session,
         answered=len(ranked),
         of=len(symbols),
         feed=provider.stock_snapshot_feed,

@@ -306,6 +306,15 @@ def test_an_allowlisted_hit_is_quiet_and_its_neighbour_is_not(rules_lint: Module
     assert [(h.rule, h.line) for h in hits] == [("PY-SESSION-TIME", 3)]
 
 
+def test_a_byte_order_mark_hides_nothing(rules_lint: ModuleType, tmp_path: Path) -> None:
+    """PowerShell writes one, and Python imports the file all the same."""
+    assert _hits(rules_lint, tmp_path, "corollary/x.py", "\ufeffimport dotenv\n", "PY-DOTENV")
+
+
+def test_python_that_does_not_parse_is_a_hit_not_a_pass(rules_lint: ModuleType, tmp_path: Path) -> None:
+    assert _hits(rules_lint, tmp_path, "corollary/x.py", "import dotenv\ndef (\n", "LINT-UNREADABLE")
+
+
 # ----------------------------------------------------------------- comment blanking
 
 

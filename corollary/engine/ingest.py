@@ -626,7 +626,9 @@ class IngestService:
         # ALL, and nested — the two-hop join has no other source for the
         # leg-id -> parent-id map, and a one-hop join groups nothing at all
         # while looking exactly like a history of single-leg orders.
-        orders = await self._broker.orders(status=OrderQueryStatus.ALL)
+        orders = await self._broker.orders(
+            status=OrderQueryStatus.ALL, before_page=self._require_permission
+        )
 
         # The whole row, not only its id: a correction can keep the id.
         if orders != self._orders or any(
@@ -1373,6 +1375,9 @@ class IngestService:
         appeared carries a NULL ``position_intent``, and the run that finally
         joins it should fill that in rather than leaving the table permanently
         less certain than the process is.
+
+        The other direction is refused: a pass that could not see the order
+        knows no intent and no group, and that does not unsay the stored ones.
         """
         desired = self._fill_values(ledger)
         existing = {
@@ -1391,6 +1396,8 @@ class IngestService:
                 continue
             changed = False
             for column, value in values.items():
+                if value is None and column in ("position_intent", "group_id"):
+                    continue
                 if getattr(row, column) != value:
                     setattr(row, column, value)
                     changed = True

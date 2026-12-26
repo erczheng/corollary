@@ -67,6 +67,13 @@ def test_a_bash_gh_pr_create_that_printed_a_url_is_an_opened_pr(hook: ModuleType
     assert hook.opened_pr(_bash(command, f"{URL}\n")) == URL
 
 
+def test_another_commands_already_exists_does_not_hide_the_new_pr(hook: ModuleType) -> None:
+    command = "git checkout -b fix; git push -u origin fix; gh pr create --fill"
+    payload = _bash(command, f"{URL}\n")
+    payload["tool_response"]["stderr"] = "fatal: a branch named 'fix' already exists\n"
+    assert hook.opened_pr(payload) == URL
+
+
 @pytest.mark.parametrize(
     ("command", "stdout"),
     [

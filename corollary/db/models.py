@@ -355,10 +355,9 @@ class LimitRange(NamedTuple):
     whole: bool
 
 
-#: Per-limit ranges. These mirror ``web/src/lib/settings.ts``
-#: ``validateRiskLimit`` and the ``min``/``max`` on each entry of
-#: ``RISK_LIMITS``, and the mirroring is checked by
-#: ``test_the_ranges_match_the_settings_page``.
+#: Per-limit ranges. ``GET /api/settings`` serves them to the Settings page.
+#: The ``min``/``max`` on each entry of ``RISK_LIMITS`` in
+#: ``web/src/lib/mockData.ts`` repeat them by hand, and no test compares the two.
 #:
 #: The server is authoritative — CLAUDE.md rule 4 is explicit that a value
 #: arriving from the client is never trusted — but it must not silently
@@ -383,6 +382,9 @@ RISK_LIMIT_RANGES: Mapping[str, LimitRange] = {
 #: changing both together.
 RISK_LIMIT_ABSOLUTE_MAX = Decimal("1000")
 
+#: The most characters a stored ceiling may take, in ``Money``'s spelling.
+_RISK_LIMIT_MAX_CHARS = 24
+
 #: The same rules again, as SQL, because rule 4 says the engine enforces
 #: limits and Python is not the only way into this file.
 #:
@@ -398,7 +400,7 @@ RISK_LIMIT_ABSOLUTE_MAX = Decimal("1000")
 #: a distinct way to disable the risk manager.
 _RISK_LIMIT_VALUE_CHECK = (
     "typeof(value) = 'text' "
-    "AND length(value) BETWEEN 1 AND 24 "
+    f"AND length(value) BETWEEN 1 AND {_RISK_LIMIT_MAX_CHARS} "
     "AND value GLOB '[0-9]*' "
     "AND NOT value GLOB '*[^0-9.]*' "
     "AND value GLOB '*[1-9]*' "
@@ -445,6 +447,12 @@ def validate_risk_limit(key: str | None, value: Decimal) -> None:
         raise ValueError(
             f"risk limit {key or '(unnamed)'} must be greater than zero, got {value} — "
             "a zero or negative ceiling rejects every trade"
+        )
+    length = len(format(value, "f"))
+    if length > _RISK_LIMIT_MAX_CHARS:
+        raise ValueError(
+            f"risk limit {key or '(unnamed)'} must be written in at most "
+            f"{_RISK_LIMIT_MAX_CHARS} characters, got {length}"
         )
 
     limit_range = RISK_LIMIT_RANGES.get(key or "")

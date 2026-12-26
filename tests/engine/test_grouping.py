@@ -20,7 +20,7 @@ import asyncio
 import functools
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -787,6 +787,124 @@ def test_the_same_holding_is_not_claimed_by_two_orders() -> None:
     (decline,) = result.declined
     assert decline.rule is DeclineRule.LEG_ALREADY_GROUPED
     assert decline.order_id == "second"
+
+
+PUT_690, PUT_700 = "SPY270115P00690000", "SPY270115P00700000"
+CALL_760, CALL_770 = "SPY270115C00760000", "SPY270115C00770000"
+
+OPEN_SPREAD = [
+    (PUT_690, PositionIntent.BUY_TO_OPEN, 1),
+    (PUT_700, PositionIntent.SELL_TO_OPEN, 1),
+]
+CLOSE_SPREAD = [
+    (PUT_690, PositionIntent.SELL_TO_CLOSE, 1),
+    (PUT_700, PositionIntent.BUY_TO_CLOSE, 1),
+]
+OPEN_CONDOR = [
+    *OPEN_SPREAD,
+    (CALL_760, PositionIntent.SELL_TO_OPEN, 1),
+    (CALL_770, PositionIntent.BUY_TO_OPEN, 1),
+]
+
+
+def spread_order(
+    order_id: str,
+    legs: Sequence[tuple[str, PositionIntent, int]],
+    *,
+    hour: int,
+    units: int = 1,
+) -> Order:
+    return mleg_order(
+        order_id, legs, net_price=Decimal("-1.10"), units=units, at=_AT.replace(hour=hour)
+    )
+
+
+def condor_positions() -> tuple[BrokerPosition, ...]:
+    return (
+        make_position(PUT_690, 1),
+        make_position(PUT_700, -1),
+        make_position(CALL_760, -1),
+        make_position(CALL_770, 1),
+    )
+
+
+@pytest.mark.risk
+@pytest.mark.parametrize("closed_by", ["one order", "one order a leg"])
+def test_a_closed_spread_does_not_claim_legs_a_later_order_opened(closed_by: str) -> None:
+    """Claimed by the old spread, the condor's call wing reads as a naked short."""
+    close = spread_order("closed", CLOSE_SPREAD, hour=18)
+    closing = (
+        [close]
+        if closed_by == "one order"
+        else [replace(leg, order_class=OrderClass.SIMPLE) for leg in close.legs]
+    )
+    result = group_positions(
+        condor_positions(),
+        [
+            spread_order("old", OPEN_SPREAD, hour=17),
+            *closing,
+            spread_order("condor", OPEN_CONDOR, hour=19),
+        ],
+    )
+
+    (condor,) = result.positions
+    assert condor.order_id == "condor"
+    assert condor.risk_class is RiskClass.DEFINED
+    assert {d.order_id: d.rule for d in result.declined}["old"] is DeclineRule.CLOSED_SINCE
+
+
+@pytest.mark.risk
+def test_closing_one_of_two_open_spreads_leaves_the_older_one_its_legs() -> None:
+    result = group_positions(
+        (make_position(PUT_690, 1), make_position(PUT_700, -1)),
+        [
+            spread_order("first", OPEN_SPREAD, hour=17),
+            spread_order("second", OPEN_SPREAD, hour=18),
+            spread_order("closed", CLOSE_SPREAD, hour=19),
+        ],
+    )
+    assert [group.order_id for group in result.groups] == ["first"]
+
+
+def _missing_opener(orders: list[Order]) -> list[Order]:
+    """The close belongs to a spread opened before this history starts."""
+    return orders[:2]
+
+
+def _no_fill_time(orders: list[Order]) -> list[Order]:
+    close = orders[1]
+    untimed = tuple(replace(leg, filled_at=None) for leg in close.legs)
+    return [orders[0], replace(close, filled_at=None, legs=untimed), orders[2]]
+
+
+@pytest.mark.risk
+@pytest.mark.parametrize("obscure", [_missing_opener, _no_fill_time])
+def test_a_history_that_cannot_prove_the_close_leaves_the_spread_grouped(
+    obscure: Callable[[list[Order]], list[Order]],
+) -> None:
+    orders = [
+        spread_order("first", OPEN_SPREAD, hour=17),
+        spread_order("closed", CLOSE_SPREAD, hour=18),
+        spread_order("second", OPEN_SPREAD, hour=19),
+    ]
+    result = group_positions(
+        (make_position(PUT_690, 1), make_position(PUT_700, -1)), obscure(orders)
+    )
+    assert [group.order_id for group in result.groups] == ["first"]
+
+
+@pytest.mark.risk
+def test_a_spread_with_one_leg_closed_and_bought_back_stays_grouped() -> None:
+    """Its other leg was never closed, so the spread was not either."""
+    close, reopen = (
+        replace(spread_order(name, legs, hour=hour).legs[0], order_class=OrderClass.SIMPLE)
+        for name, legs, hour in (("out", CLOSE_SPREAD, 18), ("back", OPEN_SPREAD, 19))
+    )
+    result = group_positions(
+        (make_position(PUT_690, 1), make_position(PUT_700, -1)),
+        [spread_order("spread", OPEN_SPREAD, hour=17), close, reopen],
+    )
+    assert [group.order_id for group in result.groups] == ["spread"]
 
 
 # --------------------------------------------------------------------------

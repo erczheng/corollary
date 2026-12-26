@@ -687,21 +687,21 @@ def configure_logging() -> None:
 
 def main() -> int:
     configure_logging()
-    with httpx.Client() as client:
-        effects = Effects(
-            health=lambda: http_health(client),
-            read_status=lambda: http_status(client),
-            env_file_present=ENV_FILE.exists,
-            launch=UvicornServer.launch,
-            clock=utc_now,
-            sleep=wall.sleep,
-        )
-        try:
+    try:
+        with httpx.Client() as client:
+            effects = Effects(
+                health=lambda: http_health(client),
+                read_status=lambda: http_status(client),
+                env_file_present=ENV_FILE.exists,
+                launch=UvicornServer.launch,
+                clock=utc_now,
+                sleep=wall.sleep,
+            )
             outcome = run_weekly_audit(effects)
-        except Exception as exc:
-            _log("crashed", "the weekly audit runner failed", error_type=type(exc).__name__,
-                 at=utc_now(), level=logging.ERROR)
-            return int(Exit.SERVER_FAILED)
+    except Exception as exc:
+        _log("crashed", "the weekly audit runner failed", error_type=type(exc).__name__,
+             at=utc_now(), level=logging.ERROR)
+        return int(Exit.SERVER_FAILED)
     _log("exit", f"exiting {outcome.name}", exit_code=int(outcome), at=utc_now())
     return int(outcome)
 

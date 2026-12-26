@@ -50,8 +50,9 @@ reachable from here even by accident.
 
 import logging
 import uuid
+from collections import deque
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Annotated, Final
@@ -227,18 +228,72 @@ def contract_label(symbol: str) -> str:
 _CloseKey = tuple[str, datetime, Decimal | None]
 
 
+def _close_key(fill: Fill) -> _CloseKey:
+    return (fill.symbol, fill.at, fill.price)
+
+
+@dataclass(frozen=True, slots=True)
+class _Slice:
+    """The part of one booked trade that one closing fill realized."""
+
+    qty: int
+    open_price: Decimal
+    pnl: Decimal
+    pnl_pct: Decimal | None
+
+
 def _slices_by_close(
     trades: Sequence[RealizedTrade],
-) -> dict[_CloseKey, list[RealizedTrade]]:
-    index: dict[_CloseKey, list[RealizedTrade]] = {}
-    for trade in trades:
-        index.setdefault(
-            (trade.symbol, trade.closed_at, trade.close_price), []
-        ).append(trade)
+) -> dict[_CloseKey, deque[_Slice]]:
+    """The booked trades under each close's key, oldest lot first."""
+    index: dict[_CloseKey, deque[_Slice]] = {}
+    for trade in sorted(trades, key=lambda trade: (trade.opened_at, trade.id)):
+        index.setdefault((trade.symbol, trade.closed_at, trade.close_price), deque()).append(
+            _Slice(trade.qty, trade.open_price, trade.pnl, trade.pnl_pct)
+        )
     return index
 
 
-def _weighted_pct(slices: Sequence[RealizedTrade]) -> Decimal | None:
+def _slices_by_fill(
+    fills: Sequence[Fill], trades: Sequence[RealizedTrade]
+) -> dict[str, list[_Slice]]:
+    """Each closing fill's own slices, by activity id. No contract is counted twice.
+
+    Fills can share a key, and then split its trades first in, first out. The
+    rows don't record which close booked which trade, so a trade that spans two
+    closes is cut: its P&L is the same on every contract. The last close takes
+    whatever is left, so everything booked is on some row.
+    """
+    closes: dict[_CloseKey, list[Fill]] = {}
+    for fill in sorted(fills, key=lambda fill: fill.id):
+        if _action_for(fill) in _CLOSING_ACTIONS:
+            closes.setdefault(_close_key(fill), []).append(fill)
+    booked = _slices_by_close(trades)
+
+    owned: dict[str, list[_Slice]] = {}
+    for key, sharing in closes.items():
+        left = booked.get(key, deque())
+        for fill in sharing[:-1]:
+            owned[fill.activity_id] = _take(left, fill.qty)
+        owned[sharing[-1].activity_id] = list(left)
+    return owned
+
+
+def _take(left: deque[_Slice], qty: int) -> list[_Slice]:
+    """Remove up to ``qty`` contracts from the front, cutting the last slice to fit."""
+    taken: list[_Slice] = []
+    while left and qty > 0:
+        head = left.popleft()
+        if head.qty > qty:
+            part = replace(head, qty=qty, pnl=head.pnl * qty / head.qty)
+            left.appendleft(replace(head, qty=head.qty - qty, pnl=head.pnl - part.pnl))
+            head = part
+        taken.append(head)
+        qty -= head.qty
+    return taken
+
+
+def _weighted_pct(slices: Sequence[_Slice]) -> Decimal | None:
     """Return on cost basis across every slice one close realized.
 
     A mean of the slices' percentages would be wrong whenever their bases
@@ -259,13 +314,13 @@ def _weighted_pct(slices: Sequence[RealizedTrade]) -> Decimal | None:
     """
     numerator = Decimal(0)
     weight = Decimal(0)
-    for trade in slices:
-        if trade.pnl_pct is None:
+    for part in slices:
+        if part.pnl_pct is None:
             continue
-        basis = trade.open_price * trade.qty
+        basis = part.open_price * part.qty
         if basis == 0:
             continue
-        numerator += trade.pnl_pct * basis
+        numerator += part.pnl_pct * basis
         weight += basis
     if weight == 0:
         return None
@@ -291,13 +346,13 @@ class LedgerRow:
     item: ActivityItem
     symbol: str
     action: ActivityAction
-    #: Contracts the fill moved, and the key its realized slices carry.
-    #: Both are re-stated here rather than read back off :attr:`item`, whose
-    #: ``quantity`` and ``price`` are nullable on the wire: the comparison
+    #: Contracts the fill moved, and how many of them its realized slices
+    #: book. ``qty`` is re-stated here rather than read back off :attr:`item`,
+    #: whose ``quantity`` is nullable on the wire: the comparison
     #: :func:`unbooked_closes` makes is about money, and "unknown" is not a
     #: number it may silently take as zero.
     qty: int
-    close_key: _CloseKey
+    booked: int
 
     def matches(self, needle: str) -> bool:
         """Substring, case-insensitive, over symbol, label and action."""
@@ -334,21 +389,19 @@ def ledger_rows(
     the caller's -- the route asks SQL for newest first -- because a fold that
     re-sorted would quietly disagree with the page it feeds.
     """
-    index = _slices_by_close(trades)
+    slices_of = _slices_by_fill(fills, trades)
     rows: list[LedgerRow] = []
     for fill in fills:
         action = _action_for(fill)
         if action is None:
             _refuse(fill, correlation_id)
             continue
-        close_key: _CloseKey = (fill.symbol, fill.at, fill.price)
+        slices = slices_of.get(fill.activity_id, [])
         pnl: Decimal | None = None
         pnl_pct: Decimal | None = None
-        if action in _CLOSING_ACTIONS:
-            slices = index.get(close_key)
-            if slices:
-                pnl = sum((trade.pnl for trade in slices), Decimal(0))
-                pnl_pct = _weighted_pct(slices)
+        if slices:
+            pnl = sum((part.pnl for part in slices), Decimal(0))
+            pnl_pct = _weighted_pct(slices)
         rows.append(
             LedgerRow(
                 item=ActivityItem(
@@ -370,7 +423,7 @@ def ledger_rows(
                 symbol=fill.symbol,
                 action=action,
                 qty=fill.qty,
-                close_key=close_key,
+                booked=sum(part.qty for part in slices),
             )
         )
     return rows
@@ -455,13 +508,11 @@ def unbooked_closes(
     rather than an absence, and premium times the multiplier is right on any
     contract -- so it books in full and its quantity reconciles.
     """
-    index = _slices_by_close(trades)
     missing: list[LedgerRow] = []
     for row in ledger_rows(fills, trades, correlation_id=correlation_id):
         if row.action not in _CLOSING_ACTIONS:
             continue
-        booked = sum(trade.qty for trade in index.get(row.close_key, ()))
-        if booked < row.qty:
+        if row.booked < row.qty:
             missing.append(row)
     return LedgerGap(
         count=len(missing), symbols=tuple(sorted({row.symbol for row in missing}))
@@ -643,9 +694,9 @@ def read_stats(
                 "event": "activity_stats_incomplete",
                 "rule": "a known-incomplete figure is stated, never quietly wrong",
                 "detail": (
-                    "a closing fill produced no realized_trade row; open "
-                    "question 4 refuses to book an adjusted contract's "
-                    "settlement rather than guess its deliverable"
+                    "a closing fill has more contracts than its "
+                    "realized_trade rows account for; GET "
+                    "/api/activity/rejections lists the recorded causes"
                 ),
                 "account": mode.value,
                 "not_booked": stats.not_booked,

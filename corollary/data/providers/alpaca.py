@@ -666,12 +666,10 @@ def _as_decimal(value: Any) -> Decimal | None:
 def _as_int(value: Any) -> int | None:
     """A count (a size, a volume, open interest), or ``None`` if absent.
 
-    ``wire.as_int`` reads a string with a bare ``int()``, so ``"abc"``,
-    ``"1.5"``, ``"1e3"`` and a string past Python's 4,300-digit conversion
-    limit all raise ``ValueError`` -- which ``translating`` would not have
-    caught, and which quotes the string. Both are replaced with ours, chain
-    cut, for the reason :func:`_as_decimal` gives. ``WireFormatError`` (a
-    non-finite ``Decimal``) is a ``ValueError`` too, so one clause covers it.
+    ``wire.as_int`` raises ``WireFormatError``, which quotes the string, for
+    ``"abc"``, ``"1.5"``, ``"1e3"`` and a string past Python's 4,300-digit
+    conversion limit. It is replaced with ours, chain cut, for the reason
+    :func:`_as_decimal` gives.
     """
     _refuse_container(value)
     try:
@@ -1352,7 +1350,7 @@ class AlpacaProvider(MarketDataProvider):
         Kept separate from :meth:`option_chain` so the vendor mapping stays
         honest — what Alpaca sent, and nothing computed. Every snapshot here
         reports ``AnalyticsSource.UNAVAILABLE`` unless the feed itself
-        supplied IV and greeks, which only OPRA does.
+        supplied IV and greeks, which ``indicative`` does for some contracts.
         """
         pages = await self._paginate(
             DATA_BASE_URL,
@@ -1460,7 +1458,7 @@ class AlpacaProvider(MarketDataProvider):
         mid = snapshot.latest_quote.mid if snapshot.latest_quote else None
         if mid is None:
             return _unavailable(
-                snapshot, "no two-sided quote on the indicative feed"
+                snapshot, f"no two-sided quote on the {self._feeds.options} feed"
             )
         result = derive_analytics(
             mid=mid,
@@ -2824,6 +2822,10 @@ class AlpacaQuoteStream(VendorStream):
         self._correlation_root = plan.correlation_id
         self._replans = 0
         self._acknowledgement: AcknowledgedSubscription | None = None
+        #: The acknowledgement a revision dropped, kept for the count in it:
+        #: a 405 answering that revision still has the server's own figure.
+        #: Forgotten at the next whole-list subscribe.
+        self._dropped_acknowledgement: AcknowledgedSubscription | None = None
         #: Has the plan in force been put on *this* connection's wire? Per
         #: connection, not per client, and cleared by :meth:`run_session` for
         #: the same reason ``AlpacaTradeUpdateStream.listening`` is: a
@@ -3194,6 +3196,8 @@ class AlpacaQuoteStream(VendorStream):
         held = self._held_symbols(was)
 
         self._plan = plan
+        if self._acknowledgement is not None:
+            self._dropped_acknowledgement = self._acknowledgement
         self._acknowledgement = None
         socket = self._socket
         if socket is None or not self._subscribed or self.closing:
@@ -3236,6 +3240,7 @@ class AlpacaQuoteStream(VendorStream):
         # A new subscribe invalidates the old acknowledgement: until the
         # server answers this one, the plan's own figure is the honest claim.
         self._acknowledgement = None
+        self._dropped_acknowledgement = None
         # A whole-list subscribe -- the handshake's, or the one `_correct_cap`
         # sends after a 405 -- supersedes every frame still outstanding: what
         # this connection holds afterwards is this list whatever was asked
@@ -3489,7 +3494,8 @@ class AlpacaQuoteStream(VendorStream):
 
         The corrected cap is the count of symbols the server has actually
         acknowledged on this channel **and that we asked for**, because that
-        is its own figure rather than our guess. With nothing acknowledged yet
+        is its own figure rather than our guess. A revision drops the
+        acknowledgement but not that figure. With nothing acknowledged yet
         there is no figure to take, so the cap halves -- bounded, logged, and
         always strictly below what was just refused, so the correction cannot
         loop.
@@ -3498,12 +3504,8 @@ class AlpacaQuoteStream(VendorStream):
         overstating the cap.
         """
         previous = self._plan.cap
-        acknowledged = (
-            len(self._acknowledgement.acknowledged)
-            - len(self._acknowledgement.surplus)
-            if self._acknowledgement is not None
-            else 0
-        )
+        known = self._acknowledgement or self._dropped_acknowledgement
+        acknowledged = len(known.acknowledged) - len(known.surplus) if known else 0
         cap = _corrected_cap(previous, acknowledged)
         logger.warning(
             "the %s stream capped us at %d symbols (was %d): %s",

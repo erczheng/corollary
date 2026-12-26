@@ -35,8 +35,8 @@ the TypeScript parser itself, through ``web/scripts/lint-blank.mjs``: a
 hand-written lexer cannot tell a regex from a division or JSX text from
 code, and it once let ``localStorage`` through after a ``</td>`` on the
 same line. When ``node`` or ``typescript`` cannot run, each such file is a
-``LINT-UNREADABLE`` hit, never a silent pass. CSS and HTML need no parser
-and are blanked here.
+``LINT-UNREADABLE`` hit, never a silent pass, and so is a Python file that
+does not parse. CSS and HTML need no parser and are blanked here.
 
 **The allowlist** names pre-existing hits by path, rule and a snippet of the
 offending line, never by line number, which moves under any edit above it.
@@ -845,7 +845,8 @@ def lint(
         path = root / rel
         if not path.is_file():
             continue  # a deletion: nothing left to lint
-        text = path.read_text(encoding="utf-8", errors="replace")
+        # utf-8-sig: Python imports a file with a byte-order mark, but ast.parse refuses the mark.
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
         sources.append((Source(rel, text, text.splitlines()), applicable))
     unreadable = prepare_ts([(s.rel, s.text) for s, _ in sources if s.rel.endswith(_TS_SUFFIXES)])
     for source, applicable in sources:
@@ -854,6 +855,9 @@ def lint(
             hits.append(
                 Hit(rel, 0, "LINT-UNREADABLE", f"cannot blank TypeScript: {unreadable[rel]}", "scripts/rules_lint.py")
             )
+            continue
+        if rel.endswith(".py") and _parse(source) is None:
+            hits.append(Hit(rel, 0, "LINT-UNREADABLE", "cannot parse Python", "scripts/rules_lint.py"))
             continue
         for rule in applicable:
             for line, message in rule.check(source):

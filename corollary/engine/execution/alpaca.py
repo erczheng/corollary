@@ -22,7 +22,7 @@ money as bare JSON numbers. Bills the trading host's bucket only
 
 import logging
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from enum import StrEnum
 from types import MappingProxyType
@@ -91,10 +91,10 @@ ACTIVITIES_PAGE_MAX: Final = 100
 #: The orders ceiling. Alpaca's own default is 50, which would silently
 #: truncate any real order history — and a truncated order history is a
 #: two-hop join missing its parents, which looks exactly like a book with no
-#: spreads in it. Stated explicitly, and a full page is logged.
+#: spreads in it. Stated explicitly, and a full page is followed by another.
 ORDERS_LIMIT_MAX: Final = 500
 
-#: How many activity pages one call may follow before it gives up.
+#: How many pages of activities or orders one call may follow before it gives up.
 #:
 #: Deliberately well under the per-host minute ceiling, for the same reason
 #: the market-data provider caps its own pagination: a single runaway call
@@ -383,6 +383,12 @@ def _order(payload: Any) -> Order:
     )
 
 
+def _without_stray_legs(found: Mapping[str, Order]) -> list[Order]:
+    """The orders, less any leg a page returned apart from its parent."""
+    legs = {leg.id for order in found.values() for leg in order.legs}
+    return [order for order in found.values() if order.id not in legs]
+
+
 def _first_not_none(value: Decimal | None, fallback: Decimal) -> Decimal:
     """``value`` unless it is absent. **Not** ``or`` -- zero is a value."""
     return fallback if value is None else value
@@ -503,15 +509,20 @@ def _optional_str(value: Any) -> str | None:
     return None if value is None else str(value)
 
 
-def _epoch_int(stamp: Any) -> int:
-    """A portfolio-history stamp as epoch seconds.
+def _epoch_datetime(stamp: Any) -> datetime:
+    """A portfolio-history stamp, in epoch seconds, as an aware UTC datetime.
 
-    A ``Decimal`` stamp goes through the bounded conversion and fails as a
-    ``BrokerError``; other shapes use ``int()``.
+    A ``Decimal`` stamp goes through the bounded conversion; other shapes use
+    ``int()``. One that names no date is a ``BrokerError``.
     """
-    if isinstance(stamp, Decimal):
-        return _decimal_to_int(stamp)
-    return int(stamp)
+    try:
+        seconds = _decimal_to_int(stamp) if isinstance(stamp, Decimal) else int(stamp)
+        return datetime.fromtimestamp(seconds, tz=timezone.utc)
+    except (OSError, OverflowError, TypeError, ValueError) as exc:
+        raise _reject(
+            "a portfolio history timestamp is not epoch seconds",
+            error=type(exc).__name__,
+        ) from exc
 
 
 def _portfolio_history(payload: Any) -> PortfolioHistory:
@@ -534,7 +545,7 @@ def _portfolio_history(payload: Any) -> PortfolioHistory:
 
     points = tuple(
         EquityPoint(
-            at=datetime.fromtimestamp(_epoch_int(stamp), tz=timezone.utc),
+            at=_epoch_datetime(stamp),
             equity=_as_decimal(columns["equity"][index]),
             profit_loss=_as_decimal(columns["profit_loss"][index]),
             profit_loss_pct=_as_decimal(columns["profit_loss_pct"][index]),
@@ -720,6 +731,7 @@ class AlpacaBroker(BrokerAccount):
         until: datetime | None = None,
         limit: int | None = None,
         symbols: Sequence[str] | None = None,
+        before_page: Callable[[], None] | None = None,
     ) -> list[Order]:
         require_aware(after, "after")
         require_aware(until, "until")
@@ -729,33 +741,63 @@ class AlpacaBroker(BrokerAccount):
                 f"limit must be between 1 and {ORDERS_LIMIT_MAX}, got {limit!r}"
             )
 
-        payload = await self._get(
-            "/v2/orders",
-            {
-                "status": status,
-                # Not optional. A fill carries its *leg's* order id and the
-                # parent `mleg` id appears nowhere on it, so `legs[]` is the
-                # only source for the leg-id to parent-id map the join needs.
-                # Without this the join is one-hop and groups nothing --
-                # silently, because on a simple order the two ids coincide.
-                "nested": True,
-                "limit": page,
-                "direction": _ASCENDING,
-                "after": rfc3339(after),
-                "until": rfc3339(until),
-                "symbols": ",".join(symbols) if symbols else None,
-            },
+        base = {
+            "status": status,
+            # Not optional. A fill carries its *leg's* order id and the
+            # parent `mleg` id appears nowhere on it, so `legs[]` is the
+            # only source for the leg-id to parent-id map the join needs.
+            # Without this the join is one-hop and groups nothing --
+            # silently, because on a simple order the two ids coincide.
+            "nested": True,
+            "limit": page,
+            "direction": _ASCENDING,
+            "until": rfc3339(until),
+            "symbols": ",".join(symbols) if symbols else None,
+        }
+
+        found: dict[str, Order] = {}
+        for _ in range(_MAX_PAGES):
+            if before_page is not None:
+                before_page()
+            payload = await self._get("/v2/orders", {**base, "after": rfc3339(after)})
+            rows = [_order(row) for row in _array(payload, "the order list")]
+            known = len(found)
+            # Pages overlap, so an order can come twice. The later copy wins,
+            # unless the page began between its legs and is missing some.
+            for order in rows:
+                seen = found.get(order.id)
+                if seen is None or len(order.legs) >= len(seen.legs):
+                    found[order.id] = order
+
+            size = sum(1 + len(order.legs) for order in rows)
+            if limit is not None:
+                if size >= page:
+                    logger.warning(
+                        "order history filled the page; newer orders may be missing",
+                        extra={"returned": len(rows), "limit": page},
+                    )
+                return _without_stray_legs(found)
+            # Alpaca does not say whether `limit` counts nested legs, and if it
+            # does a full page can hold a few rows fewer than `page`. Half is
+            # safely short of full; reading on past it costs one request.
+            if size < page // 2:
+                return _without_stray_legs(found)
+
+            submitted_at = rows[-1].submitted_at
+            if submitted_at is None or len(found) == known:
+                raise _reject(
+                    "a full page of orders leaves nowhere to resume from",
+                    page_size=len(rows),
+                    submitted_at=submitted_at,
+                )
+            # `after` is exclusive, orders can share a stamp, and a leg can be
+            # stamped just before its parent, so read the last second again.
+            after = submitted_at - timedelta(seconds=1)
+        raise BrokerError(
+            f"GET /v2/orders did not terminate within {_MAX_PAGES} pages. "
+            "Refusing to return a partial history: the orders missing from it "
+            "would be the newest."
         )
-        rows = _array(payload, "the order list")
-        if len(rows) >= page:
-            # Not an error -- `after`/`until` are the caller's window -- but a
-            # full page means the history may be cut off, and a cut-off order
-            # history is a join missing parents rather than an empty screen.
-            logger.warning(
-                "order history filled the page; older orders may be missing",
-                extra={"returned": len(rows), "limit": page},
-            )
-        return [_order(row) for row in rows]
 
     async def activities(
         self,

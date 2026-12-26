@@ -784,6 +784,21 @@ def test_a_web_file_the_backend_suite_reads_scopes_both_parts(gate: ModuleType, 
     assert gate.parts_for([path]) == ["backend", "web"]
 
 
+@pytest.mark.parametrize(
+    ("folder", "parts"),
+    [
+        ("web/", ["backend", "web"]),
+        ("web/src/lib/", ["backend", "web"]),
+        ("web/scripts/", ["backend", "web"]),
+        ("web/src/pages/", ["web", "docs"]),
+    ],
+)
+def test_a_folder_that_holds_a_file_the_backend_reads_scopes_both_parts(
+    gate: ModuleType, folder: str, parts: list[str]
+) -> None:
+    assert gate.parts_for([folder]) == parts
+
+
 @pytest.mark.whole_tree
 def test_the_web_files_the_backend_reads_are_listed(gate: ModuleType) -> None:
     """Every ``web/`` file a backend test opens must put the backend in
@@ -817,6 +832,15 @@ def test_the_web_files_the_backend_reads_are_listed(gate: ModuleType) -> None:
                 read.update(by_name.get(literal.rsplit("/", 1)[-1], []))
     assert read, "the scan found no web file at all; it is looking in the wrong place"
     assert read <= gate._WEB_FILES_THE_BACKEND_READS, read - gate._WEB_FILES_THE_BACKEND_READS
+
+
+def test_a_crash_in_the_gate_is_not_the_code_for_a_failed_check(tmp_path: Path) -> None:
+    """Outside a repo git itself fails. Exit 1 there would tell the drain to reject the entry."""
+    done = subprocess.run(
+        [sys.executable, str(SCRIPTS / "gate.py"), "--check"], cwd=tmp_path, capture_output=True, text=True, check=False
+    )
+    assert "RuntimeError: git rev-parse" in done.stderr
+    assert done.returncode == 3
 
 
 def test_check_and_force_together_is_a_usage_error(gate: ModuleType, repo: Path) -> None:

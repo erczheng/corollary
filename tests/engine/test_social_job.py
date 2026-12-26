@@ -989,7 +989,8 @@ async def test_the_oldest_front_goes_first_so_the_overnight_completes_before_the
 ) -> None:
     clock = Clock(et(2026, 12, 15, 11, 0))
     world = World(clock)
-    for name, front in (("A", MON_CLOSE - timedelta(hours=1)), ("B", MON_CLOSE)):
+    # The older front is B's, so neither ticker order nor turns gives this order.
+    for name, front in (("A", MON_CLOSE), ("B", MON_CLOSE - timedelta(hours=1))):
         seen = world.post(name, front - timedelta(minutes=1))
         seed_walk(engine, name, front=front, cursor=seen.id, more=True)
         world.spread(name, front + timedelta(minutes=1), clock.now - timedelta(minutes=1), 4 * PAGE)
@@ -999,17 +1000,17 @@ async def test_the_oldest_front_goes_first_so_the_overnight_completes_before_the
     for _ in range(12):
         with Session(engine) as session:
             fronts = {n: social_store.read_front(session, n) for n in ("A", "B")}
+        both_behind = all(cursor_of(engine, n).more for n in ("A", "B"))
         before = len(world.calls)
         await walker.run()
         clock.advance(SOCIAL_REQUEST_INTERVAL)
         (name, _, _), = world.calls[before:]
         other = "B" if name == "A" else "A"
-        chosen_fronts.append((name, fronts[name], fronts[other]))  # type: ignore[arg-type]
+        if both_behind:
+            chosen_fronts.append((name, fronts[name], fronts[other]))  # type: ignore[arg-type]
 
-    assert chosen_fronts[0][0] == "A"
+    assert len(chosen_fronts) > 1
     for name, mine, theirs in chosen_fronts:
-        if not cursor_of(engine, "A").more and not cursor_of(engine, "B").more:
-            break
         assert mine <= theirs, (name, mine, theirs)
     for name in ("A", "B"):
         assert coverage(engine, name, overnight_window(date(2026, 12, 15)))[0] is WindowStatus.COMPLETE

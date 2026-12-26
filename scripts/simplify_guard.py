@@ -224,8 +224,11 @@ def _public_signatures(body: Iterable[ast.stmt], prefix: str, out: dict[str, str
                 for name in ast.walk(target):
                     if isinstance(name, ast.Name) and not _is_private(name.id):
                         out[prefix + name.id] = f"{name.id} (assigned)"
-        elif isinstance(stmt, (ast.If, ast.Try)):
+        elif isinstance(stmt, (ast.If, ast.Try, ast.TryStar)):
             # Module-level `if TYPE_CHECKING:` / `try: import` blocks still bind public names.
+            # Handlers first, so a name the body also binds keeps the body's signature.
+            for handler in getattr(stmt, "handlers", []):
+                _public_signatures(handler.body, prefix, out)
             for block in (getattr(stmt, "body", []), getattr(stmt, "orelse", []), getattr(stmt, "finalbody", [])):
                 _public_signatures(block, prefix, out)
 
@@ -398,9 +401,9 @@ def _without_local(surface: Surface, local: set[str]) -> Counter[str]:
 def _describe(label: str, removed: Counter[str], added: Counter[str]) -> list[str]:
     if sum(removed.values()) == 1 and sum(added.values()) == 1:
         (old,), (new,) = removed.keys(), added.keys()
-        old_kind, new_kind = old.split(" ", 1)[0], new.split(" ", 1)[0]
-        if old_kind == new_kind:
-            return [f"{label}: {old_kind} {old.split(' ', 1)[1]} became {new.split(' ', 1)[1]}"]
+        (old_kind, _, was), (new_kind, _, now) = old.partition(" "), new.partition(" ")
+        if old_kind == new_kind and was and now:  # "yield" and "yield from" share a first word only
+            return [f"{label}: {old_kind} {was} became {now}"]
     lines = [f"{label}: removed {key}" + (f" (x{n})" if n > 1 else "") for key, n in sorted(removed.items())]
     lines += [f"{label}: added {key}" + (f" (x{n})" if n > 1 else "") for key, n in sorted(added.items())]
     return lines

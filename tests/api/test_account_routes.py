@@ -278,6 +278,20 @@ def test_the_margin_note_says_what_it_found_rather_than_2x(
     assert "2x" not in margin["note"].lower()
 
 
+@pytest.mark.parametrize("multiplier", ["2", "4"])
+def test_the_margin_note_does_not_claim_a_multiple_of_cash(
+    db_engine: Engine, multiplier: str
+) -> None:
+    """Open positions use margin, so buying power is less than that product."""
+    broker = StubBroker(account_obj=stub_account(multiplier=Decimal(multiplier)))
+
+    with TestClient(build(broker, db_engine)) as client:
+        note = client.get("/api/account").json()["margin"]["note"]
+
+    assert "× cash" not in note
+    assert "open positions" in note
+
+
 def test_the_note_points_at_options_buying_power_not_the_margin_figure(
     account_client: TestClient,
 ) -> None:
@@ -866,7 +880,9 @@ def test_a_missing_timestamp_falls_back_to_the_settlement_date(
         with TestClient(build(broker, db_engine)) as client:
             (item,) = client.get("/api/account/transfers").json()["items"]
 
-    assert item["time"].startswith("2026-08-05T00:00:00")
+    # Midnight in New York: the page shows Eastern time, where midnight UTC is
+    # the evening before.
+    assert item["time"].startswith("2026-08-05T04:00:00")
     assert refusals(caplog, "transfer_time_from_settlement_date")
 
 

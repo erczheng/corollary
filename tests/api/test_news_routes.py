@@ -489,8 +489,8 @@ def _calls(dependant: Any) -> set[Any]:
         ("/api/news", "GET"),
         ("/api/news/movers", "GET"),
         ("/api/news/watch", "GET"),
-        ("/api/news/watch/{ticker}", "POST"),
-        ("/api/news/watch/{ticker}", "DELETE"),
+        ("/api/news/watch/{ticker:path}", "POST"),
+        ("/api/news/watch/{ticker:path}", "DELETE"),
     ],
 )
 def test_no_news_route_depends_on_a_broker_or_a_provider(path: str, method: str) -> None:

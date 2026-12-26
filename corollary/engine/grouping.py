@@ -67,7 +67,8 @@ only test that works.
 broker aggregates per OCC symbol and does not split by order, so splitting a
 row across two groups would mean pro-rating a cost basis nobody sent. When two
 proposals want the same symbol the older one takes it and the later is declined
-with :attr:`DeclineRule.LEG_ALREADY_GROUPED` — visibly, not silently.
+with :attr:`DeclineRule.LEG_ALREADY_GROUPED` — visibly, not silently. An older
+one that later orders closed is no longer a proposal: see :func:`_last_flat`.
 
 **Corollary's own five ``Position`` fields are absent, and in this phase that
 is correct rather than a gap.** Nothing Corollary opened exists, so
@@ -97,6 +98,7 @@ from corollary.engine.execution.interface import (
     BrokerPosition,
     Order,
     OrderClass,
+    OrderSide,
     PositionIntent,
     PositionSide,
 )
@@ -202,6 +204,9 @@ class DeclineRule(StrEnum):
     #: The held quantities are not a whole multiple of the ratios, or the
     #: legs disagree on how many copies of the structure are held.
     RATIO_MISMATCH = "ratio_mismatch"
+    #: Every leg has been at zero contracts since this order filled, so what is
+    #: held now was opened by later orders.
+    CLOSED_SINCE = "closed_since"
     #: An older proposal already claimed one of these symbols.
     LEG_ALREADY_GROUPED = "leg_already_grouped"
 
@@ -217,6 +222,7 @@ _DECLINE_LEVEL: Final[Mapping[DeclineRule, int]] = MappingProxyType(
         DeclineRule.NOT_FILLED: logging.INFO,
         DeclineRule.NOT_AN_OPENING_ORDER: logging.INFO,
         DeclineRule.LEG_NOT_HELD: logging.INFO,
+        DeclineRule.CLOSED_SINCE: logging.INFO,
     }
 )
 
@@ -506,9 +512,10 @@ def group_positions(
     logical: list[LogicalPosition] = []
     declined: list[ProposalDeclined] = []
     claimed: set[str] = set()
+    last_flat = _last_flat(held, orders)
 
     for order in proposals:
-        outcome = _evaluate(order, held, occ_by_symbol, claimed, terms)
+        outcome = _evaluate(order, held, occ_by_symbol, claimed, terms, last_flat)
         if isinstance(outcome, ProposalDeclined):
             declined.append(outcome)
             _log_decline(outcome)
@@ -537,12 +544,55 @@ def group_positions(
     )
 
 
+def _last_flat(
+    held: Mapping[str, BrokerPosition], orders: Sequence[Order]
+) -> dict[str, datetime]:
+    """When each held symbol was last at zero contracts, where the orders prove it.
+
+    A symbol is left out when they do not: a fill with no time or side, or
+    fills that do not add up to what is held, which is what a history missing
+    an order, or an assignment, looks like.
+    """
+    changes: dict[str, dict[datetime, Decimal]] = {symbol: {} for symbol in held}
+    unproven: set[str] = set()
+    for order in orders:
+        for part in (order, *order.legs):
+            if part.symbol not in held or part.filled_quantity == 0:
+                continue
+            if part.filled_at is None or part.side is None:
+                unproven.add(part.symbol)
+                continue
+            bought = part.side is OrderSide.BUY
+            change = part.filled_quantity if bought else -part.filled_quantity
+            by_time = changes[part.symbol]
+            by_time[part.filled_at] = by_time.get(part.filled_at, Decimal(0)) + change
+
+    last_flat: dict[str, datetime] = {}
+    for symbol, by_time in changes.items():
+        balance = Decimal(0)
+        flat_at: datetime | None = None
+        for at in sorted(by_time):
+            balance += by_time[at]
+            if balance == 0:
+                flat_at = at
+        proven = symbol not in unproven and balance == held[symbol].quantity
+        if proven and flat_at is not None:
+            last_flat[symbol] = flat_at
+    return last_flat
+
+
+def _flat_since(leg: Order, last_flat: Mapping[str, datetime]) -> bool:
+    flat_at = last_flat.get(leg.symbol)
+    return flat_at is not None and leg.filled_at is not None and flat_at >= leg.filled_at
+
+
 def _evaluate(
     order: Order,
     held: Mapping[str, BrokerPosition],
     occ_by_symbol: Mapping[str, OccSymbol],
     claimed: Container[str],
     terms: Mapping[str, OptionContract],
+    last_flat: Mapping[str, datetime],
 ) -> LogicalPosition | ProposalDeclined:
     """One proposal: well-formed, and still live? Or the rule that said no."""
     at = order.filled_at or order.created_at
@@ -678,6 +728,14 @@ def _evaluate(
                 terms,
                 leg.position_intent,
             )
+        )
+
+    if all(_flat_since(leg, last_flat) for leg in order.legs):
+        return decline(
+            DeclineRule.CLOSED_SINCE,
+            "every leg was closed after this order filled; what is held now "
+            "was opened by later orders",
+            symbols=",".join(symbols),
         )
 
     if len(set(unit_counts)) != 1:

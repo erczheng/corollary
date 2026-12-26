@@ -575,7 +575,9 @@ def _validation_handler(request: Request, exc: Exception) -> Response:
 def _http_handler(request: Request, exc: Exception) -> Response:
     assert isinstance(exc, StarletteHTTPException)
     code = _HTTP_CODES.get(exc.status_code, "http_error")
-    return _envelope(exc.status_code, code, _scrub(request, str(exc.detail)))
+    return _envelope(
+        exc.status_code, code, _scrub(request, str(exc.detail)), headers=exc.headers
+    )
 
 
 def _unhandled_handler(request: Request, exc: Exception) -> Response:

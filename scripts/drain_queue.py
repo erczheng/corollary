@@ -465,6 +465,17 @@ def _stop_if_locked(path: Path, what: str, result: Result) -> None:
         )
 
 
+def _stop_if_foreign(path: Path, names: set[str], files: Sequence[str]) -> None:
+    """A path someone else staged is not a verdict on the entry, and not this drain's to unstage."""
+    extra = sorted(names - set(files))
+    if extra:
+        raise Stop(
+            f"NO VERDICT -- {path.name}: the index holds paths outside the entry: {', '.join(extra)}; "
+            "they are not this entry's to unstage",
+            NO_VERDICT,
+        )
+
+
 # ----------------------------------------------------------------- entry checks
 
 
@@ -709,11 +720,13 @@ def process(world: World, root: Path, path: Path, report: Report) -> Committed:
     ours: list[str] = []
     try:
         added = world.git(root, "add", "--", *files)
+        if added.code != 0:
+            _stop_if_locked(path, "git add", added)  # it staged nothing, so nothing is ours yet
         ours = files
         if added.code != 0:
-            _stop_if_locked(path, "git add", added)
             raise Reject("git add failed", added.text)
         names = staged_names(world, root)
+        _stop_if_foreign(path, names, files)
         if names != set(files):
             missing = sorted(set(files) - names)
             raise Reject("after git add the index does not hold exactly the entry's files; missing: " + ", ".join(missing))
@@ -751,13 +764,10 @@ def process(world: World, root: Path, path: Path, report: Report) -> Committed:
 
         names = staged_names(world, root)
         if names != set(files):
-            extra = sorted(names - set(files))
             ours = sorted(set(files) & names)
-            raise Stop(
-                f"NO VERDICT -- {path.name}: the index holds paths outside the entry: {', '.join(extra)}; "
-                "they are not this entry's to unstage",
-                NO_VERDICT,
-            )
+            _stop_if_foreign(path, names, files)
+            gone = sorted(set(files) - names)
+            raise Stop(f"NO VERDICT -- {path.name}: the index no longer holds {', '.join(gone)}", NO_VERDICT)
 
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="\n", suffix=".txt", delete=False) as handle:
             handle.write(f"{subject}\n\n{body}\n" if body.strip() else f"{subject}\n")

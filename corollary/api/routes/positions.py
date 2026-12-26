@@ -59,7 +59,7 @@ series, which is the refusal the ledger makes for the same reason.
 import logging
 import uuid
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Final
 
@@ -999,21 +999,21 @@ async def read_positions(
     entries = _entry_times(session, mode, sorted(held))
     bars: Mapping[str, list[Bar]] = {}
     if entries:
+        # Midnight, where a daily bar is stamped: from the fill's own instant
+        # the vendor would leave out the entry day.
+        opened = _session_date(min(entries.values()))
         bars = await _daily_bars(
             provider,
             sorted(entries),
-            min(entries.values()),
+            datetime.combine(opened, time.min, NYSE_TZ).astimezone(timezone.utc),
             correlation_id=correlation_id,
         )
 
     positions: list[Position] = []
-    without_entry = 0
     for logical in result.positions:
         history = _value_history(
             logical, entries, bars, correlation_id=correlation_id
         )
-        if not history:
-            without_entry += 1
         positions.append(
             _position_model(
                 logical,
@@ -1028,7 +1028,10 @@ async def read_positions(
         result,
         mode=mode,
         rows=len(rows),
-        without_entry=without_entry,
+        without_entry=sum(
+            any(leg.symbol not in entries for leg in logical.legs)
+            for logical in result.positions
+        ),
         correlation_id=correlation_id,
     )
     return positions
@@ -1173,6 +1176,16 @@ def _order_side(order: Order) -> ApiOrderSide | None:
     return "STC" if credit else "BTC"
 
 
+def _side_refusal(order: Order) -> str:
+    """Why :func:`_order_side` answered ``None``."""
+    intents = [leg.position_intent for leg in order.legs]
+    if not intents or None in intents:
+        return "no position intent: `buy` is both buy-to-open and buy-to-close"
+    if len({intent in _OPENING_INTENTS for intent in intents}) != 1:
+        return "a roll: its legs both open and close, so it has no single action"
+    return "no net price, so it is neither a debit nor a credit"
+
+
 def _contract_label(order: Order) -> str | None:
     """The display label for an order's instrument, or ``None`` if unreadable."""
     symbols = (
@@ -1192,8 +1205,13 @@ def _contract_label(order: Order) -> str | None:
             else PositionSide.LONG
         )
         contracts.append((occ, side))
-    price = order.limit_price
-    direction: Direction = "short" if price is not None and price < 0 else "long"
+    credit = order.limit_price is not None and order.limit_price < 0
+    # A structure closed for a debit was opened for a credit, and the reverse.
+    closing = bool(order.legs) and order.legs[0].position_intent in (
+        PositionIntent.BUY_TO_CLOSE,
+        PositionIntent.SELL_TO_CLOSE,
+    )
+    direction: Direction = "short" if credit != closing else "long"
     return _describe(
         contracts,
         direction=direction,
@@ -1204,14 +1222,6 @@ def _contract_label(order: Order) -> str | None:
 def _working_model(
     order: Order, owner: Mapping[str, str], *, correlation_id: str
 ) -> WorkingOrder | None:
-    side = _order_side(order)
-    if side is None:
-        _refuse(
-            order,
-            "no position intent: `buy` is both buy-to-open and buy-to-close",
-            correlation_id=correlation_id,
-        )
-        return None
     order_type = _WORKING_ORDER_TYPES.get(order.order_type)
     if order_type is None:
         _refuse(
@@ -1219,6 +1229,10 @@ def _working_model(
             f"order type {order.order_type!r} does not rest in the market",
             correlation_id=correlation_id,
         )
+        return None
+    side = _order_side(order)
+    if side is None:
+        _refuse(order, _side_refusal(order), correlation_id=correlation_id)
         return None
     time_in_force = _TIME_IN_FORCE.get(order.time_in_force)
     if time_in_force is None:

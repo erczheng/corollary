@@ -298,6 +298,15 @@ def test_a_non_finite_decimal_is_not_a_count() -> None:
         as_int(Decimal("NaN"))
 
 
+@pytest.mark.parametrize("text", ["abc", "3.0", "1,200", "1e3", pytest.param("9" * 5_000, id="too_long")])
+def test_a_string_that_is_not_a_whole_number_is_a_wire_error(text: str) -> None:
+    """A vendor boundary translates ``WireFormatError`` only, so a plain
+    ``ValueError`` would answer as an unhandled 500."""
+    with pytest.raises(WireFormatError, match="not a whole number") as caught:
+        as_int(text)
+    assert len(str(caught.value)) < ERROR_BODY_MAX
+
+
 def test_json_non_finite_arrives_as_a_float_and_is_refused_by_type() -> None:
     """Why fix A is msgpack-specific, stated as a test rather than as prose.
 
@@ -599,6 +608,33 @@ def test_the_rfc3339_path_is_unchanged() -> None:
     )
     with pytest.raises(WireFormatError):
         as_datetime("not a timestamp")
+
+
+@pytest.mark.parametrize("stamp", ["9999-12-31T23:59:59-05:00", "0001-01-01T00:00:00+05:00"])
+def test_a_stamp_whose_offset_leaves_the_datetime_range_is_a_wire_error(stamp: str) -> None:
+    with pytest.raises(WireFormatError, match="outside the representable datetime range"):
+        as_datetime(stamp)
+
+
+@pytest.mark.parametrize(
+    "stamp",
+    [
+        "2026-06-03T10:52:13.4x8+00:00",
+        "2026-06-03T10:52:13.1234567x+00:00",
+        "2026-03-20T15:42:57.:-05",
+    ],
+)
+def test_a_fraction_with_anything_but_an_offset_after_it_is_refused(stamp: str) -> None:
+    with pytest.raises(WireFormatError, match="not an RFC-3339 timestamp"):
+        as_datetime(stamp)
+
+
+@pytest.mark.parametrize("offset", ["Z", "z", "+00:00", "-04:00", ""])
+def test_a_fraction_may_end_the_stamp_or_meet_its_offset(offset: str) -> None:
+    hour = 17 if offset == "-04:00" else 13
+    assert as_datetime(f"2026-09-14T13:30:01.5{offset}") == datetime(
+        2026, 9, 14, hour, 30, 1, 500_000, tzinfo=timezone.utc
+    )
 
 
 # --------------------------------------------------------------------------
@@ -949,7 +985,9 @@ def _linked(error: BaseException) -> list[BaseException]:
 
 
 @pytest.mark.parametrize(
-    "read", [as_datetime, as_date, as_decimal], ids=["as_datetime", "as_date", "as_decimal"]
+    "read",
+    [as_datetime, as_date, as_decimal, as_int],
+    ids=["as_datetime", "as_date", "as_decimal", "as_int"],
 )
 def test_a_refusals_chained_errors_do_not_carry_the_long_string(read: Any) -> None:
     """Bounding the message is not enough if the chain still holds the whole string.

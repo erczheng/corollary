@@ -207,7 +207,10 @@ class FakeBroker(BrokerAccount):
         until: datetime | None = None,
         limit: int | None = None,
         symbols: Sequence[str] | None = None,
+        before_page: Callable[[], None] | None = None,
     ) -> list[Order]:
+        if before_page is not None:
+            before_page()
         self.order_calls.append(status)
         return list(self._orders)
 
