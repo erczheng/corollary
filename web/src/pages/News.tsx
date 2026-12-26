@@ -427,6 +427,9 @@ function LiveFeed({
   }
 
   const pageCount = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1
+  // The total can shrink under an open page, and the server answers a page
+  // past the end with no rows.
+  if (data && page > pageCount) setPage(pageCount)
 
   return (
     <section aria-labelledby="live-feed-heading">

@@ -550,6 +550,29 @@ describe('the live feed', () => {
     await waitFor(() => expect(newsRequests().at(-1)?.get('offset')).toBe('25'))
   })
 
+  it('returns to the last page when the total shrinks below the open one', async () => {
+    let total = 26
+    stubFetch({
+      news: (params) => {
+        const offset = Number(params.get('offset') ?? 0)
+        return jsonResponse(200, feed({ items: offset < total ? ITEMS : [], total, offset }))
+      },
+    })
+    render(<App />)
+    await feedTable()
+    fireEvent.click(within(feedSection()).getByRole('button', { name: /next/i }))
+    await within(feedSection()).findByText('Page 2 of 2')
+    await waitFor(() => expect(newsRequests().at(-1)?.get('offset')).toBe('25'))
+    await feedTable()
+
+    total = 25
+    await act(() => queryClient.refetchQueries({ queryKey: ['news', 'feed'], type: 'active' }))
+
+    expect(bodyRows(await feedTable())).toHaveLength(ITEMS.length)
+    expect(within(feedSection()).queryByText(/Page 2/)).not.toBeInTheDocument()
+    expect(within(feedSection()).queryByText(/No headlines/)).not.toBeInTheDocument()
+  })
+
   it('says the watch list is empty, and offers everything', async () => {
     stubFetch({
       news: (params) =>
