@@ -49,7 +49,9 @@ export function RefreshButton({
       disabled={disabled}
       onClick={() => {
         onRefresh()
-        setLastRefreshed(Date.now())
+        const at = Date.now()
+        setLastRefreshed(at)
+        setNow(at)
         setSpinning(true)
       }}
       aria-label={label}
