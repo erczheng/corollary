@@ -440,17 +440,31 @@ export function payoffBounds(position: Position): { maxProfit: number | null; ma
 // Risk limits — advisory only
 // -------------------------------------------------------------------- //
 
-/** What adding to this position would risk, as a percentage of equity.
+/** What adding to a position would risk, in the terms CLAUDE.md rule 4
+ * defines: the maximum loss at expiry, which for a long option is the premium.
  *
- * This is an **estimate for display**, never an approval. CLAUDE.md rule 4
+ * `undefined` is a short with nothing covering it, whose limit is a stress loss
+ * only the engine computes. `mixed_expiries` has no payoff on one day to take a
+ * maximum from. Neither has a figure to show. `pct` is null without a positive
+ * equity to measure against. */
+export type AddedRisk =
+  | { kind: 'defined'; pct: number | null }
+  | { kind: 'undefined' }
+  | { kind: 'mixed_expiries' }
+
+/** This is an **estimate for display**, never an approval. CLAUDE.md rule 4
  * is explicit that the engine enforces limits and a value arriving from
  * the client is never trusted; the UI's job here is to make a rejection
  * unsurprising, not to pre-empt one. The ticket renders this beside the
  * ceiling and lets you submit either way — the risk manager decides. */
-export function addedRiskPct(position: Position, quantity: number, equity: number): number {
-  if (equity <= 0) return 0
-  const perUnit = Math.abs(openUnitValue(position))
-  return round2(((perUnit * quantity * CONTRACT_MULTIPLIER) / equity) * 100)
+export function addedRisk(position: Position, quantity: number, equity: number | null): AddedRisk {
+  if (!expiresTogether(position)) return { kind: 'mixed_expiries' }
+  const { maxLoss } = payoffBounds(position)
+  // A short put's loss does end, at a worthless stock, but it is still uncovered.
+  if (maxLoss === null || netHeld(position, 'put') < 0) return { kind: 'undefined' }
+  if (equity === null || equity <= 0) return { kind: 'defined', pct: null }
+  const perContract = Math.max(0, -maxLoss) / position.quantity
+  return { kind: 'defined', pct: round2(((perContract * quantity) / equity) * 100) }
 }
 
 // -------------------------------------------------------------------- //

@@ -156,7 +156,8 @@ interface PositionRowProps {
   mode: TicketMode
   onToggle: () => void
   onSelectMode: (mode: TicketMode) => void
-  equity: number
+  equity: number | null
+  equityPending: boolean
   columnCount: number
   /** Passed through to the ticket. See `OrderTicket`: set, the ticket
    * estimates and cannot submit. */
@@ -170,6 +171,7 @@ export function PositionRow({
   onToggle,
   onSelectMode,
   equity,
+  equityPending,
   columnCount,
   submitUnavailableReason,
 }: PositionRowProps) {
@@ -287,6 +289,7 @@ export function PositionRow({
                 mode={mode}
                 onModeChange={onSelectMode}
                 equity={equity}
+                equityPending={equityPending}
                 strategyName={strategyName}
                 submitUnavailableReason={submitUnavailableReason}
               />

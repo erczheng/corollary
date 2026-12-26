@@ -288,6 +288,7 @@ interface Answers {
   positions?: Position[] | Response
   working?: WorkingOrder[] | Response
   account?: Response
+  paper?: Response
   underlyings?: UnderlyingQuote[] | Response
   /** Called with the parsed query of every `/api/activity` request, so a
    * test can assert what went *out* rather than only what came back — which
@@ -331,7 +332,7 @@ function stubFetch(answers: Answers = {}) {
     }
     if (url.includes('/account')) {
       if (url.includes('account=cash')) return Promise.resolve(answers.account ?? UNAVAILABLE)
-      return Promise.resolve(jsonResponse(200, PAPER))
+      return Promise.resolve(answers.paper ?? jsonResponse(200, PAPER))
     }
     return Promise.resolve(jsonResponse(200, {}))
   })
@@ -1161,6 +1162,52 @@ describe('The ticket draft', () => {
     expect(within(panel).getByLabelText('Quantity')).toHaveValue(1)
     fireEvent.click(within(panel).getByRole('button', { name: 'Close' }))
     expect(within(panel).getByLabelText('Quantity')).toHaveValue(10)
+  })
+})
+
+describe('What adding to a position risks', () => {
+  async function openAdd(position: Position, answers: Answers = {}): Promise<HTMLElement> {
+    stubFetch({ positions: [position], ...answers })
+    const panel = await openDetails(position)
+    fireEvent.click(within(panel).getByRole('button', { name: 'Add' }))
+    return panel
+  }
+
+  it('is the maximum loss on a credit spread, not the credit', async () => {
+    const panel = await openAdd(SHORT_SPREAD)
+    fireEvent.change(within(panel).getByLabelText('Quantity'), { target: { value: '10' } })
+
+    // $6,600 of 99,901.08.
+    expect(await within(panel).findByText(/Adds an estimated 6\.61% of equity/)).toBeInTheDocument()
+  })
+
+  it('has no maximum to state on an uncovered short', async () => {
+    const panel = await openAdd({
+      ...SHORT_SPREAD,
+      contract: '$470 Put Jan 15',
+      legs: [SHORT_SPREAD.legs[0]],
+    })
+
+    expect(within(panel).getByText(/cannot state a maximum loss/)).toBeInTheDocument()
+    expect(within(panel).queryByText(/% of equity/)).not.toBeInTheDocument()
+  })
+
+  it('says the balance could not be read, never 0%', async () => {
+    const panel = await openAdd(LONG_CALL, {
+      paper: jsonResponse(500, { error: { code: 'boom', message: 'Balance unreadable.' } }),
+    })
+
+    expect(
+      await within(panel).findByText(/balance could not be read/, {}, { timeout: 4000 }),
+    ).toBeInTheDocument()
+    expect(within(panel).queryByText(/% of equity/)).not.toBeInTheDocument()
+  })
+
+  it('says the balance is still being read while it is', async () => {
+    const panel = await openAdd(LONG_CALL, { paper: jsonResponse(200, pending()) })
+
+    expect(within(panel).getByText(/balance is still being read/)).toBeInTheDocument()
+    expect(within(panel).queryByText(/% of equity/)).not.toBeInTheDocument()
   })
 })
 

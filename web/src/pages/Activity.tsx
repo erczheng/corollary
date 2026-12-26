@@ -193,7 +193,7 @@ export function Activity() {
   const stats = statsQuery.data
   const ledger = activityQuery.data
   const positions = positionsQuery.data ?? []
-  const equity = accountQuery.data?.equity ?? 0
+  const equity = accountQuery.isError ? null : (accountQuery.data?.equity ?? null)
 
   const header = (
     <>
@@ -394,6 +394,7 @@ export function Activity() {
                   position={p}
                   columnCount={POSITION_COLUMNS}
                   equity={equity}
+                  equityPending={accountQuery.isPending}
                   expanded={expandedId === p.id}
                   mode={expandedId === p.id ? ticketMode : 'close'}
                   submitUnavailableReason={READ_ONLY_REASON}

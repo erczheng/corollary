@@ -13,7 +13,7 @@ import { useRiskLimits } from '../lib/queries'
 import {
   MULTI_LEG_NOTE,
   ORDER_SIDE_LABEL,
-  addedRiskPct,
+  addedRisk,
   daysToExpiry,
   availableOrderTypes,
   estimate,
@@ -60,8 +60,10 @@ interface OrderTicketProps {
   position: Position
   mode: TicketMode
   onModeChange: (mode: TicketMode) => void
-  /** Account equity, for the advisory risk estimate. Display only. */
-  equity: number
+  /** Account equity, for the advisory risk estimate. Display only. Null while
+   * the balance is being read or when it could not be. */
+  equity: number | null
+  equityPending: boolean
   strategyName: string | null
   /** When set, the submit button is disabled with this reason and the confirm cannot open. */
   submitUnavailableReason?: string
@@ -72,6 +74,7 @@ export function OrderTicket({
   mode,
   onModeChange,
   equity,
+  equityPending,
   strategyName,
   submitUnavailableReason,
 }: OrderTicketProps) {
@@ -150,8 +153,8 @@ export function OrderTicket({
   const side = resolvedSide(position, orderMode)
   const quote = orderQuote(position)
 
-  const riskPct = useMemo(
-    () => addedRiskPct(position, draft.quantity, equity),
+  const risk = useMemo(
+    () => addedRisk(position, draft.quantity, equity),
     [position, draft.quantity, equity],
   )
   /* Read from the server so it matches Settings; null means none is configured
@@ -183,10 +186,10 @@ export function OrderTicket({
     } else {
       submitPositionOrder(position.id, draft)
     }
+    resetDraft()
     setConfirming(false)
   }
 
-    resetDraft()
   return (
     <form
       // A real form, so Enter in any field opens the confirm — the same
@@ -388,11 +391,27 @@ export function OrderTicket({
                This exists so a rejection is unsurprising, not to pre-empt
                one — the ticket still submits and lets the risk manager
                decide. */
-            <p className="text-caption text-on-surface-variant">
-              Adds an estimated {formatPct(riskPct)} of equity
-              {riskCeiling === null
-                ? '. No per-trade ceiling is configured'
-                : ` against a ${riskCeiling}% per-trade ceiling`}
+            <p
+              className={`text-caption ${
+                risk.kind === 'defined' && equity !== null ? 'text-on-surface-variant' : 'text-caution'
+              }`}
+            >
+              {risk.kind === 'undefined'
+                ? 'An uncovered short is an undefined-risk position, so this ticket cannot state a maximum loss. ' +
+                  `The engine sizes it against a ±2σ stress loss on ${position.symbol}’s 20-day realized volatility`
+                : risk.kind === 'mixed_expiries'
+                  ? 'The legs expire on different dates, so this ticket cannot state a maximum loss'
+                  : equity === null
+                    ? equityPending
+                      ? 'The account balance is still being read, so the share of equity this adds is not known yet'
+                      : 'The account balance could not be read, so the share of equity this adds is unknown'
+                    : risk.pct === null
+                      ? 'This account has no equity to measure the added risk against'
+                      : `Adds an estimated ${formatPct(risk.pct)} of equity${
+                          riskCeiling === null
+                            ? '. No per-trade ceiling is configured'
+                            : ` against a ${riskCeiling}% per-trade ceiling`
+                        }`}
               . The risk manager decides; this is an estimate.
             </p>
           )}
