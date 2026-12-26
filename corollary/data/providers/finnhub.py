@@ -229,6 +229,9 @@ FINNHUB_API_KEY_ENV: Final = "FINNHUB_API_KEY"
 #: and multiplying a ``Decimal`` by one raises.
 MILLION: Final = Decimal(1_000_000)
 
+#: The smallest figure that rounds up to a whole dollar.
+_HALF_A_DOLLAR_IN_MILLIONS: Final = Decimal("0.0000005")
+
 #: Currencies whose figures may be served as dollars -- one of them.
 #:
 #: Finnhub reports a foreign listing's market cap in its own currency, and
@@ -1379,8 +1382,9 @@ def market_cap_from_profile(symbol: str, payload: Mapping[str, Any]) -> MarketCa
         raise FundamentalsError(
             f"marketCapitalization is {millions}, which is not a finite number"
         )
-    if millions is None or millions <= 0:
-        # Zero is the vendor's other way of saying nothing. Serving it would
+    if millions is None or millions < _HALF_A_DOLLAR_IN_MILLIONS:
+        # Zero, or a figure that rounds to it, is the vendor's other way of
+        # saying nothing. Serving it would
         # put a live company at the bottom of a dollar column and claim it is
         # worth nothing -- the fund error, one row lower down.
         return _log_not_filed(
