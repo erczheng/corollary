@@ -250,12 +250,15 @@ def test_a_removed_watch_can_be_added_again_as_a_new_row(
     assert len(watch_notices(db_engine)) == 3
 
 
-def test_the_path_ticker_is_normalised(watch: TestClient, db_engine: Engine) -> None:
-    assert watch.post("/api/news/watch/brk-b").status_code == 200
+@pytest.mark.parametrize("typed", ["brk-b", "brk.b", "BRK%2FB", "BRK%20B"])
+def test_the_path_ticker_is_normalised(
+    watch: TestClient, db_engine: Engine, typed: str
+) -> None:
+    assert watch.post(f"/api/news/watch/{typed}").status_code == 200
 
     (row,) = watch_rows(db_engine)
     assert row.ticker == "BRK.B"
-    assert watch.delete("/api/news/watch/brk.b").status_code == 200
+    assert watch.delete(f"/api/news/watch/{typed}").status_code == 200
 
 
 def test_the_audit_row_renders_through_the_settings_audit_route(

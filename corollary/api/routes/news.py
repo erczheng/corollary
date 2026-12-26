@@ -905,6 +905,7 @@ def read_movers(
 # The watch routes
 # --------------------------------------------------------------------------
 
+#: A class share may be typed ``BRK/B``, so the routes match ``{ticker:path}``.
 TickerPath = Annotated[str, Path(max_length=32, description="Normalised server-side.")]
 
 #: Refusals from ``watchlist.py`` and the status each maps to.
@@ -1030,7 +1031,7 @@ def read_watch(
     return _watch_list(session, seed, positions, directory, str(uuid.uuid4()))
 
 
-@router.post("/watch/{ticker}", summary="Add a manual watch. Audit-logged.")
+@router.post("/watch/{ticker:path}", summary="Add a manual watch. Audit-logged.")
 def add_watch(
     ticker: TickerPath,
     session: SessionDep,
@@ -1091,7 +1092,7 @@ def add_watch(
     return _watch_list(session, seed, positions, directory, correlation_id)
 
 
-@router.delete("/watch/{ticker}", summary="Remove a manual watch. Audit-logged.")
+@router.delete("/watch/{ticker:path}", summary="Remove a manual watch. Audit-logged.")
 def remove_watch(
     ticker: TickerPath,
     session: SessionDep,
