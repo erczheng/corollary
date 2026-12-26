@@ -162,12 +162,12 @@ export function Activity() {
    * Derived, the page is already 0 in the same render the question changes
    * in, and that request never exists. */
   const [paging, setPaging] = useState({ question: '', page: 0 })
-  const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [expandedRow, setExpandedRow] = useState<string | null>(null)
   const [ticketMode, setTicketMode] = useState<TicketMode>('close')
 
   const debouncedSearch = useDebouncedValue(search.trim(), SEARCH_DEBOUNCE_MS)
 
-  const question = [debouncedSearch, filter, accountMode].join(' ')
+  const question = [debouncedSearch, filter, accountMode].join('\u0000')
   const page = paging.question === question ? paging.page : 0
   const setPage = (next: number) => setPaging({ question, page: next })
 
@@ -193,7 +193,7 @@ export function Activity() {
   const stats = statsQuery.data
   const ledger = activityQuery.data
   const positions = positionsQuery.data ?? []
-  const equity = accountQuery.data?.equity ?? 0
+  const equity = accountQuery.isError ? null : (accountQuery.data?.equity ?? null)
 
   const header = (
     <>
@@ -241,13 +241,14 @@ export function Activity() {
           reads neutral rather than green. None of the three is ever
           `error` — a losing account is not a broken one. */}
       <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-3">
-        {statsQuery.isPending || !stats ? (
+        {statsQuery.isPending && (
           <>
             <StatCardSkeleton label="Loading average win" />
             <StatCardSkeleton label="Loading average loss" />
             <StatCardSkeleton label="Loading lifetime P&L" />
           </>
-        ) : (
+        )}
+        {stats && (
           <>
             <StatCard
               label="Average win"
@@ -322,7 +323,8 @@ export function Activity() {
             {stats.notBooked === 1
               ? 'A contract left the book without producing a realized trade, so lifetime P&L and both averages are short by whatever it made or lost.'
               : 'Contracts left the book without producing realized trades, so lifetime P&L and both averages are short by whatever they made or lost.'}{' '}
-            The reason is not recorded yet — the count is an arithmetic fact, not a diagnosis.
+            This page does not show why. Any cause the engine recorded is served at{' '}
+            <span className="text-data-md">/api/activity/rejections</span>.
           </p>
           <p className="mt-2 text-data-md text-on-caution-container">
             {stats.notBookedSymbols.join(', ')}
@@ -342,17 +344,22 @@ export function Activity() {
             {positionsQuery.isPending
               ? 'Loading…'
               : positionsQuery.isError
-                ? ''
+                ? positionsQuery.data
+                  ? 'Last read failed'
+                  : ''
                 : `${positions.length} open in ${accountLabel}`}
           </span>
         </div>
-        {positionsQuery.isPending ? (
-          <TableSkeleton rows={3} columns={POSITION_COLUMNS} label="Loading open positions" />
-        ) : positionsQuery.isError ? (
+        {positionsQuery.isError && (
+          // A failed re-read keeps the last positions, and an order being
+          // filled in under one of them, and says so.
           <div className="px-4 py-6">
             <RequestFailed error={positionsQuery.error} what="open positions" />
           </div>
-        ) : positions.length === 0 ? (
+        )}
+        {positionsQuery.isPending ? (
+          <TableSkeleton rows={3} columns={POSITION_COLUMNS} label="Loading open positions" />
+        ) : positionsQuery.isError && positions.length === 0 ? null : positions.length === 0 ? (
           <p className="px-4 py-6 text-body-md text-on-surface-variant">
             No open positions in this account. New candidates appear on the Dashboard under
             Recommended Trades.
@@ -388,25 +395,31 @@ export function Activity() {
               </tr>
             </thead>
             <tbody>
-              {positions.map((p) => (
-                <PositionRow
-                  key={p.id}
-                  position={p}
-                  columnCount={POSITION_COLUMNS}
-                  equity={equity}
-                  expanded={expandedId === p.id}
-                  mode={expandedId === p.id ? ticketMode : 'close'}
-                  submitUnavailableReason={READ_ONLY_REASON}
-                  // One row open at a time. With a handful of positions an
-                  // accordion keeps the page short and makes the target of
-                  // an action unambiguous.
-                  onToggle={() => setExpandedId((id) => (id === p.id ? null : p.id))}
-                  onSelectMode={(mode) => {
-                    setExpandedId(p.id)
-                    setTicketMode(mode)
-                  }}
-                />
-              ))}
+              {positions.map((p) => {
+                // Both accounts can hold one contract under one id. A row, and
+                // the order typed in it, belongs to the account as well.
+                const rowKey = `${accountMode}:${p.id}`
+                return (
+                  <PositionRow
+                    key={rowKey}
+                    position={p}
+                    columnCount={POSITION_COLUMNS}
+                    equity={equity}
+                    equityPending={accountQuery.isPending}
+                    expanded={expandedRow === rowKey}
+                    mode={expandedRow === rowKey ? ticketMode : 'close'}
+                    submitUnavailableReason={READ_ONLY_REASON}
+                    // One row open at a time. With a handful of positions an
+                    // accordion keeps the page short and makes the target of
+                    // an action unambiguous.
+                    onToggle={() => setExpandedRow((row) => (row === rowKey ? null : rowKey))}
+                    onSelectMode={(mode) => {
+                      setExpandedRow(rowKey)
+                      setTicketMode(mode)
+                    }}
+                  />
+                )
+              })}
             </tbody>
           </table>
         )}
@@ -558,14 +571,31 @@ function Ledger({
   )
 }
 
+/** The most rows `GET /api/activity` serves in one page. */
+const MAX_PAGE_SIZE = 200
+
+/** Every row matching a query. Throws if the ledger moves between pages: the
+ * offsets move with it, so a row would be repeated or missed. */
+async function fetchEveryRow(mode: AccountMode, query: ActivityQuery): Promise<ActivityItem[]> {
+  const items: ActivityItem[] = []
+  let total: number | null = null
+  for (let page = 0; ; page += 1) {
+    const read = await fetchActivity(mode, { ...query, page, pageSize: MAX_PAGE_SIZE })
+    if (total !== null && read.total !== total) throw new Error('The ledger changed mid-export.')
+    total = read.total
+    items.push(...read.items)
+    if (!read.hasMore) return items
+  }
+}
+
 /** Exports **every row matching the current search and filter**, not the
  * fifteen on screen.
  *
  * A CSV is for reconciling against the broker, so exporting one page of a
  * server-paginated ledger and naming it `activity-paper.csv` would be a file
- * that is quietly wrong about how much you traded. It therefore refetches
- * with the page size opened out rather than reusing the page in hand, and
- * says so if that request fails rather than writing a short file. */
+ * that is quietly wrong about how much you traded. It therefore reads every
+ * page again rather than reusing the page in hand, and says so if a request
+ * fails rather than writing a short file. */
 function ExportCsvButton({
   accountMode,
   query,
@@ -586,9 +616,9 @@ function ExportCsvButton({
         onClick={() => {
           setBusy(true)
           setFailed(false)
-          fetchActivity(accountMode, { ...query, page: 0, pageSize: Math.max(total, 1) })
-            .then((full) => {
-              downloadCsv(`activity-${accountMode}.csv`, activityCsvRows(full.items))
+          fetchEveryRow(accountMode, query)
+            .then((items) => {
+              downloadCsv(`activity-${accountMode}.csv`, activityCsvRows(items))
             })
             .catch(() => setFailed(true))
             .finally(() => setBusy(false))

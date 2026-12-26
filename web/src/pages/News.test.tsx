@@ -3,7 +3,7 @@ import { act, render, screen, within, fireEvent, waitFor } from '@testing-librar
 import App from '../App'
 import { queryClient } from '../lib/queryClient'
 import { useUIStore } from '../lib/store'
-import { CONSENSUS_POLL_MS, SOCIAL_POLL_MS, queryKeys } from '../lib/queries'
+import { CONSENSUS_POLL_MS, queryKeys } from '../lib/queries'
 import { composite } from '../test/compositeFixtures'
 import {
   MONDAY_0810,
@@ -295,7 +295,9 @@ function movers(overrides: Partial<NewsMovers> = {}): NewsMovers {
 interface Stub {
   /** Answers `GET /api/news`, given the request's query. */
   news?: (params: URLSearchParams) => Response | Promise<Response>
-  post?: Response
+  post?: Response | ((ticker: string) => Promise<Response>)
+  /** Answers `GET /api/news/watch`. Defaults to the served list. */
+  watch?: () => Response
   /** Answers `GET /api/news/movers`. Defaults to `movers()` less any
    * ticker now on the manual watch list, the way the server excludes it. */
   movers?: (params: URLSearchParams) => Response | Promise<Response>
@@ -342,6 +344,7 @@ function stubFetch(stub: Stub = {}) {
         return Promise.resolve(jsonResponse(200, served))
       }
       if (method === 'POST' && ticker) {
+        if (typeof stub.post === 'function') return stub.post(ticker)
         if (stub.post) return Promise.resolve(stub.post)
         served = {
           ...served,
@@ -349,7 +352,7 @@ function stubFetch(stub: Stub = {}) {
         }
         return Promise.resolve(jsonResponse(200, served))
       }
-      return Promise.resolve(jsonResponse(200, served))
+      return Promise.resolve(stub.watch ? stub.watch() : jsonResponse(200, served))
     }
     // Nothing else on this page reads the engine. A 200 with an empty body
     // keeps an unexpected call from reading as the failure under test.
@@ -550,6 +553,53 @@ describe('the live feed', () => {
     await waitFor(() => expect(newsRequests().at(-1)?.get('offset')).toBe('25'))
   })
 
+  it('returns to the last page when the total shrinks below the open one', async () => {
+    let total = 26
+    stubFetch({
+      news: (params) => {
+        const offset = Number(params.get('offset') ?? 0)
+        return jsonResponse(200, feed({ items: offset < total ? ITEMS : [], total, offset }))
+      },
+    })
+    render(<App />)
+    await feedTable()
+    fireEvent.click(within(feedSection()).getByRole('button', { name: /next/i }))
+    await within(feedSection()).findByText('Page 2 of 2')
+    await waitFor(() => expect(newsRequests().at(-1)?.get('offset')).toBe('25'))
+    await feedTable()
+
+    total = 25
+    await act(() => queryClient.refetchQueries({ queryKey: ['news', 'feed'], type: 'active' }))
+
+    expect(bodyRows(await feedTable())).toHaveLength(ITEMS.length)
+    expect(within(feedSection()).queryByText(/Page 2/)).not.toBeInTheDocument()
+    expect(within(feedSection()).queryByText(/No headlines/)).not.toBeInTheDocument()
+  })
+
+  it('blames the filters, not the store, when a narrowed feed is empty', async () => {
+    stubFetch({
+      news: (params) => jsonResponse(200, feed(params.has('sentiment') ? { items: [] } : {})),
+    })
+    render(<App />)
+    await feedTable()
+    const choose = (label: string, value: string) =>
+      fireEvent.change(screen.getByLabelText(label), { target: { value } })
+
+    choose('Filter headlines by sentiment', 'unclassified')
+    expect(
+      await within(feedSection()).findByText(/No headlines match those filters/),
+    ).toBeInTheDocument()
+
+    choose('Filter headlines by sentiment', 'bullish')
+    expect(
+      await within(feedSection()).findByText(/No headlines labelled Bullish/),
+    ).toBeInTheDocument()
+    choose('Filter headlines by sector', 'Macro')
+    expect(
+      await within(feedSection()).findByText(/No headlines match those filters/),
+    ).toBeInTheDocument()
+  })
+
   it('says the watch list is empty, and offers everything', async () => {
     stubFetch({
       news: (params) =>
@@ -670,6 +720,26 @@ describe('the watch list', () => {
     expect(alert).toHaveClass('text-error')
   })
 
+  it('keeps the list and the add field when a re-read fails', async () => {
+    let failing = false
+    stubFetch({
+      watch: () =>
+        failing
+          ? refusal(409, 'watch_unreadable', 'The watch list could not be read.')
+          : jsonResponse(200, served),
+    })
+    render(<App />)
+    const card = within(section('Watch list'))
+    await card.findByText('PLTR')
+
+    failing = true
+    await act(() => queryClient.refetchQueries({ queryKey: queryKeys.watchList() }))
+
+    expect(await card.findByRole('alert')).toHaveTextContent('The watch list could not be read.')
+    expect(card.getByText('PLTR')).toBeInTheDocument()
+    expect(card.getByLabelText('Ticker to watch')).toBeInTheDocument()
+  })
+
   it('says the count is provisional while the seed is missing', async () => {
     served = watchList({ seedMissing: true })
     render(<App />)
@@ -739,7 +809,11 @@ describe('social attention', () => {
     render(<App />)
     await socialTable()
     expect(calls.some((c) => c.method === 'GET' && c.path.endsWith('/news/social'))).toBe(true)
-    expect(SOCIAL_POLL_MS).toBe(60_000)
+    const query = queryClient.getQueryCache().find({ queryKey: queryKeys.social() })!
+    expect(query.observers.length).toBeGreaterThan(0)
+    for (const observer of query.observers) {
+      expect(observer.options.refetchInterval).toBe(60_000)
+    }
   })
 
   it('shows a skeleton while loading', () => {
@@ -1790,6 +1864,27 @@ describe('movers in the news', () => {
     const refusalText = await within(panel()).findByText('The manual-watch cap of 34 is reached.')
     expect(refusalText).toHaveClass('text-error')
     expect(tickers(await moverItems())).toEqual(['HOOD', 'ACME'])
+  })
+
+  it('shows a refusal that arrives after another row was watched', async () => {
+    let refuse: (response: Response) => void = () => {}
+    stubFetch({
+      post: (ticker) =>
+        new Promise((resolve) => {
+          if (ticker === 'HOOD') refuse = resolve
+        }),
+    })
+    render(<App />)
+    const [hood, acme] = await moverItems()
+    fireEvent.click(within(hood).getByRole('button', { name: 'Watch HOOD' }))
+    fireEvent.click(within(acme).getByRole('button', { name: 'Watch ACME' }))
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(2))
+
+    refuse(refusal(409, 'watch_cap_reached', 'The manual-watch cap of 34 is reached.'))
+
+    expect(
+      await within(hood).findByText('The manual-watch cap of 34 is reached.'),
+    ).toBeInTheDocument()
   })
 
   /** The article line is the only place a row says when its news ran: under

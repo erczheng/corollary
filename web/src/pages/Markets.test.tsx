@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
-import { act, render, screen, within, fireEvent } from '@testing-library/react'
+import { act, render, screen, within, fireEvent, waitFor } from '@testing-library/react'
 import App from '../App'
 import { MARKETS_FOREGROUND_POLL_MS } from '../hooks/useMarketPoll'
 import { MARKETS_VIEWPORT_DEBOUNCE_MS } from '../lib/markets'
@@ -198,7 +198,7 @@ interface Overrides {
    * reads — the stock endpoint is polled, so "the third poll fails" is a
    * state the fixtures have to be able to express. */
   stocks?: Response | (() => Response)
-  chain?: Response
+  chain?: () => Response
   account?: Response
 }
 
@@ -216,7 +216,7 @@ function serve(overrides: Overrides = {}) {
     }
     if (url.includes('/markets/chain/')) {
       chainCalls.push(url)
-      return Promise.resolve(overrides.chain ?? jsonResponse(200, CHAIN))
+      return Promise.resolve(overrides.chain?.() ?? jsonResponse(200, CHAIN))
     }
     if (url.includes('/markets/underlyings')) {
       return Promise.resolve(jsonResponse(200, []))
@@ -415,6 +415,119 @@ describe('the chain is fetched for one underlying at a time', () => {
     await screen.findByText('NVDA260914C00210000')
     expect(chainCalls.some((u) => u.includes('/markets/chain/NVDA'))).toBe(true)
   })
+
+  it('reads the open chain again on Refresh', async () => {
+    serve()
+    render(<App />)
+    await screen.findByText('NVIDIA Corp.')
+    await openChain('NVDA')
+    await screen.findByText('NVDA260914C00210000')
+    expect(chainCalls).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh market snapshots' }))
+    await waitFor(() => expect(chainCalls).toHaveLength(2))
+  })
+
+  it('follows an open ticket to the page a re-read moves its row to', async () => {
+    let first = 100
+    const ladder = () =>
+      Array.from({ length: 20 }, (_, i) => ({
+        ...CHAIN[0],
+        symbol: `NVDA260914C00${200 + i}000`,
+        strike: 200 + i,
+        // Ranked by volume, 214 is last on page 1 until 219 overtakes it.
+        volume: i === 19 ? first : 1_000 - i,
+      }))
+    serve({ chain: () => jsonResponse(200, ladder()) })
+    render(<App />)
+    await screen.findByText('NVIDIA Corp.')
+    await openChain('NVDA')
+    fireEvent.change(await screen.findByLabelText('Rank chain by'), { target: { value: 'volume' } })
+    fireEvent.click(await screen.findByRole('button', { name: /^Trade NVDA260914C00214000/ }))
+    fireEvent.change(screen.getByLabelText('Contracts'), { target: { value: '9' } })
+
+    first = 5_000
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh market snapshots' }))
+
+    expect(await screen.findByText('Page 2 of 2')).toBeInTheDocument()
+    expect(screen.getByLabelText('Contracts')).toHaveValue(9)
+  })
+
+  it('stays on the page being read when a re-read moves a ticket left behind', async () => {
+    let extra = 0
+    const ladder = () =>
+      Array.from({ length: 40 }, (_, i) => ({
+        ...CHAIN[0],
+        symbol: `NVDA260914C00${200 + i}000`,
+        strike: 200 + i,
+        volume: 1_000 - i + extra,
+      }))
+    serve({ chain: () => jsonResponse(200, ladder()) })
+    render(<App />)
+    await screen.findByText('NVIDIA Corp.')
+    await openChain('NVDA')
+    const chains = within(section('Options chains'))
+    fireEvent.click(await chains.findByRole('button', { name: /^Trade NVDA260914C00200000/ }))
+    fireEvent.click(chains.getByRole('button', { name: 'Next' }))
+
+    extra = 1
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh market snapshots' }))
+    await waitFor(() => expect(chainCalls).toHaveLength(2))
+    // Strike 215 on page 2, with the re-read's own volume.
+    expect(await chains.findByText('986')).toBeInTheDocument()
+    expect(chains.getByText('Page 2 of 3')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['before it moves', 3],
+    ['as it moves', 2],
+  ])('stays put when the open row loses its quote, and so its ticket, %s', async (_, movesAt) => {
+    let read = 1
+    const ladder = () =>
+      Array.from({ length: 40 }, (_, i) => ({
+        ...CHAIN[0],
+        symbol: `NVDA260914C00${200 + i}000`,
+        strike: 200 + i,
+        bid: i === 0 && read > 1 ? null : CHAIN[0].bid,
+        volume: i === 0 && read >= movesAt ? 1 : 1_000 - i,
+      }))
+    serve({ chain: () => jsonResponse(200, ladder()) })
+    render(<App />)
+    await screen.findByText('NVIDIA Corp.')
+    await openChain('NVDA')
+    fireEvent.change(await screen.findByLabelText('Rank chain by'), { target: { value: 'volume' } })
+    fireEvent.click(await screen.findByRole('button', { name: /^Trade NVDA260914C00200000/ }))
+
+    read = 2
+    await act(() => queryClient.refetchQueries({ queryKey: ['markets', 'chain'] }))
+    await waitFor(() => expect(screen.queryByLabelText('Contracts')).not.toBeInTheDocument())
+    read = 3
+    await act(() => queryClient.refetchQueries({ queryKey: ['markets', 'chain'] }))
+
+    // Now last by volume, so the row has left this page and the page stays.
+    await waitFor(() => expect(screen.queryByText('NVDA260914C00200000')).not.toBeInTheDocument())
+    expect(screen.getByText('Page 1 of 3')).toBeInTheDocument()
+  })
+
+  it('opens another chain on its first page, whichever control chose it', async () => {
+    const ladder = Array.from({ length: 20 }, (_, i) => ({
+      ...CHAIN[0],
+      symbol: `NVDA260914C00${200 + i}000`,
+      strike: 200 + i,
+    }))
+    serve({ chain: () => jsonResponse(200, ladder) })
+    render(<App />)
+    await screen.findByText('NVIDIA Corp.')
+    await openChain('NVDA')
+    const chains = within(section('Options chains'))
+    fireEvent.click(await chains.findByRole('button', { name: 'Next' }))
+    expect(chains.getByText('Page 2 of 2')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show SPY chart' }))
+    fireEvent.click(screen.getByRole('button', { name: /View SPY chain/ }))
+
+    expect(await chains.findByText('Page 1 of 2')).toBeInTheDocument()
+  })
 })
 
 describe('open interest, per decision 15', () => {
@@ -588,6 +701,24 @@ describe('a request that fails', () => {
       await vi.advanceTimersByTimeAsync(MARKETS_FOREGROUND_POLL_MS * 2)
     })
     expect(screen.queryByText('Last poll failed')).toBeNull()
+  })
+
+  it('keeps the chain and an open ticket when re-reading the chain fails', async () => {
+    let failing = false
+    serve({ chain: () => (failing ? rateLimited() : jsonResponse(200, CHAIN)) })
+    render(<App />)
+    await screen.findByText('NVIDIA Corp.')
+    await openChain('NVDA')
+    fireEvent.click(await screen.findByRole('button', { name: /^Trade NVDA260914C00210000/ }))
+    fireEvent.change(screen.getByLabelText('Contracts'), { target: { value: '3' } })
+
+    failing = true
+    await act(() => queryClient.refetchQueries({ queryKey: ['markets', 'chain'] }))
+
+    const alert = await within(section('Options chains')).findByRole('alert')
+    expect(alert).toHaveTextContent('Too many requests to the market data provider.')
+    expect(bodyRows(chainTable()).length).toBeGreaterThanOrEqual(CHAIN.length)
+    expect(screen.getByLabelText('Contracts')).toHaveValue(3)
   })
 
   it('renders the snapshot a background poll failed after, not a panel', async () => {
@@ -868,6 +999,40 @@ describe('the viewport hint', () => {
     onScreen(['NVDA'])
     await settleViewport()
     expect(sendMarketsVisible).toHaveBeenCalledTimes(2)
+    expect(sendMarketsVisible).toHaveBeenLastCalledWith(['NVDA'])
+  })
+
+  /** The socket remembers a hint it could not send and replays it when it
+   * reopens, so the engine may hold one this page never saw delivered. */
+  it('withdraws an undelivered hint on leaving the page', async () => {
+    serve()
+    const { unmount } = render(<App />)
+    await screen.findByText('NVIDIA Corp.')
+
+    sendMarketsVisible.mockReturnValue(false)
+    onScreen(['NVDA'])
+    await settleViewport()
+    expect(sendMarketsVisible).toHaveBeenCalledTimes(1)
+
+    unmount()
+    expect(sendMarketsVisible).toHaveBeenLastCalledWith([])
+  })
+
+  it('replaces an undelivered hint when the viewport returns to the last delivered one', async () => {
+    serve()
+    render(<App />)
+    await screen.findByText('NVIDIA Corp.')
+    onScreen(['NVDA'])
+    await settleViewport()
+
+    sendMarketsVisible.mockReturnValue(false)
+    onScreen(['SPY'])
+    await settleViewport()
+
+    sendMarketsVisible.mockReturnValue(true)
+    onScreen(['NVDA'])
+    await settleViewport()
+    expect(sendMarketsVisible).toHaveBeenCalledTimes(3)
     expect(sendMarketsVisible).toHaveBeenLastCalledWith(['NVDA'])
   })
 

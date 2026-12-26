@@ -179,6 +179,13 @@ describe('PerformanceChart', () => {
       expect(screen.getByText(/Entirely since Corollary’s first run/)).toBeInTheDocument()
     })
 
+    it('does not credit the engine with the hours before it first ran', () => {
+      renderChart({ range: '1D', series: intraday, t0: '2025-08-13T15:00:00Z' })
+
+      expect(screen.getByText(/predates Corollary’s first run/)).toBeInTheDocument()
+      expect(screen.queryByText(/Entirely since/)).not.toBeInTheDocument()
+    })
+
     it('admits t₀ is unrecorded rather than claiming the curve either way', () => {
       renderChart({ t0: null })
 

@@ -1460,13 +1460,13 @@ export const CHAT_SCRIPT: ChatScript[] = [
   {
     match: /vix|volatilit|market|macro|sentiment/,
     reply:
-      'VIX is 16.8, which is unremarkable. The in-house sentiment composite is derived from its seven components rather than stored, so the number beside it on the News page is always the mean of what is printed underneath. Technology leads the session.',
+      'This shell does not read the market. Market Pulse on this page shows VIX as the server reads it. The in-house sentiment composite is derived from its seven components rather than stored, so the number beside it on the News page is always the mean of what is printed underneath.',
     proposal: null,
   },
   {
     match: /risk|limit|size|position siz|exposure/,
     reply:
-      'Per-trade risk is capped at 7% of equity, and what "risk" means depends on the structure: maximum loss at expiry for a defined-risk spread, premium paid for a long option, and a ±2σ stress loss for anything undefined. The engine enforces all five ceilings server-side — the numbers on Settings are what is stored, not what is allowed.',
+      'Per-trade risk is capped at a share of equity, shown on Settings with the other four ceilings. What "risk" means depends on the structure: maximum loss at expiry for a defined-risk spread, premium paid for a long option, and a ±2σ stress loss for anything undefined. The engine enforces all five ceilings server-side — the numbers on Settings are what is stored, not what is allowed.',
     proposal: null,
   },
   {

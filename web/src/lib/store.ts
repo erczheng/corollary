@@ -119,7 +119,8 @@ interface UIState {
   /** Whether the engine may place orders unattended. */
   executionMode: ExecutionMode
   paletteOpen: boolean
-  /** Which strategy is active — only one at a time in v1 (PRD.md §5.2). */
+  /** Which strategy is active — only one at a time in v1 (PRD.md §5.2).
+   * Empty once the active one is retired. */
   activeStrategyId: string
   /** Halt stops new entries only; existing positions keep their managed
    * exits. This is UI-side display state for Phase 1 mock data — the real
@@ -1608,7 +1609,9 @@ export const useUIStore = create<UIState>((set) => ({
       const target = s.strategies.find((st) => st.id === id)
       if (!target || !canTransition(target.status, status)) return s
 
+      const retiredTheSelected = status === 'retired' && s.activeStrategyId === id
       return {
+        activeStrategyId: status === 'active' ? id : retiredTheSelected ? '' : s.activeStrategyId,
         strategies: s.strategies.map((st) => {
           if (st.id === id) return { ...st, status }
           if (status === 'active' && st.status === 'active') return { ...st, status: 'paper' }

@@ -495,7 +495,7 @@ describe('reconnect', () => {
       .filter((line: string) => !/^\s*(\*|\/\*|\/\/)/.test(line))
       .join('\n')
 
-    expect(code).not.toMatch(/\bresume\b/)
+    expect(code).not.toMatch(/\bresume/i)
     expect(code).not.toMatch(/\bhalt/i)
     expect(code).not.toMatch(/isHalted/)
     expect(code).not.toMatch(/engineState/)
