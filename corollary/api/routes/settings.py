@@ -67,6 +67,7 @@ from corollary.api.operator import (
     notify_after_response,
     settings_notice,
 )
+from corollary.api.routes.engine import scrubbed_stored_reason
 from corollary.api.schemas import (
     ApiKeyPresence,
     ApiModel,
@@ -1264,7 +1265,9 @@ def read_audit(
 # --------------------------------------------------------------------------
 
 
-def _alpaca_source(session: Session, env: Mapping[str, str]) -> DataSourceStatus:
+def _alpaca_source(
+    session: Session, env: Mapping[str, str], request: Request
+) -> DataSourceStatus:
     """Alpaca's status, from the two facts the server actually has.
 
     ``connected`` here means *credentials are configured and the engine is not
@@ -1306,7 +1309,9 @@ def _alpaca_source(session: Session, env: Mapping[str, str]) -> DataSourceStatus
             ),
         )
     if state.halted:
-        reason = state.halted_reason or "no reason recorded"
+        reason = (
+            scrubbed_stored_reason(request, state.halted_reason) or "no reason recorded"
+        )
         return DataSourceStatus(
             name=name,
             status="degraded",
@@ -1524,7 +1529,7 @@ def read_sources(
     (``corollary.api.social``), so the row and the panel cannot disagree.
     """
     return [
-        _alpaca_source(session, env),
+        _alpaca_source(session, env, request),
         _finnhub_source(env),
         _fred_source(env, status),
         _stocktwits_source(session, now, positions, status, request),

@@ -86,7 +86,7 @@ class _EndedHalt(NamedTuple):
 def _response(request: Request, state: EngineState) -> EngineStateResponse:
     return EngineStateResponse(
         halted=state.halted,
-        halted_reason=_scrubbed_stored_reason(request, state.halted_reason),
+        halted_reason=scrubbed_stored_reason(request, state.halted_reason),
         halted_at=state.halted_at,
         t0=state.t0,
     )
@@ -107,7 +107,7 @@ def _clear_halt(
     """
     ended = _EndedHalt(
         was_halted=state.halted,
-        previous_reason=_scrubbed_stored_reason(request, state.halted_reason),
+        previous_reason=scrubbed_stored_reason(request, state.halted_reason),
         previous_at=state.halted_at,
     )
     state.halted = False
@@ -162,7 +162,7 @@ def _configured_secrets(request: Request) -> Sequence[str]:
     return provider() if callable(provider) else ()
 
 
-def _scrubbed_stored_reason(request: Request, stored: str | None) -> str | None:
+def scrubbed_stored_reason(request: Request, stored: str | None) -> str | None:
     """A reason read back from ``engine_state``, scrubbed for display and logs.
 
     The entry scrub covers what *this* route writes. ``halted_reason`` can
@@ -229,7 +229,7 @@ def halt(
     # otherwise win, because only the columns that changed are written.
     take_write_lock(session)
     state = engine_state(session)
-    previous_reason = _scrubbed_stored_reason(request, state.halted_reason)
+    previous_reason = scrubbed_stored_reason(request, state.halted_reason)
 
     if state.halted and previous_reason is not None:
         logger.info(
