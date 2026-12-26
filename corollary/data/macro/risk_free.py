@@ -13,8 +13,9 @@ Phase 3 decision 19. Three pieces, each small:
   :func:`~corollary.pricing.rates.rate_from_dgs3mo` (owner decision Q16).
 * :func:`refresh_dgs3mo` / :func:`catch_up_dgs3mo` are the context job's
   bodies: fetch, store, then adopt the table's answer into the process's
-  :class:`~corollary.pricing.rates.RiskFreeRateSource`. A call that adopts
-  nothing (no key, current table, only gaps) returns :class:`NotRefreshed`.
+  :class:`~corollary.pricing.rates.RiskFreeRateSource`. A call that
+  reads no new value (no key, current table, only gaps) returns
+  :class:`NotRefreshed`.
 
 Rule 9 does not reach here
 --------------------------
@@ -316,7 +317,9 @@ async def refresh_dgs3mo(
 ) -> RiskFreeRate | NotRefreshed:
     """Fetch recent ``DGS3MO``, store it, adopt the table's latest. Returns what was adopted.
 
-    ``fred=None`` (no key) returns :class:`NotRefreshed`. A fetch
+    ``fred=None`` (no key) returns :class:`NotRefreshed`, and so does an answer
+    with no value in it: the table's latest is still adopted, because a gap can
+    withdraw the value in use, but nothing new was read. A fetch
     failure **raises** -- the scheduler states it -- and leaves the rate in use
     untouched: the last observation if there was one, never a switch back to
     the default.
@@ -327,10 +330,13 @@ async def refresh_dgs3mo(
         DGS3MO_SERIES, limit=DGS3MO_RECENT_OBSERVATIONS
     )
     latest = await asyncio.to_thread(_store_and_read, session_factory, observations, now())
-    if latest is None:
+    previous = rates.current()
+    if latest is not None:
+        rates.adopt(latest)
+    if latest is None or all(o.value is None for o in observations):
         logger.warning(
             "FRED answered with no DGS3MO value in its recent observations; the "
-            "risk-free rate in use is unchanged",
+            "risk-free rate was not refreshed",
             extra={
                 "event": "risk_free_rate_not_refreshed",
                 "series_id": DGS3MO_SERIES,
@@ -341,11 +347,9 @@ async def refresh_dgs3mo(
         return NotRefreshed(
             reason=(
                 f"FRED answered with no DGS3MO value in its {len(observations)} "
-                "most recent observations; the rate in use is unchanged"
+                "most recent observations; the rate was not refreshed"
             )
         )
-    previous = rates.current()
-    rates.adopt(latest)
     logger.info(
         "risk-free rate refreshed from FRED DGS3MO: %s observed %s",
         latest.rate,

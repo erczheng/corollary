@@ -194,7 +194,7 @@ class AnalyticsSource(StrEnum):
     screen should not present them identically:
 
     ``VENDOR``
-        The feed supplied them. Only reachable on OPRA.
+        The feed supplied them. ``indicative`` does so for some contracts.
     ``DERIVED``
         Computed locally with Black-Scholes from the quote mid, per decision
         10. Correct method, **thin and delayed inputs** on the Basic plan: the

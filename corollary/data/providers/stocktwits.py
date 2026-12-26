@@ -49,8 +49,9 @@ provider as ``stocktwits_unknown_label``.
 **Budget.** Every request draws one token from the shared limiter's
 ``api.stocktwits.com`` bucket (200 an hour, ``ratelimit.py``), before it is
 sent. The user agent is ``httpx``'s default -- the one step 0 and the step 9
-probe used -- and no other header, cookie or credential is set. This module
-reads no environment variable.
+probe used -- and no other header or credential is set. No cookie is set here
+either, but the client sends back the ones StockTwits sets (Cloudflare's),
+as step 0's did. This module reads no environment variable.
 
 Rule 9: a provider, not a job. It imports nothing from ``corollary.engine``
 or ``corollary.api``.
@@ -229,7 +230,8 @@ class StockTwitsProvider:
         transport: httpx.AsyncBaseTransport | None = None,
         limiter: HostRateLimiter | None = None,
     ) -> None:
-        # No headers, no cookies, no redirects followed: httpx's defaults.
+        # No headers or cookies of our own, no redirects followed. The client
+        # does return the cookies the host sets: httpx's defaults.
         self._client = httpx.AsyncClient(
             transport=transport, timeout=_TIMEOUT_SECONDS, follow_redirects=False
         )

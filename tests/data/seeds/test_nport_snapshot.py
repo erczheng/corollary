@@ -731,15 +731,16 @@ async def test_an_adopted_amendment_is_not_adopted_again(sessions: Callable[[], 
 async def test_the_latest_filed_amendment_wins(sessions: Callable[[], Session]) -> None:
     await build_accept(sessions, FakeSec(), FakeResolver())
     fake = with_amendments(FakeSec(), {
-        AMENDMENT: ("2026-09-20", xlk_doc(pct_to="0.661687304177")),
-        LATER_AMENDMENT: ("2026-09-15", xlk_doc(pct_to="0.561687304177")),
+        AMENDMENT: ("2026-09-15", xlk_doc(pct_to="0.661687304177")),
+        LATER_AMENDMENT: ("2026-09-20", xlk_doc(pct_to="0.561687304177")),
     })
     outcome = await build_accept(sessions, fake, FakeResolver())
     assert outcome.status == "accepted", outcome.reason
-    # Filing date decides, not accession order (099998 sorts first and was filed earlier).
-    assert outcome.adopted_amendments == {"XLK": AMENDMENT}
+    # Filing date decides, not accession order: the later filing has the lower accession.
+    assert LATER_AMENDMENT < AMENDMENT
+    assert outcome.adopted_amendments == {"XLK": LATER_AMENDMENT}
     assert outcome.snapshot_id is not None
-    assert {r.accession for r in xlk_rows(sessions, outcome.snapshot_id)} == {AMENDMENT}
+    assert {r.accession for r in xlk_rows(sessions, outcome.snapshot_id)} == {LATER_AMENDMENT}
 
 
 @pytest.mark.asyncio
@@ -1052,6 +1053,24 @@ async def test_sec_refusing_access_aborts_loudly_without_storing(
     [record] = [r for r in caplog.records if getattr(r, "event", "") == "spdr_snapshot_aborted"]
     assert record.levelno == logging.ERROR
     assert USER_AGENT.lower() not in caplog.text.lower()
+
+
+@pytest.mark.parametrize("path", ["/files/", "/submissions/", "/Archives/"])
+@pytest.mark.asyncio
+async def test_a_429_from_sec_aborts_as_unavailable_without_storing(
+    sessions: Callable[[], Session], caplog: pytest.LogCaptureFixture, path: str
+) -> None:
+    class RateLimitedSec(FakeSec):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path.startswith(path):
+                return httpx.Response(429, text="Too Many Requests")
+            return super().__call__(request)
+
+    outcome = await build(sessions, RateLimitedSec(), FakeResolver())
+    assert (outcome.status, outcome.rule) == ("aborted", SnapshotRule.SEC_UNAVAILABLE)
+    assert snapshot_rows(sessions) == []
+    [record] = [r for r in caplog.records if getattr(r, "event", "") == "spdr_snapshot_aborted"]
+    assert record.rule == "sec_unavailable"  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio

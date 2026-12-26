@@ -109,10 +109,8 @@ def test_every_limit_rejects_just_outside_its_range(
         validate_risk_limit(key, high + Decimal("0.001"))
 
 
-def test_the_ranges_match_the_settings_page() -> None:
-    """The server is authoritative, but it must not silently disagree with
-    the control the human is typing into — a field that accepts a value the
-    server then rejects is a bug report either way round."""
+def test_the_ranges_are_the_agreed_ones() -> None:
+    """The Settings page is served these; no TypeScript is read here."""
     assert {k: (r.low, r.high, r.whole) for k, r in RISK_LIMIT_RANGES.items()} == {
         "max_risk_per_trade_pct": (Decimal("1"), Decimal("25"), False),
         "max_daily_loss_pct": (Decimal("1"), Decimal("50"), False),
@@ -120,6 +118,19 @@ def test_the_ranges_match_the_settings_page() -> None:
         "max_exposure_per_underlying": (Decimal("5"), Decimal("100"), False),
         "max_net_directional_pct": (Decimal("5"), Decimal("100"), False),
     }
+
+
+@pytest.mark.risk
+@pytest.mark.parametrize("key", ["max_risk_per_trade_pct", "max_vibes_pct"])
+def test_the_validator_refuses_a_spelling_longer_than_the_column_check_allows(
+    session: Session, key: str
+) -> None:
+    """24 characters store; 25 are refused with a reason, not by the database."""
+    longest = Decimal("7." + "5" * 22)
+    session.add(RiskLimit(key=key, value=longest))
+    session.commit()
+    with pytest.raises(ValueError, match="24 characters"):
+        validate_risk_limit(key, Decimal("7." + "5" * 23))
 
 
 @pytest.mark.risk

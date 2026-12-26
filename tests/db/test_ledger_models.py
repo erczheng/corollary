@@ -235,8 +235,8 @@ def test_fill_rejects_a_float_price(session: Session) -> None:
 def test_the_composite_activity_id_fits(session: Session) -> None:
     """It is a timestamp concatenated with a UUID, not a bare UUID.
 
-    Sized for the real thing, and the string-sortability of that prefix is
-    what makes the column usable as a resume cursor.
+    Sized for the real thing. It is never a resume cursor, though its prefix
+    looks sortable: see ``corollary.db.types``.
     """
     session.add(a_fill())
     session.commit()

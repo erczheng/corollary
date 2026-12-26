@@ -88,8 +88,9 @@ from typing import Any
 from sqlalchemy import DateTime, Dialect, Numeric, String
 from sqlalchemy.sql import operators as sa_operators
 from sqlalchemy.sql import visitors
-from sqlalchemy.sql.elements import ClauseElement
+from sqlalchemy.sql.elements import ClauseElement, Over, WithinGroup, _textual_label_reference
 from sqlalchemy.sql.functions import Function
+from sqlalchemy.sql.selectable import FromClause
 from sqlalchemy.types import TypeDecorator, TypeEngine
 
 from corollary.wire import bounded_decimal
@@ -151,6 +152,8 @@ _BLOCKED_OPERATORS: dict[Any, str] = {
     sa_operators.ge: ">=",
     sa_operators.eq: "==",
     sa_operators.ne: "!=",
+    sa_operators.is_distinct_from: "is_distinct_from()",
+    sa_operators.is_not_distinct_from: "is_not_distinct_from()",
     sa_operators.between_op: "between()",
     sa_operators.in_op: "in_()",
     sa_operators.not_in_op: "not_in()",
@@ -192,6 +195,8 @@ _BLOCKED_ACTIVITY_ID_OPERATORS: dict[Any, str] = {
     sa_operators.ge: ">=",
     sa_operators.eq: "==",
     sa_operators.ne: "!=",
+    sa_operators.is_distinct_from: "is_distinct_from()",
+    sa_operators.is_not_distinct_from: "is_not_distinct_from()",
     sa_operators.between_op: "between()",
     sa_operators.in_op: "in_()",
     sa_operators.not_in_op: "not_in()",
@@ -403,6 +408,39 @@ def _mentions(clause: Any, column_type: type[TypeEngine[Any]]) -> bool:
     )
 
 
+def _order_by_clauses(element: Any) -> tuple[Any, ...]:
+    """What one element of a statement orders by: a select, or a window."""
+    if isinstance(element, (Over, WithinGroup)):
+        order_by = element.order_by
+        return () if order_by is None else tuple(order_by.clauses)
+    return tuple(getattr(element, "_order_by_clauses", ()))
+
+
+def _orders_by_name(clause: Any, statement: Any, column_type: type[TypeEngine[Any]]) -> bool:
+    """Whether ``clause`` names a guarded column of ``statement`` as a string.
+
+    ``order_by("value")`` carries only the text, so it is matched against
+    every guarded column and label in the statement. A name that some other
+    column shares is refused too.
+    """
+    wanted = {
+        element.element
+        for element in visitors.iterate(clause)
+        if isinstance(element, _textual_label_reference)
+    }
+    if not wanted:
+        return False
+    for element in visitors.iterate(statement):
+        columns = element.c if isinstance(element, FromClause) else (element,)
+        for column in columns:
+            if isinstance(getattr(column, "type", None), column_type) and wanted & {
+                getattr(column, "key", None),
+                getattr(column, "name", None),
+            }:
+                return True
+    return False
+
+
 def _refuse_ordering_and_aggregation(
     clauseelement: Any,
     *,
@@ -415,7 +453,8 @@ def _refuse_ordering_and_aggregation(
 
     * ``select(...).order_by(RiskLimit.value)`` — a bare column in ORDER BY is
       not an operator call, so ``asc_op`` never fires. It is also the form
-      people write, since ``.asc()`` is the explicit one.
+      people write, since ``.asc()`` is the explicit one. Refused at any
+      depth: a subquery, a CTE, a window, or a label given as a string.
     * ``func.max(RiskLimit.value)`` — a ``Function`` takes the column's type
       without consulting it, then hands the result straight back.
 
@@ -426,11 +465,12 @@ def _refuse_ordering_and_aggregation(
     if not isinstance(clauseelement, ClauseElement):
         return
 
-    for clause in getattr(clauseelement, "_order_by_clauses", ()):
-        if _mentions(clause, column_type):
-            raise error(f"ORDER BY on {_describe(clause, noun)} is not allowed. {why}")
-
     for element in visitors.iterate(clauseelement):
+        for clause in _order_by_clauses(element):
+            if _mentions(clause, column_type) or _orders_by_name(
+                clause, clauseelement, column_type
+            ):
+                raise error(f"ORDER BY on {_describe(clause, noun)} is not allowed. {why}")
         if not isinstance(element, Function):
             continue
         if element.name.lower() not in _BLOCKED_SQL_FUNCTIONS:

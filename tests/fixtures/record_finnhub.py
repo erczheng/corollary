@@ -68,6 +68,12 @@ SYMBOLS: Final[dict[str, str]] = {
 }
 
 
+def _require_ok(name: str, status_code: int) -> None:
+    """An error answer is not the recording ``name`` stands for."""
+    if status_code != 200:
+        raise SystemExit(f"ABORTED: {name} answered {status_code}. It was not written.")
+
+
 def save(name: str, status_code: int, body_text: str, secrets: list[str]) -> None:
     """Write one recorded response, after proving it holds no credential.
 
@@ -75,6 +81,7 @@ def save(name: str, status_code: int, body_text: str, secrets: list[str]) -> Non
     rather than a precaution: anything in ``secrets`` that survives to this
     point aborts the run with nothing on disk.
     """
+    _require_ok(name, status_code)
     for secret in secrets:
         if secret and secret.lower() in body_text.lower():
             raise SystemExit(
@@ -147,6 +154,7 @@ def save_news(
     out = OUTPUT_DIR / f"{name}.json"
     if out.exists():
         raise SystemExit(f"refusing to overwrite existing fixture {out}")
+    _require_ok(name, status_code)
     body = json.loads(body_text, parse_float=_reject_floats)
     stats: dict[str, object] = {}
     if isinstance(body, list):

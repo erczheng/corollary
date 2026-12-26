@@ -7,6 +7,7 @@ request the provider builds is exercised while the response is deterministic.
 
 import json
 import logging
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -625,14 +626,17 @@ async def test_a_decimal_strike_never_goes_out_in_scientific_notation(
 
 async def test_a_one_sided_quote_has_no_mid(make_provider) -> None:
     """0 means "no active bid", not "the bid is zero"."""
-    provider, _ = make_provider(single("option_chain_nvda_dated"))
+    provider, _ = make_provider(chain_page("option_chain_nvda_page1"))
     chain = await provider.option_snapshots("NVDA")
-    for snapshot in chain.values():
-        quote = snapshot.latest_quote
-        if quote is None:
-            continue
-        if quote.bid is None or quote.ask is None:
-            assert quote.mid is None
+    quotes = [s.latest_quote for s in chain.values() if s.latest_quote is not None]
+    one_sided = [q for q in quotes if q.bid is None or q.ask is None]
+    assert one_sided, "the recording no longer holds a one-sided quote"
+    assert all(q.mid is None for q in one_sided)
+
+    # Either side alone, whichever the recording happens to be missing.
+    two_sided = next(q for q in quotes if q.mid is not None)
+    assert replace(two_sided, bid=None).mid is None
+    assert replace(two_sided, ask=None).mid is None
 
 
 # --------------------------------------------------------------------------
@@ -815,6 +819,24 @@ async def test_the_chain_drops_an_adjusted_symbol_the_server_filter_missed(
     assert any("non-standard" in record.message for record in caplog.records)
 
 
+@pytest.mark.parametrize("feed", ["indicative", "opra"])
+async def test_a_missing_two_sided_quote_is_blamed_on_the_configured_feed(
+    make_provider, feed
+) -> None:
+    provider, _ = make_provider(
+        by_path(
+            {
+                "/options/snapshots": chain_page("option_chain_nvda_page1"),
+                "/v2/stocks/snapshots": "stock_snapshot_nvda",
+            }
+        ),
+        feeds=replace(BASIC_FEEDS, options=feed),
+    )
+    chain = await provider.option_chain("NVDA")
+    notes = {s.analytics_note for s in chain.values() if "two-sided" in s.analytics_note}
+    assert notes == {f"no two-sided quote on the {feed} feed"}
+
+
 async def test_analytics_are_unavailable_without_an_underlying_price(
     make_provider,
 ) -> None:
@@ -902,11 +924,20 @@ async def test_contracts_parse_every_structural_field(make_provider) -> None:
 
 
 async def test_the_multiplier_is_read_and_never_hardcoded(make_provider) -> None:
-    provider, _ = make_provider(contracts_page("option_contracts_nvda"))
-    contracts = await provider.option_contracts("NVDA")
-    assert all(isinstance(c.multiplier, Decimal) for c in contracts)
-    # size is carried separately and must never be used as the multiplier.
-    assert all(c.size is not None for c in contracts)
+    """SYNTHETIC multiplier and size: every recorded contract carries 100 for both.
+
+    The two differ, because size must never be used as the multiplier.
+    """
+    body = load_fixture("option_contracts_nvda")["body"]
+    body["option_contracts"] = [
+        {**body["option_contracts"][0], "multiplier": "50", "size": "10"}
+    ]
+    provider, _ = make_provider(
+        sequence((200, json.dumps(body, default=str)), "option_contracts_end")
+    )
+    [contract] = await provider.option_contracts("NVDA")
+    assert contract.multiplier == Decimal("50")
+    assert contract.size == Decimal("10")
 
 
 async def test_the_contracts_request_defaults_to_the_active_list(
@@ -1181,9 +1212,11 @@ async def test_no_module_still_claims_the_plan_never_serves_analytics() -> None:
         alpaca_module: (
             "the indicative feed serves no implied volatility or greeks",
             "On the Basic plan every contract returns ``open_interest: null``",
+            "supplied IV and greeks, which only OPRA does",
         ),
         interface_module: (
             "``None`` on the Basic plan for every contract sampled",
+            "Only reachable on OPRA",
         ),
         blackscholes_module: (
             "serves ``impliedVolatility: None`` and ``greeks: None``",

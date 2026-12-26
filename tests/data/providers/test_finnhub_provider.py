@@ -766,6 +766,16 @@ def test_a_reported_market_cap_refuses_zero_and_below() -> None:
             MarketCap.reported("XX", value)
 
 
+def test_a_market_cap_that_rounds_to_zero_dollars_is_not_reported() -> None:
+    with pytest.raises(ValueError, match="not a value"):
+        MarketCap.reported("XX", Decimal("0.4"))
+    assert MarketCap.reported("XX", Decimal("0.5")).value == Decimal(1)
+
+    tiny = market_cap_from_profile("XX", profile("0.0000004"))
+    assert (tiny.value, tiny.status) == (None, MarketCapStatus.NOT_FILED)
+    assert market_cap_from_profile("XX", profile("0.0000005")).value == Decimal(1)
+
+
 def test_a_reported_market_cap_refuses_a_non_finite_figure() -> None:
     """``NaN`` survives ``quantize`` untouched, and is not a figure."""
     for value in (Decimal("NaN"), Decimal("-NaN"), Decimal("Infinity")):

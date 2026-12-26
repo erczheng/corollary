@@ -25,11 +25,11 @@ from __future__ import annotations
 import ast
 import functools
 import warnings
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, TypeGuard
 
 import pytest
 
@@ -171,9 +171,25 @@ def _clocked_helpers(rel: str, tree: ast.Module) -> set[str]:
     return clocked
 
 
+def _tests_in(tree: ast.Module) -> Iterator[tuple[str, bool, ast.AST]]:
+    """Every test in one module, methods of a ``Test`` class included: its
+    name (``Class::method`` for those), whether it is ``serial``, its node."""
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            for method in node.body:
+                if _is_test(method):
+                    yield f"{node.name}::{method.name}", _is_serial(node) or _is_serial(method), method
+        elif _is_test(node):
+            yield node.name, _is_serial(node), node
+
+
+def _is_test(node: ast.AST) -> TypeGuard[ast.FunctionDef | ast.AsyncFunctionDef]:
+    return isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+
+
 @functools.cache
 def _test_functions() -> tuple[tuple[str, bool, bool], ...]:
-    """Every module-level test: ``path::name``, whether it is ``serial``, and
+    """Every test: ``path::name``, whether it is ``serial``, and
     whether it reads a wall clock -- itself, or through a helper of its own
     module (``_timed(...)``).
 
@@ -185,15 +201,12 @@ def _test_functions() -> tuple[tuple[str, bool, bool], ...]:
         rel = path.relative_to(TESTS).as_posix()
         clocked = _clocked_helpers(rel, tree)
         names = _clock_names(tree)
-        for node in tree.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
-                found.append(
-                    (f"{rel}::{node.name}", _is_serial(node), _calls_a_clock(node, clocked, names))
-                )
+        for name, serial, node in _tests_in(tree):
+            found.append((f"{rel}::{name}", serial, _calls_a_clock(node, clocked, names)))
     return tuple(found)
 
 
-def _is_serial(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+def _is_serial(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> bool:
     return any(ast.unparse(d) == "pytest.mark.serial" for d in node.decorator_list)
 
 
@@ -271,6 +284,30 @@ def test_the_lists_name_only_tests_that_exist_and_agree_with_their_markers() -> 
         assert _calls_a_clock(nodes[helper], set(), _clock_names(tree)), (
             f"listed helper reads no clock: {key}"
         )
+
+
+def test_a_test_written_as_a_method_is_seen() -> None:
+    tree = ast.parse(
+        "class TestBuckets:\n"
+        "    def test_fast(self):\n"
+        "        assert time.perf_counter() < 1\n"
+        "    @pytest.mark.serial\n"
+        "    async def test_marked(self): ...\n"
+        "    def helper(self): ...\n"
+        "@pytest.mark.serial\n"
+        "class TestMarked:\n"
+        "    def test_inherits(self): ...\n"
+        "class NotATest:\n"
+        "    def test_ignored(self): ...\n"
+        "def test_plain(): ...\n"
+    )
+    found = {name: (serial, _calls_a_clock(node, set())) for name, serial, node in _tests_in(tree)}
+    assert found == {
+        "TestBuckets::test_fast": (False, True),
+        "TestBuckets::test_marked": (True, False),
+        "TestMarked::test_inherits": (True, False),
+        "test_plain": (False, False),
+    }
 
 
 def test_a_clock_read_through_a_module_helper_counts() -> None:

@@ -245,6 +245,19 @@ def test_inequality_raises() -> None:
         Fill.activity_id != FILL_ID
 
 
+def test_is_distinct_from_raises() -> None:
+    with pytest.raises(ActivityIdComparisonError):
+        Fill.activity_id.is_distinct_from(FILL_ID)
+    with pytest.raises(ActivityIdComparisonError):
+        Fill.activity_id.is_not_distinct_from(FILL_ID)
+
+
+def test_ordering_inside_a_subquery_raises(one_day: Session) -> None:
+    newest = select(Fill.id).order_by(Fill.activity_id).limit(1).scalar_subquery()
+    with pytest.raises(ActivityIdComparisonError, match="ORDER BY"):
+        one_day.execute(select(Fill).where(Fill.id == newest)).all()
+
+
 def test_in_raises() -> None:
     with pytest.raises(ActivityIdComparisonError):
         Fill.activity_id.in_([FILL_ID, FEE_ID])

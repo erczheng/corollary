@@ -434,6 +434,30 @@ async def test_a_405_after_an_acknowledgement_takes_the_servers_own_figure() -> 
     assert client.plan.cap == 2
 
 
+async def test_a_405_answering_a_revision_takes_the_last_acknowledged_figure() -> None:
+    """The revision drops the acknowledgement; the count it stated is still the cap."""
+    held = [f"SYM{letter}" for letter in "ABCDEFGHIJ"]
+    client, socket, session = await _live(equity_plan(*held))
+    try:
+        socket.push(subscription(*held))
+        await settle(
+            lambda: client.acknowledgement is not None,
+            what="the opening subscribe to be acknowledged",
+        )
+        await client.apply_plan(equity_plan(*held, "NVDA", "TSLA"))
+        socket.push([{"T": "error", "code": 405, "msg": "over the limit"}])
+        await settle(lambda: client.plan.cap < 30, what="the cap correction")
+        assert client.plan.cap == 10
+        assert client.plan.subscribed == tuple(held)
+
+        # The figure is spent: a second refusal halves, as with nothing acknowledged.
+        socket.push([{"T": "error", "code": 405, "msg": "over the limit"}])
+        await settle(lambda: client.plan.cap < 10, what="the second correction")
+        assert client.plan.cap == 5
+    finally:
+        await _quiet(session, socket)
+
+
 async def test_a_cap_correction_never_raises_the_cap() -> None:
     plan = option_plan(CONTRACT, cap=1)
     client, _, _, _ = build(
