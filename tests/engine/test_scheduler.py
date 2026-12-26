@@ -2362,6 +2362,7 @@ _WATCHDOG_INPUTS = (
     "record_stream_closed",
     "expect_feed",
     "stop_expecting_feed",
+    "release_socket",
     "expect_handshake",
     "stop_expecting_handshake",
     "record_opening_snapshot",

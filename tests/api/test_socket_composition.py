@@ -35,7 +35,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import Engine
+from sqlalchemy import Engine, update
 from sqlalchemy.orm import Session
 
 from corollary.api.app import (
@@ -48,6 +48,7 @@ from corollary.api.app import (
 )
 from corollary.api.deps import AccountMode, ServiceRegistry
 from corollary.api.fanout import Fanout, quote_sink, trade_update_sink
+from corollary.db.models import EngineState
 from corollary.engine.state import engine_state
 from corollary.data.providers.alpaca import (
     ALPACA_OPTIONS_FEED_ENV,
@@ -709,6 +710,61 @@ async def test_out_of_session_nothing_is_held_and_no_staleness_halt_fires(
         with Session(db_engine) as session:
             # Still the cold-start halt, and no *new* reason written over it.
             assert engine_state(session).halted_reason is None
+    finally:
+        await supervisor.aclose()
+
+
+@pytest.mark.risk
+@pytest.mark.asyncio
+async def test_a_resume_holds_after_a_session_that_ended_with_a_socket_down(
+    make_supervisor: Callable[..., SocketSupervisor],
+    runtime: EngineRuntime,
+    clock: Clock,
+    db_engine: Engine,
+) -> None:
+    """The order socket drops before the bell and never comes back.
+
+    The halt is right, and stays until a human ends it. After the bell the
+    socket is not held, so the resume must stand until something new is wrong.
+    """
+    connect = ScriptedConnect(
+        {
+            OPTION_SOCKET: ScriptedSocket(QUOTE_FRAMES, codec=_option_codec()),
+            EQUITY_SOCKET: ScriptedSocket(QUOTE_FRAMES, codec=_stock_codec()),
+            TRADE_SOCKET: DroppingSocket(detail="1006"),
+        }
+    )
+    # One drop, then a backoff nothing ends: the socket is still down at the bell.
+    supervisor = make_supervisor(
+        connect=connect, stream_sleep=lambda seconds: asyncio.sleep(3_600)
+    )
+
+    def halted() -> bool:
+        with Session(db_engine) as session:
+            return engine_state(session).halted
+
+    try:
+        await supervisor.tick()
+        await settle(
+            lambda: runtime.watchdog.evaluate(clock.now) is not None,
+            what="the order socket dropped",
+        )
+        assert runtime.check_watchdog() is not None
+
+        clock.now = CLOSES + timedelta(seconds=1)
+        await supervisor.tick()
+        assert runtime.check_watchdog() is None
+        assert halted() is True, "releasing the socket is not a resume"
+
+        with Session(db_engine) as session:
+            session.execute(update(EngineState).values(halted=False, halted_reason=None))
+            session.commit()
+
+        for hours in (3, 20, 60):
+            clock.advance(hours * 60 * 60)
+            await supervisor.tick()
+            assert runtime.check_watchdog() is None
+            assert halted() is False
     finally:
         await supervisor.aclose()
 

@@ -188,6 +188,75 @@ def test_a_close_is_reported_even_when_no_feed_is_expected() -> None:
     assert decision.inputs["socket"] == OPTION
 
 
+def test_a_close_already_halted_for_ends_when_its_socket_is_released() -> None:
+    """The bell went with the socket still down, so nothing is trying to reopen it.
+
+    Reported again on every tick, it would undo each resume until the next
+    open: a connection the engine is deliberately not holding cannot be lost.
+    """
+    dog = watchdog()
+    dog.record_stream_closed(at(0), socket=TRADE, detail="1006")
+    decision = dog.evaluate(at(1))
+    assert decision is not None
+    dog.record_announced(decision)
+    assert dog.evaluate(at(2)) is not None, "still held, so still a fault"
+
+    dog.release_socket(socket=TRADE)
+
+    assert dog.evaluate(at(3)) is None
+
+
+def test_a_close_no_tick_has_seen_is_reported_until_the_engine_halts_for_it() -> None:
+    """A drop at 15:59:58 whose first tick lands after the bell still halts.
+
+    Seen is not told: behind another halt, every tick sees it and none says so.
+    """
+    dog = watchdog()
+    dog.record_stream_closed(at(0), socket=TRADE, detail="1006")
+    dog.release_socket(socket=TRADE)
+
+    decision = dog.evaluate(at(1))
+
+    assert decision is not None
+    assert decision.rule is HaltRule.STREAM_CLOSED
+    assert "may reconnect" not in decision.reason
+    assert dog.evaluate(at(2)) is not None
+
+    dog.record_announced(decision)
+
+    assert dog.evaluate(at(3)) is None
+
+
+def test_releasing_one_socket_leaves_the_others_closes_alone() -> None:
+    dog = watchdog()
+    dog.record_stream_closed(at(0), socket=OPTION, detail="1006")
+    assert dog.evaluate(at(1)) is not None
+
+    dog.release_socket(socket=TRADE)
+
+    decision = dog.evaluate(at(2))
+    assert decision is not None
+    assert decision.inputs["socket"] == OPTION
+
+
+def test_a_close_in_the_next_session_is_a_new_one() -> None:
+    dog = watchdog()
+    dog.record_stream_closed(at(0), socket=TRADE, detail="1006")
+    decision = dog.evaluate(at(1))
+    assert decision is not None
+    dog.record_announced(decision)
+    dog.release_socket(socket=TRADE)
+    assert dog.evaluate(at(2)) is None
+
+    dog.record_stream_open(at(60_000), socket=TRADE)
+    dog.record_stream_closed(at(60_010), socket=TRADE, detail="1006 again")
+
+    for seconds in (60_011, 60_016):
+        decision = dog.evaluate(at(seconds))
+        assert decision is not None
+        assert "1006 again" in decision.reason
+
+
 def test_the_heartbeat_condition_is_not_gated_by_a_feed() -> None:
     """The risk manager is expected alive whenever the process is."""
     dog = watchdog(heartbeat_armed=True)
