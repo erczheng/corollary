@@ -20,7 +20,6 @@ from corollary.data.news.tradeability import (
     ADV_SESSIONS,
     adv_request_start,
     adv_window,
-    adv_window_start,
     assess_tradeability,
 )
 from corollary.data.providers.alpaca import ADV_MAX_SYMBOLS, FeedConfig
@@ -361,7 +360,7 @@ async def test_adv_bars_request_the_window_and_its_listing_lookback(make_provide
     params = transport.params_for("/v2/stocks/bars")
 
     first = adv_request_start(SESSION)
-    assert first < adv_window_start(SESSION)
+    assert first < adv_window(SESSION)[0]
     assert ADV_LOOKBACK_SESSIONS + ADV_SESSIONS == 272
     assert params["symbols"] == "AAPL,SPY,XRX"
     assert params["timeframe"] == "1Day"

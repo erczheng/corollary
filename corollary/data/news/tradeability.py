@@ -169,7 +169,6 @@ __all__ = [
     "TradeabilityResult",
     "adv_request_start",
     "adv_window",
-    "adv_window_start",
     "assess_tradeability",
     "has_standard_contract",
     "is_adjusted_root_ticker",
@@ -303,10 +302,6 @@ class TradeabilityResult:
     def passes(self) -> bool:
         return not self.failures
 
-    @property
-    def first_failure(self) -> TradeabilityFailure | None:
-        return self.failures[0] if self.failures else None
-
 
 def is_adjusted_root_ticker(ticker: str) -> bool:
     """True when the ticker itself is an adjusted OCC root such as ``AAPL1``.
@@ -364,12 +359,6 @@ def adv_window(
     return _sessions_before(
         session_date, ADV_SESSIONS, is_session, "the average", _MAX_WINDOW_CALENDAR_DAYS
     )
-
-
-def adv_window_start(session_date: date, *, is_session: IsSession = nyse_is_session) -> date:
-    """The first session of :func:`adv_window`. Not where a bar request starts --
-    that is :func:`adv_request_start`, which reaches back past it."""
-    return adv_window(session_date, is_session=is_session)[0]
 
 
 def adv_request_start(session_date: date, *, is_session: IsSession = nyse_is_session) -> date:
@@ -851,7 +840,6 @@ def _store_ipo_dates(
     a permanent answer (Q12). ``ON CONFLICT DO NOTHING``: the date does not
     change, and a row already there was fetched first.
     """
-    require_aware(fetched_at, "fetched_at")
     stamp = fetched_at.astimezone(timezone.utc)
     rows = [
         {"ticker": ticker, "ipo_date": ipo, "fetched_at": stamp}

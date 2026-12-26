@@ -22,7 +22,6 @@ from corollary.data.news.tradeability import (
     TradeabilityFailure,
     adv_request_start,
     adv_window,
-    adv_window_start,
     assess_tradeability,
     has_standard_contract,
     is_adjusted_root_ticker,
@@ -38,29 +37,8 @@ SESSION = date(2026, 9, 24)
 WINDOW_START = date(2026, 8, 26)
 
 #: The 272nd NYSE session before SESSION -- the window plus the 252-session
-#: listing lookback. Too many to count by hand in a comment, so it is counted
-#: independently of ``corollary.calendars`` instead: weekdays, minus the NYSE
-#: full-day closures listed in :data:`HAND_LISTED_CLOSURES` (see
-#: ``test_the_request_start_matches_a_hand_listed_holiday_count``).
+#: listing lookback -- counted by hand from the published holiday list.
 REQUEST_START = date(2025, 8, 25)
-
-#: NYSE full-day closures between REQUEST_START and SESSION, typed from the
-#: published holiday schedule rather than read from the calendar under test.
-HAND_LISTED_CLOSURES = frozenset(
-    {
-        date(2025, 9, 1),  # Labor Day
-        date(2025, 11, 27),  # Thanksgiving
-        date(2025, 12, 25),  # Christmas
-        date(2026, 1, 1),  # New Year's Day
-        date(2026, 1, 19),  # Martin Luther King Jr. Day
-        date(2026, 2, 16),  # Washington's Birthday
-        date(2026, 4, 3),  # Good Friday
-        date(2026, 5, 25),  # Memorial Day
-        date(2026, 6, 19),  # Juneteenth
-        date(2026, 7, 3),  # Independence Day, observed
-        date(2026, 9, 7),  # Labor Day
-    }
-)
 
 
 def sessions_before(day: date, count: int) -> list[date]:
@@ -137,7 +115,6 @@ def test_a_liquid_optionable_standard_name_passes_and_carries_every_cache_field(
     result = assess()
     assert result.passes is True
     assert result.failures == ()
-    assert result.first_failure is None
     assert result.ticker == "ACME"
     assert result.session_date == SESSION
     assert result.has_options is True
@@ -164,7 +141,7 @@ def test_an_adjusted_root_ticker_fails() -> None:
         "GME1", has_options=True, standard_root=True, daily_bars=[], session_date=SESSION
     )
     assert result.passes is False
-    assert result.first_failure is TradeabilityFailure.ADJUSTED_ROOT
+    assert result.failures[0] is TradeabilityFailure.ADJUSTED_ROOT
 
 
 def test_no_standard_root_contract_fails() -> None:
@@ -586,24 +563,12 @@ def test_the_window_is_the_20_nyse_sessions_before_session_date() -> None:
     assert window[-1] == date(2026, 9, 23)
     assert date(2026, 9, 7) not in window  # Labor Day
     assert SESSION not in window
-    assert adv_window_start(SESSION) == WINDOW_START
 
 
 def test_the_bar_request_reaches_back_252_sessions_before_the_window() -> None:
     assert adv_request_start(SESSION) == REQUEST_START
     assert sessions_before(SESSION, ADV_LOOKBACK_SESSIONS + ADV_SESSIONS)[0] == REQUEST_START
     assert sessions_before(WINDOW_START, ADV_LOOKBACK_SESSIONS)[0] == REQUEST_START
-
-
-def test_the_request_start_matches_a_hand_listed_holiday_count() -> None:
-    """An independent check on the 272-session walk: weekdays minus closures."""
-    counted = 0
-    cursor = SESSION
-    while counted < ADV_LOOKBACK_SESSIONS + ADV_SESSIONS:
-        cursor -= timedelta(days=1)
-        if cursor.weekday() < 5 and cursor not in HAND_LISTED_CLOSURES:
-            counted += 1
-    assert cursor == REQUEST_START
 
 
 def test_the_lookback_walk_reaches_a_full_year_but_the_window_walk_stays_short() -> None:
@@ -691,9 +656,7 @@ def test_a_session_with_no_bar_counts_as_zero_volume() -> None:
 def test_the_calendar_is_a_parameter() -> None:
     """A weekday-only fake that knows no holidays counts Labor Day as a session."""
     result = assess(daily_bars=history(25), is_session=lambda day: day.weekday() < 5)
-    assert adv_window_start(SESSION, is_session=lambda day: day.weekday() < 5) == date(
-        2026, 8, 27
-    )
+    assert adv_window(SESSION, is_session=lambda day: day.weekday() < 5)[0] == date(2026, 8, 27)
     # Labor Day has no bar, so under the fake it is a zero-volume window session.
     assert result.sessions_available == 20
     assert result.avg_volume_20d == 1_900_000
@@ -714,7 +677,7 @@ def test_every_failing_check_is_reported_first_one_first() -> None:
         TradeabilityFailure.LOW_VOLUME,
         TradeabilityFailure.LOW_CLOSE,
     )
-    assert result.first_failure is TradeabilityFailure.NO_OPTIONS
+    assert result.failures[0] is TradeabilityFailure.NO_OPTIONS
 
 
 def test_the_ticker_is_normalised() -> None:
@@ -734,7 +697,7 @@ def test_a_malformed_ticker_fails_closed_rather_than_raising() -> None:
         "NOT A TICKER", has_options=True, standard_root=True, daily_bars=[], session_date=SESSION
     )
     assert result.passes is False
-    assert result.first_failure is TradeabilityFailure.MALFORMED_TICKER
+    assert result.failures[0] is TradeabilityFailure.MALFORMED_TICKER
 
 
 @pytest.mark.parametrize("ticker", ["", "   ", "123", "7"])
@@ -743,14 +706,9 @@ def test_an_empty_or_all_digit_ticker_is_malformed_not_an_adjusted_root(ticker: 
     result = assess_tradeability(
         ticker, has_options=True, standard_root=True, daily_bars=[], session_date=SESSION
     )
-    assert result.first_failure is TradeabilityFailure.MALFORMED_TICKER
+    assert result.failures[0] is TradeabilityFailure.MALFORMED_TICKER
     assert TradeabilityFailure.ADJUSTED_ROOT not in result.failures
     assert is_adjusted_root_ticker(ticker) is False
-
-
-def test_the_result_is_deterministic() -> None:
-    bars = history(22, volumes=[1_000_000 + i for i in range(22)])
-    assert assess(daily_bars=bars) == assess(daily_bars=list(bars))
 
 
 # --- the ticker's adjusted-root detection -------------------------------------

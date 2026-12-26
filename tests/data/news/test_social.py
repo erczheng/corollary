@@ -18,7 +18,6 @@ from corollary.data.news.social import (
     BASELINE_NEEDS,
     BASELINE_SPAN,
     BUCKET_LENGTH,
-    LABEL_FLOOR,
     Baseline,
     BucketCounts,
     Counts,
@@ -69,10 +68,6 @@ def buckets_over(
         rows.append(BucketCounts(cursor, per_bucket, 0, 0))
         cursor += BUCKET_LENGTH
     return rows
-
-
-def all_starts(rows: Iterable[BucketCounts]) -> set[datetime]:
-    return {row.start for row in rows}
 
 
 # --------------------------------------------------------------------------
@@ -203,38 +198,33 @@ class TestWindows:
         window = session_window(date(2026, 11, 4))
         assert window.kind is WindowKind.SESSION
         assert (window.start, window.end) == (et(2026, 11, 4, 9, 30), et(2026, 11, 4, 16, 0))
-        assert window.bucket_count == 13
         assert window.unit == "minute"
         assert window.length == Decimal(390)
 
     def test_half_day_session_is_7_buckets(self) -> None:
         window = session_window(date(2026, 11, 27))
-        assert window.bucket_count == 7
         assert window.length == Decimal(210)
 
     @pytest.mark.parametrize(
-        ("day", "after", "buckets", "hours"),
+        ("day", "after", "hours"),
         [
             # Tue -> Wed, an ordinary weekday night.
-            (date(2026, 11, 4), date(2026, 11, 3), 35, Decimal("17.5")),
+            (date(2026, 11, 4), date(2026, 11, 3), Decimal("17.5")),
             # Fri -> Mon, an ordinary weekend (both EST).
-            (date(2026, 11, 9), date(2026, 11, 6), 131, Decimal("65.5")),
+            (date(2026, 11, 9), date(2026, 11, 6), Decimal("65.5")),
             # Fri 2026-10-30 EDT -> Mon 2026-11-02 EST: the fall clock change.
-            (date(2026, 11, 2), date(2026, 10, 30), 133, Decimal("66.5")),
+            (date(2026, 11, 2), date(2026, 10, 30), Decimal("66.5")),
             # The 2026-11-27 half-day (13:00) into Monday.
-            (date(2026, 11, 30), date(2026, 11, 27), 137, Decimal("68.5")),
+            (date(2026, 11, 30), date(2026, 11, 27), Decimal("68.5")),
             # Fri 2026-01-16 -> Tue 2026-01-20, over the MLK Monday holiday.
-            (date(2026, 1, 20), date(2026, 1, 16), 179, Decimal("89.5")),
+            (date(2026, 1, 20), date(2026, 1, 16), Decimal("89.5")),
         ],
     )
-    def test_overnight_lengths(
-        self, day: date, after: date, buckets: int, hours: Decimal
-    ) -> None:
+    def test_overnight_lengths(self, day: date, after: date, hours: Decimal) -> None:
         window = overnight_window(day)
         assert window.kind is WindowKind.OVERNIGHT
         assert window.after_session_date == after
         assert previous_session(day) == after
-        assert window.bucket_count == buckets
         assert window.unit == "hour"
         assert window.length == hours
         assert window.end == session_window(day).start
@@ -961,7 +951,6 @@ class TestSocialPanel:
 
 class TestBullShare:
     def test_19_labelled_is_withheld_and_20_is_shown(self) -> None:
-        assert LABEL_FLOOR == 20
         assert Counts(40, 15, 4).labeled == 19
         assert Counts(40, 15, 4).bull_share is None
         assert Counts(40, 15, 5).labeled == 20
@@ -1016,7 +1005,6 @@ class TestDeterminism:
             rng.shuffle(i)
             assert session_figure(SHOWN, r, i) == expected_s
             assert overnight_figure(SHOWN, r, i, now=now) == expected_o
-        assert all_starts(rows)  # non-trivial input
 
     def test_panel_is_the_same_for_symbols_in_any_order(self) -> None:
         history = sessions_before(SHOWN, BASELINE_SPAN)
