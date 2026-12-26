@@ -447,7 +447,10 @@ async def test_a_reconnect_after_a_repaired_halt_still_leaves_it_halted(
     clock.advance(5)
     assert runtime.check_watchdog() is None
 
-    assert read_state(db_engine).halted is True
+    state = read_state(db_engine)
+    assert state.halted is True
+    assert (state.halted_reason or "").startswith("Recorded late")
+    assert notifier.sent[-1].title == "Engine halted (recorded late)"
 
 
 # --------------------------------------------------------------------------

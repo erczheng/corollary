@@ -225,6 +225,16 @@ def test_a_failed_reconnect_does_not_move_the_time_of_the_drop() -> None:
     assert again.inputs["closed_at"] == (T0 + seconds(50)).isoformat()
 
 
+def test_a_drop_after_the_bell_released_the_last_one_has_its_own_time() -> None:
+    watchdog = Watchdog(started_at=T0)
+    watchdog.record_stream_closed(T0 + seconds(1), socket=TRADES, detail="1006")
+    watchdog.release_socket(socket=TRADES)
+    watchdog.record_stream_closed(T0 + seconds(60_000), socket=TRADES, detail="refused")
+    morning = watchdog.evaluate(T0 + seconds(60_005))
+    assert morning is not None
+    assert morning.inputs["elapsed_seconds"] == 5
+
+
 def test_a_socket_still_shut_keeps_being_reported() -> None:
     """No latch, and no forgetting either. The fault is present until it is not."""
     watchdog = Watchdog(started_at=T0)
