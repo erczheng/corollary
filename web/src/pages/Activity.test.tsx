@@ -287,7 +287,6 @@ interface Answers {
   stats?: ActivityStats | Response
   positions?: Position[] | Response
   working?: WorkingOrder[] | Response
-  account?: Response
   paper?: Response
   underlyings?: UnderlyingQuote[] | Response
   /** Called with the parsed query of every `/api/activity` request, so a
@@ -331,7 +330,7 @@ function stubFetch(answers: Answers = {}) {
       return Promise.resolve(isResponse(underlyings) ? underlyings : jsonResponse(200, underlyings))
     }
     if (url.includes('/account')) {
-      if (url.includes('account=cash')) return Promise.resolve(answers.account ?? UNAVAILABLE)
+      if (url.includes('account=cash')) return Promise.resolve(UNAVAILABLE)
       return Promise.resolve(answers.paper ?? jsonResponse(200, PAPER))
     }
     return Promise.resolve(jsonResponse(200, {}))
@@ -839,10 +838,14 @@ describe('How current the figures are', () => {
     const fetchMock = stubFetch()
     await renderActivity()
 
-    const before = fetchMock.mock.calls.length
+    fetchMock.mockClear()
     fireEvent.click(screen.getByRole('button', { name: 'Refresh the ledger' }))
 
-    await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(before))
+    for (const path of ['/activity?', '/activity/stats', '/positions?', '/positions/working', '/account']) {
+      await waitFor(() =>
+        expect(fetchMock.mock.calls.filter(([url]) => String(url).includes(path)), path).toHaveLength(1),
+      )
+    }
   })
 })
 
