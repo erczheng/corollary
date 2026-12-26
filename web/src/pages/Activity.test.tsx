@@ -1165,6 +1165,63 @@ describe('The ticket draft', () => {
   })
 })
 
+describe('The row menu', () => {
+  function menuButton(position: Position): HTMLElement {
+    return screen.getByRole('button', {
+      name: `More actions for ${position.symbol} ${position.contract}`,
+    })
+  }
+
+  it('leaves focus where it was when rows arrive', async () => {
+    const answers: Answers = { positions: [LONG_CALL] }
+    stubFetch(answers)
+    await renderActivity()
+    const search = screen.getByRole('searchbox')
+    search.focus()
+
+    answers.positions = [LONG_CALL, SHORT_SPREAD]
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh the ledger' }))
+    await waitFor(() => expect(menuButton(SHORT_SPREAD)).toBeInTheDocument())
+
+    expect(search).toHaveFocus()
+  })
+
+  it('takes focus back when it closes', async () => {
+    stubFetch({ positions: [LONG_CALL] })
+    await openDetails(LONG_CALL)
+    fireEvent.click(menuButton(LONG_CALL))
+    screen.getByRole('searchbox').focus()
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    expect(menuButton(LONG_CALL)).toHaveFocus()
+  })
+
+  it('closes on Escape without collapsing the row under it', async () => {
+    stubFetch({ positions: [LONG_CALL] })
+    const panel = await openDetails(LONG_CALL)
+    fireEvent.change(within(panel).getByLabelText('Quantity'), { target: { value: '3' } })
+    fireEvent.click(menuButton(LONG_CALL))
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(within(panel).getByLabelText('Quantity')).toHaveValue(3)
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(panel).not.toBeInTheDocument()
+  })
+
+  it('says a strategy cannot take a position back yet', async () => {
+    stubFetch({ positions: [LONG_CALL] })
+    await openDetails(LONG_CALL)
+    fireEvent.click(menuButton(LONG_CALL))
+
+    const item = within(screen.getByRole('menu')).getByRole('button', { name: /^Reattach/ })
+    expect(item).toBeDisabled()
+    expect(item).toHaveTextContent('Not available in this phase')
+  })
+})
+
 describe('What adding to a position risks', () => {
   async function openAdd(position: Position, answers: Answers = {}): Promise<HTMLElement> {
     stubFetch({ positions: [position], ...answers })
