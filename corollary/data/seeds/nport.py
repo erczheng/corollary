@@ -704,7 +704,7 @@ async def _build(
         filings = await sec.latest_nport_filings()
     except SecAccessRefused as exc:
         raise _Abort(SnapshotRule.SEC_ACCESS_REFUSED, str(exc)) from None
-    except SecError as exc:
+    except (SecError, RateLimitedError) as exc:
         raise _Abort(SnapshotRule.SEC_UNAVAILABLE, str(exc)) from None
 
     current = _current_accepted(session_factory)
@@ -769,7 +769,7 @@ async def _build(
             documents.append((filing, await sec.nport_holdings(filing.accession)))
         except SecAccessRefused as exc:
             raise _Abort(SnapshotRule.SEC_ACCESS_REFUSED, str(exc)) from None
-        except SecError as exc:
+        except (SecError, RateLimitedError) as exc:
             raise _Abort(SnapshotRule.SEC_UNAVAILABLE, str(exc)) from None
     # Every amendment was read (an unreadable one refused above), so the
     # selector's own ``amended``/``unattributed`` flags are superseded by
