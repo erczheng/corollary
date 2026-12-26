@@ -460,6 +460,7 @@ describe('Header stats', () => {
 
     expect(await screen.findByText('Ledger unreadable.', {}, { timeout: 4000 })).toBeInTheDocument()
     expect(screen.queryByRole('group', { name: 'Lifetime P&L' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/^Loading (average|lifetime)/)).not.toBeInTheDocument()
   })
 })
 
@@ -1089,7 +1090,6 @@ describe('A live credit spread', () => {
   })
 })
 
-describe('The ticket draft', () => {
 describe('Export CSV', () => {
   /** The most rows the API serves in one page. */
   const MAX_PAGE_SIZE = 200
@@ -1161,6 +1161,7 @@ describe('Export CSV', () => {
   })
 })
 
+describe('The ticket draft', () => {
   const TEN: Position = { ...LONG_CALL, quantity: 10 }
   const MOVED: Position = { ...TEN, bid: 17.0, ask: 17.2, last: 17.1, value: 17100 }
 

@@ -443,7 +443,7 @@ describe('Header stats come off the broker, not the rows on screen', () => {
     // The other requests have answered.
     await screen.findByText('50%')
 
-    expect(await screen.findByText('Loading total balance')).toBeInTheDocument()
+    expect(screen.getByText('Loading total balance')).toBeInTheDocument()
     expect(screen.getByText("Loading the day's change")).toBeInTheDocument()
     expect(screen.queryByRole('group', { name: 'Total balance' })).not.toBeInTheDocument()
     expect(screen.queryByRole('group', { name: 'Day change' })).not.toBeInTheDocument()
@@ -459,6 +459,52 @@ describe('Header stats come off the broker, not the rows on screen', () => {
     const before = fetchMock.mock.calls.length
     fireEvent.click(screen.getByRole('button', { name: 'Refresh the dashboard' }))
     await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(before))
+  })
+})
+
+describe('A figure that could not be read', () => {
+  const FAILED = jsonResponse(500, { error: { code: 'boom', message: 'Ledger unreadable.' } })
+  /** One retry of a 5xx, a second apart, before the read gives up. */
+  const RETRIED = { timeout: 4000 }
+
+  it('says the open positions could not be read, never that there are none', async () => {
+    stubFetch({ positions: FAILED })
+    await renderDashboard()
+
+    expect(
+      await screen.findByText(/open positions in this account could not be read/, {}, RETRIED),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/There are 0 open positions/)).not.toBeInTheDocument()
+  })
+
+  it('says the win rate failed, never that nothing has been realized', async () => {
+    stubFetch({ stats: FAILED })
+    await renderDashboard()
+
+    expect(await screen.findByText('Ledger unreadable.', {}, RETRIED)).toHaveClass('text-error')
+    expect(screen.queryByText(/No realized trades/)).not.toBeInTheDocument()
+    expect(screen.queryByText('Loading the win rate')).not.toBeInTheDocument()
+  })
+
+  it('stops loading the balance once the account read fails', async () => {
+    stubFetch({ account: FAILED })
+    render(<App />)
+
+    expect(await screen.findByText('Ledger unreadable.', {}, RETRIED)).toBeInTheDocument()
+    expect(screen.queryByText('Loading total balance')).not.toBeInTheDocument()
+    expect(screen.queryByText("Loading the day's change")).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['win rate', { stats: FAILED }, queryKeys.activityStats('paper'), STATS],
+    ['positions', { positions: FAILED }, queryKeys.positions('paper'), POSITIONS],
+  ] as const)('dates the page by a %s it could not re-read', async (_, answers, key, cached) => {
+    // 09:31 ET.
+    queryClient.setQueryData(key, cached, { updatedAt: Date.parse('2026-09-11T13:31:00Z') })
+    stubFetch(answers)
+    await renderDashboard()
+
+    expect(await screen.findByText('9:31 AM')).toBeInTheDocument()
   })
 })
 
@@ -766,7 +812,7 @@ describe('Recent Executions', () => {
 
   it('shows a skeleton while the ledger is in flight', async () => {
     stubFetch({ ledger: pending() })
-    render(<App />)
+    await renderDashboard()
 
     expect(screen.getByText('Loading recent executions')).toBeInTheDocument()
   })

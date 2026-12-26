@@ -241,13 +241,14 @@ export function Activity() {
           reads neutral rather than green. None of the three is ever
           `error` — a losing account is not a broken one. */}
       <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-3">
-        {statsQuery.isPending || !stats ? (
+        {statsQuery.isPending && (
           <>
             <StatCardSkeleton label="Loading average win" />
             <StatCardSkeleton label="Loading average loss" />
             <StatCardSkeleton label="Loading lifetime P&L" />
           </>
-        ) : (
+        )}
+        {stats && (
           <>
             <StatCard
               label="Average win"
@@ -560,8 +561,6 @@ function Ledger({
   )
 }
 
-/** Exports **every row matching the current search and filter**, not the
- * fifteen on screen.
 /** The most rows `GET /api/activity` serves in one page. */
 const MAX_PAGE_SIZE = 200
 
@@ -579,6 +578,8 @@ async function fetchEveryRow(mode: AccountMode, query: ActivityQuery): Promise<A
   }
 }
 
+/** Exports **every row matching the current search and filter**, not the
+ * fifteen on screen.
  *
  * A CSV is for reconciling against the broker, so exporting one page of a
  * server-paginated ledger and naming it `activity-paper.csv` would be a file
