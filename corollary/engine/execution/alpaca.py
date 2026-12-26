@@ -503,15 +503,20 @@ def _optional_str(value: Any) -> str | None:
     return None if value is None else str(value)
 
 
-def _epoch_int(stamp: Any) -> int:
-    """A portfolio-history stamp as epoch seconds.
+def _epoch_datetime(stamp: Any) -> datetime:
+    """A portfolio-history stamp, in epoch seconds, as an aware UTC datetime.
 
-    A ``Decimal`` stamp goes through the bounded conversion and fails as a
-    ``BrokerError``; other shapes use ``int()``.
+    A ``Decimal`` stamp goes through the bounded conversion; other shapes use
+    ``int()``. One that names no date is a ``BrokerError``.
     """
-    if isinstance(stamp, Decimal):
-        return _decimal_to_int(stamp)
-    return int(stamp)
+    try:
+        seconds = _decimal_to_int(stamp) if isinstance(stamp, Decimal) else int(stamp)
+        return datetime.fromtimestamp(seconds, tz=timezone.utc)
+    except (OSError, OverflowError, TypeError, ValueError) as exc:
+        raise _reject(
+            "a portfolio history timestamp is not epoch seconds",
+            error=type(exc).__name__,
+        ) from exc
 
 
 def _portfolio_history(payload: Any) -> PortfolioHistory:
@@ -534,7 +539,7 @@ def _portfolio_history(payload: Any) -> PortfolioHistory:
 
     points = tuple(
         EquityPoint(
-            at=datetime.fromtimestamp(_epoch_int(stamp), tz=timezone.utc),
+            at=_epoch_datetime(stamp),
             equity=_as_decimal(columns["equity"][index]),
             profit_loss=_as_decimal(columns["profit_loss"][index]),
             profit_loss_pct=_as_decimal(columns["profit_loss_pct"][index]),
