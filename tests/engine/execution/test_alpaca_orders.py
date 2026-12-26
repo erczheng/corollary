@@ -226,12 +226,8 @@ def _nanoseconds(value: str) -> str:
     return f"{head}.{tail:0<9}"
 
 
-def order_book(rows: Sequence[dict[str, object]], *, count_legs: bool = False) -> Route:
-    """The documented endpoint: ``after`` exclusive, oldest first, then ``limit``.
-
-    With ``count_legs``, legs use up the limit too, so the last parent on a
-    page can arrive with some of its legs missing.
-    """
+def order_book(rows: Sequence[dict[str, object]]) -> Route:
+    """The documented endpoint: ``after`` exclusive, oldest first, then ``limit``."""
 
     def serve(request: httpx.Request) -> tuple[int, str]:
         params = request.url.params
@@ -245,11 +241,68 @@ def order_book(rows: Sequence[dict[str, object]], *, count_legs: bool = False) -
             if left == 0:
                 break
             left -= 1
-            legs = row["legs"]
-            if count_legs and isinstance(legs, list):
-                row = {**row, "legs": legs[:left]}
-                left -= len(legs[:left])
             page.append(row)
+        return 200, json.dumps(page)
+
+    return serve
+
+
+def spread_rows(count: int) -> list[dict[str, object]]:
+    """Two-leg orders, the first leg stamped just before its parent, as recorded.
+
+    Spaced so that a page resuming a second back starts between a leg and its
+    parent.
+    """
+    rows = []
+    for n in range(count):
+        parent_at = FIRST_ORDER_AT + timedelta(microseconds=999_500) * (n + 1)
+        row = order_row(n, _rfc3339(parent_at), legs=2)
+        for leg, offset in zip(row["legs"], (-1, 1), strict=True):  # type: ignore[call-overload]
+            leg["submitted_at"] = _rfc3339(parent_at + timedelta(milliseconds=offset))
+        rows.append(row)
+    return rows
+
+
+def _rfc3339(moment: datetime) -> str:
+    return f"{moment:%Y-%m-%dT%H:%M:%S.%f}Z"
+
+
+def leg_counting_book(rows: Sequence[dict[str, object]], how: str) -> Route:
+    """The same endpoint if ``limit`` counted legs, in each way it could.
+
+    ``whole`` never splits an order. ``cut`` drops the legs that don't fit.
+    ``flat`` limits a flat list and then nests it, dropping a leg whose parent
+    missed the page; ``strays`` returns that leg as an order of its own.
+    """
+
+    def serve(request: httpx.Request) -> tuple[int, str]:
+        after = _nanoseconds(request.url.params.get("after") or "")
+        limit = int(request.url.params["limit"])
+
+        def later(row: dict[str, object]) -> bool:
+            return _nanoseconds(str(row["submitted_at"])) > after
+
+        page: list[dict[str, object]] = []
+        if how in ("whole", "cut"):
+            for row in filter(later, rows):
+                legs: list[object] = row["legs"]  # type: ignore[assignment]
+                room = limit - 1
+                if room < (len(legs) if how == "whole" else 0):
+                    break
+                page.append({**row, "legs": legs[:room]})
+                limit = room - len(legs[:room])
+            return 200, json.dumps(page)
+
+        flat = [(leg, row) for row in rows for leg in row["legs"]]  # type: ignore[attr-defined]
+        flat += [(row, row) for row in rows]
+        flat = sorted((pair for pair in flat if later(pair[0])), key=lambda p: str(p[0]["submitted_at"]))
+        kept = {pair[0]["id"] for pair in flat[:limit]}
+        for row, parent in flat[:limit]:
+            if row is parent:
+                legs = [leg for leg in row["legs"] if leg["id"] in kept]
+                page.append({**row, "legs": legs})
+            elif parent["id"] not in kept and how == "strays":
+                page.append(row)
         return 200, json.dumps(page)
 
     return serve
@@ -281,13 +334,14 @@ async def test_orders_sharing_a_stamp_across_a_page_boundary_are_each_read_once(
     assert [order.id for order in await broker.orders()] == [row["id"] for row in rows]
 
 
+@pytest.mark.parametrize("how", ["whole", "cut", "flat", "strays"])
 @pytest.mark.asyncio
-async def test_a_limit_that_counts_nested_legs_does_not_end_the_walk_early(
-    make_broker,
+async def test_a_limit_that_counts_nested_legs_loses_no_order_and_no_leg(
+    make_broker, how
 ) -> None:
     """The vendor does not say whether ``limit`` counts a parent's legs."""
-    rows = [order_row(n, stamp(n), legs=2) for n in range(200)]
-    broker, _ = make_broker(order_book(rows, count_legs=True))
+    rows = spread_rows(400)
+    broker, _ = make_broker(leg_counting_book(rows, how))
 
     orders = await broker.orders()
     assert [order.id for order in orders] == [row["id"] for row in rows]

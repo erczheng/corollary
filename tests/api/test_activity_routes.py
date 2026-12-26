@@ -886,6 +886,46 @@ def test_two_closes_at_one_instant_and_price_share_the_pnl_out(
     assert stats["notBooked"] == 0
 
 
+def test_two_closes_sharing_a_key_take_the_trades_the_matcher_booked_to_each(
+    registry: ServiceRegistry, db_engine: Engine
+) -> None:
+    """First in, first out: of lots of 1 and 4, the first close, of 3, takes 1 and
+    2, and the second takes the last 2. Any other split leaves one unfilled."""
+
+    def populate(session: Session) -> None:
+        for activity_id, qty, price in (("o1", 1, "1.00"), ("o2", 4, "2.00")):
+            add_fill(
+                session, activity_id=activity_id, intent="buy_to_open", qty=qty,
+                price=price, when=at(0 if qty == 1 else 1),
+            )
+        for activity_id, qty in (("c1", 3), ("c2", 2)):
+            add_fill(
+                session, activity_id=activity_id, side="sell", intent="sell_to_close",
+                qty=qty, price="5.00", when=at(5),
+            )
+        for opened, qty, open_price, pnl in (
+            (at(0), 1, "1.00", "400.00"),
+            (at(1), 2, "2.00", "600.00"),
+            (at(1), 2, "2.00", "600.00"),
+        ):
+            add_trade(
+                session, opened_at=opened, closed_at=at(5), qty=qty,
+                open_price=open_price, close_price="5.00", pnl=pnl,
+            )
+
+    seed(db_engine, populate)
+
+    with TestClient(build(registry, db_engine)) as client:
+        items = client.get("/api/activity").json()["items"]
+        stats = client.get("/api/activity/stats").json()
+
+    assert {item["id"]: item["pnl"] for item in items if item["action"] == "STC"} == {
+        "c1": 1000.0,
+        "c2": 600.0,
+    }
+    assert stats["notBooked"] == 0
+
+
 def test_a_missing_trade_is_a_gap_when_another_close_shares_its_key(
     registry: ServiceRegistry, db_engine: Engine
 ) -> None:

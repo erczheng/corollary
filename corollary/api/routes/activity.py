@@ -249,10 +249,15 @@ def _slices_by_fill(
 
     Two fills can carry one key. Each takes the slices that fit its quantity,
     and the last takes whatever is left, so every booked slice is on one row.
+    Both are walked in the order the matcher booked them, oldest close and
+    oldest lot first: in any other order a close can take another's slice.
     """
-    closes = [fill for fill in fills if _action_for(fill) in _CLOSING_ACTIONS]
+    closes = sorted(
+        (fill for fill in fills if _action_for(fill) in _CLOSING_ACTIONS),
+        key=lambda fill: fill.id,
+    )
     unserved = Counter(_close_key(fill) for fill in closes)
-    left = _slices_by_close(trades)
+    left = _slices_by_close(sorted(trades, key=lambda trade: (trade.opened_at, trade.id)))
     owned: dict[str, list[RealizedTrade]] = {}
     for fill in closes:
         key = _close_key(fill)
