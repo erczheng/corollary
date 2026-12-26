@@ -13,9 +13,8 @@ that has a recording:
   carry exactly the n-th recorded batch's jobs, and is answered with that
   batch's recorded reply.
 * **The asset directory** -- ``tests/fixtures/alpaca/p4_assets_active_isin_tickers.json``,
-  the rows Alpaca's live active list carried for the 29 OpenFIGI tickers
-  (recorded by ``tests/fixtures/record_alpaca_isin_assets.py``), replayed
-  through the real :meth:`AlpacaProvider.active_equities` decoder. The
+  the rows Alpaca's live active list carried for the 29 OpenFIGI tickers,
+  replayed through the real :meth:`AlpacaProvider.active_equities` decoder. The
   directory is checked only for ISIN-resolved symbols (``nport._resolve``),
   so a trimmed directory is the whole of what the build reads from it.
 
