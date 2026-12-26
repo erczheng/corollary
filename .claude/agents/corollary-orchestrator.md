@@ -259,11 +259,17 @@ For each step in the approved spec's order of work:
    decide.
 
    **Only a real nit is held.** An auditor finding, a red check and an
-   Important finding always get their round. So does a nit about anything
-   the nine hard rules cover (orders, limits, the account mode, halts and
-   the heartbeat, credentials, logging a rejection), or one that could show
-   or use a wrong number: it was mislabeled, so treat it as Important. When
-   unsure, it is not a nit.
+   Important finding always get their round. So does a nit that:
+   - is about anything the nine hard rules cover (orders, limits, the
+     account mode, halts and the heartbeat, credentials, logging a
+     rejection);
+   - could show or use a wrong number; or
+   - says the code does something wrong: a wrong result, status or message,
+     or work that is lost, repeated or refused. On 2026-12-09 a PR review
+     marked "permanently rejects a valid approval" as a nit.
+
+   Such a nit was mislabeled, so treat it as Important. When unsure, it is
+   not a nit.
 
    **Break a tie on Fable.** Some disagreements cannot be settled by
    reading the code yourself:
